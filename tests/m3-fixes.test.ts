@@ -127,6 +127,38 @@ function runNodeAsync(args: readonly string[]): Promise<{ status: number | null;
 	});
 }
 
+// WHATWG Fetch forbidden ports that fall inside Windows' 1024..15000 ephemeral TCP range.
+// Node 24 undici rejects requests to these with `TypeError: fetch failed (bad port)`.
+const FETCH_BAD_PORTS = new Set([
+	1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+]);
+
+async function listenFetchSafeLoopback(server: http.Server): Promise<number> {
+	const skipped: http.Server[] = [];
+	try {
+		for (let i = 0; i < 32; i++) {
+			await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+			const { port } = server.address() as AddressInfo;
+			if (!FETCH_BAD_PORTS.has(port)) return port;
+			// Hold the bad port briefly so the OS does not hand it right back.
+			await new Promise<void>((r) => server.close(() => r()));
+			const blocker = http.createServer();
+			try {
+				await new Promise<void>((res, rej) => {
+					blocker.once("error", rej);
+					blocker.listen(port, "127.0.0.1", () => res());
+				});
+				skipped.push(blocker);
+			} catch {
+				// Another process already holds that port; safe to try again.
+			}
+		}
+		throw new Error("Unable to allocate a Fetch-allowed loopback port.");
+	} finally {
+		await Promise.all(skipped.map((s) => new Promise<void>((r) => s.close(() => r()))));
+	}
+}
+
 async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
 	const requests: Record<string, any>[] = [];
 	const server = http.createServer((req, res) => {
@@ -139,8 +171,7 @@ async function startGateway(handler: (body: Record<string, any>, res: http.Serve
 			handler(body, res, idx);
 		});
 	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
+	const port = await listenFetchSafeLoopback(server);
 	closers.push(
 		() =>
 			new Promise<void>((done) => {
@@ -339,22 +370,37 @@ describe("M3 independent acceptance fixes", () => {
 
 		// Run 1: approved file_write succeeds
 		const r1 = runtime.submit(wrk.id, "write v1");
-		await runtime.waitForRun(wrk.id, r1.runId);
+		const r1Wait = await runtime.waitForRun(wrk.id, r1.runId);
+		expect(
+			r1Wait?.status,
+			`r1 expected waiting_approval, got ${r1Wait?.status} (${r1Wait?.errorSummary ?? "no error"})`,
+		).toBe("waiting_approval");
 		const a1 = runtime.getPendingRequests(wrk.id, false)[0]!;
+		expect(a1?.runId).toBe(r1.runId);
 		runtime.decideApproval(wrk.id, a1.id, { approved: true });
 		await runtime.waitForRun(wrk.id, r1.runId);
 
 		// Run 2: patch approval DENIED
 		const r2 = runtime.submit(wrk.id, "patch v2");
-		await runtime.waitForRun(wrk.id, r2.runId);
+		const r2Wait = await runtime.waitForRun(wrk.id, r2.runId);
+		expect(
+			r2Wait?.status,
+			`r2 expected waiting_approval, got ${r2Wait?.status} (${r2Wait?.errorSummary ?? "no error"})`,
+		).toBe("waiting_approval");
 		const a2 = runtime.getPendingRequests(wrk.id, false)[0]!;
+		expect(a2?.runId).toBe(r2.runId);
 		runtime.decideApproval(wrk.id, a2.id, { approved: false, note: "暂缓修改" });
 		await runtime.waitForRun(wrk.id, r2.runId);
 
 		// Run 3: patch approved, then file changed externally -> blocked before execution (APPROVAL_RESOURCE_CHANGED)
 		const r3 = runtime.submit(wrk.id, "patch v3");
-		await runtime.waitForRun(wrk.id, r3.runId);
+		const r3Wait = await runtime.waitForRun(wrk.id, r3.runId);
+		expect(
+			r3Wait?.status,
+			`r3 expected waiting_approval, got ${r3Wait?.status} (${r3Wait?.errorSummary ?? "no error"})`,
+		).toBe("waiting_approval");
 		const a3 = runtime.getPendingRequests(wrk.id, false)[0]!;
+		expect(a3?.runId).toBe(r3.runId);
 		fs.appendFileSync(reportPath, "user-edit\n", "utf8");
 		runtime.decideApproval(wrk.id, a3.id, { approved: true });
 		await runtime.waitForRun(wrk.id, r3.runId);
