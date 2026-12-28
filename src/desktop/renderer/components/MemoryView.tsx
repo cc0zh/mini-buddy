@@ -110,9 +110,15 @@ export function MemoryView({ onEditInChat }: MemoryViewProps) {
 										{m.pinned && <span className="pill blue">常驻</span>}
 										<strong className="mgmt-card-title">{m.title || m.key}</strong>
 									</div>
-									<span className="tool-item-tech">{m.key}</span>
 								</div>
 								{m.content && m.content !== m.title && <div className="mgmt-card-body">{m.content}</div>}
+								<details className="memory-details">
+									<summary>详情</summary>
+									<div className="memory-details-body">
+										<span className="tool-item-tech">存储标识：{m.key}</span>
+										<span className="tool-item-tech">版本：v{m.version}</span>
+									</div>
+								</details>
 								<div className="mgmt-card-actions">
 									<button
 										type="button"

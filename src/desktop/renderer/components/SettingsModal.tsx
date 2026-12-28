@@ -1,6 +1,13 @@
-import { FolderPlus, Trash2, X } from "lucide-react";
-import { useState } from "react";
-import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../../shared/contracts.ts";
+import { BookOpen, FolderPlus, RefreshCw, ShieldCheck, Trash2, Wrench, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type {
+	AuthMode,
+	CapabilitiesView,
+	DesktopConfig,
+	DesktopConfigView,
+	McpServerView,
+	ThemeMode,
+} from "../../shared/contracts.ts";
 
 interface SettingsModalProps {
 	config: DesktopConfigView;
@@ -8,7 +15,24 @@ interface SettingsModalProps {
 	onSave: (next: Partial<DesktopConfig>) => Promise<{ ok: boolean; error?: string }>;
 }
 
+type SettingsTab = "model" | "folders" | "capabilities";
+
+const MCP_STATUS_LABEL: Record<McpServerView["status"], string> = {
+	connected: "已连接",
+	disabled: "已停用",
+	error: "连接失败",
+	connecting: "待连接",
+};
+
+const MCP_STATUS_CLASS: Record<McpServerView["status"], string> = {
+	connected: "pill green",
+	disabled: "pill",
+	error: "pill red",
+	connecting: "pill amber",
+};
+
 export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
+	const [tab, setTab] = useState<SettingsTab>("model");
 	const [baseUrl, setBaseUrl] = useState(config.baseUrl);
 	const [modelId, setModelId] = useState(config.modelId);
 	const [api, setApi] = useState(config.api);
@@ -19,6 +43,21 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 	const [theme, setTheme] = useState<ThemeMode>(config.theme);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | undefined>();
+
+	const [caps, setCaps] = useState<CapabilitiesView | null>(null);
+	const [capBusyId, setCapBusyId] = useState<string | null>(null);
+	const [capError, setCapError] = useState<string | undefined>();
+
+	const loadCaps = useCallback(async () => {
+		const res = await window.miniBuddy.getCapabilities();
+		setCaps(res);
+	}, []);
+
+	useEffect(() => {
+		if (tab === "capabilities") {
+			void loadCaps();
+		}
+	}, [tab, loadCaps]);
 
 	const pickDir = async (kind: "read" | "write") => {
 		const res = await window.miniBuddy.pickDirectory(kind);
@@ -45,15 +84,70 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 		}
 	};
 
+	const toggleMcp = async (srv: McpServerView) => {
+		setCapBusyId(srv.id);
+		setCapError(undefined);
+		try {
+			const res = await window.miniBuddy.setMcpServerEnabled(srv.id, !srv.enabled);
+			if (!res.ok) setCapError(res.error ?? "切换失败");
+			await loadCaps();
+		} finally {
+			setCapBusyId(null);
+		}
+	};
+
+	const retryMcp = async (srv: McpServerView) => {
+		setCapBusyId(srv.id);
+		setCapError(undefined);
+		try {
+			const res = await window.miniBuddy.restartMcpServer(srv.id);
+			if (!res.ok) setCapError(res.error ?? "重连失败");
+			await loadCaps();
+		} finally {
+			setCapBusyId(null);
+		}
+	};
+
 	return (
-		<div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="连接与目录设置">
-			<div className="modal-card">
+		<div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="设置">
+			<div className="modal-card modal-card-wide">
 				<div className="modal-header">
-					<span>连接与工作目录</span>
+					<span>设置</span>
 					<button type="button" className="icon-btn" onClick={onClose} aria-label="关闭设置">
 						<X size={16} />
 					</button>
 				</div>
+
+				<div className="settings-tabs" role="tablist" aria-label="设置分组">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={tab === "model"}
+						className={`panel-tab${tab === "model" ? " active" : ""}`}
+						onClick={() => setTab("model")}
+					>
+						模型与连接
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={tab === "folders"}
+						className={`panel-tab${tab === "folders" ? " active" : ""}`}
+						onClick={() => setTab("folders")}
+					>
+						工作目录
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={tab === "capabilities"}
+						className={`panel-tab${tab === "capabilities" ? " active" : ""}`}
+						onClick={() => setTab("capabilities")}
+					>
+						工具与技能
+					</button>
+				</div>
+
 				<div className="modal-body">
 					{error && (
 						<div className="error-banner" style={{ margin: 0 }}>
@@ -61,157 +155,300 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 						</div>
 					)}
 
-					<div className="field">
-						<label htmlFor="mb-base-url">模型服务地址（OpenAI 兼容）</label>
-						<input
-							id="mb-base-url"
-							type="text"
-							placeholder="http://127.0.0.1:8080/v1"
-							value={baseUrl}
-							onChange={(e) => setBaseUrl(e.target.value)}
-						/>
-						<span className="field-hint">
-							支持填写本地回环地址（127.0.0.1 / localhost / ::1）并选择免密钥模式；远程服务请填写环境变量名。
-						</span>
-					</div>
+					{tab === "model" && (
+						<>
+							<div className="field">
+								<label htmlFor="mb-base-url">模型服务地址（OpenAI 兼容）</label>
+								<input
+									id="mb-base-url"
+									type="text"
+									placeholder="http://127.0.0.1:8080/v1"
+									value={baseUrl}
+									onChange={(e) => setBaseUrl(e.target.value)}
+								/>
+								<span className="field-hint">
+									支持填写本地回环地址（127.0.0.1 / localhost /
+									::1）并选择免密钥模式；远程服务请填写环境变量名。
+								</span>
+							</div>
 
-					<div className="field-row">
-						<div className="field">
-							<label htmlFor="mb-model">模型名称</label>
-							<input
-								id="mb-model"
-								type="text"
-								placeholder="例如 gpt-4o-mini 或本地模型名"
-								value={modelId}
-								onChange={(e) => setModelId(e.target.value)}
-							/>
-						</div>
-						<div className="field">
-							<label htmlFor="mb-api">协议</label>
-							<select id="mb-api" value={api} onChange={(e) => setApi(e.target.value as typeof api)}>
-								<option value="openai-responses">openai-responses</option>
-								<option value="openai-completions">openai-completions</option>
-							</select>
-						</div>
-					</div>
+							<div className="field-row">
+								<div className="field">
+									<label htmlFor="mb-model">模型名称</label>
+									<input
+										id="mb-model"
+										type="text"
+										placeholder="例如 gpt-4o-mini 或本地模型名"
+										value={modelId}
+										onChange={(e) => setModelId(e.target.value)}
+									/>
+								</div>
+								<div className="field">
+									<label htmlFor="mb-api">协议</label>
+									<select id="mb-api" value={api} onChange={(e) => setApi(e.target.value as typeof api)}>
+										<option value="openai-responses">openai-responses</option>
+										<option value="openai-completions">openai-completions</option>
+									</select>
+								</div>
+							</div>
 
-					<div className="field-row">
-						<div className="field">
-							<label htmlFor="mb-auth-mode">认证方式</label>
-							<select
-								id="mb-auth-mode"
-								value={authMode}
-								onChange={(e) => setAuthMode(e.target.value as AuthMode)}
-							>
-								<option value="keyless">免密钥（仅本机回环）</option>
-								<option value="env">读取环境变量名</option>
-							</select>
-						</div>
-						<div className="field">
-							<label htmlFor="mb-theme">外观主题</label>
-							<select id="mb-theme" value={theme} onChange={(e) => setTheme(e.target.value as ThemeMode)}>
-								<option value="system">跟随系统</option>
-								<option value="light">浅色</option>
-								<option value="dark">深色</option>
-							</select>
-						</div>
-					</div>
+							<div className="field-row">
+								<div className="field">
+									<label htmlFor="mb-auth-mode">认证方式</label>
+									<select
+										id="mb-auth-mode"
+										value={authMode}
+										onChange={(e) => setAuthMode(e.target.value as AuthMode)}
+									>
+										<option value="keyless">免密钥（仅本机回环）</option>
+										<option value="env">读取环境变量名</option>
+									</select>
+								</div>
+								<div className="field">
+									<label htmlFor="mb-theme">外观主题</label>
+									<select id="mb-theme" value={theme} onChange={(e) => setTheme(e.target.value as ThemeMode)}>
+										<option value="system">跟随系统</option>
+										<option value="light">浅色</option>
+										<option value="dark">深色</option>
+									</select>
+								</div>
+							</div>
 
-					{authMode === "env" && (
-						<div className="field">
-							<label htmlFor="mb-env">环境变量名（不填写、不保存密钥原文）</label>
-							<input
-								id="mb-env"
-								type="text"
-								placeholder="OPENAI_API_KEY"
-								value={apiKeyEnv}
-								onChange={(e) => setApiKeyEnv(e.target.value)}
-							/>
-							<span className="field-hint">密钥仅在主进程运行时读取，绝不回显或写入配置文件。</span>
-						</div>
+							{authMode === "env" && (
+								<div className="field">
+									<label htmlFor="mb-env">环境变量名（不填写、不保存密钥原文）</label>
+									<input
+										id="mb-env"
+										type="text"
+										placeholder="OPENAI_API_KEY"
+										value={apiKeyEnv}
+										onChange={(e) => setApiKeyEnv(e.target.value)}
+									/>
+									<span className="field-hint">密钥仅在主进程运行时读取，绝不回显或写入配置文件。</span>
+								</div>
+							)}
+						</>
 					)}
 
-					<div className="field">
-						<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-							<span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>
-								只读资料目录
-							</span>
-							<button
-								type="button"
-								className="btn"
-								style={{ height: 26, fontSize: 12 }}
-								onClick={() => void pickDir("read")}
-							>
-								<FolderPlus size={13} />
-								<span>添加目录</span>
-							</button>
-						</div>
-						<div className="dir-list">
-							{readDirs.length === 0 ? (
-								<span className="field-hint">尚未授权只读目录</span>
-							) : (
-								readDirs.map((d) => (
-									<div key={d} className="dir-item">
-										<span title={d}>{d}</span>
-										<button
-											type="button"
-											className="icon-btn"
-											style={{ width: 22, height: 22 }}
-											aria-label={`移除 ${d}`}
-											onClick={() => setReadDirs((prev) => prev.filter((x) => x !== d))}
-										>
-											<Trash2 size={12} />
-										</button>
-									</div>
-								))
-							)}
-						</div>
-					</div>
+					{tab === "folders" && (
+						<>
+							<div className="field">
+								<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+									<span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>
+										只读资料目录
+									</span>
+									<button
+										type="button"
+										className="btn"
+										style={{ height: 26, fontSize: 12 }}
+										onClick={() => void pickDir("read")}
+									>
+										<FolderPlus size={13} />
+										<span>添加目录</span>
+									</button>
+								</div>
+								<div className="dir-list">
+									{readDirs.length === 0 ? (
+										<span className="field-hint">尚未授权只读目录</span>
+									) : (
+										readDirs.map((d) => (
+											<div key={d} className="dir-item">
+												<span title={d}>{d}</span>
+												<button
+													type="button"
+													className="icon-btn"
+													style={{ width: 22, height: 22 }}
+													aria-label={`移除 ${d}`}
+													onClick={() => setReadDirs((prev) => prev.filter((x) => x !== d))}
+												>
+													<Trash2 size={12} />
+												</button>
+											</div>
+										))
+									)}
+								</div>
+							</div>
 
-					<div className="field">
-						<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-							<span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>
-								可写工作目录（新建或修改需经你审批）
-							</span>
-							<button
-								type="button"
-								className="btn"
-								style={{ height: 26, fontSize: 12 }}
-								onClick={() => void pickDir("write")}
-							>
-								<FolderPlus size={13} />
-								<span>添加目录</span>
-							</button>
-						</div>
-						<div className="dir-list">
-							{writeDirs.length === 0 ? (
-								<span className="field-hint">尚未授权可写目录（仅可对话或只读分析）</span>
-							) : (
-								writeDirs.map((d) => (
-									<div key={d} className="dir-item">
-										<span title={d}>{d}</span>
-										<button
-											type="button"
-											className="icon-btn"
-											style={{ width: 22, height: 22 }}
-											aria-label={`移除 ${d}`}
-											onClick={() => setWriteDirs((prev) => prev.filter((x) => x !== d))}
-										>
-											<Trash2 size={12} />
-										</button>
+							<div className="field">
+								<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+									<span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>
+										可写工作目录（新建或修改需经你审批）
+									</span>
+									<button
+										type="button"
+										className="btn"
+										style={{ height: 26, fontSize: 12 }}
+										onClick={() => void pickDir("write")}
+									>
+										<FolderPlus size={13} />
+										<span>添加目录</span>
+									</button>
+								</div>
+								<div className="dir-list">
+									{writeDirs.length === 0 ? (
+										<span className="field-hint">尚未授权可写目录（仅可对话或只读分析）</span>
+									) : (
+										writeDirs.map((d) => (
+											<div key={d} className="dir-item">
+												<span title={d}>{d}</span>
+												<button
+													type="button"
+													className="icon-btn"
+													style={{ width: 22, height: 22 }}
+													aria-label={`移除 ${d}`}
+													onClick={() => setWriteDirs((prev) => prev.filter((x) => x !== d))}
+												>
+													<Trash2 size={12} />
+												</button>
+											</div>
+										))
+									)}
+								</div>
+							</div>
+						</>
+					)}
+
+					{tab === "capabilities" && (
+						<div className="cap-list">
+							{capError && (
+								<div className="error-banner" style={{ margin: 0 }}>
+									<span>{capError}</span>
+								</div>
+							)}
+
+							<div className="cap-trust-note">
+								<ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+								<span>
+									所有扩展服务均由主进程白名单控制，独立进程运行且<strong>不继承宿主环境变量</strong>
+									。模型与工作目录无权启动任意命令或扩大权限；文件写入始终需要你逐次确认。
+								</span>
+							</div>
+
+							<div className="cap-section">
+								<div className="cap-section-title">
+									<Wrench size={13} />
+									<span>本地扩展服务（stdio MCP）</span>
+								</div>
+								{!caps ? (
+									<div className="field-hint">正在读取当前能力状态…</div>
+								) : caps.mcpServers.length === 0 ? (
+									<div className="field-hint">当前未注册扩展服务，普通对话与文件整理仍可正常使用。</div>
+								) : (
+									caps.mcpServers.map((srv) => (
+										<div key={srv.id} className="cap-card" data-testid={`mcp-server-${srv.id}`}>
+											<div className="cap-card-head">
+												<div className="cap-badges">
+													<strong>{srv.label}</strong>
+													<span className={MCP_STATUS_CLASS[srv.status]}>
+														{MCP_STATUS_LABEL[srv.status]}
+													</span>
+													<span className="pill">{srv.builtin ? "内置只读" : "可选外部"}</span>
+												</div>
+												<div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+													{srv.enabled && srv.status === "error" && (
+														<button
+															type="button"
+															className="btn btn-sm"
+															disabled={capBusyId === srv.id}
+															onClick={() => void retryMcp(srv)}
+														>
+															<RefreshCw size={12} />
+															<span>重试</span>
+														</button>
+													)}
+													<button
+														type="button"
+														className={`btn btn-sm${srv.enabled ? "" : " btn-primary"}`}
+														disabled={capBusyId === srv.id}
+														onClick={() => void toggleMcp(srv)}
+													>
+														{srv.enabled ? "停用" : "启用"}
+													</button>
+												</div>
+											</div>
+											<div className="field-hint">{srv.description}</div>
+											<div className="cap-meta-line">
+												<span>运行方式：{srv.runtimeLabel}</span>
+												{srv.serverInfo && (
+													<span>
+														· {srv.serverInfo.name} v{srv.serverInfo.version}
+													</span>
+												)}
+											</div>
+											{srv.error && (
+												<div className="field-hint" style={{ color: "var(--accent-red)" }}>
+													异常：{srv.error}
+												</div>
+											)}
+											{srv.discoveredTools.length > 0 && (
+												<div className="cap-tool-pills">
+													{srv.discoveredTools.map((t) => (
+														<span
+															key={t.toolName}
+															className={`pill${t.allowed ? " blue" : ""}`}
+															title={t.allowed ? t.description : "未列入主机允许清单"}
+														>
+															{t.label}
+														</span>
+													))}
+												</div>
+											)}
+										</div>
+									))
+								)}
+							</div>
+
+							<div className="cap-section">
+								<div className="cap-section-title">
+									<BookOpen size={13} />
+									<span>内置参考方法（按需加载）</span>
+								</div>
+								{!caps || caps.skills.length === 0 ? (
+									<div className="field-hint">暂未发现内置参考方法。</div>
+								) : (
+									caps.skills.map((sk) => (
+										<div key={sk.name} className="cap-card" data-testid={`skill-item-${sk.name}`}>
+											<div className="cap-card-head">
+												<div className="cap-badges">
+													<strong>{sk.name}</strong>
+													<span className="pill green">只读可用</span>
+												</div>
+											</div>
+											<div className="field-hint">{sk.description}</div>
+										</div>
+									))
+								)}
+							</div>
+
+							{caps && (
+								<div className="cap-section">
+									<div className="cap-section-title">基础文件与计算能力</div>
+									<div className="cap-tool-pills">
+										<span className={`pill${caps.hasReadDirs ? " green" : ""}`}>
+											文件读取：{caps.hasReadDirs ? "已授权" : "未授权目录"}
+										</span>
+										<span className={`pill${caps.hasWriteDirs ? " green" : ""}`}>
+											写入/修改（需确认）：{caps.hasWriteDirs ? "已授权" : "未授权目录"}
+										</span>
+										<span className={`pill${caps.hasCalculate ? " green" : ""}`}>
+											算术核对：{caps.hasCalculate ? "可用" : "随目录开启"}
+										</span>
 									</div>
-								))
+								</div>
 							)}
 						</div>
-					</div>
+					)}
 				</div>
+
 				<div className="modal-footer">
 					<button type="button" className="btn" onClick={onClose} disabled={saving}>
-						取消
+						{tab === "capabilities" ? "关闭" : "取消"}
 					</button>
-					<button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={saving}>
-						{saving ? "保存中…" : "保存并连接"}
-					</button>
+					{tab !== "capabilities" && (
+						<button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={saving}>
+							{saving ? "保存中…" : "保存并连接"}
+						</button>
+					)}
 				</div>
 			</div>
 		</div>

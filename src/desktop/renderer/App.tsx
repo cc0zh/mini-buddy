@@ -434,9 +434,7 @@ export function App() {
 					<div className="sidebar-footer">
 						<button type="button" className="nav-row" onClick={() => setSettingsOpen(true)}>
 							<Settings size={14} style={{ flexShrink: 0 }} />
-							<span className="nav-row-label">
-								{snapshot.configured ? "模型与工作文件夹" : "连接与目录设置"}
-							</span>
+							<span className="nav-row-label">{snapshot.configured ? "模型、目录与工具" : "连接与设置"}</span>
 						</button>
 						<button
 							type="button"

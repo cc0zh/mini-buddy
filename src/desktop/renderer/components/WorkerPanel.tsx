@@ -53,7 +53,32 @@ const TOOL_LABEL: Record<string, string> = {
 	web_search: "检索网页资料",
 	web_fetch: "读取网页内容",
 	skill_read: "读取参考方法",
+	mcp__time_tools__convert_time: "时区换算",
+	mcp__time_tools__compare_timezones: "工作时段重叠计算",
+	mcp__time_tools__resolve_relative_date: "相对日期推算",
 };
+
+function resolveToolLabel(toolName: string): string {
+	if (TOOL_LABEL[toolName]) return TOOL_LABEL[toolName];
+	if (toolName.startsWith("mcp__")) {
+		const parts = toolName.split("__");
+		return `外部工具 · ${parts[parts.length - 1] ?? toolName}`;
+	}
+	return toolName;
+}
+
+function summarizeCapabilitiesUsed(tools: WorkerDetailView["tools"]): string[] {
+	const out = new Set<string>();
+	for (const t of tools) {
+		if (t.toolName.startsWith("mcp__time_tools__")) out.add("跨时区与日期核对");
+		else if (t.toolName.startsWith("mcp__")) out.add("本地扩展服务");
+		else if (t.toolName === "skill_read") out.add("内置参考方法");
+		else if (t.toolName === "file_write" || t.toolName === "file_patch") out.add("文件写入/修改（审批）");
+		else if (t.toolName === "file_read" || t.toolName === "file_list") out.add("文件读取");
+		else if (t.toolName === "calculate") out.add("算术核对");
+	}
+	return [...out];
+}
 
 interface WorkerPanelProps {
 	detail: WorkerDetailView;
@@ -264,6 +289,21 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 					</div>
 
 					{detail.tools.length > 0 && (
+						<div className="cap-used-wrap">
+							<div className="panel-section-title">
+								<span>本次用到的能力</span>
+							</div>
+							<div className="cap-tool-pills">
+								{summarizeCapabilitiesUsed(detail.tools).map((cap) => (
+									<span key={cap} className="pill blue">
+										{cap}
+									</span>
+								))}
+							</div>
+						</div>
+					)}
+
+					{detail.tools.length > 0 && (
 						<div>
 							<div className="panel-section-title">
 								<span>处理过程（{detail.tools.length} 步）</span>
@@ -274,7 +314,7 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 							</div>
 							<div className="tool-list">
 								{detail.tools.map((t) => {
-									const label = TOOL_LABEL[t.toolName] ?? t.toolName;
+									const label = resolveToolLabel(t.toolName);
 									return (
 										<div key={`${t.runId}-${t.toolCallId}`} className="tool-item">
 											{t.isError ? (
@@ -328,7 +368,7 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 															: d.status}
 											</span>
 											<span className="tool-item-label">
-												{d.kind === "question" ? "问答确认" : (TOOL_LABEL[d.toolName ?? ""] ?? "操作确认")}
+												{d.kind === "question" ? "问答确认" : resolveToolLabel(d.toolName ?? "")}
 											</span>
 										</div>
 										{d.decisionNote && <div className="field-hint">备注：{d.decisionNote}</div>}

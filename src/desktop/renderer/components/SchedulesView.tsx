@@ -203,7 +203,7 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 					{(
 						[
 							["all", "全部"],
-							["active", "运行中"],
+							["active", "已启用"],
 							["paused", "已暂停"],
 							["ended", "已结束"],
 						] as const
@@ -265,7 +265,7 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 											{s.isRunning
 												? "执行中"
 												: s.state === "active" && s.enabled
-													? "运行中"
+													? "已启用"
 													: s.state === "paused" || (s.state === "active" && !s.enabled)
 														? "已暂停"
 														: s.state === "completed"
