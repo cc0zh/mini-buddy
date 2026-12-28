@@ -181,6 +181,10 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			emit("context.compaction_skipped", { trigger, reason: "summary_response_error" });
 			return { compacted: false, reason: "summary_response_error" };
 		}
+		if (resultMsg.stopReason === "length" && !extractStreamText(resultMsg).trim()) {
+			emit("context.compaction_skipped", { trigger, reason: "summary_truncated" });
+			return { compacted: false, reason: "summary_truncated" };
+		}
 
 		const rawText = redactor.text(extractStreamText(resultMsg));
 		const validated = validateCompactionResult({

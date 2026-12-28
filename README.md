@@ -58,8 +58,14 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
       pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --prompt "在原报告中增加一节上下文工程比较，保留原分析"
       ```
     - Read-only inspection (0 model/tool calls): `pnpm run dev:secretary --db "$d\rt.sqlite" --status`.
-- **Deferred (M4 and later)**:
-  - Context compaction (M4), multi-Worker coordination (M5), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
+- **M4 Context Engineering (`src/context/`, `src/runtime/context-hook.ts`, `src/runtime/history-read.ts`)**:
+  - Single SQLite `SCHEMA_VERSION = 5` (safe in-place upgrade from v3/v4; original `messages` table is never mutated or deleted).
+  - **Bounded `session_read`**: metadata-default overview (`maxResponseChars=16,000`, hard cap `32,000` with structural priority trimming and `omissions`), preserving M3 approval vs. execution outcome distinctions (`approved` + `blocked_before_execution`, `denied`, `revoked`, `expired`, `unknown`) and stable `resultRef: "msg:<id>"`. Recall mode shrinks page size on heavy JSON escaping so persisted JSON stays valid.
+  - **Self-scoped `history_read(ref, offset, maxChars)`**: available to both Workers and Secretaries strictly scoped to their own `sessionId` (`user`/`assistant`/`toolResult` text only; never exposes `system` messages, `thinking` blocks, or cross-session data). Paginates safely by Unicode code points (emoji-safe).
+  - **Replaceable read-only folding (`src/context/`)**: hooks Pi's `transformContext` with request-level budget tiers (`normal` -> `pressure` -> `tight` -> `over_budget_irreducible`), distinguishing `usage_anchored` vs `local_estimate` and `model` vs `fallback` window. Protects system prefix, user messages/corrections, tool pairs, errors, approvals, writes, and recent `history_read` results.
+  - **Pre-redaction overflow detection + single controlled retry + incremental compaction**: detects `isContextOverflow` before redaction (allowlisted local `SAFE_CONTEXT_OVERFLOW_ERRORS` only; prevents provider prefix spoofing), retries once without restarting the Run or replaying tools, and triggers bounded no-tool incremental summaries persisted in `session_summaries` only when folding alone cannot fit. `--status` shows non-secret `summary: { revision, coveredUpToMessageId, sourceModel }`.
+- **Deferred (M5 and later)**:
+  - Multi-Worker coordination (M5), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 

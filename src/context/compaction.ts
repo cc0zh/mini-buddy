@@ -108,10 +108,24 @@ function mergeCoveredRefs(
 		}
 	}
 	const combined: CoveredMessageRef[] = [];
-	// Keep earliest user/tool anchors + newest items without exceeding MAX_COVERED_REFS.
+	// Always preserve the earliest user anchor (even when compaction #1 has >12 tool results),
+	// then keep up to half budget of earliest anchors and fill the rest with newest priority items.
 	const headBudget = Math.floor(MAX_COVERED_REFS / 2);
-	const head = prevKept.slice(0, headBudget);
-	const tailPool = [...prevKept.slice(headBudget), ...freshPriority, ...freshOther];
+	const allOrdered = [...prevKept, ...freshPriority, ...freshOther];
+	const earliestUserIdx = allOrdered.findIndex((r) => r.role === "user");
+	const head: CoveredMessageRef[] = [];
+	const usedHead = new Set<string>();
+	if (earliestUserIdx >= 0) {
+		head.push(allOrdered[earliestUserIdx]);
+		usedHead.add(allOrdered[earliestUserIdx].ref);
+	}
+	for (const item of prevKept) {
+		if (head.length >= headBudget) break;
+		if (usedHead.has(item.ref)) continue;
+		head.push(item);
+		usedHead.add(item.ref);
+	}
+	const tailPool = [...prevKept, ...freshPriority, ...freshOther].filter((r) => !usedHead.has(r.ref));
 	const tailBudget = Math.max(0, MAX_COVERED_REFS - head.length);
 	combined.push(...head, ...tailPool.slice(-tailBudget));
 	return combined.slice(0, MAX_COVERED_REFS);

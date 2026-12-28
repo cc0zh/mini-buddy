@@ -490,4 +490,97 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 		expect(sumCalls).toBe(sumBeforeBudget);
 		expect(runtime.getRun(s.id, rBudget.runId)?.turnsUsed).toBe(1);
 	});
+
+	it("preserves earliest user ref when compaction #1 covers >12 priority messages and strips thinking blocks from recall", async () => {
+		const msgs: any[] = [
+			{ role: "system", content: "SYS", timestamp: 0 },
+			{ role: "user", content: "最初约束：必须保留早期报价", timestamp: 1 },
+		];
+		const refs = new Map<any, any>([[msgs[1], { ref: "msg:1", messageId: 1 }]]);
+		let nextId = 2;
+		for (let i = 0; i < 14; i++) {
+			const a = {
+				role: "assistant",
+				content: [{ type: "toolCall", id: `c_${i}`, name: "file_read", arguments: {} }],
+				api: "openai-responses",
+				provider: "p",
+				model: "m",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "toolUse",
+				timestamp: nextId,
+			};
+			const r = {
+				role: "toolResult",
+				toolCallId: `c_${i}`,
+				toolName: "file_read",
+				content: [{ type: "text", text: `doc ${i} ${"x".repeat(80)}` }],
+				isError: false,
+				timestamp: nextId + 1,
+			};
+			msgs.push(a, r);
+			refs.set(a, { ref: `msg:${nextId}`, messageId: nextId });
+			refs.set(r, { ref: `msg:${nextId + 1}`, messageId: nextId + 1 });
+			nextId += 2;
+		}
+		msgs.push({ role: "user", content: "最新追问", timestamp: nextId });
+		refs.set(msgs.at(-1), { ref: `msg:${nextId}`, messageId: nextId });
+		const plan = planIncrementalCompaction({ messages: msgs, resolveRef: (m) => refs.get(m), keepRecentMessages: 1 });
+		expect(plan).toBeDefined();
+		expect(plan!.coveredRefs.length).toBeLessThanOrEqual(12);
+		expect(plan!.coveredRefs.some((r) => r.ref === "msg:1" && r.role === "user")).toBe(true);
+
+		const dir = makeTempDir();
+		const gw = await startGateway((_b, res) => sendText(res, "ok", "r"));
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "think.sqlite"),
+			models: gw.models,
+			defaultModel: gw.model,
+		});
+		closers.push(() => runtime.close());
+		const s = runtime.createSession({ id: "s_think", role: "worker" });
+		const rawDb = new DatabaseSync(path.join(dir, "think.sqlite"));
+		rawDb
+			.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, max_turns, max_tool_calls, input_kind, created_at, updated_at) VALUES ('rt', ?, 1, 'completed', 'p', 8, 16, 'user', 1, 1)",
+			)
+			.run(s.id);
+		rawDb.close();
+		const stored = (runtime as any).store.appendMessage(
+			s.id,
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "HIDDEN_SECRET_REASONING_XYZ" },
+					{ type: "text", text: "VISIBLE_ANSWER_ONLY" },
+				],
+				api: "openai-responses",
+				provider: "p",
+				model: "m",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: 10,
+			},
+			"rt",
+		);
+		const recalled = runtime.readStoredToolResult(s.id, { ref: `msg:${stored.id}` });
+		expect(recalled.ok).toBe(true);
+		if (recalled.ok) {
+			expect(recalled.view.text).toBe("VISIBLE_ANSWER_ONLY");
+			expect(recalled.view.text).not.toContain("HIDDEN_SECRET_REASONING_XYZ");
+		}
+	});
 });
