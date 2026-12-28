@@ -10,6 +10,23 @@ export {
 	evaluateArithmetic,
 } from "./calculate.ts";
 export {
+	createFileListTool,
+	createFilePatchApprovalDescriber,
+	createFilePatchTool,
+	createFilePatchVersionGetter,
+	createFileWriteTool,
+	DEFAULT_LIST_MAX_ENTRIES,
+	describeFileWriteApproval,
+	type FileListDetails,
+	type FileListEntry,
+	type FileListToolOptions,
+	type FilePatchDetails,
+	type FilePatchToolOptions,
+	type FileWriteDetails,
+	type FileWriteToolOptions,
+	MAX_LIST_ENTRIES,
+} from "./file-ops.ts";
+export {
 	createFileReadTool,
 	DEFAULT_MAX_LINES,
 	DEFAULT_MAX_OUTPUT_BYTES,
@@ -20,3 +37,4 @@ export {
 	type FileReadTruncationReason,
 	resolveAllowedRoots,
 } from "./file-read.ts";
+export { DEFAULT_MAX_FILE_BYTES, sha256BufferHex } from "./path-security.ts";

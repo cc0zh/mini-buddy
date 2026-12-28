@@ -1587,7 +1587,7 @@ export class Runtime {
 					const expiresAt = ttl !== undefined && ttl > 0 ? this.now() + ttl : undefined;
 					const resourceVersion = await spec.getResourceVersion?.(params);
 					const prompt = spec.describeApproval
-						? spec.describeApproval(params)
+						? await spec.describeApproval(params)
 						: `Approve execution of "${spec.tool.name}"?`;
 					const transitioned = this.store.transaction(() => {
 						const moved = this.store.transitionRunStatus(

@@ -217,7 +217,7 @@ export interface RuntimeToolSpec {
 	/** Defaults to `tool.replay === "safe" ? "safe" : "never"`. */
 	replay?: ReplayPolicy;
 	requiresApproval?: boolean;
-	describeApproval?: (args: unknown) => string;
+	describeApproval?: (args: unknown) => string | Promise<string>;
 	approvalTtlMs?: number;
 	/** Optional resource version snapshot captured at approval creation and re-checked right before execution. */
 	getResourceVersion?: (args: unknown) => string | undefined | Promise<string | undefined>;

@@ -1,8 +1,17 @@
-import { constants as fsConstants, realpathSync, statSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
+import {
+	DEFAULT_MAX_FILE_BYTES,
+	type ResolvedAuthorizedTarget,
+	readRegularFileForHashOrPatch,
+	resolveAllowedRoots,
+	resolveAndAuthorizePath,
+	sha256BufferHex,
+} from "./path-security.ts";
+
+export { resolveAllowedRoots } from "./path-security.ts";
 
 export const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
 export const DEFAULT_MAX_LINES = 200;
@@ -66,6 +75,8 @@ export interface FileReadDetails {
 	 * and line-based continuation is safe and lossless.
 	 */
 	nextStartLine?: number;
+	/** Exact SHA-256 content version of the full file (when size <= maxFileBytes for patching). */
+	version?: string;
 }
 
 const fileReadParameters = obj({
@@ -87,35 +98,6 @@ const fileReadParameters = obj({
 	),
 });
 
-const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
-const SENSITIVE_DIR_SEGMENTS = new Set([".git", ".ssh", ".aws", ".gnupg", ".kube", ".docker"]);
-
-const SENSITIVE_BASENAME_EXACT = new Set([
-	".env",
-	".netrc",
-	".npmrc",
-	".pypirc",
-	".pgpass",
-	".my.cnf",
-	".dockercfg",
-	"credentials",
-	"credentials.json",
-	"application_default_credentials.json",
-	"authorized_keys",
-	"known_hosts",
-	"shadow",
-	"passwd",
-	"master.key",
-	"secret_key_base",
-]);
-
-const SENSITIVE_BASENAME_PATTERNS: readonly RegExp[] = [
-	/^\.env\.(?!example$|sample$|template$).+/i,
-	/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/i,
-	/\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)$/i,
-];
-
 function errorResult(message: string, code: NonNullable<FileReadDetails["code"]>): AgentToolResult<FileReadDetails> {
 	return {
 		content: [{ type: "text", text: `Error (${code}): ${message}` }],
@@ -130,274 +112,6 @@ function normalizePositiveLimit(value: number | undefined, fallback: number, nam
 		throw new Error(`Invalid file_read limit ${name}: expected a positive safe integer.`);
 	}
 	return resolved;
-}
-
-/**
- * Resolve and validate explicitly granted directories once at tool construction.
- * Throws if any provided root is blank, contains NUL, does not exist, or is not a directory.
- */
-export function resolveAllowedRoots(roots: readonly string[]): string[] {
-	const resolved: string[] = [];
-	const seen = new Set<string>();
-	for (const raw of roots) {
-		if (typeof raw !== "string" || raw.trim().length === 0 || raw.includes("\0")) {
-			throw new Error("Allowed directory path must be a non-empty string without NUL bytes.");
-		}
-		if (/^(\\\\|\/\/)/.test(raw)) {
-			throw new Error(`Allowed directory must be a local directory path, not a network/device path: "${raw}".`);
-		}
-		const absolute = path.resolve(raw);
-		let real: string;
-		try {
-			real = realpathSync(absolute);
-		} catch {
-			throw new Error(`Allowed directory does not exist or is inaccessible: "${raw}".`);
-		}
-		let st: ReturnType<typeof statSync>;
-		try {
-			st = statSync(real);
-		} catch {
-			throw new Error(`Allowed directory is inaccessible: "${raw}".`);
-		}
-		if (!st.isDirectory()) {
-			throw new Error(`Allowed path is not a directory: "${raw}".`);
-		}
-		const key = process.platform === "win32" ? real.toLowerCase() : real;
-		if (!seen.has(key)) {
-			seen.add(key);
-			resolved.push(real);
-		}
-	}
-	return resolved;
-}
-
-function compareKey(p: string): string {
-	return process.platform === "win32" ? p.toLowerCase() : p;
-}
-
-function isPathStrictlyInsideRoot(candidatePath: string, rootPath: string): boolean {
-	const normCandidate = compareKey(path.resolve(candidatePath));
-	const normRoot = compareKey(path.resolve(rootPath));
-	if (normCandidate === normRoot) {
-		return false;
-	}
-	const rootWithSep = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
-	return normCandidate.startsWith(rootWithSep);
-}
-
-function toDisplayRelativePath(targetPath: string, rootPath: string): string {
-	return path.relative(rootPath, targetPath).split(path.sep).join("/");
-}
-
-/**
- * Reject non-strings, Windows device/UNC paths, ADS streams, drive-relative paths,
- * reserved device names, trailing dots/spaces in segments, and control chars (incl. NUL).
- */
-function hasInvalidPathVariant(rawPath: unknown): string | undefined {
-	if (typeof rawPath !== "string") {
-		return "File path must be a string.";
-	}
-	if (rawPath.length === 0 || rawPath.trim().length === 0) {
-		return "File path must not be empty or whitespace-only.";
-	}
-	if (/[\x00-\x1f]/.test(rawPath)) {
-		return "File path contains control characters or NUL bytes.";
-	}
-	if (/^(\\\\|\/\/)/.test(rawPath)) {
-		return "UNC and Windows device paths are not allowed.";
-	}
-	if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) {
-		return "Drive-relative paths are not allowed.";
-	}
-	const withoutDrive = /^[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(2) : rawPath;
-	if (withoutDrive.includes(":")) {
-		return "Alternate data streams or colons in path segments are not allowed.";
-	}
-	const segments = withoutDrive.split(/[\\/]+/);
-	for (const seg of segments) {
-		if (!seg || seg === "." || seg === "..") continue;
-		if (/[. ]$/.test(seg)) {
-			return "Path segments ending with a trailing dot or space are not allowed.";
-		}
-		if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
-			return "Windows reserved device names are not allowed.";
-		}
-	}
-	return undefined;
-}
-
-function isSensitiveRelativePath(relativePath: string): boolean {
-	const segments = relativePath.split(/[\\/]+/).filter(Boolean);
-	if (segments.length === 0) return false;
-	for (let i = 0; i < segments.length - 1; i++) {
-		if (SENSITIVE_DIR_SEGMENTS.has(segments[i].toLowerCase())) {
-			return true;
-		}
-	}
-	const base = segments[segments.length - 1].toLowerCase();
-	if (SENSITIVE_BASENAME_EXACT.has(base)) {
-		return true;
-	}
-	return SENSITIVE_BASENAME_PATTERNS.some((re) => re.test(base));
-}
-
-function findMatchingRoot(targetPath: string, roots: readonly string[]): string | undefined {
-	for (const root of roots) {
-		if (isPathStrictlyInsideRoot(targetPath, root)) {
-			return root;
-		}
-	}
-	return undefined;
-}
-
-function isWindowsAbsolutePath(rawPath: string): boolean {
-	return /^[a-zA-Z]:[\\/]/.test(rawPath);
-}
-
-interface ResolvedAuthorizedTarget {
-	realPath: string;
-	root: string;
-	displayPath: string;
-}
-
-async function resolveAndAuthorizePath(
-	rawPath: unknown,
-	allowedRoots: readonly string[],
-	signal?: AbortSignal,
-): Promise<{ ok: true; target: ResolvedAuthorizedTarget } | { ok: false; result: AgentToolResult<FileReadDetails> }> {
-	if (signal?.aborted) {
-		return { ok: false, result: errorResult("Operation aborted.", "ABORTED") };
-	}
-	if (allowedRoots.length === 0) {
-		return {
-			ok: false,
-			result: errorResult("File reading is disabled because no allowed directory was granted.", "NO_ALLOWED_ROOTS"),
-		};
-	}
-
-	const invalidReason = hasInvalidPathVariant(rawPath);
-	if (invalidReason) {
-		return { ok: false, result: errorResult(invalidReason, "INVALID_PATH") };
-	}
-	const pathStr = rawPath as string;
-
-	const isAbsolute =
-		path.isAbsolute(pathStr) || isWindowsAbsolutePath(pathStr) || pathStr.startsWith("/") || pathStr.startsWith("\\");
-
-	const candidates: Array<{ candidate: string; root: string }> = [];
-	if (isAbsolute) {
-		const absolute = path.resolve(pathStr);
-		const matchedRoot = findMatchingRoot(absolute, allowedRoots);
-		if (!matchedRoot) {
-			return {
-				ok: false,
-				result: errorResult("Access denied: path is outside the allowed directory.", "OUTSIDE_ALLOWED_ROOT"),
-			};
-		}
-		candidates.push({ candidate: absolute, root: matchedRoot });
-	} else {
-		for (const root of allowedRoots) {
-			const candidate = path.resolve(root, pathStr);
-			if (!isPathStrictlyInsideRoot(candidate, root)) {
-				continue;
-			}
-			candidates.push({ candidate, root });
-		}
-		if (candidates.length === 0) {
-			return {
-				ok: false,
-				result: errorResult("Access denied: path escapes the allowed directory.", "OUTSIDE_ALLOWED_ROOT"),
-			};
-		}
-	}
-
-	for (const { candidate, root } of candidates) {
-		if (isSensitiveRelativePath(path.relative(root, candidate))) {
-			return {
-				ok: false,
-				result: errorResult(
-					"Access denied: reading potential credential or secret files is blocked.",
-					"SENSITIVE_FILE",
-				),
-			};
-		}
-	}
-
-	const existing: ResolvedAuthorizedTarget[] = [];
-	let sawOutsideRealpath = false;
-	let sawSensitiveRealpath = false;
-
-	for (const { candidate } of candidates) {
-		if (signal?.aborted) {
-			return { ok: false, result: errorResult("Operation aborted.", "ABORTED") };
-		}
-		let realPath: string;
-		try {
-			realPath = await fs.realpath(candidate);
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException)?.code;
-			if (code === "ENOENT" || code === "ENOTDIR") {
-				continue;
-			}
-			if (code === "EACCES" || code === "EPERM") {
-				sawOutsideRealpath = true;
-				continue;
-			}
-			return {
-				ok: false,
-				result: errorResult("Unable to access the requested file within the allowed directory.", "READ_ERROR"),
-			};
-		}
-
-		const realRoot = findMatchingRoot(realPath, allowedRoots);
-		if (!realRoot) {
-			sawOutsideRealpath = true;
-			continue;
-		}
-		const rel = path.relative(realRoot, realPath);
-		if (isSensitiveRelativePath(rel)) {
-			sawSensitiveRealpath = true;
-			continue;
-		}
-		existing.push({
-			realPath,
-			root: realRoot,
-			displayPath: toDisplayRelativePath(realPath, realRoot),
-		});
-	}
-
-	if (sawOutsideRealpath && existing.length === 0) {
-		return {
-			ok: false,
-			result: errorResult("Access denied: path resolves outside the allowed directory.", "OUTSIDE_ALLOWED_ROOT"),
-		};
-	}
-	if (sawSensitiveRealpath && existing.length === 0) {
-		return {
-			ok: false,
-			result: errorResult(
-				"Access denied: reading potential credential or secret files is blocked.",
-				"SENSITIVE_FILE",
-			),
-		};
-	}
-	if (existing.length === 0) {
-		return {
-			ok: false,
-			result: errorResult("File not found within the allowed directory.", "NOT_FOUND"),
-		};
-	}
-	if (existing.length > 1) {
-		return {
-			ok: false,
-			result: errorResult(
-				"Ambiguous relative path matches multiple allowed directories. Specify an explicit path.",
-				"INVALID_PATH",
-			),
-		};
-	}
-
-	return { ok: true, target: existing[0] };
 }
 
 /**
@@ -456,11 +170,12 @@ async function readBoundedTextFile(
 		}
 
 		if (st.size === 0) {
+			const emptyVersion = sha256BufferHex(Buffer.alloc(0));
 			return {
 				content: [
 					{
 						type: "text",
-						text: `[file_read] path=${target.displayPath} lines=0-0 totalLines=0 truncated=false\n(empty file)`,
+						text: `[file_read] path=${target.displayPath} lines=0-0 totalLines=0 truncated=false version=${emptyVersion}\n(empty file)`,
 					},
 				],
 				details: {
@@ -472,6 +187,7 @@ async function readBoundedTextFile(
 					totalLinesKnown: 0,
 					bytesReturned: 0,
 					truncated: false,
+					version: emptyVersion,
 				},
 			};
 		}
@@ -630,6 +346,13 @@ async function readBoundedTextFile(
 				: undefined;
 
 		const lineSpan = lastReturnedLine > 0 ? `${startLine}-${lastReturnedLine}` : "none";
+		let version: string | undefined;
+		if (st.size <= DEFAULT_MAX_FILE_BYTES) {
+			const full = await readRegularFileForHashOrPatch(target.realPath, DEFAULT_MAX_FILE_BYTES);
+			if (full.ok) {
+				version = full.version;
+			}
+		}
 		const headerParts = [
 			`[file_read] path=${target.displayPath}`,
 			`lines=${lineSpan}`,
@@ -640,6 +363,7 @@ async function readBoundedTextFile(
 			...(cannotContinueByLine ? ["cannotContinueByLine=true"] : []),
 			...(truncated && nextStartLine !== undefined ? [`nextStartLine=${nextStartLine}`] : []),
 			...(finalStop.kind === "end_line" ? [`hasMore=true nextStartLine=${finalStop.nextStartLine}`] : []),
+			...(version ? [`version=${version}`] : []),
 		];
 
 		const body = lines.join("\n");
@@ -660,6 +384,7 @@ async function readBoundedTextFile(
 				...(partialLine ? { partialLine } : {}),
 				...(cannotContinueByLine ? { cannotContinueByLine } : {}),
 				...(nextStartLine !== undefined ? { nextStartLine } : {}),
+				...(version ? { version } : {}),
 			},
 		};
 	} catch (err) {
@@ -730,7 +455,7 @@ export function createFileReadTool(
 
 			const auth = await resolveAndAuthorizePath(params.path, allowedRoots, signal);
 			if (!auth.ok) {
-				return auth.result;
+				return errorResult(auth.message, auth.code);
 			}
 			return readBoundedTextFile(auth.target, startLine, endLine, limits, signal);
 		},

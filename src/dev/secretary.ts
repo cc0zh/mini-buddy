@@ -11,12 +11,22 @@ import {
 } from "../model/index.ts";
 import { openRuntime, type Runtime, type SessionExecutionBinding } from "../runtime/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
-import { createCalculateTool, createFileReadTool } from "../tools/index.ts";
+import {
+	createCalculateTool,
+	createFileListTool,
+	createFilePatchApprovalDescriber,
+	createFilePatchTool,
+	createFilePatchVersionGetter,
+	createFileReadTool,
+	createFileWriteTool,
+	describeFileWriteApproval,
+} from "../tools/index.ts";
 
 export interface SecretaryCliOptions {
 	dbPath: string;
 	sessionId: string;
 	allowDirs: string[];
+	allowWriteDirs: string[];
 	enableCalculate: boolean;
 	provider?: string;
 	modelId?: string;
@@ -29,6 +39,11 @@ export interface SecretaryCliOptions {
 	maxTurns: number;
 	maxToolCalls: number;
 	prompt?: string;
+	approveAskId?: string;
+	denyAskId?: string;
+	answerAskId?: string;
+	answerText?: string;
+	decisionNote?: string;
 	status: boolean;
 	resumePending: boolean;
 	help: boolean;
@@ -39,6 +54,7 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		dbPath: path.join(os.tmpdir(), "mini-buddy-secretary.sqlite"),
 		sessionId: "secretary-main",
 		allowDirs: [],
+		allowWriteDirs: [],
 		enableCalculate: false,
 		api: "openai-responses",
 		apiKeyEnv: "OPENAI_API_KEY",
@@ -85,8 +101,27 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 				opts.allowDirs.push(path.resolve(takeValue(i++, arg)));
 				opts.enableCalculate = true;
 				break;
+			case "--allow-write-dir":
+				opts.allowWriteDirs.push(path.resolve(takeValue(i++, arg)));
+				opts.enableCalculate = true;
+				break;
 			case "--enable-calculate":
 				opts.enableCalculate = true;
+				break;
+			case "--approve":
+				opts.approveAskId = takeValue(i++, arg).trim();
+				break;
+			case "--deny":
+				opts.denyAskId = takeValue(i++, arg).trim();
+				break;
+			case "--note":
+				opts.decisionNote = takeValue(i++, arg);
+				break;
+			case "--ask":
+				opts.answerAskId = takeValue(i++, arg).trim();
+				break;
+			case "--text":
+				opts.answerText = takeValue(i++, arg);
 				break;
 			case "--provider":
 				opts.provider = takeValue(i++, arg);
@@ -146,7 +181,12 @@ Options:
   --db <path>              SQLite path (default: temp mini-buddy-secretary.sqlite)
   --session-id <id>        Secretary session id (default: secretary-main)
   --allow-dir <dir>        Grant read-only directory to Workers (repeatable; also enables calculate)
+  --allow-write-dir <dir>  Grant separate writable directory for file_write/file_patch (refuses overwrite)
   --enable-calculate       Enable restricted calculate tool for Workers
+  --approve <askId>        User approval for a pending Worker write/patch request
+  --deny <askId>           User denial for a pending Worker write/patch request
+  --note <text>            Optional note for --approve/--deny
+  --ask <askId> --text <t> Answer a pending Secretary question
   --provider <id>          Built-in provider id
   --model <id>             Model id
   --base-url <url>         Custom OpenAI-compatible gateway URL
@@ -334,10 +374,27 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		maxConcurrentRuns: opts.maxConcurrentRuns,
 	});
 
+	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const createWorkerBinding = (): SessionExecutionBinding => {
 		const tools = [];
-		if (opts.allowDirs.length > 0) {
-			tools.push(createFileReadTool({ allowedRoots: opts.allowDirs }));
+		if (allReadRoots.length > 0) {
+			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
+			tools.push(createFileReadTool({ allowedRoots: allReadRoots }));
+		}
+		if (opts.allowWriteDirs.length > 0) {
+			tools.push({
+				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				replay: "never" as const,
+				requiresApproval: true,
+				describeApproval: describeFileWriteApproval,
+			});
+			tools.push({
+				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				replay: "never" as const,
+				requiresApproval: true,
+				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
+				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
+			});
 		}
 		if (opts.enableCalculate) {
 			tools.push(createCalculateTool());
@@ -353,9 +410,13 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	const coordinator = new SecretaryCoordinator({
 		runtime,
 		capabilities: {
-			hasFileRead: opts.allowDirs.length > 0,
+			hasFileList: allReadRoots.length > 0,
+			hasFileRead: allReadRoots.length > 0,
+			hasFileWrite: opts.allowWriteDirs.length > 0,
+			hasFilePatch: opts.allowWriteDirs.length > 0,
 			hasCalculate: opts.enableCalculate,
 			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
+			writableRootLabels: opts.allowWriteDirs.map((d) => path.basename(d)),
 		},
 		createWorkerBinding,
 		secretaryBinding: {
@@ -382,6 +443,12 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			}
 		} else if (ev.type === "run.waiting_input" && ev.sessionId === secretary.id) {
 			console.log(`\n[secretary:ask ${String(ev.payload.askId ?? "")}] ${String(ev.payload.prompt ?? "")}\n`);
+		} else if (ev.type === "run.waiting_approval" && ev.sessionId !== secretary.id) {
+			const askId = String(ev.payload.askId ?? "");
+			const req = runtime.getPendingRequests(ev.sessionId, false).find((p) => p.id === askId);
+			console.log(
+				`\n[worker:approval ${ev.sessionId} askId=${askId} tool=${String(ev.payload.toolName ?? "")}]\n${req?.prompt ?? ""}\n`,
+			);
 		} else if (
 			(ev.type === "run.started" ||
 				ev.type === "run.completed" ||
@@ -397,6 +464,53 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	coordinator.start();
 
 	try {
+		const resolveOwnedApproval = (askId: string, approved: boolean, note?: string) => {
+			const workers = runtime.listSessions({ parentSessionId: secretary.id, role: "worker" });
+			for (const w of workers) {
+				const pending = runtime
+					.getPendingRequests(w.id, false)
+					.find((p) => p.id === askId && p.kind === "approval");
+				if (pending) {
+					return runtime.decideApproval(w.id, askId, { approved, note });
+				}
+			}
+			return undefined;
+		};
+
+		if (opts.approveAskId || opts.denyAskId) {
+			const askId = (opts.approveAskId ?? opts.denyAskId)!;
+			const approved = Boolean(opts.approveAskId);
+			const res = resolveOwnedApproval(askId, approved, opts.decisionNote);
+			if (!res) {
+				console.error(`Pending approval "${askId}" not found among owned Workers.`);
+				process.exitCode = 1;
+				return;
+			}
+			console.error(`[approval] ${JSON.stringify(res)}`);
+			if (!res.ok) {
+				process.exitCode = 1;
+				return;
+			}
+			await waitForSettled(runtime, coordinator, secretary.id);
+			return;
+		}
+
+		if (opts.answerAskId) {
+			if (!opts.answerText?.trim()) {
+				console.error("Missing --text <answer> for --ask.");
+				process.exitCode = 1;
+				return;
+			}
+			const res = runtime.answer(secretary.id, opts.answerAskId, opts.answerText);
+			console.error(`[answer] ${JSON.stringify(res)}`);
+			if (!res.ok) {
+				process.exitCode = 1;
+				return;
+			}
+			await waitForSettled(runtime, coordinator, secretary.id);
+			return;
+		}
+
 		if (opts.resumePending) {
 			console.error(`[runtime] recovery=${JSON.stringify(recovery)}`);
 			runtime.startPending();
@@ -426,7 +540,9 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		console.log(
 			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, maxConcurrent=${opts.maxConcurrentRuns})`,
 		);
-		console.log("Commands: /workers, /status, /answer <askId> <text>, /stop <runId>, /exit");
+		console.log(
+			"Commands: /workers, /status, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop <runId>, /exit",
+		);
 
 		const rl = readline.createInterface({
 			input: process.stdin,
@@ -462,6 +578,18 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 				const text = rest.slice(space + 1).trim();
 				const res = runtime.answer(secretary.id, askId, text);
 				console.log(JSON.stringify(res));
+				continue;
+			}
+			if (line.startsWith("/approve ") || line.startsWith("/deny ")) {
+				const isApprove = line.startsWith("/approve ");
+				const rest = line.slice(isApprove ? "/approve ".length : "/deny ".length).trim();
+				const space = rest.indexOf(" ");
+				const askId = space > 0 ? rest.slice(0, space) : rest;
+				const note = space > 0 ? rest.slice(space + 1).trim() : undefined;
+				const res = resolveOwnedApproval(askId, isApprove, note);
+				console.log(
+					JSON.stringify(res ?? { ok: false, reason: "Pending approval not found among owned Workers." }),
+				);
 				continue;
 			}
 			if (line.startsWith("/stop ")) {
