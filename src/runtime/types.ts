@@ -52,10 +52,22 @@ export type RuntimeEventType =
 	| "tool.unknown"
 	| "tool.resolved";
 
+export type RunInputKind = "user" | "notice";
+
+export interface ToolExecutionContext {
+	sessionId: string;
+	runId: string;
+	toolCallId: string;
+}
+
 export interface SessionRecord {
 	id: string;
 	title?: string;
 	systemPrompt?: string;
+	role?: string;
+	parentSessionId?: string;
+	originMessageId?: number;
+	originRunId?: string;
 	modelProvider: string;
 	modelId: string;
 	modelApi: string;
@@ -64,6 +76,18 @@ export interface SessionRecord {
 	nextSeq: number;
 	createdAt: number;
 	updatedAt: number;
+}
+
+export interface ListSessionsFilter {
+	parentSessionId?: string;
+	role?: string;
+}
+
+export interface UndeliveredChildEventFilter {
+	parentSessionId?: string;
+	types?: readonly RuntimeEventType[];
+	afterEventId?: number;
+	limit?: number;
 }
 
 export interface RunRecord {
@@ -82,6 +106,10 @@ export interface RunRecord {
 	limitUsed?: number;
 	limitMax?: number;
 	cancelRequested: boolean;
+	sourceEventId?: number;
+	originMessageId?: number;
+	originRunId?: string;
+	inputKind: RunInputKind;
 	createdAt: number;
 	startedAt?: number;
 	updatedAt: number;
@@ -215,18 +243,29 @@ export interface CreateSessionOptions extends SessionExecutionBinding {
 	id?: string;
 	title?: string;
 	systemPrompt?: string;
+	role?: string;
+	parentSessionId?: string;
+	originMessageId?: number;
+	originRunId?: string;
 }
 
 export interface SubmitRunOptions {
 	runId?: string;
 	limits?: AgentExecutionLimits;
+	sourceEventId?: number;
+	originMessageId?: number;
+	originRunId?: string;
+	inputKind?: RunInputKind;
+	/** When true, return an existing run for the same (sessionId, runId) instead of throwing. */
+	idempotent?: boolean;
 }
 
 export interface SubmitRunResult {
 	sessionId: string;
 	runId: string;
-	status: "running" | "queued";
+	status: RunStatus;
 	epoch: number;
+	reused?: boolean;
 }
 
 export interface SteerRunResult {

@@ -21,6 +21,7 @@ import {
 } from "./tool-runner.ts";
 import type {
 	CreateSessionOptions,
+	ListSessionsFilter,
 	PendingRequestRecord,
 	RecoverySummary,
 	ReplyOptions,
@@ -44,6 +45,7 @@ import type {
 	SubmitRunResult,
 	ToolBindingEntry,
 	ToolExecutionRecord,
+	UndeliveredChildEventFilter,
 } from "./types.ts";
 
 interface ResolvedBinding {
@@ -354,6 +356,9 @@ export class Runtime {
 
 	createSession(options: CreateSessionOptions = {}): SessionRecord {
 		this.assertWritable();
+		if (options.parentSessionId !== undefined && !this.store.getSession(options.parentSessionId)) {
+			throw new Error(`Parent session "${options.parentSessionId}" not found.`);
+		}
 		const id = options.id?.trim() || `sess_${randomUUID()}`;
 		const model = options.model ?? this.defaultModel;
 		const tools = normalizeTools(options.tools);
@@ -361,6 +366,10 @@ export class Runtime {
 			id,
 			title: options.title,
 			systemPrompt: options.systemPrompt,
+			role: options.role,
+			parentSessionId: options.parentSessionId,
+			originMessageId: options.originMessageId,
+			originRunId: options.originRunId,
 			modelProvider: model.provider,
 			modelId: model.id,
 			modelApi: model.api,
@@ -401,9 +410,34 @@ export class Runtime {
 		return this.store.getSession(sessionId);
 	}
 
-	listSessions(): SessionRecord[] {
+	listSessions(filter?: ListSessionsFilter): SessionRecord[] {
 		this.assertOpen();
-		return this.store.listSessions();
+		return this.store.listSessions(filter);
+	}
+
+	getLatestRun(sessionId: string): RunRecord | undefined {
+		this.assertOpen();
+		return this.store.getLatestRunForSession(sessionId);
+	}
+
+	getRunBySourceEvent(sessionId: string, sourceEventId: number): RunRecord | undefined {
+		this.assertOpen();
+		return this.store.getRunBySourceEvent(sessionId, sourceEventId);
+	}
+
+	getLastUserMessageId(sessionId: string, runId?: string): number | undefined {
+		this.assertOpen();
+		return this.store.getLastUserMessageId(sessionId, runId);
+	}
+
+	countConsecutiveNoticeRuns(sessionId: string, limit = 100): number {
+		this.assertOpen();
+		return this.store.countConsecutiveNoticeRuns(sessionId, limit);
+	}
+
+	listUndeliveredChildEvents(filter?: UndeliveredChildEventFilter): RuntimeEvent[] {
+		this.assertOpen();
+		return this.store.listUndeliveredChildEvents(filter);
 	}
 
 	getHistory(sessionId: string): StoredMessageRecord[] {
@@ -469,6 +503,34 @@ export class Runtime {
 			throw new Error(`Session "${sessionId}" not found.`);
 		}
 		this.expireDueRequests();
+
+		if (options.sourceEventId !== undefined) {
+			const existingByEvent = this.store.getRunBySourceEvent(sessionId, options.sourceEventId);
+			if (existingByEvent) {
+				return {
+					sessionId,
+					runId: existingByEvent.id,
+					status: existingByEvent.status,
+					epoch: existingByEvent.epoch,
+					reused: true,
+				};
+			}
+		}
+
+		const runId = options.runId?.trim() || `run_${randomUUID()}`;
+		if (options.idempotent && options.runId?.trim()) {
+			const existingById = this.store.getRun(sessionId, runId);
+			if (existingById) {
+				return {
+					sessionId,
+					runId: existingById.id,
+					status: existingById.status,
+					epoch: existingById.epoch,
+					reused: true,
+				};
+			}
+		}
+
 		this.activatedSessions.add(sessionId);
 
 		const binding = this.getBinding(sessionId);
@@ -483,7 +545,6 @@ export class Runtime {
 			"maxToolCalls",
 		);
 
-		const runId = options.runId?.trim() || `run_${randomUUID()}`;
 		const blocking = this.store.getBlockingRun(sessionId);
 		const slotAvailable = this.activeByRun.size < this.maxConcurrentRuns;
 
@@ -495,8 +556,22 @@ export class Runtime {
 				promptText: prompt,
 				maxTurns,
 				maxToolCalls,
+				sourceEventId: options.sourceEventId,
+				originMessageId: options.originMessageId,
+				originRunId: options.originRunId,
+				inputKind: options.inputKind ?? "user",
 			});
-			this.emit(sessionId, "run.queued", { runId, epoch: run.epoch }, runId);
+			this.emit(
+				sessionId,
+				"run.queued",
+				{
+					runId,
+					epoch: run.epoch,
+					inputKind: run.inputKind,
+					...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+				},
+				runId,
+			);
 			return { sessionId, runId, status: "queued", epoch: run.epoch };
 		}
 
@@ -507,8 +582,23 @@ export class Runtime {
 			promptText: prompt,
 			maxTurns,
 			maxToolCalls,
+			sourceEventId: options.sourceEventId,
+			originMessageId: options.originMessageId,
+			originRunId: options.originRunId,
+			inputKind: options.inputKind ?? "user",
 		});
-		this.emit(sessionId, "run.started", { runId, epoch: run.epoch, kind: "prompt" }, runId);
+		this.emit(
+			sessionId,
+			"run.started",
+			{
+				runId,
+				epoch: run.epoch,
+				kind: "prompt",
+				inputKind: run.inputKind,
+				...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+			},
+			runId,
+		);
 		this.launchRun(run, "prompt");
 		return { sessionId, runId, status: "running", epoch: run.epoch };
 	}
@@ -1800,6 +1890,9 @@ export class Runtime {
 			}
 			if (event.type === "tool_execution_end") {
 				if (ctx.suspend && event.toolCallId === ctx.suspend.toolCallId) return;
+				// tool-runner.ts already emitted the canonical `tool.completed` event (with attempt).
+				const tracked = this.store.getToolExecution(ctx.runId, event.toolCallId);
+				if (tracked && tracked.status !== "intent") return;
 				this.emit(
 					ctx.sessionId,
 					"tool.completed",
@@ -1899,8 +1992,12 @@ export class Runtime {
 
 		try {
 			if (ctx.suspend) {
-				// Preserve unconsumed `accepted` steers and waiting_* status cleanly!
+				// Preserve unconsumed `accepted` steers and waiting_* status cleanly,
+				// AND advance other queued sessions now that this slot is released.
 				if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+				if (!this.closed && !this.closing) {
+					this.pumpQueues();
+				}
 				return;
 			}
 			if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();

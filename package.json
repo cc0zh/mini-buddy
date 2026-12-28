@@ -10,6 +10,7 @@
 	"scripts": {
 		"dev:chat": "node src/dev/chat.ts",
 		"dev:runtime": "node src/dev/runtime-demo.ts",
+		"dev:secretary": "node src/dev/secretary.ts",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"test:upstream": "vitest run tests/upstream",

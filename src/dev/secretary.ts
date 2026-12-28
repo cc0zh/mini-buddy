@@ -1,0 +1,488 @@
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import { pathToFileURL } from "node:url";
+import {
+	createCustomOpenAIProvider,
+	createModelRegistry,
+	formatMissingConfigHint,
+	type SupportedCustomApi,
+	selectConfiguredModel,
+} from "../model/index.ts";
+import { openRuntime, type Runtime, type SessionExecutionBinding } from "../runtime/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
+import { createCalculateTool, createFileReadTool } from "../tools/index.ts";
+
+export interface SecretaryCliOptions {
+	dbPath: string;
+	sessionId: string;
+	allowDirs: string[];
+	enableCalculate: boolean;
+	provider?: string;
+	modelId?: string;
+	baseUrl?: string;
+	api: SupportedCustomApi;
+	apiKeyEnv: string;
+	noApiKey: boolean;
+	maxConcurrentRuns: number;
+	maxAutoRounds: number;
+	maxTurns: number;
+	maxToolCalls: number;
+	prompt?: string;
+	status: boolean;
+	resumePending: boolean;
+	help: boolean;
+}
+
+export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions {
+	const opts: SecretaryCliOptions = {
+		dbPath: path.join(os.tmpdir(), "mini-buddy-secretary.sqlite"),
+		sessionId: "secretary-main",
+		allowDirs: [],
+		enableCalculate: false,
+		api: "openai-responses",
+		apiKeyEnv: "OPENAI_API_KEY",
+		noApiKey: false,
+		maxConcurrentRuns: 1,
+		maxAutoRounds: DEFAULT_MAX_AUTO_ROUNDS,
+		maxTurns: 8,
+		maxToolCalls: 16,
+		status: false,
+		resumePending: false,
+		help: false,
+	};
+
+	const takeValue = (idx: number, flag: string): string => {
+		const val = argv[idx + 1];
+		if (!val || val.startsWith("--")) {
+			throw new Error(`Missing value for ${flag}`);
+		}
+		return val;
+	};
+	const takePosInt = (idx: number, flag: string): number => {
+		const raw = takeValue(idx, flag);
+		const num = Number(raw);
+		if (!Number.isSafeInteger(num) || num <= 0) {
+			throw new Error(`Invalid value for ${flag}: expected positive integer, got "${raw}".`);
+		}
+		return num;
+	};
+
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		switch (arg) {
+			case "--help":
+			case "-h":
+				opts.help = true;
+				break;
+			case "--db":
+				opts.dbPath = path.resolve(takeValue(i++, arg));
+				break;
+			case "--session-id":
+				opts.sessionId = takeValue(i++, arg).trim();
+				break;
+			case "--allow-dir":
+				opts.allowDirs.push(path.resolve(takeValue(i++, arg)));
+				opts.enableCalculate = true;
+				break;
+			case "--enable-calculate":
+				opts.enableCalculate = true;
+				break;
+			case "--provider":
+				opts.provider = takeValue(i++, arg);
+				break;
+			case "--model":
+				opts.modelId = takeValue(i++, arg);
+				break;
+			case "--base-url":
+				opts.baseUrl = takeValue(i++, arg);
+				break;
+			case "--api": {
+				const api = takeValue(i++, arg);
+				if (api !== "openai-responses" && api !== "openai-completions") {
+					throw new Error(`Invalid --api "${api}". Expected openai-responses or openai-completions.`);
+				}
+				opts.api = api;
+				break;
+			}
+			case "--api-key-env":
+				opts.apiKeyEnv = takeValue(i++, arg);
+				break;
+			case "--no-api-key":
+				opts.noApiKey = true;
+				break;
+			case "--max-concurrent":
+				opts.maxConcurrentRuns = takePosInt(i++, arg);
+				break;
+			case "--max-auto-rounds":
+				opts.maxAutoRounds = takePosInt(i++, arg);
+				break;
+			case "--max-turns":
+				opts.maxTurns = takePosInt(i++, arg);
+				break;
+			case "--max-tool-calls":
+				opts.maxToolCalls = takePosInt(i++, arg);
+				break;
+			case "--prompt":
+				opts.prompt = takeValue(i++, arg);
+				break;
+			case "--status":
+				opts.status = true;
+				break;
+			case "--resume-pending":
+				opts.resumePending = true;
+				break;
+			default:
+				throw new Error(`Unknown option: ${arg}`);
+		}
+	}
+	return opts;
+}
+
+function printHelp(): void {
+	console.log(`Usage: node src/dev/secretary.ts [options]
+
+Options:
+  --db <path>              SQLite path (default: temp mini-buddy-secretary.sqlite)
+  --session-id <id>        Secretary session id (default: secretary-main)
+  --allow-dir <dir>        Grant read-only directory to Workers (repeatable; also enables calculate)
+  --enable-calculate       Enable restricted calculate tool for Workers
+  --provider <id>          Built-in provider id
+  --model <id>             Model id
+  --base-url <url>         Custom OpenAI-compatible gateway URL
+  --api <mode>             openai-responses (default) | openai-completions
+  --api-key-env <name>     Env var name holding API key (default: OPENAI_API_KEY)
+  --no-api-key             Use a non-secret placeholder for keyless local gateways (e.g. 127.0.0.1)
+  --max-concurrent <n>     Max concurrent runs across sessions (default: 1)
+  --max-auto-rounds <n>    Max consecutive notice-triggered Secretary runs (default: 6)
+  --max-turns <n>          Max model turns per run (default: 8)
+  --max-tool-calls <n>     Max tool calls per run (default: 16)
+  --prompt <text>          Run a single natural-language turn, wait for workers/review, and exit
+  --status                 Read-only inspection of persisted Secretary/Worker state (0 model calls)
+  --resume-pending         Explicitly resume pending runs and replay undelivered child events
+  --help                   Show this help`);
+}
+
+function formatStatusSnapshot(runtime: Runtime, secretaryId: string): string {
+	const sec = runtime.getSession(secretaryId);
+	if (!sec) {
+		return JSON.stringify({ secretarySessionId: secretaryId, exists: false }, null, 2);
+	}
+	const secRuns = runtime.listRuns(sec.id).map((r) => ({
+		runId: r.id,
+		status: r.status,
+		inputKind: r.inputKind,
+		sourceEventId: r.sourceEventId,
+		turnsUsed: r.turnsUsed,
+		toolCallsUsed: r.toolCallsUsed,
+		...(r.errorSummary ? { errorSummary: r.errorSummary } : {}),
+		...(r.resultText ? { resultText: r.resultText } : {}),
+	}));
+	const secPending = runtime.getPendingRequests(sec.id, false).map((p) => ({
+		askId: p.id,
+		runId: p.runId,
+		kind: p.kind,
+		prompt: p.prompt,
+	}));
+	const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" }).map((w) => ({
+		sessionId: w.id,
+		title: w.title,
+		originMessageId: w.originMessageId,
+		runs: runtime.listRuns(w.id).map((r) => ({
+			runId: r.id,
+			status: r.status,
+			turnsUsed: r.turnsUsed,
+			toolCallsUsed: r.toolCallsUsed,
+			...(r.errorSummary ? { errorSummary: r.errorSummary } : {}),
+			...(r.resultText ? { resultText: r.resultText } : {}),
+		})),
+		toolExecutions: runtime.getToolExecutions(w.id).map((t) => ({
+			runId: t.runId,
+			toolName: t.toolName,
+			status: t.status,
+			isError: t.isError,
+		})),
+		pendingRequests: runtime.getPendingRequests(w.id, false).map((p) => ({
+			askId: p.id,
+			runId: p.runId,
+			kind: p.kind,
+			prompt: p.prompt,
+		})),
+	}));
+	return JSON.stringify(
+		{
+			secretary: { sessionId: sec.id, role: sec.role, runs: secRuns, pendingRequests: secPending },
+			workers,
+		},
+		null,
+		2,
+	);
+}
+
+async function waitForSettled(
+	runtime: Runtime,
+	coordinator: SecretaryCoordinator,
+	secretaryId: string,
+	timeoutMs = 120_000,
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	let idleTicks = 0;
+	while (Date.now() < deadline) {
+		const delivery = coordinator.deliverPending(secretaryId);
+		const secRuns = runtime.listRuns(secretaryId);
+		const workers = runtime.listSessions({ parentSessionId: secretaryId, role: "worker" });
+		const hasActive =
+			secRuns.some((r) => r.status === "running" || r.status === "queued" || r.status === "ready") ||
+			workers.some((w) =>
+				runtime.listRuns(w.id).some((r) => r.status === "running" || r.status === "queued" || r.status === "ready"),
+			);
+		const secWaiting = secRuns.some((r) => r.status === "waiting_input" || r.status === "waiting_approval");
+		const workerActive = workers.some((w) =>
+			runtime.listRuns(w.id).some((r) => r.status === "running" || r.status === "queued" || r.status === "ready"),
+		);
+		if (secWaiting && !workerActive) {
+			return;
+		}
+		if (!hasActive && delivery.delivered.length === 0) {
+			idleTicks++;
+			if (idleTicks >= 3) return;
+		} else {
+			idleTicks = 0;
+		}
+		await new Promise((r) => setTimeout(r, 30));
+	}
+	throw new Error(`Timed out after ${timeoutMs}ms waiting for secretary/workers to settle.`);
+}
+
+async function buildModel(opts: SecretaryCliOptions) {
+	const env: Record<string, string | undefined> = { ...process.env };
+	const providers = [];
+	let provider = opts.provider;
+	const modelId = opts.modelId;
+
+	if (opts.baseUrl) {
+		if (!modelId) {
+			throw new Error("--model is required when using --base-url.");
+		}
+		let keyEnv = opts.apiKeyEnv;
+		if (opts.noApiKey) {
+			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
+			env[keyEnv] = "local-keyless-placeholder";
+		}
+		providers.push(
+			createCustomOpenAIProvider({
+				id: "custom",
+				baseUrl: opts.baseUrl,
+				modelId,
+				api: opts.api,
+				apiKeyEnv: keyEnv,
+			}),
+		);
+		provider = "custom";
+	}
+
+	const models = createModelRegistry({ env, providers });
+	const selected = await selectConfiguredModel(models, { provider, modelId });
+	return { models, model: selected.model, authSource: selected.authSource };
+}
+
+export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
+	const opts = parseSecretaryArgs(argv);
+	if (opts.help) {
+		printHelp();
+		return;
+	}
+
+	if (opts.status) {
+		const dummyModel = {
+			id: "readonly",
+			name: "readonly",
+			api: opts.api,
+			provider: "readonly",
+			baseUrl: "",
+			reasoning: false,
+			input: ["text" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 4096,
+		};
+		const { runtime } = openRuntime({ dbPath: opts.dbPath, readOnly: true, defaultModel: dummyModel });
+		try {
+			console.log(formatStatusSnapshot(runtime, opts.sessionId));
+		} finally {
+			await runtime.close();
+		}
+		return;
+	}
+
+	let modelBundle: Awaited<ReturnType<typeof buildModel>>;
+	try {
+		modelBundle = await buildModel(opts);
+	} catch (error) {
+		const msg = error instanceof Error ? error.message : String(error);
+		console.error(msg.includes("credential") ? msg : `${msg}\n${formatMissingConfigHint(opts.provider)}`);
+		process.exitCode = 1;
+		return;
+	}
+
+	const { runtime, recovery } = openRuntime({
+		dbPath: opts.dbPath,
+		models: modelBundle.models,
+		defaultModel: modelBundle.model,
+		defaultAuthSource: modelBundle.authSource,
+		defaultLimits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
+		maxConcurrentRuns: opts.maxConcurrentRuns,
+	});
+
+	const createWorkerBinding = (): SessionExecutionBinding => {
+		const tools = [];
+		if (opts.allowDirs.length > 0) {
+			tools.push(createFileReadTool({ allowedRoots: opts.allowDirs }));
+		}
+		if (opts.enableCalculate) {
+			tools.push(createCalculateTool());
+		}
+		return {
+			tools,
+			model: modelBundle.model,
+			authSource: modelBundle.authSource,
+			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
+		};
+	};
+
+	const coordinator = new SecretaryCoordinator({
+		runtime,
+		capabilities: {
+			hasFileRead: opts.allowDirs.length > 0,
+			hasCalculate: opts.enableCalculate,
+			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
+		},
+		createWorkerBinding,
+		secretaryBinding: {
+			model: modelBundle.model,
+			authSource: modelBundle.authSource,
+			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
+		},
+		maxAutoRounds: opts.maxAutoRounds,
+		onDelivery: (summary) => {
+			for (const d of summary.suppressedLimit) {
+				console.error(
+					`[secretary] auto-round limit (${d.maxAutoRounds}) reached; paused notice for ${d.childSessionId}/${d.childRunId}.`,
+				);
+			}
+		},
+	});
+
+	const secretary = coordinator.ensureSecretarySession({ id: opts.sessionId });
+	const unsub = runtime.subscribe((ev) => {
+		if (ev.type === "run.completed" && ev.sessionId === secretary.id) {
+			const run = ev.runId ? runtime.getRun(secretary.id, ev.runId) : undefined;
+			if (run?.resultText) {
+				console.log(`\n[secretary] ${run.resultText}\n`);
+			}
+		} else if (ev.type === "run.waiting_input" && ev.sessionId === secretary.id) {
+			console.log(`\n[secretary:ask ${String(ev.payload.askId ?? "")}] ${String(ev.payload.prompt ?? "")}\n`);
+		} else if (
+			(ev.type === "run.started" ||
+				ev.type === "run.completed" ||
+				ev.type === "run.failed" ||
+				ev.type === "run.cancelled" ||
+				ev.type === "run.waiting_input") &&
+			ev.sessionId !== secretary.id
+		) {
+			console.error(`[worker ${ev.sessionId}] ${ev.type}${ev.runId ? ` (${ev.runId})` : ""}`);
+		}
+	});
+
+	coordinator.start();
+
+	try {
+		if (opts.resumePending) {
+			console.error(`[runtime] recovery=${JSON.stringify(recovery)}`);
+			runtime.startPending();
+			coordinator.deliverPending(secretary.id);
+			await waitForSettled(runtime, coordinator, secretary.id);
+		}
+
+		if (opts.prompt !== undefined) {
+			const pendingSec = runtime.getPendingRequests(secretary.id, false);
+			if (pendingSec.length > 0) {
+				const first = pendingSec[0];
+				console.error(
+					`[secretary] currently waiting (${first.kind}) askId=${first.id}: ${first.prompt}\nResolve the pending request before submitting a new --prompt.`,
+				);
+				process.exitCode = 1;
+				return;
+			}
+			coordinator.sendUserMessage(secretary.id, opts.prompt);
+			await waitForSettled(runtime, coordinator, secretary.id);
+			return;
+		}
+
+		if (opts.resumePending) {
+			return;
+		}
+
+		console.log(
+			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, maxConcurrent=${opts.maxConcurrentRuns})`,
+		);
+		console.log("Commands: /workers, /status, /answer <askId> <text>, /stop <runId>, /exit");
+
+		const rl = readline.createInterface({
+			input: process.stdin,
+			output: process.stdout,
+			terminal: process.stdin.isTTY,
+		});
+		for await (const rawLine of rl) {
+			const line = rawLine.trim();
+			if (!line) continue;
+			if (line === "/exit" || line === "/quit") break;
+			if (line === "/status") {
+				console.log(formatStatusSnapshot(runtime, secretary.id));
+				continue;
+			}
+			if (line === "/workers") {
+				const workers = runtime.listSessions({ parentSessionId: secretary.id, role: "worker" }).map((w) => ({
+					sessionId: w.id,
+					title: w.title,
+					latestRun: runtime.getLatestRun(w.id)?.status,
+					pending: runtime.getPendingRequests(w.id, false).map((p) => ({ askId: p.id, prompt: p.prompt })),
+				}));
+				console.log(JSON.stringify(workers, null, 2));
+				continue;
+			}
+			if (line.startsWith("/answer ")) {
+				const rest = line.slice("/answer ".length).trim();
+				const space = rest.indexOf(" ");
+				if (space <= 0) {
+					console.error("Usage: /answer <askId> <text>");
+					continue;
+				}
+				const askId = rest.slice(0, space);
+				const text = rest.slice(space + 1).trim();
+				const res = runtime.answer(secretary.id, askId, text);
+				console.log(JSON.stringify(res));
+				continue;
+			}
+			if (line.startsWith("/stop ")) {
+				const runId = line.slice("/stop ".length).trim();
+				console.log(JSON.stringify(runtime.stopRun(secretary.id, runId)));
+				continue;
+			}
+			const sub = coordinator.sendUserMessage(secretary.id, line);
+			console.error(`[secretary] accepted run=${sub.runId} status=${sub.status}`);
+		}
+		rl.close();
+	} finally {
+		coordinator.stop();
+		unsub();
+		await runtime.close();
+	}
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+	runSecretaryCli(process.argv.slice(2)).catch((error) => {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
+	});
+}

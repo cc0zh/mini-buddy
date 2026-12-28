@@ -4,10 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentMessage } from "../engine/index.ts";
 import type { Redactor } from "./redact.ts";
 import type {
+	ListSessionsFilter,
 	PendingRequestKind,
 	PendingRequestRecord,
 	PendingRequestStatus,
 	ReplayPolicy,
+	RunInputKind,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -18,9 +20,10 @@ import type {
 	StoredMessageRecord,
 	ToolExecutionRecord,
 	ToolExecutionStatus,
+	UndeliveredChildEventFilter,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -32,6 +35,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	title TEXT,
 	system_prompt TEXT,
+	role TEXT,
+	parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+	origin_message_id INTEGER,
+	origin_run_id TEXT,
 	model_provider TEXT NOT NULL,
 	model_id TEXT NOT NULL,
 	model_api TEXT NOT NULL,
@@ -58,6 +65,10 @@ CREATE TABLE IF NOT EXISTS runs (
 	limit_used INTEGER,
 	limit_max INTEGER,
 	cancel_requested INTEGER NOT NULL DEFAULT 0,
+	source_event_id INTEGER,
+	origin_message_id INTEGER,
+	origin_run_id TEXT,
+	input_kind TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice')),
 	created_at INTEGER NOT NULL,
 	started_at INTEGER,
 	updated_at INTEGER NOT NULL,
@@ -161,16 +172,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_exec_approval_unique
 	WHERE approval_id IS NOT NULL;
 `;
 
+const POST_MIGRATE_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_session_source_event
+	ON runs(session_id, source_event_id)
+	WHERE source_event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_runs_session_input_kind ON runs(session_id, input_kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_id_type ON events(id, type);
+`;
+
 function mapSession(row: Record<string, any>): SessionRecord {
 	return {
 		id: row.id as string,
-		...(row.title !== null ? { title: row.title as string } : {}),
-		...(row.system_prompt !== null ? { systemPrompt: row.system_prompt as string } : {}),
+		...(row.title !== null && row.title !== undefined ? { title: row.title as string } : {}),
+		...(row.system_prompt !== null && row.system_prompt !== undefined
+			? { systemPrompt: row.system_prompt as string }
+			: {}),
+		...(row.role !== null && row.role !== undefined ? { role: row.role as string } : {}),
+		...(row.parent_session_id !== null && row.parent_session_id !== undefined
+			? { parentSessionId: row.parent_session_id as string }
+			: {}),
+		...(row.origin_message_id !== null && row.origin_message_id !== undefined
+			? { originMessageId: row.origin_message_id as number }
+			: {}),
+		...(row.origin_run_id !== null && row.origin_run_id !== undefined
+			? { originRunId: row.origin_run_id as string }
+			: {}),
 		modelProvider: row.model_provider as string,
 		modelId: row.model_id as string,
 		modelApi: row.model_api as string,
-		...(row.model_base_url !== null ? { modelBaseUrl: row.model_base_url as string } : {}),
-		...(row.active_run_id !== null ? { activeRunId: row.active_run_id as string } : {}),
+		...(row.model_base_url !== null && row.model_base_url !== undefined
+			? { modelBaseUrl: row.model_base_url as string }
+			: {}),
+		...(row.active_run_id !== null && row.active_run_id !== undefined
+			? { activeRunId: row.active_run_id as string }
+			: {}),
 		nextSeq: row.next_seq as number,
 		createdAt: row.created_at as number,
 		updatedAt: row.updated_at as number,
@@ -184,20 +220,34 @@ function mapRun(row: Record<string, any>): RunRecord {
 		epoch: row.epoch as number,
 		status: row.status as RunStatus,
 		promptText: row.prompt_text as string,
-		...(row.result_text !== null ? { resultText: row.result_text as string } : {}),
-		...(row.error_summary !== null ? { errorSummary: row.error_summary as string } : {}),
+		...(row.result_text !== null && row.result_text !== undefined ? { resultText: row.result_text as string } : {}),
+		...(row.error_summary !== null && row.error_summary !== undefined
+			? { errorSummary: row.error_summary as string }
+			: {}),
 		turnsUsed: row.turns_used as number,
 		toolCallsUsed: row.tool_calls_used as number,
 		maxTurns: row.max_turns as number,
 		maxToolCalls: row.max_tool_calls as number,
-		...(row.limit_kind !== null ? { limitKind: row.limit_kind as "max_turns" | "max_tool_calls" } : {}),
-		...(row.limit_used !== null ? { limitUsed: row.limit_used as number } : {}),
-		...(row.limit_max !== null ? { limitMax: row.limit_max as number } : {}),
+		...(row.limit_kind !== null && row.limit_kind !== undefined
+			? { limitKind: row.limit_kind as "max_turns" | "max_tool_calls" }
+			: {}),
+		...(row.limit_used !== null && row.limit_used !== undefined ? { limitUsed: row.limit_used as number } : {}),
+		...(row.limit_max !== null && row.limit_max !== undefined ? { limitMax: row.limit_max as number } : {}),
 		cancelRequested: Boolean(row.cancel_requested),
+		...(row.source_event_id !== null && row.source_event_id !== undefined
+			? { sourceEventId: row.source_event_id as number }
+			: {}),
+		...(row.origin_message_id !== null && row.origin_message_id !== undefined
+			? { originMessageId: row.origin_message_id as number }
+			: {}),
+		...(row.origin_run_id !== null && row.origin_run_id !== undefined
+			? { originRunId: row.origin_run_id as string }
+			: {}),
+		inputKind: (row.input_kind as RunInputKind | undefined) ?? "user",
 		createdAt: row.created_at as number,
-		...(row.started_at !== null ? { startedAt: row.started_at as number } : {}),
+		...(row.started_at !== null && row.started_at !== undefined ? { startedAt: row.started_at as number } : {}),
 		updatedAt: row.updated_at as number,
-		...(row.finished_at !== null ? { finishedAt: row.finished_at as number } : {}),
+		...(row.finished_at !== null && row.finished_at !== undefined ? { finishedAt: row.finished_at as number } : {}),
 	};
 }
 
@@ -319,6 +369,13 @@ export class RuntimeStore {
 		this.migrate();
 	}
 
+	private ensureColumn(table: string, column: string, definition: string): void {
+		const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+		if (!cols.some((c) => c.name === column)) {
+			this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+		}
+	}
+
 	private migrate(): void {
 		this.transaction(() => {
 			this.db.exec(SCHEMA_SQL);
@@ -326,12 +383,38 @@ export class RuntimeStore {
 				| { value: string }
 				| undefined;
 			if (!row) {
+				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?)")
 					.run(String(SCHEMA_VERSION));
-			} else if (Number(row.value) !== SCHEMA_VERSION) {
-				throw new Error(`Unsupported schema version ${row.value} (expected: ${SCHEMA_VERSION}).`);
+				return;
 			}
+			const version = Number(row.value);
+			if (version === 3) {
+				// Safe in-place upgrade from M2 (v3) -> v4: existing sessions keep role/parent_session_id = NULL.
+				this.ensureColumn("sessions", "role", "TEXT");
+				this.ensureColumn("sessions", "parent_session_id", "TEXT REFERENCES sessions(id) ON DELETE SET NULL");
+				this.ensureColumn("sessions", "origin_message_id", "INTEGER");
+				this.ensureColumn("sessions", "origin_run_id", "TEXT");
+				this.ensureColumn("runs", "source_event_id", "INTEGER");
+				this.ensureColumn("runs", "origin_message_id", "INTEGER");
+				this.ensureColumn("runs", "origin_run_id", "TEXT");
+				this.ensureColumn(
+					"runs",
+					"input_kind",
+					"TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice'))",
+				);
+				this.db.exec(POST_MIGRATE_INDEX_SQL);
+				this.db
+					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
+					.run(String(SCHEMA_VERSION));
+				return;
+			}
+			if (version === SCHEMA_VERSION) {
+				this.db.exec(POST_MIGRATE_INDEX_SQL);
+				return;
+			}
+			throw new Error(`Unsupported schema version ${row.value} (expected: ${SCHEMA_VERSION}).`);
 		});
 	}
 
@@ -417,6 +500,10 @@ export class RuntimeStore {
 		id: string;
 		title?: string;
 		systemPrompt?: string;
+		role?: string;
+		parentSessionId?: string;
+		originMessageId?: number;
+		originRunId?: string;
 		modelProvider: string;
 		modelId: string;
 		modelApi: string;
@@ -426,13 +513,17 @@ export class RuntimeStore {
 			const now = this.now();
 			this.db
 				.prepare(
-					`INSERT INTO sessions (id, title, system_prompt, model_provider, model_id, model_api, model_base_url, active_run_id, next_seq, created_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?)`,
+					`INSERT INTO sessions (id, title, system_prompt, role, parent_session_id, origin_message_id, origin_run_id, model_provider, model_id, model_api, model_base_url, active_run_id, next_seq, created_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?)`,
 				)
 				.run(
 					input.id,
 					input.title ? this.redactor.text(input.title, 200) : null,
 					input.systemPrompt !== undefined ? this.redactor.text(input.systemPrompt, 64_000) : null,
+					input.role ?? null,
+					input.parentSessionId ?? null,
+					input.originMessageId ?? null,
+					input.originRunId ?? null,
 					input.modelProvider,
 					input.modelId,
 					input.modelApi,
@@ -444,6 +535,8 @@ export class RuntimeStore {
 				modelProvider: input.modelProvider,
 				modelId: input.modelId,
 				modelApi: input.modelApi,
+				...(input.role ? { role: input.role } : {}),
+				...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
 			});
 			return { session: this.getSession(input.id)!, event };
 		});
@@ -456,11 +549,21 @@ export class RuntimeStore {
 		return row ? mapSession(row) : undefined;
 	}
 
-	listSessions(): SessionRecord[] {
-		const rows = this.db.prepare("SELECT * FROM sessions ORDER BY updated_at DESC, id ASC").all() as Record<
-			string,
-			any
-		>[];
+	listSessions(filter?: ListSessionsFilter): SessionRecord[] {
+		const clauses: string[] = [];
+		const params: Array<string> = [];
+		if (filter?.parentSessionId !== undefined) {
+			clauses.push("parent_session_id = ?");
+			params.push(filter.parentSessionId);
+		}
+		if (filter?.role !== undefined) {
+			clauses.push("role = ?");
+			params.push(filter.role);
+		}
+		const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+		const rows = this.db
+			.prepare(`SELECT * FROM sessions ${where} ORDER BY updated_at DESC, id ASC`)
+			.all(...params) as Record<string, any>[];
 		return rows.map(mapSession);
 	}
 
@@ -471,6 +574,10 @@ export class RuntimeStore {
 		promptText: string;
 		maxTurns: number;
 		maxToolCalls: number;
+		sourceEventId?: number;
+		originMessageId?: number;
+		originRunId?: string;
+		inputKind?: RunInputKind;
 	}): RunRecord {
 		return this.transaction(() => {
 			const now = this.now();
@@ -478,8 +585,8 @@ export class RuntimeStore {
 			const safePrompt = this.redactor.text(input.promptText, 64_000);
 			this.db
 				.prepare(
-					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, created_at, started_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?)`,
+					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, input_kind, created_at, started_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					input.id,
@@ -489,6 +596,10 @@ export class RuntimeStore {
 					safePrompt,
 					input.maxTurns,
 					input.maxToolCalls,
+					input.sourceEventId ?? null,
+					input.originMessageId ?? null,
+					input.originRunId ?? null,
+					input.inputKind ?? "user",
 					now,
 					input.status === "running" ? now : null,
 					now,
@@ -500,6 +611,49 @@ export class RuntimeStore {
 			}
 			return this.getRun(input.sessionId, input.id)!;
 		});
+	}
+
+	getRunBySourceEvent(sessionId: string, sourceEventId: number): RunRecord | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM runs WHERE session_id = ? AND source_event_id = ? LIMIT 1")
+			.get(sessionId, sourceEventId) as Record<string, any> | undefined;
+		return row ? mapRun(row) : undefined;
+	}
+
+	getLatestRunForSession(sessionId: string): RunRecord | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1")
+			.get(sessionId) as Record<string, any> | undefined;
+		return row ? mapRun(row) : undefined;
+	}
+
+	countConsecutiveNoticeRuns(sessionId: string, limit = 100): number {
+		const rows = this.db
+			.prepare("SELECT input_kind FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT ?")
+			.all(sessionId, limit) as Array<{ input_kind?: string }>;
+		let count = 0;
+		for (const row of rows) {
+			if ((row.input_kind ?? "user") === "notice") {
+				count++;
+			} else {
+				break;
+			}
+		}
+		return count;
+	}
+
+	getLastUserMessageId(sessionId: string, runId?: string): number | undefined {
+		const row =
+			runId !== undefined
+				? (this.db
+						.prepare(
+							"SELECT id FROM messages WHERE session_id = ? AND run_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1",
+						)
+						.get(sessionId, runId) as { id: number } | undefined)
+				: (this.db
+						.prepare("SELECT id FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1")
+						.get(sessionId) as { id: number } | undefined);
+		return row?.id;
 	}
 
 	getRun(sessionId: string, runId: string): RunRecord | undefined {
@@ -1193,6 +1347,39 @@ export class RuntimeStore {
 				: (this.db
 						.prepare("SELECT * FROM events WHERE session_id = ? ORDER BY seq ASC, id ASC")
 						.all(sessionId) as Record<string, any>[]);
+		return rows.map(mapEvent);
+	}
+
+	listUndeliveredChildEvents(filter: UndeliveredChildEventFilter = {}): RuntimeEvent[] {
+		const clauses = ["s.parent_session_id IS NOT NULL"];
+		const params: Array<string | number> = [];
+		if (filter.parentSessionId !== undefined) {
+			clauses.push("s.parent_session_id = ?");
+			params.push(filter.parentSessionId);
+		}
+		if (filter.afterEventId !== undefined) {
+			clauses.push("e.id > ?");
+			params.push(filter.afterEventId);
+		}
+		if (filter.types && filter.types.length > 0) {
+			const ph = filter.types.map(() => "?").join(", ");
+			clauses.push(`e.type IN (${ph})`);
+			params.push(...filter.types);
+		}
+		clauses.push(
+			"NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.parent_session_id AND r.source_event_id = e.id)",
+		);
+		const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 100)));
+		params.push(limit);
+		const rows = this.db
+			.prepare(
+				`SELECT e.* FROM events e
+				 INNER JOIN sessions s ON s.id = e.session_id
+				 WHERE ${clauses.join(" AND ")}
+				 ORDER BY e.id ASC
+				 LIMIT ?`,
+			)
+			.all(...params) as Record<string, any>[];
 		return rows.map(mapEvent);
 	}
 }

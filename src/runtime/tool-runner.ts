@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
@@ -14,8 +15,16 @@ import type {
 	ReplayPolicy,
 	RuntimeEventType,
 	RuntimeToolSpec,
+	ToolExecutionContext,
 	ToolExecutionRecord,
 } from "./types.ts";
+
+const toolExecutionAls = new AsyncLocalStorage<ToolExecutionContext>();
+
+/** Returns the exact `(sessionId, runId, toolCallId)` of the currently executing tool call. */
+export function getToolExecutionContext(): ToolExecutionContext | undefined {
+	return toolExecutionAls.getStore();
+}
 
 export interface ToolRunnerDeps {
 	store: RuntimeStore;
@@ -298,6 +307,7 @@ export async function executeTrackedTool(
 	const startedAt = performance.now();
 	let execResult: AgentToolResult<unknown>;
 	let isError = false;
+	const execCtx: ToolExecutionContext = { sessionId, runId, toolCallId };
 	if (ctx.assistantMessage) {
 		const tc: AgentToolCall = {
 			type: "toolCall",
@@ -305,18 +315,22 @@ export async function executeTrackedTool(
 			name: toolName,
 			arguments: args as Record<string, any>,
 		};
-		const outcome = await runToolCall(tc, {
-			tools: [spec.tool],
-			assistantMessage: ctx.assistantMessage,
-			context: { messages: store.listMessages(sessionId).map((m) => m.message), tools: [spec.tool] },
-			signal: ctx.signal,
-			onUpdate: ctx.onUpdate,
-		});
+		const outcome = await toolExecutionAls.run(execCtx, () =>
+			runToolCall(tc, {
+				tools: [spec.tool],
+				assistantMessage: ctx.assistantMessage!,
+				context: { messages: store.listMessages(sessionId).map((m) => m.message), tools: [spec.tool] },
+				signal: ctx.signal,
+				onUpdate: ctx.onUpdate,
+			}),
+		);
 		execResult = outcome.result;
 		isError = outcome.isError;
 	} else {
 		try {
-			execResult = await spec.tool.execute(toolCallId, args as never, ctx.signal, ctx.onUpdate);
+			execResult = await toolExecutionAls.run(execCtx, () =>
+				spec.tool.execute(toolCallId, args as never, ctx.signal, ctx.onUpdate),
+			);
 			isError = execResult.isError === true;
 		} catch (error) {
 			execResult = {

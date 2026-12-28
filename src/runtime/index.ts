@@ -2,8 +2,10 @@ export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from 
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
 export { openRuntime, Runtime } from "./runtime.ts";
+export { getToolExecutionContext } from "./tool-runner.ts";
 export type {
 	CreateSessionOptions,
+	ListSessionsFilter,
 	PendingRequestKind,
 	PendingRequestRecord,
 	PendingRequestStatus,
@@ -14,6 +16,7 @@ export type {
 	ResolveUnknownInput,
 	ResolveUnknownResult,
 	ResumeRunResult,
+	RunInputKind,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -31,8 +34,10 @@ export type {
 	SubmitRunOptions,
 	SubmitRunResult,
 	ToolBindingEntry,
+	ToolExecutionContext,
 	ToolExecutionRecord,
 	ToolExecutionStatus,
 	ToolVerificationResult,
 	ToolVerifyContext,
+	UndeliveredChildEventFilter,
 } from "./types.ts";
