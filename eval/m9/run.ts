@@ -24,6 +24,7 @@ import {
 	STANDARD_SCENARIO,
 	writeScenarioFiles,
 } from "./fixtures.ts";
+import { runOfflineFaultSuite } from "./faults.ts";
 import { startEvalGateway } from "./gateway.ts";
 import { runLiveMagpiePair } from "./live.ts";
 
@@ -141,24 +142,33 @@ function computePairedDiffs(
 }
 
 function parseCliArgs(argv: readonly string[]) {
-	let writeOutput = true;
 	let outPath: string | undefined;
 	let liveMagpie = false;
+	let runFaults = false;
 	let repsConcurrency = 5;
 	let repsHostConfig = 3;
 	let repsFolding = 3;
 	let delayMs = 60;
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
-		if (a === "--no-write") writeOutput = false;
+		if (a === "--no-write") outPath = undefined;
 		else if (a === "--out") outPath = path.resolve(argv[++i]);
 		else if (a === "--live-magpie") liveMagpie = true;
+		else if (a === "--faults") runFaults = true;
 		else if (a === "--reps-concurrency") repsConcurrency = Math.max(1, Number(argv[++i]));
 		else if (a === "--reps-host-config") repsHostConfig = Math.max(1, Number(argv[++i]));
 		else if (a === "--reps-folding") repsFolding = Math.max(1, Number(argv[++i]));
 		else if (a === "--delay-ms") delayMs = Math.max(0, Number(argv[++i]));
 	}
-	return { writeOutput, outPath, liveMagpie, repsConcurrency, repsHostConfig, repsFolding, delayMs };
+	return { outPath, liveMagpie, runFaults, repsConcurrency, repsHostConfig, repsFolding, delayMs };
+}
+
+function writeNewEvidenceFile(targetPath: string, data: unknown): void {
+	if (fs.existsSync(targetPath)) {
+		throw new Error(`Refusing to overwrite existing evidence file: ${targetPath}. Pass a new path with --out <file>.`);
+	}
+	fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+	fs.writeFileSync(targetPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
 }
 
 async function openHarnessRuntime(opts: {
@@ -561,8 +571,43 @@ async function main() {
 	const args = parseCliArgs(process.argv.slice(2));
 	const createdDirs: string[] = [];
 	try {
-		// Explicit opt-in live Magpie validation (NEVER runs by default).
+		// Fail closed BEFORE any execution (especially live Magpie!) if --out already exists.
+		if (args.outPath && fs.existsSync(args.outPath)) {
+			throw new Error(`Refusing to overwrite existing evidence file: ${args.outPath}. Pass a new path with --out <file>.`);
+		}
+
+		// Explicit offline fault-injection suite (--faults).
+		if (args.runFaults) {
+			const faultSuite = await runOfflineFaultSuite(createdDirs);
+			const faultReport = {
+				schemaVersion: "m9-faults-v1-offline",
+				baselineCommit: getGitHead(),
+				nodeVersion: process.version,
+				offlineLoopbackOnly: true,
+				...faultSuite,
+			};
+			for (const c of faultSuite.cases) {
+				console.log(
+					`[fault:${c.id.padEnd(28)}] pass=${c.passed} failed=[${c.failedChecks.join(",")}] req=${c.httpAttempts.total}(s=${c.httpAttempts.secretary},w=${c.httpAttempts.worker}) wrkStatus=[${c.workerRunStatuses.join(",")}] writeDir=${JSON.stringify(c.writeDirAfter)} approval=${c.approvalStatus ?? "none"} physWrites=${c.physicalWriteExecutions} m8Leak=${c.m8LeakedNotices}`,
+				);
+			}
+			if (args.outPath) {
+				writeNewEvidenceFile(args.outPath, faultReport);
+				console.log(`Wrote new sanitized fault evidence: ${args.outPath}`);
+			} else {
+				console.log("Stdout-only mode (no file written; pass --out <new-file> to persist).");
+			}
+			if (faultSuite.cases.some((c) => !c.passed)) {
+				process.exitCode = 1;
+			}
+			return;
+		}
+
+		// Explicit opt-in live Magpie validation (NEVER runs by default; refuses to overwrite existing files).
 		if (args.liveMagpie) {
+			if (!args.outPath) {
+				throw new Error("--live-magpie requires an explicit non-existent --out <file> to protect frozen evidence.");
+			}
 			const liveReport = {
 				schemaVersion: "m9-live-magpie-v1",
 				baselineCommit: getGitHead(),
@@ -574,12 +619,8 @@ async function main() {
 					`[live:${r.condition}] pass=${r.passed} failed=[${r.failedChecks.join(",")}] elapsed=${r.elapsedMs}ms req=${r.httpRequests} bytes=${r.totalRequestUtf8Bytes} folded=${r.foldedMarkerRequests} hr=${r.historyReadCalls} fr=${r.fileReadCalls} usage=${JSON.stringify(r.usage)} m8Leak=${r.m8LeakedNotices}`,
 				);
 			}
-			if (args.writeOutput) {
-				const outFile = args.outPath ?? path.resolve("eval/m9/results/live-magpie.json");
-				fs.mkdirSync(path.dirname(outFile), { recursive: true });
-				fs.writeFileSync(outFile, `${JSON.stringify(liveReport, null, 2)}\n`, "utf8");
-				console.log(`Wrote sanitized live evidence: ${outFile}`);
-			}
+			writeNewEvidenceFile(args.outPath, liveReport);
+			console.log(`Wrote new sanitized live evidence: ${args.outPath}`);
 			if (!liveReport.available || liveReport.runs.some((r) => !r.passed)) {
 				process.exitCode = 1;
 			}
@@ -874,11 +915,11 @@ async function main() {
 			console.log(`  ${r.condition.padEnd(26)} pass=${r.passed} failed=[${r.failedChecks.join(",")}] folded=${r.foldedMarkerRequests}`);
 		}
 
-		if (args.writeOutput) {
-			const outFile = args.outPath ?? path.resolve("eval/m9/results/v2-offline.json");
-			fs.mkdirSync(path.dirname(outFile), { recursive: true });
-			fs.writeFileSync(outFile, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-			console.log(`\nWrote sanitized evidence: ${outFile}`);
+		if (args.outPath) {
+			writeNewEvidenceFile(args.outPath, report);
+			console.log(`\nWrote new sanitized evidence: ${args.outPath}`);
+		} else {
+			console.log("\nStdout-only mode (no file written; pass --out <new-file> to persist, protecting frozen evidence).");
 		}
 
 		const anyFailure =

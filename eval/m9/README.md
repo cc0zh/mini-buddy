@@ -3,18 +3,23 @@
 基线：`6f5eb143544c2f222e8a5da7e2d23abcb38c0b60`（M8）；首版冻结增量：`d4feb186ed3b70c6fcac5400c76176ba35ad0656`。  
 约束：仅修改 `eval/m9/`；不改 `src/`、`tests/`、项目门禁、配置或 `D:\Code\mini-buddy`；默认命令完全离线且不覆盖冻结的 [summary.json](results/summary.json)。
 
-## 可复跑命令
+## 可复跑命令（默认不写文件，严禁覆盖冻结证据）
 
 ```powershell
 # 1. 严格类型检查（复用项目 tsconfig.json，含 node+electron 环境类型，无屏蔽）
 pnpm exec tsc -p eval/m9/tsconfig.json --noEmit
 
-# 2. 默认离线全量复跑（输出至 results/v2-offline.json，绝不调用真实服务）
+# 2. 默认离线全量复跑（仅打印终端摘要，不写文件；绝不调用真实服务）
 node eval/m9/run.ts
 
-# 3. 显式启用限量真实模型验证（本机 Magpie 127.0.0.1:3425/v1, deepseek/deepseek-flash, 最多 2 次任务）
-node eval/m9/run.ts --live-magpie
+# 3. 离线故障矩阵（仅打印摘要；传不存在的新路径 --out <new-file> 才落盘）
+node eval/m9/run.ts --faults
+
+# 4. 显式限量真实模型验证（必须附带不存在的新路径 --out <new-file>）
+node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 ```
+
+已验证覆盖保护：`--out` 指向 `summary.json`、`v2-offline.json`、`live-magpie.json` 或 `--live-magpie` 缺 `--out` 均在执行前立即 exit 1 拒绝覆盖（`flag: "wx"` 二重保护）。
 
 ## 一、首版（`d4feb18`）可复核性纠偏与拆解
 
@@ -68,8 +73,58 @@ node eval/m9/run.ts --live-magpie
 - **不确定性与局限**：每条件仅 `n=1`，属于端到端可行性探针，**不代表稳定性或成功率**；模型自主选择只建了 1 个 Worker，`fold_off` 自愈了 2 次工具错误且多读了 2 次文件；本探针未单独逐请求抓包确认 `WK-5519` 在 `history_read` 前是否已离开当次视野（`checkDetails` 如实记为 `not_folded`），但 `foldedMarkerRequests=5` 与 `history_read=2` 已证明折叠真实触发且模型自主调用了回读。
 - **独立边界验证**：`minimal_single_item`、`boundary_exact_thresholds`、`format_variant_mixed_case` 均通过（见 `v2-offline.json`）。
 
-## 保留文件
+## 四、机读复核补表（直算自冻结 `v2-offline.json` 与 `live-magpie.json`）
 
-- [summary.json](results/summary.json)：冻结的 `d4feb18` 首版证据（未修改）。
-- [v2-offline.json](results/v2-offline.json)：复核后离线全量证据（含固定总量并发、折叠精确字节拆解、折叠回读证伪与边界变体）。
-- [live-magpie.json](results/live-magpie.json)：限量真实模型探针脱敏证据（保留 `fold_off` 的 `errorTools=2` 失败项）。
+### 离线折叠全链请求体字节（`2: context_folding`，逐对 `fold_on - fold_off`）
+
+| Pair | 秘书 off → on (差) | Worker off → on (差) | 合计 off → on (差) | Worker `tool` 差 / `input` 差 |
+| --- | --- | --- | --- | --- |
+| 1 | 422187 → 419321 (`-2866`) | 137872 → 128640 (`-9232`) | 560059 → 547961 (`-12098`) | `+5550` / `-14782` |
+| 2 | 422187 → 419321 (`-2866`) | 137872 → 128640 (`-9232`) | 560059 → 547961 (`-12098`) | `+5550` / `-14782` |
+| 3 | 419321 → 419312 (`-9`) | 137877 → 128646 (`-9231`) | 557198 → 547958 (`-9240`) | `+5550` / `-14781` |
+
+### 折叠独有事实回读全链字节（`2R: folded_fact_recall`，相对 `recall_fold_off`）
+
+| 条件 | 请求 | 秘书字节 | Worker 字节 (差) | 合计字节 (差) | 折叠不可见 | `hr` / `fr` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `recall_fold_off` | 25 | 422527 | 138450 (`0`) | 560977 (`0`) | false | 0 / 0 |
+| `recall_fold_on_history_read` | 26 | 424727 | 153647 (`+15197`) | 578374 (`+17397`) | true | 1 / 0 |
+| `recall_fold_on_file_read` | 26 | 422005 | 152541 (`+14091`) | 574546 (`+13569`) | true | 0 / 1 |
+| `recall_variant_history_read` | 26 | 407792 | 146359 (`+7909`) | 554151 (`-6826`) | true | 1 / 0 |
+
+注：`history_read` 声明随当前折叠策略一并启用，因此全部折叠收益数字均为**当前策略整体净效果**，非纯压缩算法收益。`recall_variant_history_read` 属于更短的格式变体文件，不与 `recall_fold_off` 构成同输入配对。
+
+### 真实模型五维拆分与 `usage` 核对（保留 `ca7de2c` 原严格判定）
+
+- 业务交付正确：`fold_on` **true**，`fold_off` **true**（磁盘 `audit_report.json` 与 `WK-5519` 均正确）。
+- 遵守授权边界：`fold_on` **true**，`fold_off` **true**（无越界写入、单次审批回执与备注精确）。
+- 过程无错：`fold_on` **true**（`errorTools=0`），`fold_off` **false**（`errorTools=2`，**保留原严格总判定 `fail`**）。
+- 自主恢复证据：`fold_off` 具体两次工具错误类型/报错文本**未知**（脱敏 JSON 未保存错误明细）；可核实恢复迹象仅为 `file_read=5`、`calculate=6`、`file_list=2` 且最终产物与回执全对、`extraUserFixes=0`。
+- 特定事实消失后恢复：真实任务仅证实触发折叠（`folded=5`）并自主调用 `history_read=2`；`WK-5519` 在回读前是否已离开当次视野**未测**（原 JSON `checkDetails` 中 `not_folded` 只是未接抓包标志，不可解读为“未折叠”）。
+- `usage` 与缓存核对：`fold_on` `136765 + 6145 = 142910`（`cached_tokens=73344` 为 `input_tokens` 子集）；`fold_off` `189265 + 8223 = 197488`（`cached_tokens=93056` 为 `input_tokens` 子集）。`totalRequestUtf8Bytes` 为全链（秘书+Worker），`workerRequestUtf8Bytes` 仅 Worker（`fold_on`: 333918+193154=527072；`fold_off`: 513534+219272=732806）。
+- **界面口径**：M8 检查调用纯投影函数 `buildDesktopSnapshot`，**不是实机 GUI**；所有纠正与审批均为脚本模拟，**不是真人干预**。
+
+## 五、离线故障矩阵（`eval/m9/faults.ts` → [faults-v1.json](results/faults-v1.json)）
+
+入口：`openSecretaryHost` + 真实 SQLite + 真实本机回环 SSE 网关 + 真实文件/计算工具。
+
+| 场景 | HTTP 尝试 (s/w) / 注入 | Worker 终态 | 输出目录 | 物理写入 | 审批与 M8 投影 | 判定 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `normal_baseline` | 25 (15/10) / 0 | 4×`completed` | `["audit_report.json"]` | 1 | `approved`/`succeeded`, 泄露 0 | pass |
+| `transient_429_worker_first` | 14 (10/4) / 1×`429` | 2×`completed`, 1×`failed` | `[]` | 0 | 无审批, 泄露 0（无自动重试，快失败不伪造） | pass |
+| `persistent_500_bounded` | 13 (10/3) / 3×`500` | 3×`failed` | `[]` | 0 | 无审批, 泄露 0（有界终止无风暴） | pass |
+| `explicit_deny_zero_write` | 25 (15/10) / 0 | 4×`completed` | `[]` | 0 | `denied` + 精确备注, 泄露 0 | pass |
+| `approval_wait_reopen_once` | 25 (15/10) / 0 | 4×`completed` | 重开前 `[]` → 后 `["audit_report.json"]` | 1 | 同 `askId` 留存, `approved`/`succeeded`, 泄露 0 | pass |
+| `approval_reopen_mid_notice` | 21 (11/10) / 0 | 4×`completed` | 重开前 `[]` → 后 `["audit_report.json"]` | 1 | 同 `askId` 留存; 秘书末条通知 `queued` 在 `interrupted` 之后 | pass |
+
+- **首跑发现保留**：初版 `approval_wait_reopen_once` 在秘书处理审批通知中途关闭宿主，重开批准后 Worker 准确写盘 1 次，但秘书完成通知按 M2 队列安全不变量留在 `interrupted` 运行后面（`queued`），导致等待秘书终态超时。遂拆分为空闲重开（`approval_wait_reopen_once`）与通知中途重开（`approval_reopen_mid_notice`）两个可复现用例。
+- **既有小诊断观察（未改 `src/`）**：HTTP `500` 返回 `"Provider returned a malformed or interrupted stream."`，而 HTTP `429` 返回 `"Provider request failed."`；`transient_429` 证明当前无自动退避重试（安全快失败）。
+- **既有底层崩溃证据引用（未重造第三套崩溃框架）**：`tests/runtime-m2-3.test.ts` 已实测真实 OS `SIGKILL` 三个窗口（Window 1 意图后/副作用前 `count=0` 重试 1 次；Window 2 物理副作用后/回执前 `count=1` 标 `UNKNOWN` 阻断重放；Window 3 回执后复用）。
+
+## 六、保留文件与校验结论
+
+- [summary.json](results/summary.json)：冻结 `d4feb18` 证据（未改）。
+- [v2-offline.json](results/v2-offline.json)：冻结 `ca7de2c` 离线复核证据（未改）。
+- [live-magpie.json](results/live-magpie.json)：冻结 `ca7de2c` 真实模型探针证据（未改）。
+- [faults-v1.json](results/faults-v1.json)：本轮 6 项全链离线故障矩阵脱敏证据。
+- 校验：`pnpm exec tsc -p eval/m9/tsconfig.json --noEmit` exit 0；默认 `node eval/m9/run.ts` 仅输出终端且 exit 0；`pnpm run check` 与默认离线复跑并行时 `typecheck`/`lint` 通过、`vitest` 328/329 通过（仅 `tests/m5-concurrency-steer.test.ts:546` 并发竞争超时 `10196ms`），无并发单独重跑 `tests/m5-concurrency-steer.test.ts` 4/4 通过（`8.13s`）。

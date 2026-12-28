@@ -31,6 +31,8 @@ export interface GatewayTelemetry {
 	foldedOutOfViewForRecall: boolean;
 	historyReadAfterFold: number;
 	fileReadAfterFold: number;
+	injectedFaultCount: number;
+	injectedFaultStatuses: number[];
 	errors: string[];
 }
 
@@ -363,6 +365,11 @@ export async function startEvalGateway(opts: {
 	modelId?: string;
 	requirePoReference?: boolean;
 	recallStrategy?: "history_read" | "file_read";
+	injectHttpError?: (ctx: {
+		isSecretary: boolean;
+		seq: number;
+		roleAttempt: number;
+	}) => { status: number; message: string } | undefined;
 }): Promise<EvalGatewayHandle> {
 	const requirePoRef = Boolean(opts.requirePoReference);
 	const recallStrategy = opts.recallStrategy ?? "history_read";
@@ -389,6 +396,8 @@ export async function startEvalGateway(opts: {
 		foldedOutOfViewForRecall: false,
 		historyReadAfterFold: 0,
 		fileReadAfterFold: 0,
+		injectedFaultCount: 0,
+		injectedFaultStatuses: [],
 		errors: [],
 	};
 	let activeWorkers = 0;
@@ -469,6 +478,18 @@ export async function startEvalGateway(opts: {
 					if (opts.simulatedWorkerDelayMs > 0) {
 						await sleep(opts.simulatedWorkerDelayMs);
 					}
+				}
+
+				const roleAttempt = isSec ? telemetry.secretaryRequests : telemetry.workerRequests;
+				const fault = opts.injectHttpError?.({ isSecretary: isSec, seq, roleAttempt });
+				if (fault) {
+					telemetry.injectedFaultCount++;
+					telemetry.injectedFaultStatuses.push(fault.status);
+					const payload = JSON.stringify({ error: { message: fault.message, type: "server_error" } });
+					telemetry.totalResponseUtf8Bytes += Buffer.byteLength(payload, "utf8");
+					res.writeHead(fault.status, { "content-type": "application/json" });
+					res.end(payload);
+					return;
 				}
 
 				let respBytes = 0;
