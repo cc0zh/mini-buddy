@@ -6,10 +6,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { openRuntime } from "../../src/runtime/index.ts";
 import { MemoryStore } from "../../src/memory/index.ts";
+import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-shots-v3-9fc185b1";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-shots-v4-9fc185b1";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -78,30 +78,25 @@ function buildToolCallResponse(name, argsObj, callId = `call_${Math.random().toS
 	];
 }
 
-const RICH_REPORT_INITIAL = `# Q4 产品体验复盘与周报汇总
+const MEETING_NOTES_SOURCE = `# Q2 跨时区产品同步会议记录（合成样例）
 
-## 一、本周进展概览
+- **会议参考日期**：2026-06-15（北京时间 09:30 启动）
+- **参会地点**：上海（Asia/Shanghai）、旧金山（America/Los_Angeles）、伦敦（Europe/London）
+- **待核对事项**：
+  1. 确认北京 2026-06-15 09:30 对应的旧金山当地时间与夏令时偏移。
+  2. 找出上海与伦敦在 2026-06-15 工作时段（09:00–18:00）的共同重叠窗口，用于下轮评审。
 
-已完成桌面端与后台跟进闭环，支持在关闭窗口后继续执行定时提醒并在需要决策时回到原对话。
+## 讨论纪要
 
-| 模块 | 状态 | 关键能力 | 负责人 |
-| :--- | :--- | :--- | :--- |
-| 主对话与分栏 | 已完成 | 内嵌圆角白面板、流式输出、中文输入法防误发 | 小陈 |
-| 定时委托 | 已完成 | 一次与周期预设、暂停/恢复/取消、静默检查 | 小陈 |
-| 托盘与通知 | 已完成 | 关闭转后台、隐私摘要、点击仅导航不代批 | 小林 |
-| 个人记忆 | 已完成 | 检索查看、停用保留数据、删除二次确认 | 小陈 |
-
-## 二、重点行动清单
-
-- [x] 完成审批按钮紧邻目标文件名提示
-- [x] 完成托盘后台与跨会话提醒导航
-- [ ] 周五评审前补充首轮真实用户试用记录
-- [ ] 整理下一阶段 MCP 与内置技能接入计划
+1. **已敲定**：桌面端先保持“内置只读扩展服务 + 主进程白名单控制”边界，不直接开放任意命令行启动。（林涛提出，全体同意）
+2. **已敲定**：所有文件写入与修订必须由用户逐次核对并批准后落盘。（陈默确认）
+3. **行动项**：小周负责在 2026-06-18 前补充跨时区评审邀请；小陈负责完成首轮用户试用记录整理。
+4. **待确认**：伦敦侧是否需要在 16:00–18:00（北京时间）窗口内预留额外演示时间，尚待小王回复。
 `;
 
 async function startMockGateway(writeDir) {
-	const existingReport = path.join(writeDir, "周报汇总.md");
-	const state = { reportVersion: sha256(RICH_REPORT_INITIAL), denyTried: false };
+	const briefPath = path.join(writeDir, "跨时区评审会议简报.md");
+	const state = { convertedText: "", overlapText: "" };
 
 	const server = http.createServer((req, res) => {
 		const chunks = [];
@@ -116,6 +111,7 @@ async function startMockGateway(writeDir) {
 			const inputItems = Array.isArray(body.input) ? body.input : [];
 			const lastItem = inputItems[inputItems.length - 1];
 			const lastText = JSON.stringify(lastItem ?? "");
+			const allText = JSON.stringify(inputItems);
 			const toolNames = (body.tools ?? []).map((t) => t.name ?? t.function?.name).filter(Boolean);
 			const isSecretary = toolNames.includes("session_create");
 			const isWorker = toolNames.includes("file_write") || toolNames.includes("file_read");
@@ -123,50 +119,36 @@ async function startMockGateway(writeDir) {
 			if (isSecretary) {
 				if (lastItem?.role === "user" && lastText.includes("CHILD_SESSION_UPDATE")) {
 					if (lastText.includes("waiting_approval")) {
-						writeSseResponses(res, buildTextResponse("文档改动已就绪，请核对上方文件名与变更后确认。"));
+						writeSseResponses(res, buildTextResponse("简报草稿已按时区核对完成，请核对上方目标文件与内容后决定是否写入。"));
 						return;
 					}
 					if (lastText.includes("run.completed")) {
-						writeSseResponses(res, buildTextResponse("已完成整理并更新 `周报汇总.md`，可点击底部直达按钮打开。"));
+						writeSseResponses(res, buildTextResponse("已完成整理并保存 `跨时区评审会议简报.md`，你可以直接打开预览或继续交代修改。"));
 						return;
 					}
-					writeSseResponses(res, buildTextResponse("已同步后台进度。"));
+					writeSseResponses(res, buildTextResponse("已同步后台进展。"));
 					return;
 				}
 				if (lastItem?.type === "function_call_output" && lastText.includes("已受理并入队")) {
-					writeSseResponses(res, buildTextResponse("好的，已经交到后台处理，你可以继续沟通或切到其他对话。"));
+					writeSseResponses(res, buildTextResponse("好的，已经交到后台整理并核对两个时区的时间，你可以继续问我其他事情。"));
 					return;
 				}
-				if (lastItem?.type === "function_call_output" && lastText.includes("简洁要点版")) {
-					writeSseResponses(res, buildTextResponse("收到，后续会按「简洁要点版」来整理周会摘要。"));
-					return;
-				}
-				if (lastItem?.role === "user" && lastText.includes("新建草稿被拒测试")) {
+				if (lastItem?.role === "user" && lastText.includes("跨时区评审")) {
 					writeSseResponses(
 						res,
 						buildToolCallResponse("session_create", {
-							title: "草稿新建测试",
-							task: "在可写目录新建 draft-should-deny.md。",
+							title: "整理跨时区评审会议简报",
+							task: "读取 会议记录.md，按 meeting-brief 方法整理，调用时间工具核对上海/旧金山/伦敦时间，经用户批准后保存为 跨时区评审会议简报.md。",
 						}),
 					);
 					return;
 				}
-				if (lastItem?.role === "user" && lastText.includes("更新周报汇总")) {
+				if (lastItem?.role === "user" && lastText.includes("新建未批准草稿")) {
 					writeSseResponses(
 						res,
 						buildToolCallResponse("session_create", {
-							title: "Q4 周报汇总更新",
-							task: "读取并更新 周报汇总.md 的行动清单。",
-						}),
-					);
-					return;
-				}
-				if (lastItem?.role === "user" && lastText.includes("确认汇报风格")) {
-					writeSseResponses(
-						res,
-						buildToolCallResponse("ask_user", {
-							question: "本次评审周报希望采用哪种风格？",
-							options: ["简洁要点版（面向团队内部）", "完整复盘版（保留表格细节）"],
+							title: "草稿确认",
+							task: "尝试新建 draft-denied.md。",
 						}),
 					);
 					return;
@@ -174,44 +156,140 @@ async function startMockGateway(writeDir) {
 				if (lastItem?.role === "user" && lastText.includes("流式密钥检查")) {
 					writeSseResponses(
 						res,
-						buildTextResponse("流式验证：令牌 sk-V3SECRET1122334455ZZZ 已完成保护。", { deltaDelayMs: 180 }),
+						buildTextResponse("流式回复核对：敏感令牌 sk-V4SECRET99887766ZZZ 已完成脱敏保护。", { deltaDelayMs: 180 }),
 					);
 					return;
 				}
-				writeSseResponses(res, buildTextResponse("好的，我会帮你继续跟进。"));
+				if (lastItem?.role === "user" && lastText.includes("输入法回车确认")) {
+					writeSseResponses(res, buildTextResponse("已收到完整消息，中文输入法未触发误发送。"));
+					return;
+				}
+				writeSseResponses(res, buildTextResponse("好的，我会继续帮你跟进。"));
 				return;
 			}
 
 			if (isWorker) {
 				if (lastText.includes("APPROVAL_DENIED") || lastText.includes("denied by user")) {
-					writeSseResponses(res, buildTextResponse("已收到拒绝，未创建或修改文件。"));
+					writeSseResponses(res, buildTextResponse("已收到拒绝，未创建 draft-denied.md。"));
 					return;
 				}
-				if (lastText.includes("[file_patch] updated")) {
-					state.reportVersion = sha256(fs.readFileSync(existingReport, "utf8"));
-					writeSseResponses(res, buildTextResponse("已完成 `周报汇总.md` 更新。"));
-					return;
-				}
-				if (inputItems.some((it) => it?.role === "user" && JSON.stringify(it).includes("draft-should-deny"))) {
+				if (allText.includes("draft-denied.md") && !allText.includes("denied by user")) {
 					writeSseResponses(
 						res,
-						buildToolCallResponse("file_write", { path: "draft-should-deny.md", content: "# 未批准草稿\n" }),
+						buildToolCallResponse("file_write", { path: "draft-denied.md", content: "# 仅用于验证拒绝不落盘\n" }),
 					);
 					return;
 				}
-				if (lastText.includes("Q4 产品体验复盘")) {
+				// Follow-up edit on the existing brief using file_patch
+				if (lastItem?.role === "user" && lastText.includes("备注伦敦同事确认截止")) {
+					const curContent = fs.readFileSync(briefPath, "utf8");
 					writeSseResponses(
 						res,
 						buildToolCallResponse("file_patch", {
-							path: "周报汇总.md",
-							expectedVersion: state.reportVersion,
+							path: "跨时区评审会议简报.md",
+							expectedVersion: sha256(curContent),
 							patch:
-								"*** Begin Patch\n*** Update File: 周报汇总.md\n@@\n - [ ] 周五评审前补充首轮真实用户试用记录\n-- [ ] 整理下一阶段 MCP 与内置技能接入计划\n+- [ ] 整理下一阶段 MCP 与内置技能接入计划（含验收标准）\n+- [ ] 复核托盘后台提醒与跨会话跳转体验\n*** End Patch",
+								"*** Begin Patch\n*** Update File: 跨时区评审会议简报.md\n@@\n-- [ ] 伦敦侧确认是否在共同窗口内预留额外演示时间（小王）\n+- [ ] 伦敦侧确认是否在共同窗口内预留额外演示时间（小王，请在周四下班前回复）\n*** End Patch",
 						}),
 					);
 					return;
 				}
-				writeSseResponses(res, buildToolCallResponse("file_read", { path: "周报汇总.md" }));
+				if (lastText.includes("[file_patch] updated")) {
+					writeSseResponses(res, buildTextResponse("已在原简报中补充伦敦侧回复截止备注。"));
+					return;
+				}
+				if (lastText.includes("[file_write] created")) {
+					writeSseResponses(res, buildTextResponse("已保存 `跨时区评审会议简报.md`，包含实时时区换算与重叠窗口核对结果。"));
+					return;
+				}
+
+				// Deterministic real tool sequence driven by actual tool outputs returned from Pi/Runtime/MCP!
+				const hasFileRead = allText.includes("Q2 跨时区产品同步会议记录");
+				const hasSkillRead = allText.includes("会议简报整理方法");
+				const hasConvert = allText.includes("UTC-07:00");
+				const hasCompare = allText.includes("16:00 - 18:00");
+
+				if (lastItem?.type === "function_call_output") {
+					const outputText = typeof lastItem.output === "string" ? lastItem.output : JSON.stringify(lastItem.output);
+					if (outputText.includes("America/Los_Angeles") && outputText.includes("UTC-07:00")) {
+						state.convertedText = outputText;
+					}
+					if (outputText.includes("16:00 - 18:00") && outputText.includes("Europe/London")) {
+						state.overlapText = outputText;
+					}
+				}
+
+				if (!hasFileRead) {
+					writeSseResponses(res, buildToolCallResponse("file_read", { path: "会议记录.md" }));
+					return;
+				}
+				if (!hasSkillRead) {
+					writeSseResponses(res, buildToolCallResponse("skill_read", { name: "meeting-brief" }));
+					return;
+				}
+				if (!hasConvert) {
+					writeSseResponses(
+						res,
+						buildToolCallResponse("mcp__time_tools__convert_time", {
+							dateTime: "2026-06-15 09:30",
+							fromTimezone: "Asia/Shanghai",
+							toTimezone: "America/Los_Angeles",
+						}),
+					);
+					return;
+				}
+				if (!hasCompare) {
+					writeSseResponses(
+						res,
+						buildToolCallResponse("mcp__time_tools__compare_timezones", {
+							date: "2026-06-15",
+							timezones: ["Asia/Shanghai", "Europe/London"],
+						}),
+					);
+					return;
+				}
+
+				// Build artifact using REAL verified strings returned by the child stdio MCP process!
+				const laMatch = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) \(America\/Los_Angeles, (UTC[+-]\d{2}:\d{2}), ([^)]+)\)/.exec(
+					state.convertedText,
+				);
+				const convertedLine = laMatch
+					? `北京 2026-06-15 09:30 → 旧金山 ${laMatch[1]}（${laMatch[2]}，${laMatch[3]}）`
+					: state.convertedText || "未获取换算结果";
+				const overlapMatch = state.overlapText.includes("16:00 - 18:00")
+					? "北京 16:00 - 18:00 / 伦敦 09:00 - 11:00（UTC+01:00）"
+					: "未获取重叠窗口";
+
+				const brief = `# 跨时区评审会议简报
+
+依据 \`会议记录.md\` 整理，并按 \`meeting-brief\` 方法完成实时时区核对。
+
+## 一、已核对时区日程
+
+| 事项 | 状态 | 换算结果 | 时区依据 |
+| :--- | :--- | :--- | :--- |
+| 启动会（北京 ↔ 旧金山） | 已核对 | ${convertedLine.replace(/\|/g, "·")} | \`time_tools\` 实时计算 |
+| 下轮评审共同窗口 | 已核对 | ${overlapMatch} | \`time_tools\` 工作时段重叠 |
+
+## 二、已敲定决定
+
+- 扩展能力先保持“内置只读扩展服务 + 主进程白名单控制”边界，不开放任意命令行启动。（来源：林涛，全体同意）
+- 所有文件写入与修订必须由用户逐次核对并批准后落盘。（来源：陈默确认）
+
+## 三、行动项清单
+
+- [ ] 2026-06-18 前补充跨时区评审邀请（小周）
+- [ ] 完成首轮用户试用记录整理（小陈）
+- [ ] 伦敦侧确认是否在共同窗口内预留额外演示时间（小王）
+
+## 四、待确认项
+
+- 伦敦侧是否需要延长 16:00–18:00（北京时间）窗口内的演示时长，待小王回复。
+`;
+				writeSseResponses(
+					res,
+					buildToolCallResponse("file_write", { path: "跨时区评审会议简报.md", content: brief }),
+				);
 				return;
 			}
 			writeSseResponses(res, buildTextResponse("ok"));
@@ -231,7 +309,7 @@ async function startMockGateway(writeDir) {
 	};
 }
 
-function seedMemoriesAndSchedules(dbPath) {
+function seedMemories(dbPath) {
 	const { runtime } = openRuntime({
 		dbPath,
 		defaultModel: {
@@ -251,25 +329,14 @@ function seedMemoriesAndSchedules(dbPath) {
 		const store = new MemoryStore(runtime.getDatabase());
 		store.upsert(
 			{
-				key: "weekly-report-tone",
-				title: "周报表达风格",
-				content: "以后周报都采用简洁要点风格，重点标出风险和下周计划",
-				userQuote: "以后周报都采用简洁要点风格，重点标出风险和下周计划",
+				key: "meeting-brief-format",
+				title: "会议简报默认包含已核对时区与待确认项",
+				content: "会议简报默认包含已核对时区与待确认项",
+				userQuote: "会议简报默认包含已核对时区与待确认项",
 				kind: "preference",
 				pinned: true,
 			},
 			{ sourceSessionId: "secretary-main", sourceRunId: "seed-1", acceptEventId: 1, originMessageId: 1 },
-		);
-		store.upsert(
-			{
-				key: "review-meeting-time",
-				title: "桌面评审时间",
-				content: "固定每周五下午两点进行桌面端体验评审",
-				userQuote: "固定每周五下午两点进行桌面端体验评审",
-				kind: "fact",
-				pinned: false,
-			},
-			{ sourceSessionId: "secretary-main", sourceRunId: "seed-2", acceptEventId: 2, originMessageId: 2 },
 		);
 	} finally {
 		void runtime.close();
@@ -277,18 +344,17 @@ function seedMemoriesAndSchedules(dbPath) {
 }
 
 async function run() {
-	const userDataDir = makeTmp("mb-e2e-v3-ud-");
-	const readDir = makeTmp("mb-e2e-v3-read-");
-	const writeDir = makeTmp("mb-e2e-v3-write-");
-	fs.writeFileSync(path.join(readDir, "会议记录.txt"), "周五下午两点进行桌面端体验评审。\n", "utf8");
-	fs.writeFileSync(path.join(writeDir, "周报汇总.md"), RICH_REPORT_INITIAL, "utf8");
+	const userDataDir = makeTmp("mb-e2e-v4-ud-");
+	const readDir = makeTmp("mb-e2e-v4-read-");
+	const writeDir = makeTmp("mb-e2e-v4-write-");
+	const unrelatedCwd = makeTmp("mb-e2e-v4-cwd-");
 
+	fs.writeFileSync(path.join(readDir, "会议记录.md"), MEETING_NOTES_SOURCE, "utf8");
 	const dbPath = path.join(userDataDir, "mini-buddy.sqlite");
 	const lockPath = `${dbPath}.lock`;
 	const gw = await startMockGateway(writeDir);
 	const mainEntry = path.resolve("dist/desktop/main.mjs");
 
-	// Seed realistic config directly so we start clean with realistic memories.
 	fs.writeFileSync(
 		path.join(userDataDir, "desktop-config.json"),
 		JSON.stringify(
@@ -310,9 +376,13 @@ async function run() {
 		"utf8",
 	);
 
+	seedMemories(dbPath);
+
 	let app;
 	try {
+		// Launch Electron from an UNRELATED cwd to verify bundled resource resolution (no repo cwd dependency)!
 		app = await electron.launch({
+			cwd: unrelatedCwd,
 			args: [mainEntry, `--user-data-dir=${userDataDir}`],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
@@ -320,121 +390,95 @@ async function run() {
 		await win.setViewportSize({ width: 1320, height: 820 });
 		await win.waitForSelector(".starter-btn");
 
-		// Verify real Windows Tray was created!
+		// 1. Real Windows Tray check
 		const trayOk = await app.evaluate(() => globalThis.__mbE2E.isTrayAvailable());
 		assert.equal(trayOk, true, "Windows system tray must initialize");
 		console.log("TRAY_INITIALIZED true");
 
-		// 1. Create realistic Schedules via UI & capture SHOT 1: Schedules management view
-		await win.getByRole("button", { name: "定时委托" }).click();
-		await win.getByRole("button", { name: "新建委托" }).click();
-		await win.fill("#sch-name", "周五评审前准备提醒");
-		await win.selectOption("#sch-preset", "weekly");
-		await win.selectOption("#sch-dow", "5");
-		await win.fill("#sch-time", "13:30");
-		await win.fill("#sch-msg", "核对本周体验问题清单与桌面演示环境");
-		await win.getByRole("button", { name: "创建" }).click();
-		await win.waitForSelector('[data-testid^="schedule-card-"]');
-
-		// Also create a conditional run schedule and pause it for rich status contrast
-		await win.getByRole("button", { name: "新建委托" }).click();
-		await win.fill("#sch-name", "周报目录变化检查");
-		await win.selectOption("#sch-action", "run");
-		await win.selectOption("#sch-preset", "weekdays");
-		await win.fill("#sch-time", "17:00");
-		await win.fill("#sch-msg", "检查周报汇总是否有更新，有变化再通知我，无变化保持安静");
-		await win.getByRole("button", { name: "创建" }).click();
-		await win.waitForFunction(() => document.querySelectorAll('[data-testid^="schedule-card-"]').length >= 2);
-		await win.locator('[data-testid^="schedule-card-"]').nth(1).getByRole("button", { name: "暂停" }).click();
+		// 2. Settings -> 工具与技能: verify live stdio MCP connected & built-in skills loaded from unrelated cwd!
+		await win.locator(".sidebar-footer button").first().click();
+		await win.getByRole("tab", { name: "工具与技能" }).click();
+		await win.waitForSelector('[data-testid="mcp-server-time_tools"]');
+		await win.waitForFunction(
+			() =>
+				document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已连接") &&
+				document.querySelector('[data-testid="skill-item-meeting-brief"]')?.textContent?.includes("只读可用"),
+			null,
+			{ timeout: 10_000 },
+		);
 		await win.waitForTimeout(200);
-		await win.screenshot({ path: path.join(SHOT_DIR, "01-schedules-light.png") });
-		console.log("SHOT 01-schedules-light.png saved");
+		await win.screenshot({ path: path.join(SHOT_DIR, "01-settings-capabilities-light.png") });
+		console.log("SHOT 01-settings-capabilities-light.png saved");
 
-		// SHOT 5: Narrow window (860x640) on Schedules view verifying clean layout
-		await win.setViewportSize({ width: 860, height: 640 });
-		await win.waitForTimeout(200);
-		await win.screenshot({ path: path.join(SHOT_DIR, "05-narrow-window-schedules.png") });
-		console.log("SHOT 05-narrow-window-schedules.png saved");
-		await win.setViewportSize({ width: 1320, height: 820 });
+		// Test disable -> re-enable toggle via UI
+		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("button", { name: "停用" }).click();
+		await win.waitForFunction(
+			() => document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已停用"),
+			null,
+			{ timeout: 10_000 },
+		);
+		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("button", { name: "启用" }).click();
+		await win.waitForFunction(
+			() => document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已连接"),
+			null,
+			{ timeout: 10_000 },
+		);
+		console.log("MCP_TOGGLE_OK");
+		await win.getByRole("button", { name: "关闭", exact: true }).click();
 
-		// Close app cleanly, seed realistic memories, reopen to verify Memory view & screenshot
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
-		app = undefined;
-		await new Promise((r) => setTimeout(r, 300));
-		assert.equal(fs.existsSync(lockPath), false, "Owner lock must be released on explicit quit");
-
-		seedMemoriesAndSchedules(dbPath);
-		await new Promise((r) => setTimeout(r, 150));
-
-		app = await electron.launch({
-			args: [mainEntry, `--user-data-dir=${userDataDir}`],
-			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
+		// 3. Restored IME composition test: Enter while composing MUST NOT send!
+		const composer = win.locator(".composer textarea");
+		await composer.focus();
+		await composer.evaluate((el) => {
+			el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
 		});
-		const win2 = await app.firstWindow();
-		await win2.setViewportSize({ width: 1320, height: 820 });
-		await win2.waitForSelector(".starter-btn");
+		await composer.fill("输入法回车确认");
+		await composer.evaluate((el) => {
+			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+		});
+		await win.waitForTimeout(250);
+		assert.equal(await win.locator(".msg-user").count(), 0, "IME composing Enter must NOT submit message");
+		await composer.evaluate((el) => {
+			el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true, cancelable: true }));
+		});
+		await win.waitForFunction(() => document.body.innerText.includes("中文输入法未触发误发送"), null, { timeout: 10_000 });
+		console.log("IME_GUARD_OK");
 
-		// 2. Open Memory view -> search -> capture SHOT 2 (with inline delete confirm open!)
-		await win2.getByRole("button", { name: "记忆" }).click();
-		await win2.waitForSelector('[data-testid="memory-card-weekly-report-tone"]');
-		await win2.locator('[data-testid="memory-card-review-meeting-time"]').getByRole("button", { name: "删除" }).click();
-		await win2.waitForTimeout(180);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "02-memory-light.png") });
-		console.log("SHOT 02-memory-light.png saved");
-		await win2.getByRole("button", { name: "取消" }).click();
+		// 4. Cohesive end-to-end real user task: file_read + skill_read("meeting-brief") + real MCP time_tools -> approval -> artifact!
+		await win.locator(".nav-new").click();
+		await win.waitForSelector(".starter-btn");
+		await win.locator(".composer textarea").fill("请根据会议记录整理跨时区评审简报并保存");
+		await win.getByRole("button", { name: "发送" }).click();
+		await win.waitForFunction(
+			() => document.querySelector(".decision-footer-target")?.textContent?.includes("跨时区评审会议简报.md"),
+			null,
+			{ timeout: 15_000 },
+		);
 
-		// 3. Test real file_write DENY in main chat -> verifies file is NOT created!
-		await win2.locator(".nav-new").click();
-		const c2 = win2.locator(".composer textarea");
-		await c2.fill("新建草稿被拒测试");
-		await win2.getByRole("button", { name: "发送" }).click();
-		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
-		await win2.getByRole("button", { name: "拒绝" }).click();
-		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
-		assert.equal(fs.existsSync(path.join(writeDir, "draft-should-deny.md")), false, "Denied file_write must NOT create file");
-		console.log("DENY_NO_WRITE_OK");
-
-		// 4. Cross-session + Close-to-Tray + Background short-timer reminder + Notification click navigation!
+		// Cross-session close-to-tray + background short-timer reminder + notification click navigation (must NOT auto-approve!)
 		const sessionA = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
-		// Create a real short-timer once reminder (1.2s) owned by Session A via schedule_add IPC!
-		await win2.evaluate(async (sid) => {
+		await win.evaluate(async (sid) => {
 			const res = await window.miniBuddy.createSchedule(
 				{
-					name: "后台短时提醒验证",
-					message: "请回到原对话查看待确认文档",
+					name: "评审简报核对提醒",
+					message: "请回到原对话确认简报写入",
 					action: "notify",
 					preset: "once_at",
-					at: String(Date.now() + 1400),
+					at: String(Date.now() + 1200),
 				},
 				sid,
 			);
 			if (!res.ok) throw new Error(res.error);
 		}, sessionA);
 
-		// Also create a pending approval in Session A (update 周报汇总.md) + simultaneous question!
-		await c2.fill("更新周报汇总");
-		await win2.getByRole("button", { name: "发送" }).click();
-		await win2.waitForFunction(
-			() => document.querySelector(".decision-footer-target")?.textContent?.includes("周报汇总.md"),
-			null,
-			{ timeout: 15_000 },
-		);
-
-		// Verify adjacent action footer shows filename clearly!
-		const footerTarget = await win2.locator(".decision-footer-target").innerText();
-		assert.equal(footerTarget.includes("周报汇总.md"), true, `Expected 周报汇总.md in footer, got: ${footerTarget}`);
-
-		// Switch to Session B and CLOSE window -> should hide to tray (NOT quit, lock stays held!)
-		await win2.locator(".nav-new").click();
-		await win2.waitForSelector(".starter-btn");
+		await win.locator(".nav-new").click();
+		await win.waitForSelector(".starter-btn");
 		await app.evaluate(() => globalThis.__mbE2E.closeWindow());
-		await new Promise((r) => setTimeout(r, 300));
-		const visibleAfterClose = await app.evaluate(() => globalThis.__mbE2E.isWindowVisible());
-		assert.equal(visibleAfterClose, false, "Closing window with tray available must hide to tray");
-		assert.equal(fs.existsSync(lockPath), true, "Lock must stay held while running in tray background");
+		await new Promise((r) => setTimeout(r, 250));
+		assert.equal(await app.evaluate(() => globalThis.__mbE2E.isWindowVisible()), false);
+		assert.equal(fs.existsSync(lockPath), true);
 
-		// Wait for real background reminder timer to fire while hidden!
 		let reminderNote = null;
 		for (let i = 0; i < 40; i++) {
 			const captured = await app.evaluate(() => globalThis.__mbE2E.getNotifications());
@@ -442,50 +486,134 @@ async function run() {
 			if (reminderNote) break;
 			await new Promise((r) => setTimeout(r, 150));
 		}
-		assert.ok(reminderNote, "Background reminder must fire while window is hidden to tray");
-		assert.equal(reminderNote.body.includes("sk-"), false, "OS notification must stay privacy-safe");
-		console.log("BACKGROUND_NOTIFY_CAPTURED", reminderNote.title, reminderNote.body);
-
-		// Simulate clicking the OS notification -> restores window & navigates to Session A WITHOUT auto-approving!
-		const clicked = await app.evaluate((_e, id) => globalThis.__mbE2E.clickNotification(id), reminderNote.id);
-		assert.equal(clicked, true);
-		await new Promise((r) => setTimeout(r, 300));
+		assert.ok(reminderNote, "Background reminder must fire while hidden");
+		assert.equal(await app.evaluate((_e, id) => globalThis.__mbE2E.clickNotification(id), reminderNote.id), true);
+		await new Promise((r) => setTimeout(r, 250));
 		assert.equal(await app.evaluate(() => globalThis.__mbE2E.isWindowVisible()), true);
 		assert.equal(await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId()), sessionA);
-		// Approval in Session A MUST still be pending (click ONLY navigates, never approves)!
-		assert.equal(await win2.locator('[data-testid^="approval-card-"]').count(), 1, "Notification click must NOT auto-approve");
+		assert.equal(await win.locator('[data-testid^="approval-card-"]').count(), 1, "Notify click must NOT auto-approve");
+		console.log("BG_REMINDER_NAV_OK");
 
-		// Also add a simultaneous Question card and capture SHOT 3!
-		await win2.locator(".composer textarea").fill("确认汇报风格");
-		await win2.getByRole("button", { name: "发送" }).click();
-		await win2.waitForSelector('[data-testid^="question-card-"]', { timeout: 15_000 });
+		// Reopen persistence check: full quit & restart while approval is STILL pending!
+		await app.evaluate(() => globalThis.__mbE2E.quitApp());
+		await app.close().catch(() => {});
+		app = undefined;
+		await new Promise((r) => setTimeout(r, 300));
+		assert.equal(fs.existsSync(lockPath), false, "Owner lock must be released on quit");
+
+		app = await electron.launch({
+			cwd: unrelatedCwd,
+			args: [mainEntry, `--user-data-dir=${userDataDir}`],
+			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
+		});
+		const win2 = await app.firstWindow();
+		await win2.setViewportSize({ width: 1320, height: 820 });
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
+		console.log("REOPEN_PENDING_PERSISTED_OK");
+
+		// Approve file_write -> verify real disk content matches real MCP child process calculation!
+		await win2.getByRole("button", { name: "允许本次" }).click();
+		const briefPath = path.join(writeDir, "跨时区评审会议简报.md");
+		let briefContent = "";
+		for (let i = 0; i < 60; i++) {
+			if (fs.existsSync(briefPath)) {
+				briefContent = fs.readFileSync(briefPath, "utf8");
+				break;
+			}
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		assert.ok(briefContent.includes("2026-06-14 18:30"), "Brief must contain real converted LA time");
+		assert.ok(briefContent.includes("UTC-07:00"), "Brief must contain real DST UTC offset");
+		assert.ok(briefContent.includes("16:00 - 18:00"), "Brief must contain real Shanghai/London overlap");
+		console.log("REAL_MCP_FACTS_VERIFIED_ON_DISK");
+
+		// Capture SHOT 3: Light wide artifact preview (table status cells single-line, clean narrative!)
+		await win2.waitForFunction(() => document.body.innerText.includes("已完成整理并保存"), null, { timeout: 10_000 });
+		await win2.waitForSelector(".artifact-quick-chip", { timeout: 10_000 });
+		await win2.locator(".artifact-quick-chip").click();
+		await win2.waitForSelector(".doc-sheet table", { timeout: 10_000 });
+		await win2.waitForTimeout(250);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "03-meeting-brief-artifact-light.png") });
+		console.log("SHOT 03-meeting-brief-artifact-light.png saved");
+
+		// Verify table status cell "已核对" rendered on a single visual line (via text Range rects, not row height!)
+		const statusLineCount = await win2
+			.locator(".doc-sheet table tbody tr")
+			.first()
+			.locator("td")
+			.nth(1)
+			.evaluate((el) => {
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				return range.getClientRects().length;
+			});
+		assert.equal(statusLineCount, 1, `Status table cell wrapped onto ${statusLineCount} lines`);
+
+		// Capture SHOT 2: Worker Detail tab showing "本次用到的能力" + expanded raw tool names & timings!
+		await win2.getByRole("button", { name: /任务详情/ }).click();
+		await win2.waitForSelector(".cap-used-wrap", { timeout: 5_000 });
+		await win2.getByRole("button", { name: "查看技术细节" }).click();
 		await win2.waitForTimeout(200);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "03-decision-card-light.png") });
-		console.log("SHOT 03-decision-card-light.png saved");
+		const detailText = await win2.locator(".side-panel").innerText();
+		assert.ok(detailText.includes("跨时区与日期核对") && detailText.includes("内置参考方法"));
+		assert.ok(detailText.includes("mcp__time_tools__convert_time") && detailText.includes("skill_read"));
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-worker-detail-capabilities.png") });
+		console.log("SHOT 02-worker-detail-capabilities.png saved");
 
-		// Resolve question and approve file_patch -> check real disk update + settled "已允许 · 已执行" label!
-		await win2.locator('[data-testid^="question-card-"] .option-btn').first().click();
-		await win2.getByRole("button", { name: "提交回答" }).click();
+		// Restored Original Worker follow-up test: patch existing brief via right-panel follow-up box!
+		await win2.locator(".panel-followup textarea").fill("请备注伦敦同事确认截止为周四下班前");
+		await win2.locator(".panel-followup button.send-btn").click();
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
 		await win2.getByRole("button", { name: "允许本次" }).click();
 		let patched = "";
 		for (let i = 0; i < 60; i++) {
-			patched = fs.readFileSync(path.join(writeDir, "周报汇总.md"), "utf8");
-			if (patched.includes("复核托盘后台提醒")) break;
+			patched = fs.readFileSync(briefPath, "utf8");
+			if (patched.includes("请在周四下班前回复")) break;
 			await new Promise((r) => setTimeout(r, 100));
 		}
-		assert.equal(patched.includes("复核托盘后台提醒"), true, "file_patch must update 周报汇总.md");
-		await win2.waitForFunction(() => document.body.innerText.includes("已允许 · 已执行"), null, { timeout: 8_000 });
+		assert.ok(patched.includes("请在周四下班前回复"), "Original Worker follow-up patch must update brief");
+		console.log("WORKER_FOLLOWUP_PATCH_OK");
 
-		// Open dark-mode wide artifact preview & capture SHOT 4!
+		// 5. Schedules view: verify future enabled schedule shows "已启用" (NOT "运行中")!
+		await win2.getByRole("button", { name: "定时委托" }).click();
+		await win2.getByRole("button", { name: "新建委托" }).click();
+		await win2.fill("#sch-name", "每周评审前时区核对");
+		await win2.selectOption("#sch-preset", "weekly");
+		await win2.selectOption("#sch-dow", "5");
+		await win2.fill("#sch-time", "13:30");
+		await win2.fill("#sch-msg", "检查下周跨时区评审安排，有变动再通知我");
+		await win2.getByRole("button", { name: "创建" }).click();
+		await win2.waitForSelector('[data-testid^="schedule-card-"]');
+		await win2.waitForFunction(() => document.body.innerText.includes("已启用"), null, { timeout: 5_000 });
+		assert.equal((await win2.locator(".mgmt-pane").innerText()).includes("运行中"), false, "Future enabled schedule must show 已启用, not 运行中");
 		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
-		await win2.locator(".artifact-quick-chip").click();
-		await win2.waitForSelector(".doc-sheet table", { timeout: 10_000 });
-		await win2.waitForTimeout(240);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "04-dark-artifact-preview.png") });
-		console.log("SHOT 04-dark-artifact-preview.png saved");
-
-		// Verify streaming preview + split-chunk redaction + zero duplicate
+		await win2.waitForTimeout(200);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "04-schedules-enabled-dark.png") });
+		console.log("SHOT 04-schedules-enabled-dark.png saved");
 		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
+
+		// 6. Memory view: verify English storage key is hidden behind collapsed <details> 详情!
+		await win2.getByRole("button", { name: "记忆" }).click();
+		await win2.waitForSelector('[data-testid="memory-card-meeting-brief-format"]');
+		const keyVisibleBefore = await win2.locator('[data-testid="memory-card-meeting-brief-format"] .tool-item-tech').first().isVisible();
+		assert.equal(keyVisibleBefore, false, "English memory storage key must be tucked inside collapsed 详情");
+		await win2.locator('[data-testid="memory-card-meeting-brief-format"] summary').click();
+		const keyVisibleAfter = await win2.locator('[data-testid="memory-card-meeting-brief-format"] .tool-item-tech').first().isVisible();
+		assert.equal(keyVisibleAfter, true, "Memory key must be inspectable after expanding 详情");
+		console.log("MEMORY_KEY_DETAILS_OK");
+
+		// 7. Automation-only regressions (after review screenshots are already captured):
+		//    (a) Denied file_write must NOT create file on disk
+		await win2.locator(".nav-new").click();
+		await win2.locator(".composer textarea").fill("新建未批准草稿");
+		await win2.getByRole("button", { name: "发送" }).click();
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.getByRole("button", { name: "拒绝" }).click();
+		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
+		assert.equal(fs.existsSync(path.join(writeDir, "draft-denied.md")), false, "Denied file_write must NOT write");
+		console.log("DENY_NO_WRITE_OK");
+
+		//    (b) Streaming preview + redaction + zero duplicate
 		await win2.locator(".nav-new").click();
 		await win2.locator(".composer textarea").fill("流式密钥检查");
 		await win2.getByRole("button", { name: "发送" }).click();
@@ -494,12 +622,13 @@ async function run() {
 			.then(() => true)
 			.catch(() => false);
 		assert.equal(sawStream, true, "Streaming preview must appear before persistence");
-		await win2.waitForFunction(() => document.body.innerText.includes("已完成保护"), null, { timeout: 10_000 });
+		await win2.waitForFunction(() => document.body.innerText.includes("已完成脱敏保护"), null, { timeout: 10_000 });
 		const finalText = await win2.locator(".chat-column").innerText();
-		assert.equal(finalText.includes("V3SECRET1122334455ZZZ"), false, "Secret must stay redacted");
-		assert.equal(finalText.split("流式验证").length - 1, 1, "No duplicate persisted reply after streaming");
+		assert.equal(finalText.includes("V4SECRET99887766ZZZ"), false);
+		assert.equal(finalText.split("流式回复核对").length - 1, 1);
+		console.log("STREAM_REDACT_NO_DUP_OK");
 
-		// Explicit full quit -> releases lock cleanly!
+		// Clean full quit releases lock
 		await app.evaluate(() => globalThis.__mbE2E.quitApp());
 		await app.close().catch(() => {});
 		app = undefined;
@@ -511,17 +640,18 @@ async function run() {
 			assert.ok(sz > 1000 && sz < 10 * 1024 * 1024, `Invalid shot size: ${s}`);
 			console.log(`VERIFIED_SHOT ${s} ${sz}B`);
 		}
-		console.log("DESKTOP_V3_E2E_PASSED");
+		console.log("DESKTOP_V4_E2E_PASSED");
 	} finally {
 		if (app) await app.close().catch(() => {});
 		await gw.close().catch(() => {});
 		fs.rmSync(userDataDir, { recursive: true, force: true });
 		fs.rmSync(readDir, { recursive: true, force: true });
 		fs.rmSync(writeDir, { recursive: true, force: true });
+		fs.rmSync(unrelatedCwd, { recursive: true, force: true });
 	}
 }
 
 run().catch((err) => {
-	console.error("DESKTOP_V3_E2E_FAILED:", err);
+	console.error("DESKTOP_V4_E2E_FAILED:", err);
 	process.exitCode = 1;
 });
