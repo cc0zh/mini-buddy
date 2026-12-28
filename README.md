@@ -40,16 +40,18 @@ pnpm run check
 
 ## Minimal Interactive Dev Entry
 
+Under pnpm 10, pass flags directly (do not insert an extra `--`).
+
 List built-in providers and non-secret local auth status (only checks environment variables):
 
 ```bash
-pnpm run dev:chat -- --list-providers
+pnpm run dev:chat --list-providers
 ```
 
 List tool-capable chat models for a provider:
 
 ```bash
-pnpm run dev:chat -- --list-models --provider openai
+pnpm run dev:chat --list-models --provider openai
 ```
 
 ### Safe Credential Configuration (Real Models)
@@ -59,7 +61,7 @@ Set an API key **only in your local shell environment** before starting `dev:cha
 ```powershell
 # PowerShell example (session-only; pick the provider you already have a key for)
 $env:OPENAI_API_KEY = "<your-key>"
-pnpm run dev:chat -- --provider openai --model gpt-4o-mini
+pnpm run dev:chat --provider openai --model gpt-4o-mini
 ```
 
 Common provider environment variables supported by `@earendil-works/pi-ai`:
@@ -74,7 +76,7 @@ Custom OpenAI-compatible endpoint (local gateway / vLLM / Ollama / compatible pr
 
 ```powershell
 $env:MY_GATEWAY_KEY = "<your-key>"
-pnpm run dev:chat -- --base-url http://127.0.0.1:8000/v1 --model my-model --api-key-env MY_GATEWAY_KEY
+pnpm run dev:chat --base-url http://127.0.0.1:8000/v1 --model my-model --api-key-env MY_GATEWAY_KEY
 ```
 
 ### Interactive Commands
