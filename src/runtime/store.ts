@@ -679,6 +679,22 @@ export class RuntimeStore {
 		return row?.max_id ?? undefined;
 	}
 
+	getLatestEventId(): number | undefined {
+		const row = this.db.prepare("SELECT MAX(id) AS max_id FROM events").get() as
+			| { max_id: number | null }
+			| undefined;
+		return row?.max_id ?? undefined;
+	}
+
+	getRunAcceptEventId(sessionId: string, runId: string): number | undefined {
+		const row = this.db
+			.prepare(
+				"SELECT id FROM events WHERE session_id = ? AND run_id = ? AND type IN ('run.queued', 'run.started') ORDER BY id ASC LIMIT 1",
+			)
+			.get(sessionId, runId) as { id: number } | undefined;
+		return row?.id;
+	}
+
 	getLastUserMessageId(sessionId: string, runId?: string): number | undefined {
 		const row =
 			runId !== undefined

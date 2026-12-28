@@ -477,6 +477,16 @@ export class Runtime {
 		return this.store.getLatestMessageId();
 	}
 
+	getLatestEventId(): number | undefined {
+		this.assertOpen();
+		return this.store.getLatestEventId();
+	}
+
+	getRunAcceptEventId(sessionId: string, runId: string): number | undefined {
+		this.assertOpen();
+		return this.store.getRunAcceptEventId(sessionId, runId);
+	}
+
 	getLastUserMessageId(sessionId: string, runId?: string): number | undefined {
 		this.assertOpen();
 		return this.store.getLastUserMessageId(sessionId, runId);

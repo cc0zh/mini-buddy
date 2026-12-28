@@ -163,6 +163,18 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 				}
 				const prev = options.store.getByKey(params.key);
 				const prevEffective = prev ? prev.userQuote || prev.content : undefined;
+				if (prevEffective !== undefined && !hasSubstantiveEvidenceOverlap(prevEffective, [check.groundedText])) {
+					return jsonResult(
+						{
+							ok: false,
+							code: "USER_EVIDENCE_TARGET_MISMATCH",
+							error:
+								"Current genuine user quote does not substantively relate to the existing memory key being updated. " +
+								"Choose a matching key for this new topic or confirm with ask_user before overwriting an unrelated preference.",
+						},
+						true,
+					);
+				}
 				const modelDiffersFromUser =
 					normalizeEvidenceText(params.content) !== normalizeEvidenceText(check.groundedText);
 				const res = options.store.upsert(
@@ -172,7 +184,6 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 						title: clipGroundedTitle(check.groundedText),
 						content: check.groundedText,
 						keywords: "",
-						indexHint: `${params.title} ${params.keywords ?? ""}`,
 						pinned: params.pinned,
 						expectedVersion: params.expectedVersion,
 					},
@@ -216,16 +227,15 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 				}
 				const existing = options.store.getByKey(params.key);
 				if (existing) {
-					const indexedHint = options.store.getIndexedText(params.key);
-					const targetText = `${existing.key.replace(/[_./-]+/g, " ")} ${existing.title} ${existing.content} ${existing.keywords} ${indexedHint}`;
-					if (!hasSubstantiveEvidenceOverlap(targetText, check.authority.userTexts)) {
+					const targetText = existing.userQuote || existing.content;
+					if (!hasSubstantiveEvidenceOverlap(targetText, [check.groundedText])) {
 						return jsonResult(
 							{
 								ok: false,
 								code: "USER_EVIDENCE_TARGET_MISMATCH",
 								error:
-									"Current genuine user messages do not substantively identify this memory to delete. " +
-									"Do NOT delete an unrelated memory using a generic quote from the current turn. Confirm via ask_user first.",
+									"Current genuine user quote does not substantively identify this memory to delete. " +
+									"Do NOT delete an unrelated memory using fabricated metadata or a generic quote from the current turn. Confirm via ask_user first.",
 							},
 							true,
 						);

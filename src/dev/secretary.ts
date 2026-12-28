@@ -515,6 +515,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 					sourceSessionId: "cli:user",
 					sourceRunId: "cli:memory-delete",
 					originMessageId: runtime.getLatestMessageId(),
+					acceptEventId: runtime.getLatestEventId(),
 				},
 			);
 			console.log(JSON.stringify(res, null, 2));
@@ -804,6 +805,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 								sourceSessionId: secretary.id,
 								sourceRunId: "cli:memory-delete",
 								originMessageId: runtime.getLatestMessageId(),
+								acceptEventId: runtime.getLatestEventId(),
 							},
 						),
 					),

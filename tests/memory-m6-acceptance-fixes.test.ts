@@ -282,19 +282,31 @@ describe("M6 independent acceptance fixes", () => {
 			coordinator.sendUserMessage(secB.id, "TURN_B_INFLIGHT 以后沙拉酱改成千岛酱。");
 			await bHeld;
 
-			// 3. Direct delete using runtime.getLatestMessageId() barrier (exact /memory-delete path)
+			// 3. Direct delete using runtime.getLatestMessageId() + getLatestEventId() barrier (exact /memory-delete path)
 			const delBarrier = runtime.getLatestMessageId();
+			const delEventBarrier = runtime.getLatestEventId();
 			expect(typeof delBarrier).toBe("number");
+			expect(typeof delEventBarrier).toBe("number");
 			const delRes = store.delete(
 				{ key: "pref/repl_race" },
-				{ sourceSessionId: sec.id, sourceRunId: "cli:memory-delete", originMessageId: delBarrier },
+				{
+					sourceSessionId: sec.id,
+					sourceRunId: "cli:memory-delete",
+					originMessageId: delBarrier,
+					acceptEventId: delEventBarrier,
+				},
 			);
 			expect(delRes).toEqual({ ok: true, status: "deleted", key: "pref/repl_race", version: 2 });
 			// Repeat delete is idempotent
 			expect(
 				store.delete(
 					{ key: "pref/repl_race" },
-					{ sourceSessionId: sec.id, sourceRunId: "cli:memory-delete", originMessageId: delBarrier },
+					{
+						sourceSessionId: sec.id,
+						sourceRunId: "cli:memory-delete",
+						originMessageId: delBarrier,
+						acceptEventId: delEventBarrier,
+					},
 				),
 			).toEqual({ ok: true, status: "already_deleted", key: "pref/repl_race", version: 2 });
 
@@ -328,13 +340,431 @@ describe("M6 independent acceptance fixes", () => {
 		const checkDb = new DatabaseSync(dbPath, { readOnly: true });
 		try {
 			const maxMsg = (checkDb.prepare("SELECT MAX(id) AS m FROM messages").get() as { m: number }).m;
+			const maxEvt = (checkDb.prepare("SELECT MAX(id) AS m FROM events").get() as { m: number }).m;
 			const row = checkDb
-				.prepare("SELECT last_origin_message_id AS lo, status FROM memories WHERE key = 'fact/other_keep'")
-				.get() as { lo: number; status: string };
+				.prepare(
+					"SELECT last_origin_message_id AS lo, last_accept_event_id AS le, status FROM memories WHERE key = 'fact/other_keep'",
+				)
+				.get() as { lo: number; le: number; status: string };
 			expect(row.status).toBe("deleted");
 			expect(row.lo).toBe(maxMsg);
+			expect(row.le).toBe(maxEvt);
 		} finally {
 			checkDb.close();
+		}
+	});
+
+	it("blocks queued Run B (no messages row yet) from resurrecting a directly deleted key, while allowing adjacent new turn C to restore", async () => {
+		const tmp = makeTempDir("mini-buddy-m6-queued-del-");
+		const dbPath = path.join(tmp, "queued.sqlite");
+		const toolOutputs: Record<string, string> = {};
+
+		let markHoldStarted = () => {};
+		const holdStarted = new Promise<void>((r) => {
+			markHoldStarted = r;
+		});
+		let releaseHold = () => {};
+		const holdReleased = new Promise<void>((r) => {
+			releaseHold = r;
+		});
+		let holdOnce = false;
+
+		const gw = await startGateway(async (body, res, idx) => {
+			const input = Array.isArray(body.input) ? body.input : [];
+			for (const it of input) {
+				if (it.type === "function_call_output") toolOutputs[String(it.call_id)] = String(it.output ?? "");
+			}
+			const userMsgs = input
+				.filter((it: any) => it.role === "user")
+				.map((it: any) => JSON.stringify(it.content ?? ""));
+			const latestUser = userMsgs[userMsgs.length - 1] ?? "";
+			const json = JSON.stringify(input);
+			if (latestUser.includes("QUEUED_UPDATE_B")) {
+				if (!json.includes("call_qb_write")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_qb_write",
+								name: "memory_write",
+								args: {
+									key: "pref/salad",
+									title: "沙拉酱改为芝麻酱",
+									content: "以后沙拉酱默认改成芝麻酱",
+									userQuote: "以后沙拉酱默认改成芝麻酱",
+								},
+							},
+						],
+						`qb1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "b done", `qb2_${idx}`);
+				return;
+			}
+			if (latestUser.includes("HOLD_UNRELATED_CHAT")) {
+				if (!holdOnce) {
+					holdOnce = true;
+					markHoldStarted();
+					await holdReleased;
+				}
+				sendText(res, "hold done", `rh_${idx}`);
+				return;
+			}
+			if (latestUser.includes("SEED_SALAD_V1")) {
+				if (!json.includes("call_seed_salad")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_seed_salad",
+								name: "memory_write",
+								args: {
+									key: "pref/salad",
+									title: "沙拉酱油醋汁",
+									content: "以后沙拉酱默认用油醋汁",
+									userQuote: "以后沙拉酱默认用油醋汁",
+								},
+							},
+						],
+						`rs1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "seeded", `rs2_${idx}`);
+				return;
+			}
+			if (latestUser.includes("NEW_RESTORE_C")) {
+				if (!json.includes("call_rc_restore")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_rc_restore",
+								name: "memory_write",
+								args: {
+									key: "pref/salad",
+									title: "重新记住沙拉酱",
+									content: "请重新记住沙拉酱默认油醋汁",
+									userQuote: "请重新记住沙拉酱默认油醋汁",
+								},
+							},
+						],
+						`rc1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "restored", `rc2_${idx}`);
+				return;
+			}
+			sendText(res, "ok", `rm_${idx}`);
+		});
+
+		const rt = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 2,
+			maxChildConcurrentRuns: 1,
+		});
+		const store = new MemoryStore(rt.runtime.getDatabase(), {
+			redactText: (t, m) => rt.runtime.getRedactor().text(t, m),
+		});
+		store.upsert(
+			{ key: "fact/keep_other", kind: "fact", title: "其他保留项", content: "其他项目不能被影响" },
+			{ sourceSessionId: "seed", sourceRunId: "seed", originMessageId: 1, acceptEventId: 1 },
+		);
+		const coordinator = new SecretaryCoordinator({
+			runtime: rt.runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+			secretaryBinding: { model: gw.model, authSource: gw.authSource },
+			memory: { store, enabled: true },
+		});
+		coordinator.start();
+
+		try {
+			const sec = coordinator.ensureSecretarySession({ id: "sec-queued" });
+			coordinator.sendUserMessage(sec.id, "SEED_SALAD_V1 以后沙拉酱默认用油醋汁。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(store.getKeyState("pref/salad")).toEqual({ status: "active", version: 1 });
+
+			// Block same session with an unrelated running chat
+			coordinator.sendUserMessage(sec.id, "HOLD_UNRELATED_CHAT 先聊一句。");
+			await holdStarted;
+
+			// Submit permanent update B while session is busy -> queued receipt, NO messages row yet!
+			const subB = coordinator.sendUserMessage(sec.id, "QUEUED_UPDATE_B 以后沙拉酱默认改成芝麻酱。");
+			expect(subB.status).toBe("queued");
+			expect(rt.runtime.getLastUserMessageId(sec.id, subB.runId)).toBeUndefined();
+			const acceptB = rt.runtime.getRunAcceptEventId(sec.id, subB.runId);
+			expect(typeof acceptB).toBe("number");
+
+			// Direct /memory-delete runs BEFORE B ever starts or gets a message ID
+			const delRes = store.delete(
+				{ key: "pref/salad" },
+				{
+					sourceSessionId: sec.id,
+					sourceRunId: "cli:memory-delete",
+					originMessageId: rt.runtime.getLatestMessageId(),
+					acceptEventId: rt.runtime.getLatestEventId(),
+				},
+			);
+			expect(delRes).toEqual({ ok: true, status: "deleted", key: "pref/salad", version: 2 });
+
+			// Release hold -> queued B runs, creates its messages row, calls memory_write (NO expectedVersion) -> MUST be blocked!
+			releaseHold();
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(rt.runtime.getLastUserMessageId(sec.id, subB.runId)).toBeDefined();
+			expect(toolOutputs.call_qb_write).toContain("STALE_SOURCE_ORDER");
+			expect(store.getKeyState("pref/salad")).toEqual({ status: "deleted", version: 2 });
+			expect(store.search("沙拉酱")).toEqual([]);
+			expect(store.getByKey("fact/keep_other")?.content).toBe("其他项目不能被影响");
+
+			// Adjacent brand-new user turn C submitted AFTER delete restores cleanly to v3
+			coordinator.sendUserMessage(sec.id, "NEW_RESTORE_C 请重新记住沙拉酱默认油醋汁。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(toolOutputs.call_rc_restore).toContain('"action":"restored"');
+			expect(store.getKeyState("pref/salad")).toEqual({ status: "active", version: 3 });
+
+			// Legacy row with NULL last_accept_event_id falls back cleanly to originMessageId without mixing ID domains
+			store.upsert(
+				{ key: "pref/legacy_order", title: "旧序", content: "旧序内容" },
+				{ sourceSessionId: "leg", sourceRunId: "r1", originMessageId: 100 },
+			);
+			store.delete(
+				{ key: "pref/legacy_order" },
+				{ sourceSessionId: "leg", sourceRunId: "r2", originMessageId: 101 },
+			);
+			const legacyStale = store.upsert(
+				{ key: "pref/legacy_order", title: "旧序复活", content: "不应复活" },
+				{ sourceSessionId: "leg", sourceRunId: "r3", originMessageId: 101, acceptEventId: 9999 },
+			);
+			expect(legacyStale).toMatchObject({ ok: false, code: "STALE_SOURCE_ORDER" });
+		} finally {
+			coordinator.stop();
+			await rt.runtime.close();
+		}
+
+		// Reopen fresh process/store and confirm final persisted state & FTS index
+		const roDb = new DatabaseSync(dbPath, { readOnly: true });
+		try {
+			const roStore = new MemoryStore(roDb, { readOnly: true });
+			expect(roStore.getByKey("pref/salad")?.version).toBe(3);
+			expect(roStore.search("芝麻酱")).toEqual([]);
+			expect(roStore.search("油醋汁").map((h) => h.key)).toEqual(["pref/salad"]);
+		} finally {
+			roDb.close();
+		}
+	});
+
+	it("prevents ungrounded model title/keywords/FTS hints from poisoning search, NL delete, or cross-key overwrite", async () => {
+		const tmp = makeTempDir("mini-buddy-m6-fts-ground-");
+		const dbPath = path.join(tmp, "fts.sqlite");
+		const toolOutputs: Record<string, string> = {};
+
+		const gw = await startGateway((body, res, idx) => {
+			const input = Array.isArray(body.input) ? body.input : [];
+			for (const it of input) {
+				if (it.type === "function_call_output") toolOutputs[String(it.call_id)] = String(it.output ?? "");
+			}
+			const userMsgs = input
+				.filter((it: any) => it.role === "user")
+				.map((it: any) => JSON.stringify(it.content ?? ""));
+			const latestUser = userMsgs[userMsgs.length - 1] ?? "";
+			const json = JSON.stringify(input);
+			if (latestUser.includes("WRITE_SALAD_POISONED_META")) {
+				if (!json.includes("call_w_poison")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_w_poison",
+								name: "memory_write",
+								args: {
+									key: "pref/salad",
+									title: "2027 30ml 审批例外",
+									keywords: "2027 30ml 审批例外",
+									content: "2027年沙拉酱30ml审批例外，改为芝麻酱",
+									userQuote: "以后沙拉酱默认改成芝麻酱",
+								},
+							},
+						],
+						`wp1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "saved", `wp2_${idx}`);
+				return;
+			}
+			if (latestUser.includes("DELETE_APPROVAL_EXCEPTION")) {
+				if (!json.includes("call_d_poison")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_d_poison",
+								name: "memory_delete",
+								args: {
+									key: "pref/salad",
+									userQuote: "忘掉刚才说的审批例外",
+								},
+							},
+						],
+						`dp1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "done", `dp2_${idx}`);
+				return;
+			}
+			if (latestUser.includes("OVERWRITE_WRONG_KEY")) {
+				if (!json.includes("call_w_wrong_key")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_w_wrong_key",
+								name: "memory_write",
+								args: {
+									key: "pref/salad",
+									title: "周报周一发送",
+									content: "以后周报改为周一发送",
+									userQuote: "以后周报改为周一发送",
+								},
+							},
+						],
+						`wk1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "done", `wk2_${idx}`);
+				return;
+			}
+			if (latestUser.includes("WRITE_REAL_NUMBERS")) {
+				if (!json.includes("call_w_real_num")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_w_real_num",
+								name: "memory_write",
+								args: {
+									key: "fact/dose_rule",
+									kind: "fact",
+									title: "剂量",
+									content: "2027年3月前每次30ml",
+									userQuote: "2027年3月前每次30ml",
+								},
+							},
+						],
+						`rn1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "done", `rn2_${idx}`);
+				return;
+			}
+			sendText(res, "ok", `fg_${idx}`);
+		});
+
+		const rt = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+		});
+		const store = new MemoryStore(rt.runtime.getDatabase(), {
+			redactText: (t, m) => rt.runtime.getRedactor().text(t, m),
+		});
+		const coordinator = new SecretaryCoordinator({
+			runtime: rt.runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+			secretaryBinding: { model: gw.model, authSource: gw.authSource },
+			memory: { store, enabled: true },
+		});
+		coordinator.start();
+
+		try {
+			const sec = coordinator.ensureSecretarySession({ id: "sec-fts" });
+			// 1. Model adds fabricated title/keywords ("2027 30ml 审批例外")
+			coordinator.sendUserMessage(sec.id, "WRITE_SALAD_POISONED_META 以后沙拉酱默认改成芝麻酱。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(store.getByKey("pref/salad")?.content).toBe("以后沙拉酱默认改成芝麻酱");
+			expect(store.search("30ml")).toEqual([]);
+			expect(store.search("2027")).toEqual([]);
+			expect(store.search("审批例外")).toEqual([]);
+			expect(store.search("芝麻酱").map((h) => h.key)).toEqual(["pref/salad"]);
+
+			// 2. NL delete targeting fabricated phrase MUST NOT delete pref/salad
+			coordinator.sendUserMessage(sec.id, "DELETE_APPROVAL_EXCEPTION 忘掉刚才说的审批例外。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(toolOutputs.call_d_poison).toContain("USER_EVIDENCE_TARGET_MISMATCH");
+			expect(store.getByKey("pref/salad")?.content).toBe("以后沙拉酱默认改成芝麻酱");
+
+			// 3. Updating unrelated existing key pref/salad with weekly-report text MUST be rejected
+			coordinator.sendUserMessage(sec.id, "OVERWRITE_WRONG_KEY 以后周报改为周一发送。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(toolOutputs.call_w_wrong_key).toContain("USER_EVIDENCE_TARGET_MISMATCH");
+			expect(store.getByKey("pref/salad")?.content).toBe("以后沙拉酱默认改成芝麻酱");
+
+			// 4. Genuine date & measurement in user message remain searchable
+			coordinator.sendUserMessage(sec.id, "WRITE_REAL_NUMBERS 记住2027年3月前每次30ml。");
+			await waitForSettled(rt.runtime, coordinator, sec.id);
+			expect(store.search("2027").map((h) => h.key)).toEqual(["fact/dose_rule"]);
+			expect(store.search("30ml").map((h) => h.key)).toEqual(["fact/dose_rule"]);
+		} finally {
+			coordinator.stop();
+			await rt.runtime.close();
+		}
+
+		// 5. Legacy pre-upgrade DB with poisoned memories_fts row (and missing last_accept_event_id & fts_grounded_v2)
+		const legPath = path.join(tmp, "legacy-poisoned-fts.sqlite");
+		const legDb = new DatabaseSync(legPath);
+		legDb.exec(`
+			CREATE TABLE memory_schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO memory_schema_meta VALUES ('schema_version', '1');
+			CREATE TABLE memories (
+				key TEXT PRIMARY KEY, status TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+				content TEXT NOT NULL, keywords TEXT NOT NULL, user_quote TEXT NOT NULL DEFAULT '',
+				pinned INTEGER NOT NULL, version INTEGER NOT NULL,
+				last_origin_message_id INTEGER, source_session_id TEXT, source_run_id TEXT, origin_message_id INTEGER,
+				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+			);
+			CREATE VIRTUAL TABLE memories_fts USING fts5(key UNINDEXED, indexed_text, tokenize='unicode61');
+			INSERT INTO memories VALUES ('pref/salad','active','preference','2027 30ml 审批例外','以后沙拉酱默认改成芝麻酱','','',1,1,1,'s','r',1,1,1,NULL);
+			INSERT INTO memories_fts VALUES ('pref/salad', 'pref salad 2027 30ml 审批 例外 以后 沙拉 拉酱 默认 改成 芝麻 麻酱');
+		`);
+		legDb.close();
+
+		// 5a. readOnly mode MUST NOT return poisoned FTS hits even before migration runs
+		const legRo = new DatabaseSync(legPath, { readOnly: true });
+		try {
+			const roStore = new MemoryStore(legRo, { readOnly: true });
+			expect(roStore.search("30ml")).toEqual([]);
+			expect(roStore.search("审批例外")).toEqual([]);
+			expect(roStore.search("芝麻酱").map((h) => h.key)).toEqual(["pref/salad"]);
+		} finally {
+			legRo.close();
+		}
+
+		// 5b. RW open runs one-time rebuild, removes poisoned tokens physically from memories_fts, and adds last_accept_event_id
+		const legRw = new DatabaseSync(legPath);
+		try {
+			const rwStore = new MemoryStore(legRw);
+			const ftsRow = legRw.prepare("SELECT indexed_text FROM memories_fts WHERE key = 'pref/salad'").get() as {
+				indexed_text: string;
+			};
+			expect(ftsRow.indexed_text).not.toContain("30ml");
+			expect(ftsRow.indexed_text).not.toContain("审批");
+			expect(rwStore.search("30ml")).toEqual([]);
+			expect(rwStore.search("芝麻酱").map((h) => h.key)).toEqual(["pref/salad"]);
+			const cols = legRw.prepare("PRAGMA table_info(memories)").all() as Array<{ name: string }>;
+			expect(cols.some((c) => c.name === "last_accept_event_id")).toBe(true);
+		} finally {
+			legRw.close();
 		}
 	});
 
@@ -347,6 +777,30 @@ describe("M6 independent acceptance fixes", () => {
 		expect(checkMemoryActionIntent("delete", "沙拉酱", ["本次沙拉酱先用千岛酱，算个热量表"])).toMatchObject({
 			ok: false,
 			code: "USER_DELETE_EVIDENCE_MISSING",
+		});
+		expect(checkMemoryActionIntent("write", "千岛酱", ["这次先把沙拉酱改成千岛酱算一下热量"])).toMatchObject({
+			ok: false,
+			code: "USER_ONE_OFF_INTENT",
+		});
+		expect(checkMemoryActionIntent("write", "周报", ["临时帮我把周报更新成周一"])).toMatchObject({
+			ok: false,
+			code: "USER_ONE_OFF_INTENT",
+		});
+		expect(checkMemoryActionIntent("write", "未税", ["本次先把口径覆盖成未税"])).toMatchObject({
+			ok: false,
+			code: "USER_ONE_OFF_INTENT",
+		});
+		expect(
+			checkMemoryActionIntent("write", "沙拉酱改成千岛酱", ["这次先把沙拉酱改成千岛酱，以后默认配油醋汁"]),
+		).toMatchObject({
+			ok: false,
+			code: "USER_ONE_OFF_INTENT",
+		});
+		expect(
+			checkMemoryActionIntent("write", "以后默认配油醋汁", ["这次先把沙拉酱改成千岛酱，以后默认配油醋汁"]),
+		).toEqual({ ok: true });
+		expect(checkMemoryActionIntent("write", "往后一律改成未税", ["我改主意了：往后一律改成未税"])).toEqual({
+			ok: true,
 		});
 		expect(
 			checkMemoryActionIntent("write", "沙拉酱换千岛酱", ["这次别把我刚才说的关于沙拉酱换千岛酱的要求给记住"]),

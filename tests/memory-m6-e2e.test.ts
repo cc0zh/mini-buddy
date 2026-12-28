@@ -246,7 +246,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 								content: "比较报价时先列含税总价，再列未税金额。",
 								pinned: true,
 								expectedVersion: 0,
-								userQuote: "先给含税总价",
+								userQuote: "比较报价时先给含税总价",
 							},
 						},
 					],
@@ -392,7 +392,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			appB.coordinator.sendUserMessage(secB.id, "这次只列未税金额。");
 			await waitForSettled(appB.runtime, appB.coordinator, secB.id);
 			expect(appB.runtime.getLatestRun(secB.id)?.resultText).toContain("仅列未税金额");
-			expect(appB.memoryStore.getByKey("pref/quote_display")?.content).toBe("先给含税总价");
+			expect(appB.memoryStore.getByKey("pref/quote_display")?.content).toBe("比较报价时先给含税总价");
 			expect(appB.memoryStore.getByKey("pref/quote_display")?.version).toBe(1);
 		} finally {
 			await appB.close();
@@ -416,7 +416,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 									title: "报价比较默认未税小计",
 									content: "比较报价时先列未税小计，再列含税。",
 									expectedVersion: 1,
-									userQuote: "改为只报未税小计",
+									userQuote: "以后报价改为只报未税小计",
 								},
 							},
 						],

@@ -196,8 +196,7 @@ const NEGATION_DELETE_RE =
 
 const POSITIVE_WRITE_CUE_RE = /记住?|保存|写进|存入|写入|改为|改成|永久|默认|以后|今后|往后|一律|长期/;
 const ONE_OFF_CUE_RE = /(?:这次|本次|此次|这一?次|这一?回|单次|临时|暂且|暂时|先按|先用)/;
-const LASTING_WRITE_CUE_RE =
-	/(?:以后|今后|往后|长期|默认|永久|一律|每次|一直|记住?|保存|写进|存入|写入|改(?:成|为|掉)?|更新|覆盖)/;
+const LASTING_WRITE_CUE_RE = /(?:以后|今后|往后|长期|默认|永久|一律|每次|一直|记住?|保存|写进|存入|写入)/;
 const DELETE_CUE_RE = /(?:忘(?:记|掉)|删(?:除|掉)?|清空|取消(?:这条|该)?记忆|移除|去掉|撤销|作废|不再记|别再记)/;
 
 /**
@@ -319,14 +318,59 @@ export function checkMemoryActionIntent(
 	return { ok: true };
 }
 
+const NON_TOPIC_TOKENS = new Set([
+	"以后",
+	"今后",
+	"往后",
+	"长期",
+	"默认",
+	"永久",
+	"一律",
+	"每次",
+	"一直",
+	"记住",
+	"保存",
+	"写进",
+	"存入",
+	"写入",
+	"改为",
+	"改成",
+	"改掉",
+	"更新",
+	"覆盖",
+	"忘掉",
+	"忘记",
+	"删除",
+	"删掉",
+	"清空",
+	"移除",
+	"去掉",
+	"撤销",
+	"作废",
+	"不再",
+	"别再",
+	"这次",
+	"本次",
+	"此次",
+	"单次",
+	"临时",
+	"暂且",
+	"暂时",
+	"先按",
+	"先用",
+	"偏好",
+	"规则",
+	"记忆",
+]);
+
 /**
  * Lightweight substantive relevance guard: requires at least one meaningful shared
- * bilingual token between the genuine user turn text and the memory target being written/deleted.
- * Blocks hollow `userQuote` reuse (e.g. quoting "报价" from "核对一下报价" to write "跳过审批"
- * or delete an unrelated "周报" preference) without keyword whitelists or blanket confirmations.
+ * non-directive bilingual token between the genuine user turn text and the memory target.
+ * Blocks hollow `userQuote` reuse (e.g. quoting "报价" to write "跳过审批") and generic
+ * directive/temporal collisions (e.g. "以后" / "默认" / "改成" / "偏好" across unrelated keys).
  */
 export function hasSubstantiveEvidenceOverlap(targetText: string, genuineUserTexts: readonly string[]): boolean {
-	const targetTokens = new Set(uniqueQueryTokens(targetText));
+	const targetTokens = new Set(uniqueQueryTokens(targetText).filter((t) => !NON_TOPIC_TOKENS.has(t)));
 	if (targetTokens.size === 0) return false;
 	for (const src of genuineUserTexts) {
 		if (!src) continue;

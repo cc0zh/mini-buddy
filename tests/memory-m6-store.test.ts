@@ -56,8 +56,13 @@ describe("M6 MemoryStore, tokenizer, view, and evidence helpers", () => {
 				auth,
 			);
 
-			// Continuous CJK 2-gram middle hits ("含税" also appears inside "餐饮不含税", so rank puts pref/quote_display first)
-			expect(store.search("含税").map((h) => h.key)).toEqual(["pref/quote_display", "fact/travel_invoice"]);
+			// Continuous CJK 2-gram middle hits ("含税" also appears inside "餐饮不含税"; both occur once in content)
+			expect(
+				store
+					.search("含税")
+					.map((h) => h.key)
+					.sort(),
+			).toEqual(["fact/travel_invoice", "pref/quote_display"]);
 			expect(store.search("报价").map((h) => h.key)).toEqual(["pref/quote_display"]);
 			expect(store.search("发票").map((h) => h.key)).toEqual(["fact/travel_invoice"]);
 			expect(store.search("税率").map((h) => h.key)).toEqual(["pref/quote_display"]);

@@ -185,7 +185,7 @@ describe("M6 hardening regressions", () => {
 				key: "fact/old_code",
 				kind: "fact",
 				title: "旧项目代号规则",
-				content: "UNIQUE_TOOL_ONLY_FACT_7419 合同编号以 OLD-99 开头。",
+				content: "旧项目代号规则：UNIQUE_TOOL_ONLY_FACT_7419 合同编号以 OLD-99 开头。",
 				pinned: false,
 			},
 			{ sourceSessionId: "seed", sourceRunId: "seed", originMessageId: 1 },
@@ -195,7 +195,7 @@ describe("M6 hardening regressions", () => {
 				key: "fact/keep_code",
 				kind: "fact",
 				title: "保留项目代号规则",
-				content: "VALID_KEEP_FACT_8821 归档编号以 KEEP-01 开头。",
+				content: "保留项目代号规则：VALID_KEEP_FACT_8821 归档编号以 KEEP-01 开头。",
 				pinned: false,
 			},
 			{ sourceSessionId: "seed", sourceRunId: "seed", originMessageId: 2 },
@@ -825,7 +825,7 @@ describe("M6 hardening regressions", () => {
 
 			// Case C: Old command genuinely started AFTER v1 exists, BEFORE sec-E deletes it (real barrier, no expectedVersion!)
 			const seeded = store.upsert(
-				{ key: "pref/after_v1", title: "初始报价规则", content: "初始值 v1" },
+				{ key: "pref/after_v1", title: "初始报价规则", content: "报价规则初始值 v1" },
 				{ sourceSessionId: secC.id, sourceRunId: "seed-v1", originMessageId: 1 },
 			);
 			expect(seeded.ok).toBe(true);

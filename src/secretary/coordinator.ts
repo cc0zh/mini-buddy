@@ -175,12 +175,14 @@ export class SecretaryCoordinator {
 		}
 		const originMessageId =
 			this.runtime.getLastUserMessageId(execCtx.sessionId, execCtx.runId) ?? run.originMessageId;
+		const acceptEventId = this.runtime.getRunAcceptEventId(execCtx.sessionId, execCtx.runId);
 		return {
 			allowed: true,
 			userTexts,
 			sourceSessionId: execCtx.sessionId,
 			sourceRunId: execCtx.runId,
 			originMessageId,
+			acceptEventId,
 		};
 	}
 
