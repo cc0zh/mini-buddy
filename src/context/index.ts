@@ -396,7 +396,9 @@ function buildFoldPlaceholder(
 	meta: ToolResultSourceMeta,
 	role: string | undefined,
 ): string {
-	// Secretary cannot call history_read on its own msg:<id>; omit unreachable msg ref on session_* snapshots.
+	// Secretary's session_read/session_list snapshots stay re-queryable via their dedicated tools;
+	// omit self msg:<id> refs here so Secretary re-reads live Worker state (Secretary can still use
+	// history_read for its own user/assistant messages covered by summaries).
 	const isSecretarySnapshot =
 		toolMsg.toolName === "session_read" || toolMsg.toolName === "session_list" || role === "secretary";
 	const headerParts = [

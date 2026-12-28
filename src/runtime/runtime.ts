@@ -65,6 +65,9 @@ import type {
 	UndeliveredChildEventFilter,
 } from "./types.ts";
 
+export const OUTPUT_TRUNCATED_ERROR =
+	"OUTPUT_TRUNCATED: Model output was cut off by the output length limit before finishing.";
+
 interface ResolvedBinding {
 	tools: RuntimeToolSpec[];
 	limits?: AgentExecutionLimits;
@@ -2198,6 +2201,28 @@ export class Runtime {
 				});
 				if (updated) {
 					this.emit(ctx.sessionId, "run.failed", { errorSummary: safeErr }, ctx.runId);
+				}
+			} else if (ctx.lastStopReason === "length") {
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, OUTPUT_TRUNCATED_ERROR);
+				const partialText = ctx.lastAssistantText ?? "";
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+					expectedEpoch: ctx.epoch,
+					...(partialText ? { resultText: partialText } : {}),
+					errorSummary: OUTPUT_TRUNCATED_ERROR,
+					setFinishedAt: true,
+				});
+				if (updated) {
+					this.emit(
+						ctx.sessionId,
+						"run.failed",
+						{
+							errorSummary: OUTPUT_TRUNCATED_ERROR,
+							stopReason: "length",
+							truncated: true,
+							partialResultLength: partialText.length,
+						},
+						ctx.runId,
+					);
 				}
 			} else if (ctx.limitHit) {
 				const summary = `Stopped: reached ${ctx.limitHit.kind} limit (${ctx.limitHit.used}/${ctx.limitHit.limit}).`;

@@ -234,8 +234,9 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 				summaryCalls++;
 				const txt = JSON.stringify(body.input ?? []);
 				summaryInputs.push(txt);
-				// Verify summary call has ZERO tools and bounded max_output_tokens!
+				// Verify summary call has ZERO tools and a usable, bounded max_output_tokens!
 				expect(body.tools).toBeUndefined();
+				expect(body.max_output_tokens).toBeGreaterThanOrEqual(256);
 				expect(body.max_output_tokens).toBeLessThanOrEqual(1_024);
 				// Extract any EARLY_CODE or latest correction present in the input slice or previous summary.
 				const hasCode = txt.includes(EARLY_CODE);

@@ -564,6 +564,14 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			if (run?.resultText) {
 				console.log(`\n[secretary] ${run.resultText}\n`);
 			}
+		} else if (ev.type === "run.failed" && ev.sessionId === secretary.id) {
+			const run = ev.runId ? runtime.getRun(secretary.id, ev.runId) : undefined;
+			console.error(
+				`\n[secretary:failed] ${run?.errorSummary ?? String(ev.payload.errorSummary ?? "Run failed.")}\n`,
+			);
+			if (run?.resultText) {
+				console.error(`[secretary:truncated_partial] ${run.resultText}\n`);
+			}
 		} else if (ev.type === "run.waiting_input" && ev.sessionId === secretary.id) {
 			console.log(`\n[secretary:ask ${String(ev.payload.askId ?? "")}] ${String(ev.payload.prompt ?? "")}\n`);
 		} else if (ev.type === "run.waiting_approval" && ev.sessionId !== secretary.id) {
@@ -658,6 +666,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			}
 			coordinator.sendUserMessage(secretary.id, opts.prompt);
 			await waitForSettled(runtime, coordinator, secretary.id);
+			const latest = runtime.getLatestRun(secretary.id);
+			if (latest?.status === "failed") {
+				process.exitCode = 1;
+			}
 			return;
 		}
 

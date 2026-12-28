@@ -11,7 +11,7 @@ export {
 } from "./history-read.ts";
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
-export { openRuntime, Runtime } from "./runtime.ts";
+export { OUTPUT_TRUNCATED_ERROR, openRuntime, Runtime } from "./runtime.ts";
 export { getToolExecutionContext } from "./tool-runner.ts";
 export type {
 	CreateSessionOptions,

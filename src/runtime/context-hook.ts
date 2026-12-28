@@ -6,6 +6,7 @@ import {
 	type Model,
 	normalizeContext,
 } from "@earendil-works/pi-ai";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import {
 	applySummaryToMessages,
 	type ContextStrategy,
@@ -21,6 +22,7 @@ import type { RuntimeEventType } from "./types.ts";
 
 export const DEFAULT_MAX_COMPACTION_CALLS_PER_RUN = 2;
 export const DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS = 1_024;
+export const MIN_COMPACTION_OUTPUT_TOKENS = 256;
 
 export interface ContextHookDeps {
 	agent: Agent;
@@ -144,7 +146,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
-		const plan = planIncrementalCompaction({
+		let plan = planIncrementalCompaction({
 			messages: rawMessages,
 			resolveRef,
 			previousSummary: prev,
@@ -154,13 +156,47 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			return { compacted: false, reason: "no_compressible_slice" };
 		}
 
+		let summaryContext = normalizeContext({
+			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
+		});
+		// Reuse pi-ai's own output-budget clamp so we never burn a turn/request on a summary call
+		// whose effective max_output_tokens is too small to produce a usable summary.
+		let effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
+		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
+			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
+			const shrunkPlan = planIncrementalCompaction({
+				messages: rawMessages,
+				resolveRef,
+				previousSummary: prev,
+				maxChunkInputChars: shrunkChunkChars,
+			});
+			if (shrunkPlan) {
+				const shrunkContext = normalizeContext({
+					messages: [
+						{ role: "user", content: [{ type: "text", text: shrunkPlan.summaryPrompt }], timestamp: now() },
+					],
+				});
+				const shrunkOutputTokens = clampMaxTokensToContext(model, shrunkContext, outputReserve);
+				if (shrunkOutputTokens >= MIN_COMPACTION_OUTPUT_TOKENS) {
+					plan = shrunkPlan;
+					summaryContext = shrunkContext;
+					effectiveOutputTokens = shrunkOutputTokens;
+				}
+			}
+		}
+		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS) {
+			emit("context.compaction_skipped", {
+				trigger,
+				reason: "summary_budget_insufficient",
+				effectiveOutputTokens,
+				minOutputTokens: MIN_COMPACTION_OUTPUT_TOKENS,
+			});
+			return { compacted: false, reason: "summary_budget_insufficient" };
+		}
+
 		// Charge against Run's existing maxTurns budget before dispatching the auxiliary summary request.
 		chargeBudgetTurn();
 		compactionCallsUsed++;
-
-		const summaryContext = normalizeContext({
-			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
-		});
 		let resultMsg: AssistantMessage;
 		try {
 			const stream = await baseStreamFn(model, summaryContext, {
@@ -181,9 +217,13 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			emit("context.compaction_skipped", { trigger, reason: "summary_response_error" });
 			return { compacted: false, reason: "summary_response_error" };
 		}
-		if (resultMsg.stopReason === "length" && !extractStreamText(resultMsg).trim()) {
+		if (resultMsg.stopReason === "length") {
 			emit("context.compaction_skipped", { trigger, reason: "summary_truncated" });
 			return { compacted: false, reason: "summary_truncated" };
+		}
+		if (resultMsg.stopReason !== "stop") {
+			emit("context.compaction_skipped", { trigger, reason: "summary_incomplete_stop" });
+			return { compacted: false, reason: "summary_incomplete_stop" };
 		}
 
 		const rawText = redactor.text(extractStreamText(resultMsg));
