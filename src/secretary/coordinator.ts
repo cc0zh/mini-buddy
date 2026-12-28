@@ -16,6 +16,12 @@ import type {
 	SubmitRunResult,
 } from "../runtime/index.ts";
 import {
+	buildTimeContextViewText,
+	createScheduleTools,
+	type ScheduleMutationAuthority,
+	type Scheduler,
+} from "../scheduler/index.ts";
+import {
 	buildSecretarySystemPrompt,
 	buildWorkerSystemPrompt,
 	type RoleCapabilities,
@@ -89,6 +95,7 @@ export interface SecretaryCoordinatorOptions {
 	createWorkerBinding: () => SessionExecutionBinding;
 	secretaryBinding?: Omit<SessionExecutionBinding, "tools">;
 	memory?: SecretaryMemoryOptions;
+	scheduler?: Scheduler;
 	maxAutoRounds?: number;
 	maxPreviewChars?: number;
 	onDelivery?: (summary: DeliveryAttemptSummary) => void;
@@ -108,6 +115,7 @@ export class SecretaryCoordinator {
 	private readonly createWorkerBinding: () => SessionExecutionBinding;
 	private readonly secretaryBinding: Omit<SessionExecutionBinding, "tools">;
 	private readonly memory?: SecretaryMemoryOptions;
+	private readonly scheduler?: Scheduler;
 	private readonly maxAutoRounds: number;
 	private readonly maxPreviewChars?: number;
 	private readonly onDelivery?: (summary: DeliveryAttemptSummary) => void;
@@ -121,6 +129,7 @@ export class SecretaryCoordinator {
 		this.createWorkerBinding = options.createWorkerBinding;
 		this.secretaryBinding = options.secretaryBinding ?? {};
 		this.memory = options.memory;
+		this.scheduler = options.scheduler;
 		const maxAuto = options.maxAutoRounds ?? DEFAULT_MAX_AUTO_ROUNDS;
 		if (!Number.isSafeInteger(maxAuto) || maxAuto <= 0) {
 			throw new Error(`Invalid maxAutoRounds: expected positive integer, got ${maxAuto}.`);
@@ -212,6 +221,43 @@ export class SecretaryCoordinator {
 		return { allowed: true, evidence };
 	}
 
+	private resolveScheduleMutationAuthority(
+		secretarySessionId: string,
+		execCtx: { sessionId: string; runId: string; toolCallId: string },
+	): ScheduleMutationAuthority {
+		if (execCtx.sessionId !== secretarySessionId) {
+			return {
+				allowed: false,
+				code: "SCHEDULE_ROLE_FORBIDDEN",
+				reason: "Only the owning secretary session may mutate schedules.",
+			};
+		}
+		const session = this.runtime.getSession(execCtx.sessionId);
+		if (!session || session.role !== "secretary") {
+			return {
+				allowed: false,
+				code: "SCHEDULE_ROLE_FORBIDDEN",
+				reason: "Workers and non-secretary sessions cannot mutate schedules.",
+			};
+		}
+		const run = this.runtime.getRun(execCtx.sessionId, execCtx.runId);
+		if (!run) {
+			return {
+				allowed: false,
+				code: "RUN_NOT_FOUND",
+				reason: `Run "${execCtx.runId}" not found.`,
+			};
+		}
+		if (run.inputKind !== "user") {
+			return {
+				allowed: false,
+				code: "NOTICE_RUN_FORBIDDEN",
+				reason: "System notice or scheduled runs cannot create, update, pause, resume, or cancel schedules.",
+			};
+		}
+		return { allowed: true, source: "user_run", sourceRunId: run.id };
+	}
+
 	/**
 	 * Ensure a dedicated `role="secretary"` session exists and rebind ONLY:
 	 * - this secretary's coordination tools (zero execution tools)
@@ -220,9 +266,11 @@ export class SecretaryCoordinator {
 	 */
 	ensureSecretarySession(options: { id?: string; title?: string } = {}): SessionRecord {
 		const memoryEnabled = this.memory !== undefined && this.memory.enabled !== false;
+		const schedulerEnabled = this.scheduler !== undefined;
 		const secretaryPrompt = buildSecretarySystemPrompt({
 			...this.capabilities,
 			memoryEnabled,
+			schedulerEnabled,
 		});
 		const workerPrompt = buildWorkerSystemPrompt(this.capabilities);
 		let session: SessionRecord;
@@ -272,14 +320,43 @@ export class SecretaryCoordinator {
 				}),
 			);
 		}
-		const memViewProvider =
-			memoryEnabled && this.memory
+		if (this.scheduler) {
+			const sched = this.scheduler;
+			secretaryTools.push(
+				...createScheduleTools({
+					scheduler: sched,
+					secretarySessionId: session.id,
+					getMutationAuthority: (execCtx) => this.resolveScheduleMutationAuthority(session.id, execCtx),
+				}),
+			);
+		}
+		const viewProvider =
+			(memoryEnabled && this.memory) || this.scheduler
 				? () => {
-						const msg = buildMemoryViewMessage(this.memory!.store, {
-							pinnedBudgetChars: this.memory!.pinnedBudgetChars,
-							catalogBudgetChars: this.memory!.catalogBudgetChars,
-						});
-						return msg ? [msg] : [];
+						const out: import("../engine/index.ts").AgentMessage[] = [];
+						if (this.scheduler) {
+							out.push({
+								role: "user",
+								content: [
+									{
+										type: "text",
+										text: buildTimeContextViewText(
+											this.scheduler.getNow(),
+											this.scheduler.getDefaultTimezone(),
+										),
+									},
+								],
+								timestamp: 0,
+							});
+						}
+						if (memoryEnabled && this.memory) {
+							const msg = buildMemoryViewMessage(this.memory.store, {
+								pinnedBudgetChars: this.memory.pinnedBudgetChars,
+								catalogBudgetChars: this.memory.catalogBudgetChars,
+							});
+							if (msg) out.push(msg);
+						}
+						return out;
 					}
 				: false;
 		const memViewProjector = this.memory
@@ -297,7 +374,7 @@ export class SecretaryCoordinator {
 			...this.secretaryBinding,
 			tools: secretaryTools,
 			enableHistoryRead: true,
-			getContextViewMessages: memViewProvider,
+			getContextViewMessages: viewProvider,
 			projectMessageForView: memViewProjector,
 		});
 

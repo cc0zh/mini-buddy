@@ -11,6 +11,7 @@ import {
 	selectConfiguredModel,
 } from "../model/index.ts";
 import { openRuntime, type Runtime, type SessionExecutionBinding } from "../runtime/index.ts";
+import { formatNotificationLine, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, deletePersonalMemory, SecretaryCoordinator } from "../secretary/index.ts";
 import {
 	createCalculateTool,
@@ -40,6 +41,17 @@ export interface SecretaryCliOptions {
 	disableMemory: boolean;
 	memoryList: boolean;
 	memoryDeleteKey?: string;
+	scheduleList: boolean;
+	scheduleAdd: boolean;
+	scheduleName?: string;
+	scheduleMessage?: string;
+	scheduleAt?: string;
+	scheduleAfterMs?: number;
+	scheduleCron?: string;
+	scheduleTz?: string;
+	schedulePauseId?: string;
+	scheduleResumeId?: string;
+	scheduleCancelId?: string;
 	allowDomains: string[];
 	searchProvider: WebSearchProviderKind;
 	searchApiKeyEnv?: string;
@@ -81,6 +93,8 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		enableWeb: false,
 		disableMemory: false,
 		memoryList: false,
+		scheduleList: false,
+		scheduleAdd: false,
 		allowDomains: [],
 		searchProvider: "auto",
 		api: "openai-responses",
@@ -174,6 +188,39 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			case "--memory-delete":
 				opts.memoryDeleteKey = takeNonBlankValue(i++, arg);
 				break;
+			case "--schedules":
+				opts.scheduleList = true;
+				break;
+			case "--schedule-add":
+				opts.scheduleAdd = true;
+				break;
+			case "--schedule-name":
+				opts.scheduleName = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-message":
+				opts.scheduleMessage = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-at":
+				opts.scheduleAt = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-after-ms":
+				opts.scheduleAfterMs = takePosInt(i++, arg);
+				break;
+			case "--schedule-cron":
+				opts.scheduleCron = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-tz":
+				opts.scheduleTz = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-pause":
+				opts.schedulePauseId = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-resume":
+				opts.scheduleResumeId = takeNonBlankValue(i++, arg);
+				break;
+			case "--schedule-cancel":
+				opts.scheduleCancelId = takeNonBlankValue(i++, arg);
+				break;
 			case "--approve":
 				seenApprove.count++;
 				if (seenApprove.count > 1) {
@@ -259,10 +306,15 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		(opts.prompt !== undefined ? 1 : 0) +
 		(opts.status ? 1 : 0) +
 		(opts.memoryList ? 1 : 0) +
-		(opts.memoryDeleteKey ? 1 : 0);
+		(opts.memoryDeleteKey ? 1 : 0) +
+		(opts.scheduleList ? 1 : 0) +
+		(opts.scheduleAdd ? 1 : 0) +
+		(opts.schedulePauseId ? 1 : 0) +
+		(opts.scheduleResumeId ? 1 : 0) +
+		(opts.scheduleCancelId ? 1 : 0);
 	if (actionCount > 1) {
 		throw new Error(
-			"Conflicting action flags: specify only one of --approve, --deny, --ask, --prompt, --status, --memory-list, or --memory-delete per invocation.",
+			"Conflicting action flags: specify only one action flag per invocation (e.g. --prompt, --status, --schedules, --schedule-add/pause/resume/cancel, --memory-list/delete, --approve/deny/ask).",
 		);
 	}
 	return opts;
@@ -303,6 +355,17 @@ Options:
   --no-memory              Disable personal memory injection and memory_* tools (preserves stored data)
   --memory-list            Read-only listing of active personal memories (0 model calls)
   --memory-delete <key>    Delete an active personal memory by key (0 model calls)
+  --schedules              Read-only listing of schedules and recent delivery records (0 model calls, no lock)
+  --schedule-add           Add a direct Notify reminder (host action, 0 model calls; does not start timers)
+    --schedule-name <t>    Reminder title (required with --schedule-add)
+    --schedule-message <t> Reminder display text (required with --schedule-add)
+    --schedule-at <t>      Once target (ISO-8601 w/ offset, "YYYY-MM-DD HH:mm(:ss)?", or epoch ms)
+    --schedule-after-ms <n> Once relative delay in ms (mutually exclusive with --schedule-at / --schedule-cron)
+    --schedule-cron <expr> 5-field Vixie cron expression (min hour dom month dow)
+    --schedule-tz <iana>   Optional IANA timezone (default: system local IANA)
+  --schedule-pause <id>    Pause a reminder (0 model calls)
+  --schedule-resume <id>   Resume a reminder (0 model calls)
+  --schedule-cancel <id>   Cancel a reminder (preserves history, 0 model calls)
   --resume-pending         Explicitly resume pending runs and replay undelivered child events
   --help                   Show this help`);
 }
@@ -464,7 +527,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		return;
 	}
 
-	if (opts.status || opts.memoryList) {
+	if (opts.status || opts.memoryList || opts.scheduleList) {
 		const dummyModel = {
 			id: "readonly",
 			name: "readonly",
@@ -482,9 +545,78 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			if (opts.memoryList) {
 				const memStore = new MemoryStore(runtime.getDatabase(), { readOnly: true });
 				console.log(JSON.stringify({ memories: memStore.listActive() }, null, 2));
+			} else if (opts.scheduleList) {
+				const sched = new Scheduler(runtime.getDatabase(), { readOnly: true });
+				console.log(
+					JSON.stringify(
+						{
+							defaultTimezone: sched.getDefaultTimezone(),
+							schedules: sched.list(opts.sessionId, {
+								includeCancelled: true,
+								includeCompleted: true,
+								includeRuns: true,
+							}),
+						},
+						null,
+						2,
+					),
+				);
 			} else {
 				console.log(formatStatusSnapshot(runtime, opts.sessionId));
 			}
+		} finally {
+			await runtime.close();
+		}
+		return;
+	}
+
+	if (opts.scheduleAdd || opts.schedulePauseId || opts.scheduleResumeId || opts.scheduleCancelId) {
+		const dummyModel = {
+			id: "local",
+			name: "local",
+			api: opts.api,
+			provider: "local",
+			baseUrl: "",
+			reasoning: false,
+			input: ["text" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 4096,
+		};
+		const { runtime } = openRuntime({ dbPath: opts.dbPath, defaultModel: dummyModel });
+		try {
+			const sched = new Scheduler(runtime.getDatabase());
+			const hostAuth = { allowed: true as const, source: "host" as const };
+			let res: ReturnType<Scheduler["create"]>;
+			if (opts.scheduleAdd) {
+				if (!opts.scheduleName || !opts.scheduleMessage) {
+					console.error("Missing --schedule-name or --schedule-message for --schedule-add.");
+					process.exitCode = 1;
+					return;
+				}
+				const isCron = opts.scheduleCron !== undefined;
+				res = sched.create(
+					opts.sessionId,
+					{
+						name: opts.scheduleName,
+						message: opts.scheduleMessage,
+						kind: isCron ? "cron" : "once",
+						...(isCron ? { cron: opts.scheduleCron } : {}),
+						...(opts.scheduleAt !== undefined ? { at: opts.scheduleAt } : {}),
+						...(opts.scheduleAfterMs !== undefined ? { afterMs: opts.scheduleAfterMs } : {}),
+						...(opts.scheduleTz !== undefined ? { timezone: opts.scheduleTz } : {}),
+					},
+					hostAuth,
+				);
+			} else if (opts.schedulePauseId) {
+				res = sched.update(opts.sessionId, { id: opts.schedulePauseId, enabled: false }, hostAuth);
+			} else if (opts.scheduleResumeId) {
+				res = sched.update(opts.sessionId, { id: opts.scheduleResumeId, enabled: true }, hostAuth);
+			} else {
+				res = sched.cancel(opts.sessionId, opts.scheduleCancelId!, hostAuth);
+			}
+			console.log(JSON.stringify(res, null, 2));
+			if (!res.ok) process.exitCode = 1;
 		} finally {
 			await runtime.close();
 		}
@@ -591,6 +723,12 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		readOnly: opts.disableMemory,
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 	});
+	const scheduler = new Scheduler(runtime.getDatabase(), {
+		onNotify: (event) => {
+			console.log(`\n${formatNotificationLine(event)}\n`);
+			return true;
+		},
+	});
 
 	const coordinator = new SecretaryCoordinator({
 		runtime,
@@ -607,6 +745,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
 			writableRootLabels: opts.allowWriteDirs.map((d) => path.basename(d)),
 			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			schedulerEnabled: true,
 		},
 		createWorkerBinding,
 		secretaryBinding: {
@@ -615,6 +754,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
 		},
 		memory: { store: memoryStore, enabled: !opts.disableMemory },
+		scheduler,
 		maxAutoRounds: opts.maxAutoRounds,
 		onDelivery: (summary) => {
 			for (const d of summary.suppressedLimit) {
@@ -749,11 +889,13 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			maxChildConcurrentRuns !== undefined
 				? `maxConcurrent=${opts.maxConcurrentRuns}, maxWorkers=${maxChildConcurrentRuns}, reservedMain=1`
 				: "maxConcurrent=1 (serial)";
+		// Only start live reminder timers in explicit interactive running mode.
+		scheduler.start();
 		console.log(
-			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, memory=${opts.disableMemory ? "off" : "on"}, ${slotSummary})`,
+			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, memory=${opts.disableMemory ? "off" : "on"}, tz=${scheduler.getDefaultTimezone()}, ${slotSummary})`,
 		);
 		console.log(
-			"Commands: /workers, /status, /memory, /memory-delete <key>, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop [sessionId] <runId>, /exit",
+			"Commands: /workers, /status, /memory, /memory-delete <key>, /schedules [all], /schedule-pause <id>, /schedule-resume <id>, /schedule-cancel <id>, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop [sessionId] <runId>, /exit",
 		);
 
 		const rl = readline.createInterface({
@@ -771,6 +913,47 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			}
 			if (line === "/memory") {
 				console.log(JSON.stringify({ enabled: !opts.disableMemory, memories: memoryStore.listActive() }, null, 2));
+				continue;
+			}
+			if (line === "/schedules" || line === "/schedules all") {
+				const includeAll = line === "/schedules all";
+				console.log(
+					JSON.stringify(
+						{
+							defaultTimezone: scheduler.getDefaultTimezone(),
+							schedules: scheduler.list(secretary.id, {
+								includeCancelled: includeAll,
+								includeCompleted: includeAll,
+								includeRuns: true,
+							}),
+						},
+						null,
+						2,
+					),
+				);
+				continue;
+			}
+			if (line.startsWith("/schedule-pause ") || line.startsWith("/schedule-resume ")) {
+				const isPause = line.startsWith("/schedule-pause ");
+				const id = line.slice((isPause ? "/schedule-pause " : "/schedule-resume ").length).trim();
+				if (!id) {
+					console.error(`Usage: ${isPause ? "/schedule-pause" : "/schedule-resume"} <id>`);
+					continue;
+				}
+				console.log(
+					JSON.stringify(
+						scheduler.update(secretary.id, { id, enabled: !isPause }, { allowed: true, source: "host" }),
+					),
+				);
+				continue;
+			}
+			if (line.startsWith("/schedule-cancel ")) {
+				const id = line.slice("/schedule-cancel ".length).trim();
+				if (!id) {
+					console.error("Usage: /schedule-cancel <id>");
+					continue;
+				}
+				console.log(JSON.stringify(scheduler.cancel(secretary.id, id, { allowed: true, source: "host" })));
 				continue;
 			}
 			if (line.startsWith("/memory-delete ")) {
@@ -877,6 +1060,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		}
 		rl.close();
 	} finally {
+		scheduler.stop();
 		coordinator.stop();
 		unsub();
 		await runtime.close();
