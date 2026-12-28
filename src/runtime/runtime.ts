@@ -80,6 +80,7 @@ interface ResolvedBinding {
 	contextStrategy?: ContextStrategy | false;
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
 	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
+	includeHistoryRun?: ((candidateRun: RunRecord, activeRun: RunRecord) => boolean) | false;
 }
 
 interface PendingSteer {
@@ -424,6 +425,7 @@ export class Runtime {
 			contextStrategy: options.contextStrategy,
 			getContextViewMessages: options.getContextViewMessages,
 			projectMessageForView: options.projectMessageForView,
+			includeHistoryRun: options.includeHistoryRun,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -449,6 +451,8 @@ export class Runtime {
 				binding.getContextViewMessages !== undefined ? binding.getContextViewMessages : prev.getContextViewMessages,
 			projectMessageForView:
 				binding.projectMessageForView !== undefined ? binding.projectMessageForView : prev.projectMessageForView,
+			includeHistoryRun:
+				binding.includeHistoryRun !== undefined ? binding.includeHistoryRun : prev.includeHistoryRun,
 		});
 	}
 
@@ -492,9 +496,14 @@ export class Runtime {
 		return this.store.getLastUserMessageId(sessionId, runId);
 	}
 
-	countConsecutiveNoticeRuns(sessionId: string, limit = 100): number {
+	countConsecutiveNoticeRuns(sessionId: string, limit = 100, triggerChainId?: string): number {
 		this.assertOpen();
-		return this.store.countConsecutiveNoticeRuns(sessionId, limit);
+		return this.store.countConsecutiveNoticeRuns(sessionId, limit, triggerChainId);
+	}
+
+	listRunsByTriggerChain(triggerChainId: string): RunRecord[] {
+		this.assertOpen();
+		return this.store.listRunsByTriggerChain(triggerChainId);
 	}
 
 	listUndeliveredChildEvents(filter?: UndeliveredChildEventFilter): RuntimeEvent[] {
@@ -664,6 +673,7 @@ export class Runtime {
 				sourceEventId: options.sourceEventId,
 				originMessageId: options.originMessageId,
 				originRunId: options.originRunId,
+				triggerChainId: options.triggerChainId,
 				inputKind: options.inputKind ?? "user",
 			});
 			this.emit(
@@ -690,6 +700,7 @@ export class Runtime {
 			sourceEventId: options.sourceEventId,
 			originMessageId: options.originMessageId,
 			originRunId: options.originRunId,
+			triggerChainId: options.triggerChainId,
 			inputKind: options.inputKind ?? "user",
 		});
 		this.emit(
@@ -1886,7 +1897,18 @@ export class Runtime {
 	private launchRun(run: RunRecord, kind: "prompt" | "continue"): void {
 		const binding = this.getBinding(run.sessionId);
 		const session = this.store.getSession(run.sessionId)!;
-		const historyRows = this.store.listMessages(run.sessionId);
+		const allHistoryRows = this.store.listMessages(run.sessionId);
+		const runFilter = binding.includeHistoryRun || undefined;
+		const historyRows = (() => {
+			if (!runFilter) return allHistoryRows;
+			const runById = new Map(this.store.listRuns(run.sessionId).map((r) => [r.id, r]));
+			return allHistoryRows.filter((m) => {
+				if (m.role === "system" || !m.runId || m.runId === run.id) return true;
+				const candidate = runById.get(m.runId);
+				if (!candidate) return true;
+				return runFilter(candidate, run);
+			});
+		})();
 		const history = historyRows.map((m) => m.message);
 		const refByMessageObj = new WeakMap<AgentMessage, ToolResultRefInfo>();
 		const registerHistoryRows = (rows: readonly StoredMessageRecord[]) => {

@@ -114,6 +114,7 @@ export interface RunRecord {
 	sourceEventId?: number;
 	originMessageId?: number;
 	originRunId?: string;
+	triggerChainId?: string;
 	inputKind: RunInputKind;
 	createdAt: number;
 	startedAt?: number;
@@ -258,6 +259,11 @@ export interface SessionExecutionBinding {
 	 * Pass `false` to clear any previous projector.
 	 */
 	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
+	/**
+	 * Optional whole-run history filter applied when building outbound model context for `activeRun`.
+	 * Raw SQLite messages stay intact; filtering at run granularity preserves tool call/result pairing.
+	 */
+	includeHistoryRun?: ((candidateRun: RunRecord, activeRun: RunRecord) => boolean) | false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {
@@ -276,6 +282,11 @@ export interface SubmitRunOptions {
 	sourceEventId?: number;
 	originMessageId?: number;
 	originRunId?: string;
+	/**
+	 * Optional structured correlation ID linking an automated trigger run and all child/notice runs
+	 * spawned from it so each automated chain gets its own independent `maxAutoRounds` quota.
+	 */
+	triggerChainId?: string;
 	inputKind?: RunInputKind;
 	/** When true, return an existing run for the same (sessionId, runId) instead of throwing. */
 	idempotent?: boolean;

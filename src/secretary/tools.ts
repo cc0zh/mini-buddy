@@ -119,7 +119,7 @@ function findOrigin(
 	runtime: Runtime,
 	secretarySessionId: string,
 	execRunId: string | undefined,
-): { originMessageId?: number; originRunId?: string } {
+): { originMessageId?: number; originRunId?: string; triggerChainId?: string } {
 	if (!execRunId) return {};
 	const execRun = runtime.getRun(secretarySessionId, execRunId);
 	if (!execRun) return {};
@@ -129,6 +129,7 @@ function findOrigin(
 		// the global latest user message (which may be an unrelated interleaved chat turn).
 		let originMessageId = execRun.originMessageId;
 		let originRunId = execRun.originRunId;
+		let triggerChainId = execRun.triggerChainId;
 		if (originMessageId === undefined && execRun.sourceEventId !== undefined) {
 			const workers = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
 			for (const w of workers) {
@@ -138,6 +139,7 @@ function findOrigin(
 					if (srcRun) {
 						originMessageId = srcRun.originMessageId;
 						originRunId = originRunId ?? srcRun.originRunId;
+						triggerChainId = triggerChainId ?? srcRun.triggerChainId;
 						break;
 					}
 				}
@@ -146,6 +148,7 @@ function findOrigin(
 		return {
 			...(originMessageId !== undefined ? { originMessageId } : {}),
 			...(originRunId !== undefined ? { originRunId } : {}),
+			...(triggerChainId !== undefined ? { triggerChainId } : {}),
 		};
 	}
 
@@ -206,6 +209,7 @@ function ensureWorkerBoundAndDispatched(
 		idempotent: true,
 		originMessageId: origin.originMessageId,
 		originRunId: origin.originRunId,
+		triggerChainId: origin.triggerChainId,
 		inputKind: "user",
 	});
 
@@ -822,6 +826,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					idempotent: true,
 					originMessageId: origin.originMessageId,
 					originRunId: origin.originRunId,
+					triggerChainId: origin.triggerChainId,
 					inputKind: "user",
 				});
 				const queuedBehindActive = Boolean(activeRun && submitted.status === "queued");

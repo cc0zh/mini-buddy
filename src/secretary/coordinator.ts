@@ -327,9 +327,22 @@ export class SecretaryCoordinator {
 					scheduler: sched,
 					secretarySessionId: session.id,
 					getMutationAuthority: (execCtx) => this.resolveScheduleMutationAuthority(session.id, execCtx),
+					getActiveTriggerChainId: (execCtx) =>
+						this.runtime.getRun(execCtx.sessionId, execCtx.runId)?.triggerChainId,
 				}),
 			);
 		}
+		const historyRunFilter = this.scheduler
+			? (candidate: import("../runtime/index.ts").RunRecord, active: import("../runtime/index.ts").RunRecord) => {
+					if (active.triggerChainId !== undefined) {
+						// Scheduled run sees only its own trigger chain (plus leading system prompt kept by Runtime).
+						return candidate.triggerChainId === active.triggerChainId;
+					}
+					// Normal user turn stays clean from raw background trigger/review chatter;
+					// structured summaries/statuses remain queryable via schedule_list.
+					return candidate.triggerChainId === undefined;
+				}
+			: false;
 		const viewProvider =
 			(memoryEnabled && this.memory) || this.scheduler
 				? () => {
@@ -376,6 +389,7 @@ export class SecretaryCoordinator {
 			enableHistoryRead: true,
 			getContextViewMessages: viewProvider,
 			projectMessageForView: memViewProjector,
+			includeHistoryRun: historyRunFilter,
 		});
 
 		// Rebind owned workers strictly with current authorized execution tools (zero session_*, zero memory_*).
@@ -632,7 +646,14 @@ export class SecretaryCoordinator {
 							payload.resultLength = childRun.resultText?.length ?? 0;
 						}
 
-						const consecutive = this.runtime.countConsecutiveNoticeRuns(parentId, this.maxAutoRounds + 1);
+						// Scope auto-round limit strictly by the child run's structured `triggerChainId`
+						// (undefined = normal user chain). Never read from child session so reused workers stay clean.
+						const triggerChainId = childRun.triggerChainId;
+						const consecutive = this.runtime.countConsecutiveNoticeRuns(
+							parentId,
+							this.maxAutoRounds + 1,
+							triggerChainId,
+						);
 						if (consecutive >= this.maxAutoRounds) {
 							summary.suppressedLimit.push({
 								parentSessionId: parentId,
@@ -650,6 +671,7 @@ export class SecretaryCoordinator {
 							sourceEventId: ev.id,
 							originMessageId: childRun.originMessageId ?? child.originMessageId,
 							originRunId: childRun.originRunId ?? child.originRunId,
+							triggerChainId,
 							inputKind: "notice",
 						});
 						summary.delivered.push({

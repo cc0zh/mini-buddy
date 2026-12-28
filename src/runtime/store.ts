@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	source_event_id INTEGER,
 	origin_message_id INTEGER,
 	origin_run_id TEXT,
+	trigger_chain_id TEXT,
 	input_kind TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice')),
 	created_at INTEGER NOT NULL,
 	started_at INTEGER,
@@ -189,6 +190,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_session_source_event
 	ON runs(session_id, source_event_id)
 	WHERE source_event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_runs_session_input_kind ON runs(session_id, input_kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_session_chain ON runs(session_id, trigger_chain_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_id_type ON events(id, type);
 `;
 
@@ -253,6 +255,9 @@ function mapRun(row: Record<string, any>): RunRecord {
 			: {}),
 		...(row.origin_run_id !== null && row.origin_run_id !== undefined
 			? { originRunId: row.origin_run_id as string }
+			: {}),
+		...(row.trigger_chain_id !== null && row.trigger_chain_id !== undefined
+			? { triggerChainId: row.trigger_chain_id as string }
 			: {}),
 		inputKind: (row.input_kind as RunInputKind | undefined) ?? "user",
 		createdAt: row.created_at as number,
@@ -410,6 +415,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "source_event_id", "INTEGER");
 				this.ensureColumn("runs", "origin_message_id", "INTEGER");
 				this.ensureColumn("runs", "origin_run_id", "TEXT");
+				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.ensureColumn(
 					"runs",
 					"input_kind",
@@ -422,7 +428,8 @@ export class RuntimeStore {
 				return;
 			}
 			if (version === 4) {
-				// Safe in-place upgrade from v4 -> v5: adds optional session_summaries table (already created by SCHEMA_SQL).
+				// Safe in-place upgrade from v4 -> v5: adds optional session_summaries table and trigger_chain_id.
+				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -430,6 +437,7 @@ export class RuntimeStore {
 				return;
 			}
 			if (version === SCHEMA_VERSION) {
+				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				return;
 			}
@@ -600,6 +608,7 @@ export class RuntimeStore {
 		sourceEventId?: number;
 		originMessageId?: number;
 		originRunId?: string;
+		triggerChainId?: string;
 		inputKind?: RunInputKind;
 	}): RunRecord {
 		return this.transaction(() => {
@@ -608,8 +617,8 @@ export class RuntimeStore {
 			const safePrompt = this.redactor.text(input.promptText, 64_000);
 			this.db
 				.prepare(
-					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, input_kind, created_at, started_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, trigger_chain_id, input_kind, created_at, started_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					input.id,
@@ -622,6 +631,7 @@ export class RuntimeStore {
 					input.sourceEventId ?? null,
 					input.originMessageId ?? null,
 					input.originRunId ?? null,
+					input.triggerChainId ?? null,
 					input.inputKind ?? "user",
 					now,
 					input.status === "running" ? now : null,
@@ -650,17 +660,30 @@ export class RuntimeStore {
 		return row ? mapRun(row) : undefined;
 	}
 
-	countConsecutiveNoticeRuns(sessionId: string, limit = 100): number {
+	countConsecutiveNoticeRuns(sessionId: string, limit = 100, triggerChainId?: string): number {
 		// Exclude notice runs cancelled before they ever started (e.g. pruned stale waiting notices)
 		// inside SQL WHERE before LIMIT so neither real auto-rounds nor user boundaries get masked.
-		const rows = this.db
-			.prepare(
-				`SELECT input_kind FROM runs
-				 WHERE session_id = ?
-				   AND NOT (COALESCE(input_kind, 'user') = 'notice' AND status = 'cancelled' AND started_at IS NULL)
-				 ORDER BY rowid DESC LIMIT ?`,
-			)
-			.all(sessionId, limit) as Array<{ input_kind?: string }>;
+		// Isolate counting by structured `trigger_chain_id` (NULL = normal user chain).
+		const rows =
+			triggerChainId === undefined
+				? (this.db
+						.prepare(
+							`SELECT input_kind FROM runs
+							 WHERE session_id = ?
+							   AND trigger_chain_id IS NULL
+							   AND NOT (COALESCE(input_kind, 'user') = 'notice' AND status = 'cancelled' AND started_at IS NULL)
+							 ORDER BY rowid DESC LIMIT ?`,
+						)
+						.all(sessionId, limit) as Array<{ input_kind?: string }>)
+				: (this.db
+						.prepare(
+							`SELECT input_kind FROM runs
+							 WHERE session_id = ?
+							   AND trigger_chain_id = ?
+							   AND NOT (COALESCE(input_kind, 'user') = 'notice' AND status = 'cancelled' AND started_at IS NULL)
+							 ORDER BY rowid DESC LIMIT ?`,
+						)
+						.all(sessionId, triggerChainId, limit) as Array<{ input_kind?: string }>);
 		let count = 0;
 		for (const row of rows) {
 			if ((row.input_kind ?? "user") === "notice") {
@@ -670,6 +693,13 @@ export class RuntimeStore {
 			}
 		}
 		return count;
+	}
+
+	listRunsByTriggerChain(triggerChainId: string): RunRecord[] {
+		const rows = this.db
+			.prepare("SELECT * FROM runs WHERE trigger_chain_id = ? ORDER BY created_at ASC, id ASC")
+			.all(triggerChainId) as Record<string, any>[];
+		return rows.map(mapRun);
 	}
 
 	getLatestMessageId(): number | undefined {
