@@ -284,10 +284,12 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 
 				const history = runtime.getHistory(worker.id);
 				const msgById = new Map(history.map((m) => [m.id, m]));
-				const readResultMeta = (resultMessageId: number | undefined): { code?: string; summary?: string } => {
-					if (resultMessageId === undefined) return {};
+				const readResultMeta = (
+					resultMessageId: number | undefined,
+				): { found: boolean; isError?: boolean; code?: string; summary?: string } => {
+					if (resultMessageId === undefined) return { found: false };
 					const m = msgById.get(resultMessageId);
-					if (!m || m.role !== "toolResult") return {};
+					if (!m || m.role !== "toolResult") return { found: false };
 					const tr = m.message as ToolResultMessage;
 					const detailsObj =
 						typeof tr.details === "object" && tr.details !== null
@@ -295,6 +297,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 							: undefined;
 					const code = typeof detailsObj?.code === "string" ? detailsObj.code : undefined;
 					return {
+						found: true,
+						isError: Boolean(tr.isError),
 						...(code ? { code } : {}),
 						summary: truncate(extractMessageText(tr), maxPreview),
 					};
@@ -347,9 +351,14 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					.filter((p) => p.status !== "pending")
 					.slice(-20)
 					.map((p) => {
-						const linkedExec = executions.find(
-							(t) => t.approvalId === p.id || (t.runId === p.runId && t.toolCallId === p.toolCallId),
-						);
+						const linkedExec =
+							executions.find((t) => t.approvalId === p.id) ??
+							executions.find(
+								(t) =>
+									t.runId === p.runId &&
+									t.toolCallId === p.toolCallId &&
+									(!t.approvalId || t.approvalId === p.id),
+							);
 						const meta = readResultMeta(p.resultMessageId);
 						const resultCode = meta.code ?? linkedExec?.resultCode;
 						const resultSummary = truncate(
@@ -365,7 +374,13 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 										? "expired"
 										: p.status === "cancelled"
 											? "cancelled"
-											: (linkedExec?.outcomeStatus ?? p.status);
+											: linkedExec
+												? linkedExec.outcomeStatus
+												: p.status === "approved" && p.resultMessageId !== undefined
+													? meta.isError
+														? "blocked_before_execution"
+														: "unknown"
+													: p.status;
 						return {
 							askId: p.id,
 							runId: p.runId,

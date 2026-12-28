@@ -381,7 +381,12 @@ describe("M3 independent acceptance fixes", () => {
 		});
 
 		const blockedRec = data.approvalOutcomes.find((o: any) => o.askId === a3.id);
-		expect(blockedRec).toMatchObject({ runId: r3.runId, status: "approved", toolName: "file_patch" });
+		expect(blockedRec).toMatchObject({
+			runId: r3.runId,
+			status: "approved",
+			outcomeStatus: "blocked_before_execution",
+			toolName: "file_patch",
+		});
 		expect(blockedRec.resultCode).toBe("APPROVAL_RESOURCE_CHANGED");
 
 		const okExec = data.toolExecutions.find((t: any) => t.runId === r1.runId && t.toolName === "file_write");
@@ -394,6 +399,96 @@ describe("M3 independent acceptance fixes", () => {
 		const scoped = (await readTool.tool.execute("sr2", { sessionId: wrk.id, runId: r2.runId })).details as any;
 		expect(scoped.approvalOutcomes.every((o: any) => o.runId === r2.runId)).toBe(true);
 	});
+
+	it("Bug 2b: public CLI approve after removing write tool reports status=approved with outcomeStatus=blocked_before_execution", async () => {
+		const dir = makeTempDir();
+		const outDir = path.join(dir, "out");
+		const dbPath = path.join(dir, "rt.db");
+		fs.mkdirSync(outDir, { recursive: true });
+		const targetFile = path.join(outDir, "removed-tool.md");
+
+		const gw = await startGateway((body, res) => {
+			const input = body.input ?? [];
+			const tools: any[] = body.tools ?? [];
+			const isSecretary = tools.some((t) => t.name === "session_create");
+			const outs = input.filter((x: any) => x.type === "function_call_output");
+			if (isSecretary) {
+				if (outs.length === 0) {
+					return sendCalls(
+						res,
+						[
+							{
+								id: "sec_del_1",
+								name: "session_create",
+								args: { task: "Create removed-tool.md with '# Draft\\n'", acceptance: "File written cleanly" },
+							},
+						],
+						"sr_1",
+					);
+				}
+				return sendText(res, "handled", "sr_2");
+			}
+			// Worker turn: propose file_write once, then acknowledge error on resume.
+			if (outs.length === 0) {
+				return sendCalls(
+					res,
+					[{ id: "shared_tc", name: "file_write", args: { path: "removed-tool.md", content: "# Draft\n" } }],
+					"wr_1",
+				);
+			}
+			return sendText(res, "tool unavailable", "wr_2");
+		});
+
+		const base = [
+			"src/dev/secretary.ts",
+			"--db",
+			dbPath,
+			"--base-url",
+			gw.baseUrl,
+			"--api",
+			"openai-responses",
+			"--model",
+			"mock-model",
+			"--no-api-key",
+		];
+
+		// Process 1: delegate and hit pending approval with write dir enabled.
+		const p1 = await runNodeAsync([...base, "--allow-write-dir", outDir, "--prompt", "Create removed-tool.md"]);
+		expect(p1.status).toBe(0);
+
+		const st1 = JSON.parse((await runNodeAsync(["src/dev/secretary.ts", "--db", dbPath, "--status"])).stdout);
+		const askId = st1.workers[0]?.pendingRequests[0]?.askId;
+		const workerId = st1.workers[0]?.sessionId;
+		expect(askId).toBeTruthy();
+
+		// Process 2: approve via public CLI WITHOUT --allow-write-dir so file_write is unavailable on resume.
+		const p2 = await runNodeAsync([...base, "--approve", askId]);
+		expect(p2.status).toBe(0);
+		expect(fs.existsSync(targetFile)).toBe(false);
+
+		// Read back through Secretary's session_read tool on reopened read-only runtime.
+		const { runtime } = openRuntime({ dbPath, readOnly: true, defaultModel: gw.model });
+		closers.push(() => runtime.close());
+		const secTools = createSecretaryTools({
+			runtime,
+			secretarySessionId: st1.secretary.sessionId,
+			workerSystemPrompt: "worker",
+			createWorkerBinding: () => ({ tools: [] }),
+		});
+		const readTool = secTools.find((t) => t.tool.name === "session_read")!;
+		const sr = (await readTool.tool.execute("sr_removed", { sessionId: workerId })).details as any;
+		expect(sr.pendingRequests).toHaveLength(0);
+		expect(sr.toolExecutions).toHaveLength(0);
+		const rec = sr.approvalOutcomes.find((o: any) => o.askId === askId);
+		expect(rec).toMatchObject({
+			status: "approved",
+			outcomeStatus: "blocked_before_execution",
+			resultCode: "APPROVAL_SCOPE_MISMATCH",
+			toolName: "file_write",
+		});
+		expect(typeof rec.resultSummary).toBe("string");
+		expect(rec.resultSummary.length).toBeGreaterThan(0);
+	}, 30_000);
 
 	it("Bug 3: file_list disambiguates same-basename roots accurately and marks nested writable subdirs inside read-only parents as read-write", async () => {
 		const root = makeTempDir();
