@@ -1,4 +1,5 @@
 export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from "./ask-gate.ts";
+export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
 export { openRuntime, Runtime } from "./runtime.ts";
 export type {
@@ -7,8 +8,12 @@ export type {
 	PendingRequestRecord,
 	PendingRequestStatus,
 	RecoverySummary,
+	ReplayPolicy,
 	ReplyOptions,
 	ReplyResult,
+	ResolveUnknownInput,
+	ResolveUnknownResult,
+	ResumeRunResult,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -26,4 +31,8 @@ export type {
 	SubmitRunOptions,
 	SubmitRunResult,
 	ToolBindingEntry,
+	ToolExecutionRecord,
+	ToolExecutionStatus,
+	ToolVerificationResult,
+	ToolVerifyContext,
 } from "./types.ts";

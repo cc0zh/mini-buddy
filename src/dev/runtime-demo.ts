@@ -246,7 +246,7 @@ function getFlag(argv: readonly string[], name: string): string | undefined {
 	return idx === -1 ? undefined : argv[idx + 1];
 }
 
-async function openDemo(paths: DemoPaths, baseUrl: string) {
+async function openDemo(paths: DemoPaths, baseUrl: string, readOnly = false) {
 	const env = { MINI_BUDDY_DEMO_KEY: "demo-local-fake-key-0001" };
 	const models = createModelRegistry({
 		env,
@@ -263,6 +263,7 @@ async function openDemo(paths: DemoPaths, baseUrl: string) {
 	const { model, authSource } = await selectConfiguredModel(models, { provider: "demo-local", modelId: "demo-model" });
 	return openRuntime({
 		dbPath: paths.dbPath,
+		readOnly,
 		models,
 		defaultModel: model,
 		defaultAuthSource: authSource,
@@ -290,8 +291,23 @@ async function main(): Promise<void> {
 	const dirArg = getFlag(argv, "--dir") ?? path.join(os.tmpdir(), "mini-buddy-m2-1-demo");
 	const paths = getPaths(dirArg);
 	const sessionId = "demo-quote";
+	if (cmd === "status") {
+		if (!fs.existsSync(paths.dbPath)) {
+			console.log(`No runtime database found at ${paths.dbPath}. Run "start" or "wait-start" first.`);
+			return;
+		}
+		const { runtime, recovery } = await openDemo(paths, "http://127.0.0.1:0/v1", true);
+		try {
+			console.log(`Recovery: ${JSON.stringify(recovery)}`);
+			printSummary(runtime, sessionId, 0);
+		} finally {
+			runtime.close();
+		}
+		return;
+	}
+
 	const gw = await startLocalGateway();
-	const { runtime, recovery } = await openDemo(paths, gw.baseUrl);
+	const { runtime } = await openDemo(paths, gw.baseUrl);
 
 	try {
 		if (cmd === "start") {
@@ -305,11 +321,6 @@ async function main(): Promise<void> {
 			});
 			const sub = runtime.submit(sessionId, "读取报价文件并计算一年总价。");
 			await runtime.waitForRun(sessionId, sub.runId);
-			printSummary(runtime, sessionId, gw.getRequestCount());
-			return;
-		}
-		if (cmd === "status") {
-			console.log(`Recovery: ${JSON.stringify(recovery)}`);
 			printSummary(runtime, sessionId, gw.getRequestCount());
 			return;
 		}

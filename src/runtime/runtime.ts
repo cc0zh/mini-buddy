@@ -1,14 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMessage } from "@earendil-works/pi-ai";
-import {
-	type Agent,
-	type AgentEvent,
-	type AgentMessage,
-	type AgentTool,
-	type AgentToolCall,
-	runToolCall,
-	type StreamFn,
-} from "../engine/index.ts";
+import type { Agent, AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "../engine/index.ts";
 import {
 	type AgentExecutionLimits,
 	type AgentLimitReached,
@@ -17,14 +9,25 @@ import {
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
+import { acquireOwnerLock, type OwnerLockHandle } from "./owner-lock.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import { RuntimeStore } from "./store.ts";
+import {
+	executeTrackedTool,
+	makeErrorToolResult,
+	reconcileInterruptedTools,
+	resolveReplayPolicy,
+	type ToolRunnerDeps,
+} from "./tool-runner.ts";
 import type {
 	CreateSessionOptions,
 	PendingRequestRecord,
 	RecoverySummary,
 	ReplyOptions,
 	ReplyResult,
+	ResolveUnknownInput,
+	ResolveUnknownResult,
+	ResumeRunResult,
 	RunInputRecord,
 	RunRecord,
 	RuntimeEvent,
@@ -40,6 +43,7 @@ import type {
 	SubmitRunOptions,
 	SubmitRunResult,
 	ToolBindingEntry,
+	ToolExecutionRecord,
 } from "./types.ts";
 
 interface ResolvedBinding {
@@ -133,36 +137,20 @@ function resolveLimit(val: number | undefined, fallback: number, name: string): 
 	return resolved;
 }
 
-function makeErrorToolResult(
-	toolCallId: string,
-	toolName: string,
-	text: string,
-	code: string,
-	now: number,
-): ToolResultMessage {
-	return {
-		role: "toolResult",
-		toolCallId,
-		toolName,
-		content: [{ type: "text", text }],
-		details: { code },
-		isError: true,
-		timestamp: now,
-	};
-}
-
 /**
  * M2 Runtime coordinator:
+ * - Single-owner advisory lock + `readOnly: true` inspection mode
  * - Single SQLite store with short atomic transactions (WAL + synchronous=FULL)
  * - Isolated sessions, FIFO queued runs vs mid-run steering (3-stage tracking)
  * - Batch-preflight `ask_user` & single-operation `approval` suspension (ordinary batches stay parallel)
- * - `ready` intermediate state separating persisted reply from active execution slot
+ * - Shared `tool-runner.ts` pipeline for normal, approved, and recovery tool calls (`SAFE`/`QUERY`/`NEVER`/`UNKNOWN`)
  * - Persistent remaining `maxTurns` / `maxToolCalls` across fresh Agent rebuilds
- * - Epoch & instance-reference fencing against stale/late/duplicate callbacks
  */
 export class Runtime {
 	private readonly store: RuntimeStore;
 	private readonly redactor: Redactor;
+	private readonly ownerLock: OwnerLockHandle | undefined;
+	private readonly readOnly: boolean;
 	private readonly now: () => number;
 	private readonly models?: Models;
 	private readonly defaultModel: Model<Api>;
@@ -183,6 +171,7 @@ export class Runtime {
 
 	constructor(options: RuntimeOptions) {
 		this.now = options.now ?? Date.now;
+		this.readOnly = options.readOnly === true;
 		this.models = options.models;
 		this.defaultModel = options.defaultModel;
 		this.defaultAuthSource = options.defaultAuthSource ?? "local";
@@ -197,11 +186,37 @@ export class Runtime {
 		}
 		this.maxConcurrentRuns = cap;
 		this.redactor = createRedactor(options.redactSecrets);
-		this.store = new RuntimeStore(options.dbPath, this.redactor, this.now);
+		if (!this.readOnly) {
+			this.ownerLock = acquireOwnerLock(options.dbPath);
+		}
+		try {
+			this.store = new RuntimeStore(options.dbPath, this.redactor, this.now, this.readOnly);
+		} catch (error) {
+			this.ownerLock?.release();
+			throw error;
+		}
 	}
 
 	private assertOpen(): void {
 		if (this.closed) throw new Error("Runtime is closed.");
+	}
+
+	private assertWritable(): void {
+		this.assertOpen();
+		if (this.readOnly) {
+			throw new Error("Runtime is opened in readOnly inspection mode and cannot mutate state.");
+		}
+	}
+
+	private toolRunnerDeps(): ToolRunnerDeps {
+		return {
+			store: this.store,
+			redactor: this.redactor,
+			now: this.now,
+			emit: (sessionId, type, payload, runId) => {
+				this.emit(sessionId, type, payload, runId);
+			},
+		};
 	}
 
 	private emit(
@@ -251,9 +266,10 @@ export class Runtime {
 	 * - Preserves `waiting_input`, `waiting_approval`, `ready`, and `queued` untouched.
 	 */
 	recover(): RecoverySummary {
-		this.assertOpen();
+		this.assertWritable();
 		const expiredRequests = this.expireDueRequests();
 		let interruptedRuns = 0;
+		let unknownToolExecutions = 0;
 		for (const run of this.store.listRunsByStatus("running")) {
 			if (this.activeByRun.has(run.id)) continue;
 			const updated = this.store.transitionRunStatus(run.sessionId, run.id, ["running"], "interrupted", {
@@ -264,11 +280,30 @@ export class Runtime {
 			interruptedRuns++;
 			this.emit(run.sessionId, "run.interrupted", { runId: run.id, epoch: run.epoch }, run.id);
 		}
+		// Mark unfinished `intent` rows with `replay_policy='never'` on interrupted runs as `unknown` (pure local check).
+		for (const run of this.store.listRunsByStatus("interrupted")) {
+			for (const exec of this.store.listUnfinishedToolExecutions(run.sessionId, run.id)) {
+				if (exec.status === "intent" && exec.replayPolicy === "never" && !exec.retryAllowed) {
+					const note =
+						"Interrupted after durable intent write; replay policy is NEVER. Explicit verification required.";
+					if (this.store.markToolUnknown(run.id, exec.toolCallId, note)) {
+						unknownToolExecutions++;
+						this.emit(
+							run.sessionId,
+							"tool.unknown",
+							{ toolCallId: exec.toolCallId, toolName: exec.toolName, replayPolicy: "never" },
+							run.id,
+						);
+					}
+				}
+			}
+		}
 		return {
 			interruptedRuns,
 			readyRuns: this.store.countRunsByStatus(["ready"]),
 			waitingRuns: this.store.countRunsByStatus(["waiting_input", "waiting_approval"]),
 			expiredRequests,
+			unknownToolExecutions,
 			queuedRuns: this.store.countRunsByStatus(["queued"]),
 		};
 	}
@@ -311,7 +346,7 @@ export class Runtime {
 	}
 
 	createSession(options: CreateSessionOptions = {}): SessionRecord {
-		this.assertOpen();
+		this.assertWritable();
 		const id = options.id?.trim() || `sess_${randomUUID()}`;
 		const model = options.model ?? this.defaultModel;
 		const tools = normalizeTools(options.tools);
@@ -338,7 +373,7 @@ export class Runtime {
 	}
 
 	configureSession(sessionId: string, binding: SessionExecutionBinding): void {
-		this.assertOpen();
+		this.assertWritable();
 		if (!this.store.getSession(sessionId)) {
 			throw new Error(`Session "${sessionId}" not found.`);
 		}
@@ -386,8 +421,15 @@ export class Runtime {
 
 	getPendingRequests(sessionId?: string, includeResolved = false): PendingRequestRecord[] {
 		this.assertOpen();
-		this.expireDueRequests();
+		if (!this.readOnly) {
+			this.expireDueRequests();
+		}
 		return this.store.listPendingRequests(sessionId, includeResolved);
+	}
+
+	getToolExecutions(sessionId: string, runId?: string): ToolExecutionRecord[] {
+		this.assertOpen();
+		return this.store.listToolExecutions(sessionId, runId);
 	}
 
 	listEvents(sessionId: string, runId?: string): RuntimeEvent[] {
@@ -412,7 +454,7 @@ export class Runtime {
 	}
 
 	submit(sessionId: string, prompt: string, options: SubmitRunOptions = {}): SubmitRunResult {
-		this.assertOpen();
+		this.assertWritable();
 		if (typeof prompt !== "string" || prompt.trim().length === 0) {
 			throw new Error("Prompt must not be empty or whitespace-only.");
 		}
@@ -469,7 +511,7 @@ export class Runtime {
 	 * Once started, subsequent eligible runs advance automatically as earlier runs settle.
 	 */
 	startPending(): RunRecord[] {
-		this.assertOpen();
+		this.assertWritable();
 		this.expireDueRequests();
 		for (const sessionId of this.store.listSessionsWithPendingWork()) {
 			this.activatedSessions.add(sessionId);
@@ -477,20 +519,273 @@ export class Runtime {
 		return this.pumpQueues();
 	}
 
-	/** Explicitly wake a specific `ready` run (if a global slot is free and old instance exited). */
-	resumeRun(sessionId: string, runId: string): RunRecord | undefined {
-		this.assertOpen();
+	/**
+	 * Explicitly reconcile an `unknown` or unfinished `intent` tool execution on an `interrupted` run.
+	 * Scoped strictly to `(sessionId, runId, toolCallId)` so stale/wrong/duplicate calls cannot trigger replay.
+	 */
+	resolveUnknown(
+		sessionId: string,
+		runId: string,
+		toolCallId: string,
+		resolution: ResolveUnknownInput,
+	): ResolveUnknownResult {
+		this.assertWritable();
+		const run = this.store.getRun(sessionId, runId);
+		if (!run) {
+			return { ok: false, sessionId, runId, toolCallId, reason: "Run not found for this session." };
+		}
+		if (run.status !== "interrupted") {
+			return { ok: false, sessionId, runId, toolCallId, reason: `Run is "${run.status}", not "interrupted".` };
+		}
+		const exec = this.store.getToolExecution(runId, toolCallId);
+		if (!exec || exec.sessionId !== sessionId) {
+			return { ok: false, sessionId, runId, toolCallId, reason: "Tool execution not found for this run." };
+		}
+		if (exec.status !== "unknown" && exec.status !== "intent") {
+			return {
+				ok: false,
+				sessionId,
+				runId,
+				toolCallId,
+				status: exec.status,
+				reason: `Tool execution is already resolved (${exec.status}).`,
+			};
+		}
+		const authSource = this.getBinding(sessionId).authSource;
+
+		if (resolution.status === "applied") {
+			const msg: ToolResultMessage = {
+				role: "toolResult",
+				toolCallId,
+				toolName: exec.toolName,
+				content: [{ type: "text", text: this.redactor.text(resolution.text, 64_000) }],
+				details: this.redactor.value(
+					resolution.details ?? { reconciled: true, status: "applied" },
+					4_096,
+					8,
+				) as any,
+				isError: false,
+				timestamp: this.now(),
+			};
+			const updated = this.store.recordToolOutcomeAtomic({
+				id: exec.id,
+				sessionId,
+				runId,
+				toolCallId,
+				toolName: exec.toolName,
+				argsHash: exec.argsHash,
+				argsSummary: exec.argsSummary,
+				replayPolicy: exec.replayPolicy,
+				status: "completed",
+				approvalId: exec.approvalId,
+				message: msg,
+				authSource,
+				isError: false,
+				recoveryNote: resolution.note ?? "Reconciled as applied after verification.",
+			});
+			this.emit(sessionId, "tool.resolved", { toolCallId, toolName: exec.toolName, resolution: "applied" }, runId);
+			return { ok: true, sessionId, runId, toolCallId, status: updated.status };
+		}
+
+		if (resolution.status === "failed") {
+			const safeReason = this.redactor.text(resolution.reason, 2_048);
+			const updated = this.store.recordToolOutcomeAtomic({
+				id: exec.id,
+				sessionId,
+				runId,
+				toolCallId,
+				toolName: exec.toolName,
+				argsHash: exec.argsHash,
+				argsSummary: exec.argsSummary,
+				replayPolicy: exec.replayPolicy,
+				status: "error",
+				approvalId: exec.approvalId,
+				message: makeErrorToolResult(toolCallId, exec.toolName, safeReason, "RECONCILED_FAILED", this.now()),
+				authSource,
+				isError: true,
+				errorSummary: safeReason,
+				recoveryNote: resolution.note ?? "Reconciled as failed after verification.",
+			});
+			this.emit(sessionId, "tool.resolved", { toolCallId, toolName: exec.toolName, resolution: "failed" }, runId);
+			return { ok: true, sessionId, runId, toolCallId, status: updated.status };
+		}
+
+		// not_applied: either explicitly allow one-time controlled retry on next `resumeRun()`, or record verified absence.
+		if (resolution.retry) {
+			this.store.allowToolRetry(
+				runId,
+				toolCallId,
+				resolution.note ?? "Verified not applied; authorized for single retry.",
+			);
+			this.emit(
+				sessionId,
+				"tool.resolved",
+				{ toolCallId, toolName: exec.toolName, resolution: "not_applied_retry" },
+				runId,
+			);
+			return { ok: true, sessionId, runId, toolCallId, status: "intent" };
+		}
+		const note = resolution.note ?? "已核实未生效，未自动重放。";
+		const updated = this.store.recordToolOutcomeAtomic({
+			id: exec.id,
+			sessionId,
+			runId,
+			toolCallId,
+			toolName: exec.toolName,
+			argsHash: exec.argsHash,
+			argsSummary: exec.argsSummary,
+			replayPolicy: exec.replayPolicy,
+			status: "blocked",
+			approvalId: exec.approvalId,
+			message: makeErrorToolResult(toolCallId, exec.toolName, note, "RECONCILED_NOT_APPLIED", this.now()),
+			authSource,
+			isError: true,
+			recoveryNote: note,
+		});
+		this.emit(sessionId, "tool.resolved", { toolCallId, toolName: exec.toolName, resolution: "not_applied" }, runId);
+		return { ok: true, sessionId, runId, toolCallId, status: updated.status };
+	}
+
+	/**
+	 * Safely wake a `ready` run OR reconcile and resume an `interrupted` run.
+	 * For `interrupted` runs: reuses confirmed receipts, probes `QUERY` intents, retries `SAFE`
+	 * intents (subject to current permissions & remaining budget), and blocks on any `UNKNOWN` outcome.
+	 */
+	async resumeRun(sessionId: string, runId: string): Promise<ResumeRunResult> {
+		this.assertWritable();
 		this.expireDueRequests();
 		const run = this.store.getRun(sessionId, runId);
-		if (!run || run.status !== "ready") return undefined;
-		if (this.activeByRun.has(runId) || this.activeBySession.has(sessionId)) return undefined;
-		if (this.activeByRun.size >= this.maxConcurrentRuns) return undefined;
+		if (!run) return { sessionId, runId, status: "not_resumable", reason: "Run not found." };
+		if (run.status === "waiting_input" || run.status === "waiting_approval") {
+			return { sessionId, runId, status: "waiting", reason: `Run is ${run.status}.` };
+		}
+		if (this.activeByRun.has(runId) || this.activeBySession.has(sessionId)) {
+			return { sessionId, runId, status: "not_resumable", reason: "Session or run is already active." };
+		}
+		if (this.activeByRun.size >= this.maxConcurrentRuns) {
+			return { sessionId, runId, status: "not_resumable", reason: "Global concurrency limit reached." };
+		}
+
+		if (run.status === "ready") {
+			this.activatedSessions.add(sessionId);
+			const started = this.startReadyRun(run);
+			return started
+				? { sessionId, runId, status: "resumed" }
+				: { sessionId, runId, status: "not_resumable", reason: "Run state changed concurrently." };
+		}
+
+		if (run.status !== "interrupted") {
+			return { sessionId, runId, status: "not_resumable", reason: `Run status is "${run.status}".` };
+		}
+
+		const binding = this.getBinding(sessionId);
+		const toolSpecsByName = new Map(binding.tools.map((s) => [s.tool.name, s]));
+		const lastAssistant = this.getLastAssistant(sessionId);
+		let chargedDuringRecovery = 0;
+
+		const unknownToolCalls = await reconcileInterruptedTools(this.toolRunnerDeps(), {
+			sessionId,
+			runId,
+			epoch: run.epoch,
+			authSource: binding.authSource,
+			assistantMessage: lastAssistant,
+			toolSpecsByName,
+			checkAndChargeBudget: () => {
+				if (run.toolCallsUsed + chargedDuringRecovery >= run.maxToolCalls) {
+					return {
+						ok: false,
+						reason: `Execution limit reached: maximum tool calls (${run.maxToolCalls}) exceeded.`,
+						code: "LIMIT_REACHED",
+					};
+				}
+				const ok = this.store.incrementRunBudget(sessionId, runId, run.epoch, "tool_calls_used");
+				if (ok) chargedDuringRecovery++;
+				return { ok: true };
+			},
+		});
+
+		if (unknownToolCalls.length > 0) {
+			return {
+				sessionId,
+				runId,
+				status: "blocked_unknown",
+				unknownToolCalls,
+				reason: "One or more tool executions have UNKNOWN outcome and require explicit reconciliation.",
+			};
+		}
+
+		const freshRun = this.store.getRun(sessionId, runId)!;
+		if (!this.hasCompleteToolPairing(sessionId, runId)) {
+			// Still missing a toolResult for a call that had no intent row (crashed before intent write).
+			const tcList = extractToolCalls(lastAssistant);
+			for (const tc of tcList) {
+				if (this.store.hasToolResultForRun(runId, tc.id)) continue;
+				const spec = toolSpecsByName.get(tc.name);
+				if (!spec) {
+					return {
+						sessionId,
+						runId,
+						status: "blocked_unknown",
+						unknownToolCalls: [
+							{
+								toolCallId: tc.id,
+								toolName: tc.name,
+								replayPolicy: "never",
+								reason: "Tool unavailable in current session binding.",
+							},
+						],
+						reason: `Tool "${tc.name}" is unavailable in current session binding.`,
+					};
+				}
+				const replay = resolveReplayPolicy(spec);
+				if (replay === "never") {
+					const note = "Interrupted before receipt; replay policy is NEVER.";
+					const tr = makeErrorToolResult(tc.id, tc.name, note, "INTERRUPTED_NO_INTENT", this.now());
+					this.store.appendMessage(sessionId, tr, runId, binding.authSource);
+				} else {
+					await executeTrackedTool(this.toolRunnerDeps(), {
+						sessionId,
+						runId,
+						epoch: freshRun.epoch,
+						authSource: binding.authSource,
+						toolCallId: tc.id,
+						spec,
+						args: tc.arguments,
+						assistantMessage: lastAssistant,
+						checkAndChargeBudget: () => {
+							if (this.store.getRun(sessionId, runId)!.toolCallsUsed >= freshRun.maxToolCalls) {
+								return {
+									ok: false,
+									reason: `Execution limit reached: maximum tool calls (${freshRun.maxToolCalls}) exceeded.`,
+									code: "LIMIT_REACHED",
+								};
+							}
+							this.store.incrementRunBudget(sessionId, runId, freshRun.epoch, "tool_calls_used");
+							return { ok: true };
+						},
+					});
+				}
+			}
+		}
+
+		// Transition interrupted -> running and continue with exact paired history!
+		const latestRun = this.store.getRun(sessionId, runId)!;
+		const transitioned = this.store.transitionRunStatus(sessionId, runId, ["interrupted"], "running", {
+			expectedEpoch: latestRun.epoch,
+			bumpEpoch: true,
+			setStartedAt: true,
+		});
+		if (!transitioned) {
+			return { sessionId, runId, status: "not_resumable", reason: "Run state changed concurrently." };
+		}
 		this.activatedSessions.add(sessionId);
-		return this.startReadyRun(run);
+		this.emit(sessionId, "run.started", { runId, epoch: transitioned.epoch, kind: "continue" }, runId);
+		this.launchRun(transitioned, "continue");
+		return { sessionId, runId, status: "resumed" };
 	}
 
 	steer(sessionId: string, text: string, targetRunId?: string): SteerRunResult {
-		this.assertOpen();
+		this.assertWritable();
 		if (typeof text !== "string" || text.trim().length === 0) {
 			return { sessionId, runId: targetRunId ?? "", accepted: false, reason: "Steering text must not be empty." };
 		}
@@ -536,7 +831,7 @@ export class Runtime {
 	}
 
 	answer(sessionId: string, askId: string, answerText: string, options: ReplyOptions = {}): ReplyResult {
-		this.assertOpen();
+		this.assertWritable();
 		this.expireDueRequests();
 		if (typeof answerText !== "string" || answerText.trim().length === 0) {
 			return { ok: false, sessionId, askId, reason: "Answer text must not be empty." };
@@ -626,8 +921,16 @@ export class Runtime {
 		let runStatus = updatedRun.status;
 		if (options.wake !== false) {
 			this.activatedSessions.add(sessionId);
-			const woken = this.resumeRun(sessionId, run.id);
-			if (woken) runStatus = woken.status;
+			const freshRun = this.store.getRun(sessionId, run.id);
+			if (
+				freshRun?.status === "ready" &&
+				!this.activeByRun.has(run.id) &&
+				!this.activeBySession.has(sessionId) &&
+				this.activeByRun.size < this.maxConcurrentRuns
+			) {
+				const woken = this.startReadyRun(freshRun);
+				if (woken) runStatus = woken.status;
+			}
 		}
 		return { ok: true, sessionId, runId: run.id, askId, kind: "question", status: "answered", runStatus };
 	}
@@ -638,7 +941,7 @@ export class Runtime {
 		decision: { approved: boolean; note?: string },
 		options: ReplyOptions = {},
 	): ReplyResult {
-		this.assertOpen();
+		this.assertWritable();
 		this.expireDueRequests();
 		const req = this.store.getPendingRequest(askId);
 		if (!req) return { ok: false, sessionId, askId, reason: "Pending request not found." };
@@ -733,14 +1036,22 @@ export class Runtime {
 		let runStatus = updatedRun.status;
 		if (options.wake !== false) {
 			this.activatedSessions.add(sessionId);
-			const woken = this.resumeRun(sessionId, run.id);
-			if (woken) runStatus = woken.status;
+			const freshRun = this.store.getRun(sessionId, run.id);
+			if (
+				freshRun?.status === "ready" &&
+				!this.activeByRun.has(run.id) &&
+				!this.activeBySession.has(sessionId) &&
+				this.activeByRun.size < this.maxConcurrentRuns
+			) {
+				const woken = this.startReadyRun(freshRun);
+				if (woken) runStatus = woken.status;
+			}
 		}
 		return { ok: true, sessionId, runId: run.id, askId, kind: "approval", status: targetStatus, runStatus };
 	}
 
 	revokeApproval(sessionId: string, askId: string, note?: string, options: ReplyOptions = {}): ReplyResult {
-		this.assertOpen();
+		this.assertWritable();
 		const req = this.store.getPendingRequest(askId);
 		if (!req) return { ok: false, sessionId, askId, reason: "Pending request not found." };
 		if (req.sessionId !== sessionId) {
@@ -827,8 +1138,16 @@ export class Runtime {
 		);
 		if (options.wake !== false && result.runStatus === "ready") {
 			this.activatedSessions.add(sessionId);
-			const woken = this.resumeRun(sessionId, req.runId);
-			if (woken) result.runStatus = woken.status;
+			const freshRun = this.store.getRun(sessionId, req.runId);
+			if (
+				freshRun?.status === "ready" &&
+				!this.activeByRun.has(req.runId) &&
+				!this.activeBySession.has(sessionId) &&
+				this.activeByRun.size < this.maxConcurrentRuns
+			) {
+				const woken = this.startReadyRun(freshRun);
+				if (woken) result.runStatus = woken.status;
+			}
 		}
 		return {
 			ok: true,
@@ -842,7 +1161,7 @@ export class Runtime {
 	}
 
 	stopRun(sessionId: string, runId: string): StopRunResult {
-		this.assertOpen();
+		this.assertWritable();
 		const run = this.store.getRun(sessionId, runId);
 		if (!run) return { sessionId, runId, cancelled: false, reason: "Run not found for this session." };
 		if (isTerminalRunStatus(run.status)) {
@@ -919,7 +1238,11 @@ export class Runtime {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
-		this.store.close();
+		try {
+			this.store.close();
+		} finally {
+			this.ownerLock?.release();
+		}
 	}
 
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
@@ -1137,7 +1460,22 @@ export class Runtime {
 					};
 				}
 
-				return spec.tool.execute(toolCallId, params, signal, onUpdate);
+				return (
+					await executeTrackedTool(this.toolRunnerDeps(), {
+						sessionId: ctx.sessionId,
+						runId: ctx.runId,
+						epoch: ctx.epoch,
+						authSource: ctx.authSource,
+						toolCallId,
+						spec,
+						args: params,
+						signal,
+						onUpdate,
+						isCancelled: () => ctx.cancelled,
+						// Budget was already checked & charged inside beforeToolCall for normal calls!
+						checkAndChargeBudget: () => ({ ok: true }),
+					})
+				).result;
 			},
 		}));
 	}
@@ -1149,9 +1487,14 @@ export class Runtime {
 		const lastAssistant = this.getLastAssistant(ctx.sessionId);
 		const tc = extractToolCalls(lastAssistant).find((c) => c.id === approval.toolCallId);
 		const spec = binding.tools.find((s) => s.tool.name === approval.toolName);
-		const block = (reason: string, code: string) => {
-			const msg = makeErrorToolResult(approval.toolCallId, approval.toolName, reason, code, this.now());
-			const stored = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, binding.authSource);
+		if (!tc || !spec) {
+			const reason = `Approval verification failed: tool "${approval.toolName}" is unavailable in the current session.`;
+			const stored = this.store.appendMessage(
+				ctx.sessionId,
+				makeErrorToolResult(approval.toolCallId, approval.toolName, reason, "APPROVAL_SCOPE_MISMATCH", this.now()),
+				ctx.runId,
+				binding.authSource,
+			);
 			this.store.setPendingResultMessageId(approval.id, stored.id);
 			this.emit(
 				ctx.sessionId,
@@ -1159,89 +1502,39 @@ export class Runtime {
 				{ askId: approval.id, toolCallId: approval.toolCallId, reason },
 				ctx.runId,
 			);
-		};
-
-		if (!tc || !spec) {
-			block(
-				`Approval verification failed: tool "${approval.toolName}" is unavailable in the current session.`,
-				"APPROVAL_SCOPE_MISMATCH",
-			);
-			return;
-		}
-		if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
-			ctx.limitHit = {
-				kind: "max_tool_calls",
-				limit: ctx.maxToolCalls,
-				used: ctx.toolCallsUsed,
-				hadQueuedMessages: false,
-			};
-			block(`Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`, "LIMIT_REACHED");
-			return;
-		}
-		if (approval.expiresAt !== undefined && approval.expiresAt <= this.now()) {
-			block("Approval verification failed: authorization expired before execution.", "APPROVAL_EXPIRED");
-			return;
-		}
-		const argsHash = sha256Hex(canonicalJson(tc.arguments));
-		if (approval.argsHash !== argsHash || approval.toolName !== tc.name) {
-			block("Approval verification failed: arguments or tool name changed.", "APPROVAL_SCOPE_MISMATCH");
-			return;
-		}
-		if (approval.resourceVersion !== undefined) {
-			const currentVersion = await spec.getResourceVersion?.(tc.arguments);
-			if (currentVersion !== approval.resourceVersion) {
-				block("Approval verification failed: target resource version changed.", "APPROVAL_RESOURCE_CHANGED");
-				return;
-			}
-		}
-		if (spec.verifyPermission) {
-			const perm = await spec.verifyPermission(tc.arguments);
-			if (perm !== true) {
-				block(
-					`Approval verification failed: ${typeof perm === "string" ? perm : "current permission denied."}`,
-					"APPROVAL_PERMISSION_DENIED",
-				);
-				return;
-			}
-		}
-		// Atomically consume approval BEFORE executing (single-use guarantee).
-		if (!this.store.consumeApproval(approval.id, ctx.sessionId, ctx.runId, approval.toolCallId, argsHash)) {
-			block("Approval verification failed: authorization already consumed or revoked.", "APPROVAL_ALREADY_USED");
 			return;
 		}
 
-		this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
-		ctx.toolCallsUsed++;
-		this.emit(ctx.sessionId, "tool.started", { toolCallId: tc.id, toolName: tc.name }, ctx.runId);
-		const outcome = await runToolCall(tc, {
-			tools: [spec.tool],
-			assistantMessage: lastAssistant!,
-			context: { messages: this.store.listMessages(ctx.sessionId).map((m) => m.message), tools: [spec.tool] },
-		});
-		const tr: ToolResultMessage = {
-			role: "toolResult",
+		await executeTrackedTool(this.toolRunnerDeps(), {
+			sessionId: ctx.sessionId,
+			runId: ctx.runId,
+			epoch: ctx.epoch,
+			authSource: binding.authSource,
 			toolCallId: tc.id,
-			toolName: tc.name,
-			content: outcome.result.content ?? [],
-			details: outcome.result.details as any,
-			usage: outcome.result.usage,
-			isError: outcome.isError,
-			...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
-			timestamp: this.now(),
-		};
-		const stored = this.store.appendMessage(ctx.sessionId, tr, ctx.runId, binding.authSource);
-		this.store.setPendingResultMessageId(approval.id, stored.id);
-		this.emit(
-			ctx.sessionId,
-			"tool.completed",
-			{
-				toolCallId: tc.id,
-				toolName: tc.name,
-				isError: outcome.isError,
-				...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
+			spec,
+			args: tc.arguments,
+			assistantMessage: lastAssistant,
+			approval,
+			isCancelled: () => ctx.cancelled,
+			checkAndChargeBudget: () => {
+				if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
+					ctx.limitHit = {
+						kind: "max_tool_calls",
+						limit: ctx.maxToolCalls,
+						used: ctx.toolCallsUsed,
+						hadQueuedMessages: false,
+					};
+					return {
+						ok: false,
+						reason: `Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`,
+						code: "LIMIT_REACHED",
+					};
+				}
+				this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
+				ctx.toolCallsUsed++;
+				return { ok: true };
 			},
-			ctx.runId,
-		);
+		});
 	}
 
 	private launchRun(run: RunRecord, kind: "prompt" | "continue"): void {
@@ -1603,6 +1896,15 @@ export class Runtime {
 
 export function openRuntime(options: RuntimeOptions): { runtime: Runtime; recovery: RecoverySummary } {
 	const runtime = new Runtime(options);
-	const recovery = runtime.recover();
+	const recovery: RecoverySummary = options.readOnly
+		? {
+				interruptedRuns: 0,
+				readyRuns: 0,
+				waitingRuns: 0,
+				expiredRequests: 0,
+				unknownToolExecutions: 0,
+				queuedRuns: 0,
+			}
+		: runtime.recover();
 	return { runtime, recovery };
 }

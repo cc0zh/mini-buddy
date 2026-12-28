@@ -1,6 +1,10 @@
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
-import type { AgentMessage, AgentTool, StreamFn } from "../engine/index.ts";
+import type { AgentMessage, AgentTool, AgentToolResult, StreamFn } from "../engine/index.ts";
 import type { AgentExecutionLimits } from "../model/index.ts";
+
+export type ReplayPolicy = "safe" | "query" | "never";
+
+export type ToolExecutionStatus = "intent" | "completed" | "error" | "denied" | "blocked" | "unknown";
 
 export type RunStatus =
 	| "queued"
@@ -41,8 +45,12 @@ export type RuntimeEventType =
 	| "approval.revoked"
 	| "approval.blocked"
 	| "ask.expired"
+	| "tool.intent"
 	| "tool.started"
-	| "tool.completed";
+	| "tool.completed"
+	| "tool.reused"
+	| "tool.unknown"
+	| "tool.resolved";
 
 export interface SessionRecord {
 	id: string;
@@ -118,6 +126,29 @@ export interface PendingRequestRecord {
 	consumedAt?: number;
 }
 
+export interface ToolExecutionRecord {
+	id: string;
+	sessionId: string;
+	runId: string;
+	toolCallId: string;
+	toolName: string;
+	argsHash: string;
+	argsSummary?: unknown;
+	replayPolicy: ReplayPolicy;
+	status: ToolExecutionStatus;
+	attempt: number;
+	isError: boolean;
+	durationMs?: number;
+	approvalId?: string;
+	/** Single-source reference to the canonical `messages.id` row storing the toolResult. */
+	resultMessageId?: number;
+	errorSummary?: string;
+	recoveryNote?: string;
+	retryAllowed: boolean;
+	createdAt: number;
+	updatedAt: number;
+}
+
 export interface RuntimeEvent {
 	id: number;
 	sessionId: string;
@@ -139,15 +170,33 @@ export interface StoredMessageRecord {
 	createdAt: number;
 }
 
+export type ToolVerificationResult =
+	| { state: "applied"; result: AgentToolResult<unknown>; note?: string }
+	| { state: "not_applied"; note?: string }
+	| { state: "unknown"; reason?: string };
+
+export interface ToolVerifyContext {
+	sessionId: string;
+	runId: string;
+	toolCallId: string;
+	toolName: string;
+	args: unknown;
+	intent: ToolExecutionRecord;
+}
+
 export interface RuntimeToolSpec {
 	tool: AgentTool<any>;
+	/** Defaults to `tool.replay === "safe" ? "safe" : "never"`. */
+	replay?: ReplayPolicy;
 	requiresApproval?: boolean;
 	describeApproval?: (args: unknown) => string;
 	approvalTtlMs?: number;
 	/** Optional resource version snapshot captured at approval creation and re-checked right before execution. */
 	getResourceVersion?: (args: unknown) => string | undefined | Promise<string | undefined>;
-	/** Optional permission check re-run immediately before executing an approved call. */
+	/** Optional permission check re-run immediately before executing or replaying a call. */
 	verifyPermission?: (args: unknown) => boolean | string | Promise<boolean | string>;
+	/** Probe invoked during `resumeRun()` when a `QUERY` tool has an unfinished `intent`. */
+	verify?: (ctx: ToolVerifyContext) => Promise<ToolVerificationResult>;
 }
 
 export type ToolBindingEntry = AgentTool<any> | RuntimeToolSpec;
@@ -197,7 +246,6 @@ export interface StopRunResult {
 }
 
 export interface ReplyOptions {
-	/** When false, persists the decision and transitions Run to `ready` without waking yet. Defaults to true. */
 	wake?: boolean;
 }
 
@@ -212,16 +260,41 @@ export interface ReplyResult {
 	reason?: string;
 }
 
+export type ResolveUnknownInput =
+	| { status: "applied"; text: string; details?: unknown; note?: string }
+	| { status: "not_applied"; retry?: boolean; note?: string }
+	| { status: "failed"; reason: string; note?: string };
+
+export interface ResolveUnknownResult {
+	ok: boolean;
+	sessionId: string;
+	runId: string;
+	toolCallId: string;
+	status?: ToolExecutionStatus;
+	reason?: string;
+}
+
+export interface ResumeRunResult {
+	sessionId: string;
+	runId: string;
+	status: "resumed" | "blocked_unknown" | "waiting" | "not_resumable";
+	unknownToolCalls?: Array<{ toolCallId: string; toolName: string; replayPolicy: ReplayPolicy; reason?: string }>;
+	reason?: string;
+}
+
 export interface RecoverySummary {
 	interruptedRuns: number;
 	readyRuns: number;
 	waitingRuns: number;
 	expiredRequests: number;
+	unknownToolExecutions: number;
 	queuedRuns: number;
 }
 
 export interface RuntimeOptions {
 	dbPath: string;
+	/** Open strictly for read-only inspection (no lock, no recovery, no mutations). */
+	readOnly?: boolean;
 	models?: Models;
 	defaultModel: Model<Api>;
 	defaultAuthSource?: string;
@@ -230,9 +303,7 @@ export interface RuntimeOptions {
 	defaultLimits?: AgentExecutionLimits;
 	defaultQuestionTtlMs?: number;
 	defaultApprovalTtlMs?: number;
-	/** Global cap on simultaneously executing `running` runs. Defaults to 4. */
 	maxConcurrentRuns?: number;
-	/** Explicit secret strings scrubbed before any persistence write. */
 	redactSecrets?: readonly string[];
 	now?: () => number;
 }

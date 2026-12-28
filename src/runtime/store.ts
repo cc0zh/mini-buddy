@@ -7,6 +7,7 @@ import type {
 	PendingRequestKind,
 	PendingRequestRecord,
 	PendingRequestStatus,
+	ReplayPolicy,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -15,9 +16,11 @@ import type {
 	RuntimeEventType,
 	SessionRecord,
 	StoredMessageRecord,
+	ToolExecutionRecord,
+	ToolExecutionStatus,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -129,6 +132,33 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq, id);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(session_id, run_id, seq);
+
+CREATE TABLE IF NOT EXISTS tool_executions (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	tool_call_id TEXT NOT NULL,
+	tool_name TEXT NOT NULL,
+	args_hash TEXT NOT NULL,
+	args_summary_json TEXT,
+	replay_policy TEXT NOT NULL CHECK (replay_policy IN ('safe', 'query', 'never')),
+	status TEXT NOT NULL CHECK (status IN ('intent', 'completed', 'error', 'denied', 'blocked', 'unknown')),
+	attempt INTEGER NOT NULL DEFAULT 1,
+	is_error INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER,
+	approval_id TEXT,
+	result_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+	error_summary TEXT,
+	recovery_note TEXT,
+	retry_allowed INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	UNIQUE(run_id, tool_call_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tool_exec_session ON tool_executions(session_id, run_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_exec_approval_unique
+	ON tool_executions(approval_id)
+	WHERE approval_id IS NOT NULL;
 `;
 
 function mapSession(row: Record<string, any>): SessionRecord {
@@ -237,16 +267,47 @@ function mapMessage(row: Record<string, any>): StoredMessageRecord {
 	};
 }
 
+function mapToolExecution(row: Record<string, any>): ToolExecutionRecord {
+	return {
+		id: row.id as string,
+		sessionId: row.session_id as string,
+		runId: row.run_id as string,
+		toolCallId: row.tool_call_id as string,
+		toolName: row.tool_name as string,
+		argsHash: row.args_hash as string,
+		...(row.args_summary_json !== null ? { argsSummary: JSON.parse(row.args_summary_json as string) } : {}),
+		replayPolicy: row.replay_policy as ReplayPolicy,
+		status: row.status as ToolExecutionStatus,
+		attempt: row.attempt as number,
+		isError: Boolean(row.is_error),
+		...(row.duration_ms !== null ? { durationMs: row.duration_ms as number } : {}),
+		...(row.approval_id !== null ? { approvalId: row.approval_id as string } : {}),
+		...(row.result_message_id !== null ? { resultMessageId: row.result_message_id as number } : {}),
+		...(row.error_summary !== null ? { errorSummary: row.error_summary as string } : {}),
+		...(row.recovery_note !== null ? { recoveryNote: row.recovery_note as string } : {}),
+		retryAllowed: Boolean(row.retry_allowed),
+		createdAt: row.created_at as number,
+		updatedAt: row.updated_at as number,
+	};
+}
+
 export class RuntimeStore {
 	private readonly db: DatabaseSync;
 	private readonly redactor: Redactor;
 	private readonly now: () => number;
+	private readonly readOnly: boolean;
 	private closed = false;
 	private txDepth = 0;
 
-	constructor(dbPath: string, redactor: Redactor, now: () => number = Date.now) {
+	constructor(dbPath: string, redactor: Redactor, now: () => number = Date.now, readOnly = false) {
 		this.redactor = redactor;
 		this.now = now;
+		this.readOnly = readOnly;
+		if (readOnly) {
+			this.db = new DatabaseSync(dbPath, { readOnly: true });
+			this.db.exec("PRAGMA busy_timeout = 5000;");
+			return;
+		}
 		if (dbPath !== ":memory:") {
 			fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
 		}
@@ -913,6 +974,211 @@ export class RuntimeStore {
 				.run(nowTs, nowTs);
 			return due.map((r) => mapPending({ ...r, status: "expired", resolved_at: nowTs }));
 		});
+	}
+
+	getMessageById(id: number): StoredMessageRecord | undefined {
+		const row = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Record<string, any> | undefined;
+		return row ? mapMessage(row) : undefined;
+	}
+
+	/**
+	 * Atomically consume an approval grant (if `expectedApprovalArgsHash` is set) AND write
+	 * the durable `tool_executions` intent row in ONE short transaction (no crash gap!).
+	 */
+	recordToolIntentAtomic(input: {
+		id: string;
+		sessionId: string;
+		runId: string;
+		toolCallId: string;
+		toolName: string;
+		argsHash: string;
+		argsSummary?: unknown;
+		replayPolicy: ReplayPolicy;
+		approvalId?: string;
+		expectedApprovalArgsHash?: string;
+	}): ToolExecutionRecord | undefined {
+		return this.transaction(() => {
+			if (input.approvalId && input.expectedApprovalArgsHash) {
+				const consumed = this.consumeApproval(
+					input.approvalId,
+					input.sessionId,
+					input.runId,
+					input.toolCallId,
+					input.expectedApprovalArgsHash,
+				);
+				if (!consumed) return undefined;
+			}
+			const now = this.now();
+			const existing = this.getToolExecution(input.runId, input.toolCallId);
+			const argsSummaryJson =
+				input.argsSummary !== undefined ? JSON.stringify(this.redactor.value(input.argsSummary, 1_024, 6)) : null;
+			if (!existing) {
+				this.db
+					.prepare(
+						`INSERT INTO tool_executions
+						 (id, session_id, run_id, tool_call_id, tool_name, args_hash, args_summary_json, replay_policy, status, attempt, is_error, approval_id, retry_allowed, created_at, updated_at)
+						 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'intent', 1, 0, ?, 0, ?, ?)`,
+					)
+					.run(
+						input.id,
+						input.sessionId,
+						input.runId,
+						input.toolCallId,
+						input.toolName,
+						input.argsHash,
+						argsSummaryJson,
+						input.replayPolicy,
+						input.approvalId ?? null,
+						now,
+						now,
+					);
+				return this.getToolExecution(input.runId, input.toolCallId);
+			}
+			this.db
+				.prepare(
+					`UPDATE tool_executions
+					 SET status = 'intent', attempt = attempt + 1, approval_id = COALESCE(?, approval_id), retry_allowed = 0, updated_at = ?
+					 WHERE run_id = ? AND tool_call_id = ?`,
+				)
+				.run(input.approvalId ?? null, now, input.runId, input.toolCallId);
+			return this.getToolExecution(input.runId, input.toolCallId);
+		});
+	}
+
+	/**
+	 * Atomically append the canonical `toolResult` message, update `tool_executions` receipt,
+	 * and link `pending_requests.result_message_id` (if approval-backed) in ONE short transaction.
+	 */
+	recordToolOutcomeAtomic(input: {
+		id: string;
+		sessionId: string;
+		runId: string;
+		toolCallId: string;
+		toolName: string;
+		argsHash: string;
+		argsSummary?: unknown;
+		replayPolicy: ReplayPolicy;
+		status: ToolExecutionStatus;
+		approvalId?: string;
+		message: AgentMessage;
+		authSource?: string;
+		isError: boolean;
+		durationMs?: number;
+		errorSummary?: string;
+		recoveryNote?: string;
+	}): ToolExecutionRecord {
+		return this.transaction(() => {
+			const storedMsg = this.appendMessage(input.sessionId, input.message, input.runId, input.authSource);
+			const now = this.now();
+			const existing = this.getToolExecution(input.runId, input.toolCallId);
+			const argsSummaryJson =
+				input.argsSummary !== undefined ? JSON.stringify(this.redactor.value(input.argsSummary, 1_024, 6)) : null;
+			const safeErr = input.errorSummary !== undefined ? this.redactor.text(input.errorSummary, 1_024) : null;
+			const safeNote = input.recoveryNote !== undefined ? this.redactor.text(input.recoveryNote, 1_024) : null;
+			if (!existing) {
+				this.db
+					.prepare(
+						`INSERT INTO tool_executions
+						 (id, session_id, run_id, tool_call_id, tool_name, args_hash, args_summary_json, replay_policy, status, attempt, is_error, duration_ms, approval_id, result_message_id, error_summary, recovery_note, retry_allowed, created_at, updated_at)
+						 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+					)
+					.run(
+						input.id,
+						input.sessionId,
+						input.runId,
+						input.toolCallId,
+						input.toolName,
+						input.argsHash,
+						argsSummaryJson,
+						input.replayPolicy,
+						input.status,
+						input.isError ? 1 : 0,
+						input.durationMs ?? null,
+						input.approvalId ?? null,
+						storedMsg.id,
+						safeErr,
+						safeNote,
+						now,
+						now,
+					);
+			} else {
+				this.db
+					.prepare(
+						`UPDATE tool_executions
+						 SET status = ?, is_error = ?, duration_ms = COALESCE(?, duration_ms), approval_id = COALESCE(?, approval_id),
+						     result_message_id = ?, error_summary = ?, recovery_note = COALESCE(?, recovery_note), retry_allowed = 0, updated_at = ?
+						 WHERE run_id = ? AND tool_call_id = ?`,
+					)
+					.run(
+						input.status,
+						input.isError ? 1 : 0,
+						input.durationMs ?? null,
+						input.approvalId ?? null,
+						storedMsg.id,
+						safeErr,
+						safeNote,
+						now,
+						input.runId,
+						input.toolCallId,
+					);
+			}
+			if (input.approvalId) {
+				this.setPendingResultMessageId(input.approvalId, storedMsg.id);
+			}
+			return this.getToolExecution(input.runId, input.toolCallId)!;
+		});
+	}
+
+	markToolUnknown(runId: string, toolCallId: string, note: string): boolean {
+		const info = this.db
+			.prepare(
+				"UPDATE tool_executions SET status = 'unknown', recovery_note = ?, retry_allowed = 0, updated_at = ? WHERE run_id = ? AND tool_call_id = ? AND status = 'intent'",
+			)
+			.run(this.redactor.text(note, 1_024), this.now(), runId, toolCallId);
+		return info.changes > 0;
+	}
+
+	allowToolRetry(runId: string, toolCallId: string, note: string): boolean {
+		const info = this.db
+			.prepare(
+				"UPDATE tool_executions SET status = 'intent', retry_allowed = 1, recovery_note = ?, updated_at = ? WHERE run_id = ? AND tool_call_id = ? AND status IN ('unknown', 'intent')",
+			)
+			.run(this.redactor.text(note, 1_024), this.now(), runId, toolCallId);
+		return info.changes > 0;
+	}
+
+	getToolExecution(runId: string, toolCallId: string): ToolExecutionRecord | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM tool_executions WHERE run_id = ? AND tool_call_id = ?")
+			.get(runId, toolCallId) as Record<string, any> | undefined;
+		return row ? mapToolExecution(row) : undefined;
+	}
+
+	listToolExecutions(sessionId: string, runId?: string): ToolExecutionRecord[] {
+		const rows =
+			runId !== undefined
+				? (this.db
+						.prepare(
+							"SELECT * FROM tool_executions WHERE session_id = ? AND run_id = ? ORDER BY created_at ASC, id ASC",
+						)
+						.all(sessionId, runId) as Record<string, any>[])
+				: (this.db
+						.prepare("SELECT * FROM tool_executions WHERE session_id = ? ORDER BY created_at ASC, id ASC")
+						.all(sessionId) as Record<string, any>[]);
+		return rows.map(mapToolExecution);
+	}
+
+	listUnfinishedToolExecutions(sessionId: string, runId: string): ToolExecutionRecord[] {
+		const rows = this.db
+			.prepare(
+				"SELECT * FROM tool_executions WHERE session_id = ? AND run_id = ? AND status IN ('intent', 'unknown') ORDER BY created_at ASC, id ASC",
+			)
+			.all(sessionId, runId) as Record<string, any>[];
+		return rows.map(mapToolExecution);
+	}
+
+	isReadOnly(): boolean {
+		return this.readOnly;
 	}
 
 	listEvents(sessionId: string, runId?: string): RuntimeEvent[] {

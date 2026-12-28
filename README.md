@@ -19,8 +19,23 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - `calculate` ([src/tools/calculate.ts](src/tools/calculate.ts)): restricted recursive-descent arithmetic evaluator (`+ - * / % ^`, parentheses, IEEE 754 double precision) with length/token/depth/operation/exponent bounds (JSON schema `maxLength` generated directly from `limits.maxExpressionLength`), explicit division-by-zero and non-finite rejection, and zero `eval`/`Function`/`vm` execution.
   - Execution control in `createConversationAgent` ([src/model/index.ts](src/model/index.ts)) and `src/dev/chat.ts`: reuses Pi's native `steer()` queue for mid-run follow-up instructions (clearing unconsumed queues on cancel/error/limit so they never leak into the next task) and enforces default per-run finite budgets (`--max-turns`, default `8`; `--max-tool-calls`, default `16`) via Pi's native hooks (`prepareRequest`, `beforeToolCall`, `finishTurn`).
   - Tools are assembled by the caller (`src/dev/chat.ts`); `src/engine/` remains free of business/tool dependencies. Passing neither `--allow-dir` nor `--enable-calculate` keeps the original tool-less chat behavior unchanged.
-- **Deferred (M2 and later)**:
-  - Runtime orchestration, SQLite history, Secretary/Worker delegation, file write/network tools, formal CLI/TUI, desktop UI (M8), and dedicated evaluation suite (M9).
+- **M2 Runtime (`src/runtime/`, `src/dev/runtime-demo.ts`)**:
+  - Single-owner SQLite runtime built on Node 24's built-in `node:sqlite` (`WAL` + `synchronous=FULL`) with an advisory lock file (`${dbPath}.lock`) and `{ readOnly: true }` safe inspection mode.
+  - Reuses M1's real Pi single loop (`createConversationAgent`, `runToolCall`), model registry, and tools without modifying vendored Pi or M1's `dev:chat` entry.
+  - Supports isolated sessions, FIFO queued runs (`queued`), 3-stage mid-run steering (`accepted` -> `consumed` -> `sent_to_model`), targeted cancellation by `(sessionId, runId)`, batch-preflight waiting (`waiting_input` / `waiting_approval` -> `ready` -> `running`), single-operation approval re-verification, persisted remaining `maxTurns`/`maxToolCalls` budgets, and durable tool intents/receipts (`SAFE` / `QUERY` / `NEVER` / `UNKNOWN`).
+  - Run statuses: `queued`, `running`, `waiting_input`, `waiting_approval`, `ready`, `interrupted`, `completed`, `failed`, `cancelled`. Opening a database (`openRuntime`) never fires model requests, executes tools, or probes `QUERY` tools.
+  - Minimal cross-process demo (**uses a local controllable `127.0.0.1` mock OpenAI Responses gateway, NOT a real external provider**):
+    ```powershell
+    $d = Join-Path ([IO.Path]::GetTempPath()) "mini-buddy-m2-demo"
+    node src/dev/runtime-demo.ts start --dir $d
+    node src/dev/runtime-demo.ts status --dir $d
+    node src/dev/runtime-demo.ts ask --dir $d --prompt "换成三年呢"
+    node src/dev/runtime-demo.ts wait-start --dir ($d + "-wait")
+    node src/dev/runtime-demo.ts answer --dir ($d + "-wait") --ask <askId> --text Basic
+    ```
+  - **Known limits**: single-writer process only (no multi-process simultaneous DB writes), no automatic replay of `UNKNOWN` side effects (must call `resolveUnknown` + `resumeRun` or `stopRun`), no production write/network tools, and no Secretary/Worker delegation (M3+).
+- **Deferred (M3 and later)**:
+  - Secretary/Worker delegation, context compaction (M4), memory (M6), scheduler (M7), desktop UI (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 
