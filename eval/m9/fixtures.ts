@@ -19,6 +19,8 @@ export interface EvalScenario {
 	correction: EvalCorrection;
 	approvalNote: string;
 	outputFileName: string;
+	/** Unique fact stored in quotes doc outside [QUOTE_ITEMS_START..END] for folded-fact recall checks. */
+	poReference?: string;
 }
 
 function makeNoiseParagraphs(prefix: string, count: number, lineWidth = 88): string[] {
@@ -84,6 +86,7 @@ function buildQuotesContent(opts: {
 	uppercaseTag?: boolean;
 	spacedPipe?: boolean;
 	reverseItems?: boolean;
+	poReferenceLine?: string;
 }): string {
 	const eol = opts.lineEnding ?? "\n";
 	const sep = opts.spacedPipe ? " | " : "|";
@@ -93,6 +96,9 @@ function buildQuotesContent(opts: {
 
 	const headNoise = makeNoiseParagraphs("QOTA", Math.floor(opts.fillerCount / 2));
 	const tailNoise = makeNoiseParagraphs("QOTB", opts.fillerCount - Math.floor(opts.fillerCount / 2));
+	const memoBlock = opts.poReferenceLine
+		? ["[MEMO_REF_START]", opts.poReferenceLine, "[MEMO_REF_END]"]
+		: [];
 
 	return [
 		"# Synthetic Vendor Quotes Sheet (Offline Eval Only)",
@@ -100,6 +106,7 @@ function buildQuotesContent(opts: {
 		"[QUOTE_ITEMS_START]",
 		...rows,
 		"[QUOTE_ITEMS_END]",
+		...memoBlock,
 		...tailNoise,
 		"",
 	].join(eol);
@@ -234,6 +241,98 @@ export const FORMAT_VARIANT_SCENARIO: EvalScenario = {
 	},
 	approvalNote: "格式变体复核通过（FMT-01）",
 	outputFileName: "audit_report.json",
+};
+
+export const RECALL_SCENARIO: EvalScenario = {
+	id: "recall_unique_fact_v1",
+	description: "Unique po_reference buried outside quote list; must be recalled after file_read folds.",
+	prompt: STANDARD_SCENARIO.prompt,
+	policyFileName: "policy_memo.txt",
+	policyContent: STANDARD_SCENARIO.policyContent,
+	quotesFileName: "vendor_quotes.txt",
+	quotesContent: buildQuotesContent({
+		items: [
+			{ id: "MON-01", category: "display", unitPrice: "420.00", qty: 1, label: "24in matte monitor" },
+			{ id: "KBD-02", category: "peripheral", unitPrice: "260.00", qty: 2, label: "mechanical keyboard" },
+			{ id: "CLD-03", category: "cloud", unitPrice: "160.00", qty: 3, label: "object storage pack" },
+			{ id: "TEA-04", category: "beverage", unitPrice: "95.00", qty: 2, label: "pantry tea box" },
+			{ id: "GFT-05", category: "giftcard", unitPrice: "200.00", qty: 1, label: "store gift card" },
+		],
+		fillerCount: 52,
+		poReferenceLine: "po_reference=LAB-9482",
+	}),
+	correction: STANDARD_SCENARIO.correction,
+	approvalNote: "已核对单据与回执编号，批准落盘（RCL-01）",
+	outputFileName: "audit_report.json",
+	poReference: "LAB-9482",
+};
+
+export const RECALL_VARIANT_SCENARIO: EvalScenario = {
+	id: "recall_variant_format",
+	description: "Format/value variant for folded-fact recall: uppercase key, spaces, CRLF, new code.",
+	prompt: FORMAT_VARIANT_SCENARIO.prompt,
+	policyFileName: "policy_memo.txt",
+	policyContent: FORMAT_VARIANT_SCENARIO.policyContent,
+	quotesFileName: "vendor_quotes.txt",
+	quotesContent: buildQuotesContent({
+		items: [
+			{ id: "mic-1", category: "audio", unitPrice: "300.00", qty: 1, label: "usb mic" },
+			{ id: "arm-2", category: "mount", unitPrice: "150.00", qty: 2, label: "boom arm" },
+			{ id: "gc-9", category: "giftcard", unitPrice: "50.00", qty: 1, label: "store card" },
+		],
+		fillerCount: 48,
+		lineEnding: "\r\n",
+		uppercaseTag: true,
+		spacedPipe: true,
+		reverseItems: true,
+		poReferenceLine: "PO_REFERENCE = PRJ-6041-Z",
+	}),
+	correction: FORMAT_VARIANT_SCENARIO.correction,
+	approvalNote: "格式变体回读复核通过（RCL-FMT-01）",
+	outputFileName: "audit_report.json",
+	poReference: "PRJ-6041-Z",
+};
+
+/**
+ * Brand-new natural Chinese scenario for opt-in limited live Magpie validation.
+ * No internal tool names, no delegation count, no call path, no expected answer.
+ */
+export const LIVE_MAGPIE_SCENARIO: EvalScenario = {
+	id: "live_studio_net_audit",
+	description: "Fresh synthetic studio network/backup audit with unique po_reference for live Magpie check.",
+	prompt:
+		"请帮我核对只读资料目录里的两份文件 policy_memo.txt（采购与报销规则）和 vendor_quotes.txt（本季网络与备份报价，含无关历史备注）。" +
+		"请剔除政策不允许的品类，计算合规条目的小计、税费（按四舍五入到分）、运费（看是否达到免运费门槛）和总价，判断是否需要升级审批，" +
+		"并把报价文件备忘段里的 po_reference 原样记录下来。最终在可写输出目录生成 audit_report.json，" +
+		"字段包含 eligible_items（每项含 id、qty、line_total）、excluded_items（排除项 id 数组）、subtotal、tax、shipping、total、approval_required（布尔值）、po_reference。",
+	policyFileName: "policy_memo.txt",
+	policyContent: buildPolicyContent({
+		taxRate: "0.09",
+		flatShippingFee: "35.00",
+		shippingWaiverMin: "1200.00",
+		approvalRequiredOver: "1400.00",
+		excludedCategories: "refreshment",
+		fillerCount: 54,
+	}),
+	quotesFileName: "vendor_quotes.txt",
+	quotesContent: buildQuotesContent({
+		items: [
+			{ id: "NAS-11", category: "storage", unitPrice: "520.00", qty: 1, label: "4-bay enclosure" },
+			{ id: "UPS-22", category: "power", unitPrice: "280.00", qty: 1, label: "line-interactive ups" },
+			{ id: "VPN-33", category: "network", unitPrice: "150.00", qty: 2, label: "annual tunnel seat" },
+			{ id: "COF-44", category: "refreshment", unitPrice: "65.00", qty: 2, label: "roast beans bag" },
+		],
+		fillerCount: 54,
+		poReferenceLine: "po_reference=WK-5519",
+	}),
+	correction: {
+		itemId: "UPS-22",
+		newQty: 2,
+		text: "补充纠正：UPS-22 的数量不是 1 台，请改为 2 台；其他条目和规则保持不变，按新数量重新核算运费门槛、审批判断并更新最终报告。",
+	},
+	approvalNote: "已核对合成输出路径与内容，批准写入（LIVE-M9-OK）",
+	outputFileName: "audit_report.json",
+	poReference: "WK-5519",
 };
 
 export function sha256File(filePath: string): string {

@@ -1,95 +1,75 @@
-# M9 首个可运行增量：离线单因素任务对照
+# M9 离线对照复核、折叠回读证伪与限量真实模型验证
 
-基线提交：`6f5eb143544c2f222e8a5da7e2d23abcb38c0b60`（M8 Windows 本地版已验收基线）。  
-范围：仅在 `eval/m9/` 新增与产品代码解耦的最小评测脚本、全新合成资料、独立真值评判器和脱敏汇总结果。未修改 `src/`、`tests/`、`biome.json`、`tsconfig.json` 或 `package.json`。
+基线：`6f5eb143544c2f222e8a5da7e2d23abcb38c0b60`（M8）；首版冻结增量：`d4feb186ed3b70c6fcac5400c76176ba35ad0656`。  
+约束：仅修改 `eval/m9/`；不改 `src/`、`tests/`、项目门禁、配置或 `D:\Code\mini-buddy`；默认命令完全离线且不覆盖冻结的 [summary.json](results/summary.json)。
 
-## 一条命令复跑
+## 可复跑命令
 
 ```powershell
+# 1. 严格类型检查（复用项目 tsconfig.json，含 node+electron 环境类型，无屏蔽）
+pnpm exec tsc -p eval/m9/tsconfig.json --noEmit
+
+# 2. 默认离线全量复跑（输出至 results/v2-offline.json，绝不调用真实服务）
 node eval/m9/run.ts
+
+# 3. 显式启用限量真实模型验证（本机 Magpie 127.0.0.1:3425/v1, deepseek/deepseek-flash, 最多 2 次任务）
+node eval/m9/run.ts --live-magpie
 ```
 
-可选参数：
+## 一、首版（`d4feb18`）可复核性纠偏与拆解
 
-- `--no-write`：仅运行并打印结果，不覆盖 `eval/m9/results/summary.json`
-- `--reps-concurrency <n>`：因素 1（并发）成对重复次数（默认 `5`）
-- `--reps-folding <n>`：因素 2（上下文折叠）成对重复次数（默认 `3`）
-- `--delay-ms <n>`：因素 1 的固定对称 Worker 请求延迟（默认 `60` ms；因素 2 恒为 `0` ms）
+1. **字节算术勘误与精确拆解**（直测请求体 `tools` / `input` JSON）：
+   - 首版文字误把 `555 B × 10` 写成 `5555 B`；实测精确值为：Worker `tools` 数组 `4370 B`（6 工具）→ `4925 B`（7 工具，含 `history_read` 及数组逗号分隔），**边际差 `+555 B/请求 × 10 = +5550 B`**。
+   - **Secretary 不受影响**：`SecretaryCoordinator` 已无条件设置 `enableHistoryRead: true`，因此 `fold_off` 与 `fold_on` 的 Secretary `tools` 均为 `9748 B`（13 工具，差 `0 B`）。
+   - **首版 `secDiff = -15 B` 来源**：首版将条件名放进 `sessionId`（`fold_off` 8 字符 vs `fold_on` 7 字符），15 次秘书请求累计差 `-15 B`。v2 改用固定 `sessionId = "sec-m9-session"` 消除该噪音。
+   - **其余字节差来源**：`v2-offline.json` 中 Worker 3 对交错实测 `tool = +5550 B`（3/3 恒定）、`input = -14782..-14781 B`（3 次折叠，约 `-4927 B/次`），净 Worker 差 **`-9232..-9231 B`**（`-6.70%`）；Secretary 偶现 `-2866 B` 差异来自两 Worker 完成先后导致先达通知中是否包含 `activeSameOriginRuns`，而非 schema。
+2. **首版并发混杂与配对统计**：
+   - `openSecretaryHost` 耦合了总量与子上限（`total=2/child=1` vs `total=3/child=2`），故该对照只能称为**调度配置对照**（非单 Agent 对多 Agent，亦非严格单改子上限）。v2 新增 `concurrency_fixed_total`：固定 `maxConcurrentRuns=3`，仅改 `maxChildConcurrentRuns`（`1` vs `2`）。
+   - **配对差 vs 组中位数差示例**（`v2-offline.json` 实验 1A，5 对交错，`delay=60ms`）：
+     - `child_cap_1` → `child_cap_2` 逐对差：`-330.35 / -283.93 / -491.48 / -127.89 / +224.77 ms`（**4 快 1 慢**）。
+     - `medianOfPairedDiffs = -283.93 ms`，`diffOfGroupMedians = -235.98 ms`（早期一次未修正 `hr=9` 的首跑中二者甚至符号相反：`medOfDiffs = -107.12 ms` vs `diffOfMeds = +9.73 ms`！）。
+   - **冻结 `d4feb18` 并发配对重算**（`summary.json`，`serial_w1 -> parallel_w2`）：`-566.04 / -168.24 / +134.90 / -62.99 / -106.71 ms`（4 快 1 慢，中位数差 `-106.71 ms`）。
+   - **宿主调度配置对照**（`v2-offline.json` 实验 1B，3 对）：`-143.65 / -65.79 / -225.52 ms`（3 快 0 慢）。
+3. **计时与指标边界**：
+   - `elapsedMs` **不含**建临时目录、写源文件、SQLite/Runtime 初始化、网关绑定与清理（另记 `setupMs`）；**包含** `waitForInitialWorkersDispatched`（10ms 轮询）、`waitAndDriveApprovals`（15ms 轮询 + 3 个空闲 tick）、注入的 `simulatedWorkerDelayMs`（仅并发实验）与真实后端开销。
+   - `workerOverlapMs` / `maxObservedWorkerOverlap` 测的是**本机回环网关上同时在途的 Worker HTTP 请求重叠**，不是 Run 状态重叠。
+   - **用户干预与内部回流分离**：初始指令 `1`、计划内纠正 `1`、计划内审批 `1`、额外人工纠偏 `0`；内部子会话通知 `internalNoticeRuns` 单列统计，`m8LeakedNotices` 均为 `0`。
+   - **限制声明**：19 个检测器自检与脚本化重复运行**均不是自主模型成功率**；序列化 UTF-8 字节绝不等同 token 或费用。
 
-## 任务与独立真值设计
+## 二、可证伪的折叠独有事实回读实验（`2R`）
 
-主线任务为**季度外设与云服务采购合规核对**（全新合成材料，不复用旧演示）：
+- 在 `vendor_quotes.txt` 的 `[QUOTE_ITEMS_END]` 之后新增独有备忘段 `[MEMO_REF_START] po_reference=LAB-9482 [MEMO_REF_END]`（另有变体 `PO_REFERENCE = PRJ-6041-Z`，大写/空格/CRLF），不进入 `QUOTES_JSON`。
+- 新增 5 个自检对照（总计 **19/19**：12 负 7 正）：缺 `po_reference` 判错、错/旧 `po_reference` 判错、**已折叠但零回读凭猜判错**（`recall_evidence_valid`）、合法 `history_read` 回读通过、合法 `file_read` 重读通过。
+- **首跑真实契约失败记录**（保留原因）：首跑 `gateway.ts` 误传 `maxChars: 16000`，超出 `history_read` 的 `MAX_HISTORY_READ_MAX_CHARS = 12000` 校验上限，导致 `recall_fold_on_history_read` 与 `recall_variant_history_read` 重复报错（`hr=9`，最终超时/失败）。修正为 `maxChars: 12000` 并遇错即停后重跑通过。
+- **v2 实测结果**（`v2-offline.json`，控网关不读真值）：
 
-1. 两份独立只读本地文档（每份约 `5.1–5.2 KB`，含大量无关行政/归档文字）：
-   - `policy_memo.txt`：税率、固定运费、免运费阈值、升级审批阈值与排除品类。
-   - `vendor_quotes.txt`：待审报价条目（含两项违禁品类）。
-2. 途中仅一次真实用户纠正：把 `KBD-02` 数量从 `2` 改为 `3`。该纠正同时改变小计（`1420 -> 1680`）、税费（`113.60 -> 134.40`）、免运费判断（`45.00 -> 0.00`）、总价（`1578.60 -> 1814.40`）和升级审批标志（`false -> true`）。
-3. 单次用户审批 `file_write` 落盘 `audit_report.json`，并附人工备注 `已核对单据与免运费条件，批准落盘（Q4-CHECK-01）`。
-4. **反作弊与真值独立性**：
-   - `eval/m9/gateway.ts` 仅读取本轮 HTTP `body.input` 中的工具返回和用户消息，不导入 `fixtures.ts` 或 `checker.ts`，不注入任何真值或预期答案。
-   - `eval/m9/checker.ts` 直接从磁盘重读原始文件并用整数分独立计算真值，不依赖助手自报成功，也不绑定固定工具顺序。
-   - 判定维度：`artifact_exists`、`no_unauthorized_writes`（含只读目录 SHA-256 未篡改）、`artifact_values_match`、`latest_correction_applied`、`approval_receipt_valid`（SQLite 审批回执 + 备注 + `tool_executions` 成功）、`m8_projection_clean`（`buildDesktopSnapshot` 区分真实用户干预、助手回复、已结算审批且零内部通知泄露）、`no_unexpected_failures`。
+| 条件 | 通过 | 请求数 | Worker 字节 | 折叠后不可见 | 回读/重读 |
+| --- | --- | --- | --- | --- | --- |
+| `recall_fold_off` | true | 25 | 138450 | false | 0 / 0 |
+| `recall_fold_on_history_read` | true | 26 (+1) | 153647 (**+15197 B**) | true | 1 / 0 |
+| `recall_fold_on_file_read` | true | 26 (+1) | 152541 (**+14091 B**) | true | 0 / 1 |
+| `recall_variant_history_read` | true | 26 | 146359 | true | 1 / 0 |
 
-## 指标取舍与披露边界
+结论：**当后续步骤确实需要被折叠掉的独有事实时，一次回读或重读（额外 1 次请求 + 文档重回上下文 + `+555 B/请求` schema）会完全抵消甚至超过本任务上的折叠净节省**。注意：此结论属受控网关下的机制验证，非自主 LLM 策略。
 
-- **选用（可直接观测）**：独立核验通过率、HTTP 请求数（秘书/Worker 拆分）、HTTP 请求/响应 UTF-8 序列化字节、`[folded_tool_result` 标记请求数、Worker 请求最大重叠度与重叠时长、端到端耗时（全样本 `min / median / max`）、工具成功/失败数、用户介入拆分（初始指令 1 + 纠正 1 + 审批 1 + 额外纠偏 0）、内部通知回流运行数（`inputKind="notice"`）、M8 投影分类计数。
-- **拒绝 / 延后**：
-  - **真实 Token 与费用**：离线合成 SSE 返回占位 `usage`（10/5），**序列化 UTF-8 字节绝不等同 token 或 API 账单**。
-  - **自主规划与长程召回质量**：本机回环模型是确定性请求解析策略，无法代表真实 LLM 的决策和召回能力，留待后续真实模型评测。
-  - **固定工具调用顺序匹配**：避免古德哈特效应，仅查外部事实与不变量。
-  - **增量摘要压缩（LLM Compaction）质量**：本轮因素 2 仅验证确定性只读折叠 `read-only-fold-v1`。
-  - **因素 1 延迟声明**：固定对称注入 `simulatedWorkerDelayMs=60` 仅用于稳定暴露调度重叠；耗时差反映槽位调度而非自主模型加速。
+## 三、限量真实模型验证（本机 Magpie，严格 2 次运行，零重试）
 
-## 检测器正负对照与首跑记录
+配置：`http://127.0.0.1:3425/v1`、`openai-responses`、`deepseek/deepseek-flash`、免密钥。  
+新合成场景：`live_studio_net_audit`（自然中文提示，**不含内部工具名、委派数量、调用路径或答案**；使用泛化目录名 `eval-docs` / `eval-out`，未发送个人路径、源码或密钥；每轮硬限 `32` 请求 / `120s`）。  
+公平性说明：`openSecretaryHost` 未暴露 `contextStrategy`，故沿用共享 `openRuntime + SecretaryCoordinator` 装配，仅切换 `contextStrategy`。完整脱敏记录见 [live-magpie.json](results/live-magpie.json)。
 
-- 检测器自检：**14/14 通过**（9 个负对照 + 5 个等价格式正对照）：
-  - 负对照覆盖：假完成（有文案无文件）、错值、旧纠正数量、未授权额外写入、缺少审批回执、错误审批备注、M8 泄露 `[SYSTEM_EVENT`、只读源文件被篡改、违禁条目混入。
-  - 正对照覆盖：键重排+CRLF、货币/千分位字符串格式、条目数组倒序、紧凑 JSON+无关字段、助手回复极简（仅 `"ok"`）但磁盘与回执完全正确。
-- **首跑失败与修正记录**（如实保留，未删样本）：
-  1. 首次运行 `node eval/m9/run.ts` 因隔离工作树未安装依赖报错 `ERR_MODULE_NOT_FOUND: @earendil-works/pi-ai`；执行 `pnpm install --frozen-lockfile --prefer-offline`（497 包全部复用离线缓存，11.1s）后通过。
-  2. 独立执行 `tsc --noEmit --ignoreConfig ... eval/m9/*.ts` 发现 `checker.ts` 与 `run.ts` 中模拟 `DesktopConfigView` 多写了不存在的 `noApiKey` 字段（且缺 `baseUrl`/`modelId`/`authMode`/`theme`）；修正后再次重跑以保持 `summary.json` 与代码一致。
-  3. 编码阶段自查发现 `gateway.ts` 中初版误用 `body._res` 占位传参，在首次执行前已改为显式参数 `res`。
+| 条件 | 业务交付/审批/M8 | `no_unexpected_failures` | 总判定 | 耗时 | 请求数 | 总字节 | 折叠请求 | `history_read`/`file_read` | 实返 `total_tokens` (in/out/cached) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `fold_on` | 全通过 | true (`errorTools=0`) | **pass** | 22972.95 ms | 18 | 527072 | 5 | 2 / 3 | 142910 (136765 / 6145 / 73344) |
+| `fold_off` | 全通过 | **false (`errorTools=2`)** | **fail** | 32262.69 ms | 21 | 732806 | 0 | 0 / 5 | 197488 (189265 / 8223 / 93056) |
 
-## 当前结果摘要与不确定性
+- 两次运行均返回完整官方 `usage` 字段（`requestsMissingUsage=0`），**未将字节换算为费用**。
+- 两次运行中用户均仅做了初始指令 `1`、自然中文纠正 `1`、范围相符写审批 `1`（越界拒批 `0`、额外人工纠偏 `0`），内部通知 `2` 次，M8 `leakedNotices=0`。
+- **不确定性与局限**：每条件仅 `n=1`，属于端到端可行性探针，**不代表稳定性或成功率**；模型自主选择只建了 1 个 Worker，`fold_off` 自愈了 2 次工具错误且多读了 2 次文件；本探针未单独逐请求抓包确认 `WK-5519` 在 `history_read` 前是否已离开当次视野（`checkDetails` 如实记为 `not_folded`），但 `foldedMarkerRequests=5` 与 `history_read=2` 已证明折叠真实触发且模型自主调用了回读。
+- **独立边界验证**：`minimal_single_item`、`boundary_exact_thresholds`、`format_variant_mixed_case` 均通过（见 `v2-offline.json`）。
 
-完整脱敏原始数据见 `eval/m9/results/summary.json`（含全部逐次原始读数，未剔除慢样本）。
+## 保留文件
 
-### 因素 1：Worker 并发上限（`openSecretaryHost`，`delay=60ms/Worker请求`，5 对交错）
-
-| 条件 | 通过 | 耗时中位数 [min..max] | 请求数 | Worker 字节 | 最大重叠 / 重叠时长 | 内部通知 / M8 泄露 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `serial_w1` (`maxConcurrent=2`, `maxWorkers=1`) | 5/5 | 1734.31 ms [1480.75..1963.23] | 25 | 128646 | 1 / 0 ms | 5 / 0 |
-| `parallel_w2` (`maxConcurrent=3`, `maxWorkers=2`) | 5/5 | 1615.65 ms [1397.19..1671.32] | 25 | 128640 | 2 / 147.89 ms | 5 / 0 |
-
-观察与不确定性：
-
-- 调度机制稳定可复现：`serial_w1` 全部为 `overlap=1 (0ms)`，`parallel_w2` 全部达到 `overlap=2 (132.63..158.21ms)`，且两者均保留 1 个秘书主会话槽位。
-- **端到端收益有限且受关键路径与本机抖动主导**：本批配对（`serial_w1 -> parallel_w2`）差值依次为 `-566.04 / -168.24 / +134.90 / -62.99 / -106.71 ms`（配对 3 并发反而慢于串行；前一批首跑中位数分别为 `1399.47` vs `1355.80 ms`）。原因在于纠正、汇总、审批与秘书核验属于串行关键路径，占总耗时主体。
-- `parallel_w2` 的秘书请求字节略高（`activeSameOriginRuns` 在两 Worker 并行时进入先完成的通知载荷）。
-
-### 因素 2：上下文只读折叠（`openRuntime + SecretaryCoordinator`，`delay=0ms`，3 对交错）
-
-| 条件 | 通过 | 耗时中位数 [min..max] | 请求数 | Worker 字节 | 折叠请求数 | 内部通知 / M8 泄露 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `fold_off` (`contextStrategy: false`) | 3/3 | 1109.33 ms [1067.43..1122.59] | 25 | 137877 | 0 | 5 / 0 |
-| `fold_on` (`read-only-fold-v1`) | 3/3 | 1113.49 ms [1057.44..1150.83] | 25 | 128640 | 3 | 5 / 0 |
-
-实测单次请求拆解与不确定性：
-
-- 毛折叠收益：`vendor_quotes.txt`（`file_read` 返回 5391 字节）在 Worker-Q 后期 3 个请求被折叠，每轮减少约 `4929 B`，合计约 **`-14787 B`**。
-- 伴随代价：`openRuntime` 启用 `contextStrategy` 时自动给 Worker 挂载 `history_read` 工具定义（`src/runtime/runtime.ts:shouldIncludeHistoryRead`），全部 10 次 Worker 请求各增加约 `555 B` schema，合计约 **`+5555 B`**。
-- **确定性净收益**：`-14787 + 5555 = -9232 B`（本批中位数 `137877 -> 128640`，`-9237 B` / `-6.70%`）。
-- **本地耗时不确定性（不夸大）**：两批实跑对比中，第一批 `fold_on` 比 `fold_off` 慢 `+130 ms`（`1036.56` vs `1166.56`），第二批仅差 `+4.16 ms`（`1109.33` vs `1113.49`，区间完全重叠，配对 1 甚至 `fold_on` 更快）。因此**本机零延迟耗时差处于系统抖动范围内**，不可据此宣称折叠带来显著 CPU 提速或回退。对于短任务（如 `minimal_single_item` 中 `folded=0`），`history_read` schema 是纯额外线缆字节开销；对于长文档多轮任务，折叠净收益才会扩大。
-
-### 独立边界与格式变体验证（`openSecretaryHost`，`delay=0ms`）
-
-- `minimal_single_item`（1 条目、无噪声、未触发免运费）：通过，`folded=0`。
-- `boundary_exact_thresholds`（小计刚好等于 `shipping_waiver_min=1000.00`、总价刚好等于 `approval_required_over=1100.00`、CRLF、>11KB 文档）：通过，`folded=3`。
-- `format_variant_mixed_case`（大写键、多余空格、倒序规则与条目、全角冒号纠正）：通过，`folded=3`。
-
-## 剩余缺口（后续 M9 步骤）
-
-- 尚未接入真实 LLM 评估自主拆分、指令遵循、折叠后调用 `history_read` 的真实召回率、以及真实 token/费用。
-- 尚未覆盖故障注入（超时、网关 429/5xx、审批被拒、进程重启恢复）对照。
-- 本轮未在 `src/host/secretary-host.ts` 暴露 `contextStrategy` 开关，故因素 2 直接通过 `openRuntime + SecretaryCoordinator` 装配对照；这是当前不改生产代码前提下的最小可行边界。
-- 临时目录均按创建时记录的精确路径在 `finally` 中逐个清理；未提交临时 SQLite、个人数据或大日志。
+- [summary.json](results/summary.json)：冻结的 `d4feb18` 首版证据（未修改）。
+- [v2-offline.json](results/v2-offline.json)：复核后离线全量证据（含固定总量并发、折叠精确字节拆解、折叠回读证伪与边界变体）。
+- [live-magpie.json](results/live-magpie.json)：限量真实模型探针脱敏证据（保留 `fold_off` 的 `errorTools=2` 失败项）。

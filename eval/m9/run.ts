@@ -19,32 +19,51 @@ import {
 	type EvalScenario,
 	FORMAT_VARIANT_SCENARIO,
 	MINIMAL_SCENARIO,
+	RECALL_SCENARIO,
+	RECALL_VARIANT_SCENARIO,
 	STANDARD_SCENARIO,
 	writeScenarioFiles,
 } from "./fixtures.ts";
 import { startEvalGateway } from "./gateway.ts";
+import { runLiveMagpiePair } from "./live.ts";
 
 interface SingleRunMetrics {
-	experiment: "concurrency" | "context_folding" | "boundary_verify";
+	experiment:
+		| "concurrency_fixed_total"
+		| "scheduling_config_host"
+		| "context_folding"
+		| "folded_fact_recall"
+		| "boundary_verify";
 	condition: string;
 	scenarioId: string;
 	pairIndex: number;
+	runOrderInPair?: "A_then_B" | "B_then_A";
 	maxConcurrentRuns: number;
-	maxWorkers: number;
+	maxChildConcurrentRuns: number;
 	contextFoldingEnabled: boolean;
 	simulatedWorkerDelayMs: number;
 	passed: boolean;
 	failedChecks: string[];
+	setupMs: number;
 	elapsedMs: number;
 	totalRequests: number;
 	secretaryRequests: number;
 	workerRequests: number;
 	totalRequestUtf8Bytes: number;
 	secretaryRequestUtf8Bytes: number;
+	secretaryToolSchemaUtf8Bytes: number;
+	secretaryInputUtf8Bytes: number;
+	secretaryHasHistoryRead: boolean;
 	workerRequestUtf8Bytes: number;
+	workerToolSchemaUtf8Bytes: number;
+	workerInputUtf8Bytes: number;
+	workerHasHistoryRead: boolean;
 	totalResponseUtf8Bytes: number;
 	foldedMarkerRequests: number;
 	workerFoldedMarkerRequests: number;
+	foldedOutOfViewForRecall: boolean;
+	historyReadAfterFold: number;
+	fileReadAfterFold: number;
 	maxObservedWorkerOverlap: number;
 	workerOverlapMs: number;
 	workerTurnsUsed: number;
@@ -81,29 +100,76 @@ function stats(values: readonly number[]) {
 	};
 }
 
+function computePairedDiffs(
+	runs: readonly SingleRunMetrics[],
+	baseCond: string,
+	treatCond: string,
+	pickMetric: (r: SingleRunMetrics) => number,
+) {
+	const pairIndices = [...new Set(runs.map((r) => r.pairIndex))].sort((a, b) => a - b);
+	const pairs: Array<{
+		pairIndex: number;
+		order: string;
+		base: number;
+		treat: number;
+		diff: number;
+	}> = [];
+	for (const idx of pairIndices) {
+		const a = runs.find((r) => r.pairIndex === idx && r.condition === baseCond);
+		const b = runs.find((r) => r.pairIndex === idx && r.condition === treatCond);
+		if (!a || !b) continue;
+		pairs.push({
+			pairIndex: idx,
+			order: a.runOrderInPair === "A_then_B" ? `${baseCond}->${treatCond}` : `${treatCond}->${baseCond}`,
+			base: pickMetric(a),
+			treat: pickMetric(b),
+			diff: Number((pickMetric(b) - pickMetric(a)).toFixed(2)),
+		});
+	}
+	const diffs = pairs.map((p) => p.diff);
+	const baseMed = median(pairs.map((p) => p.base));
+	const treatMed = median(pairs.map((p) => p.treat));
+	return {
+		pairs,
+		medianOfPairedDiffs: Number(median(diffs).toFixed(2)),
+		diffOfGroupMedians: Number((treatMed - baseMed).toFixed(2)),
+		diffRange: stats(diffs),
+		treatLowerCount: diffs.filter((d) => d < 0).length,
+		treatHigherCount: diffs.filter((d) => d > 0).length,
+		tieCount: diffs.filter((d) => d === 0).length,
+	};
+}
+
 function parseCliArgs(argv: readonly string[]) {
 	let writeOutput = true;
+	let outPath: string | undefined;
+	let liveMagpie = false;
 	let repsConcurrency = 5;
+	let repsHostConfig = 3;
 	let repsFolding = 3;
 	let delayMs = 60;
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--no-write") writeOutput = false;
+		else if (a === "--out") outPath = path.resolve(argv[++i]);
+		else if (a === "--live-magpie") liveMagpie = true;
 		else if (a === "--reps-concurrency") repsConcurrency = Math.max(1, Number(argv[++i]));
+		else if (a === "--reps-host-config") repsHostConfig = Math.max(1, Number(argv[++i]));
 		else if (a === "--reps-folding") repsFolding = Math.max(1, Number(argv[++i]));
 		else if (a === "--delay-ms") delayMs = Math.max(0, Number(argv[++i]));
 	}
-	return { writeOutput, repsConcurrency, repsFolding, delayMs };
+	return { writeOutput, outPath, liveMagpie, repsConcurrency, repsHostConfig, repsFolding, delayMs };
 }
 
 async function openHarnessRuntime(opts: {
-	mode: "host" | "runtime_context_toggle";
+	mode: "host" | "runtime_custom";
 	dbPath: string;
 	sessionId: string;
 	readDir: string;
 	writeDir: string;
 	gw: Awaited<ReturnType<typeof startEvalGateway>>;
 	maxConcurrentRuns: number;
+	maxChildConcurrentRuns?: number;
 	contextFoldingEnabled: boolean;
 }): Promise<{
 	runtime: Runtime;
@@ -135,9 +201,7 @@ async function openHarnessRuntime(opts: {
 		};
 	}
 
-	// Factor 2 (Context folding): uses the exact same runtime/coordinator/tools wiring,
-	// toggling ONLY `contextStrategy` (`false` vs `createReadOnlyFoldStrategy()`).
-	const maxChildConcurrentRuns = resolveChildConcurrencyCap(opts.maxConcurrentRuns);
+	const maxChild = opts.maxChildConcurrentRuns ?? resolveChildConcurrencyCap(opts.maxConcurrentRuns);
 	const { runtime } = openRuntime({
 		dbPath: opts.dbPath,
 		models: opts.gw.models,
@@ -145,7 +209,7 @@ async function openHarnessRuntime(opts: {
 		defaultAuthSource: opts.gw.authSource,
 		defaultLimits: { maxTurns: 12, maxToolCalls: 24 },
 		maxConcurrentRuns: opts.maxConcurrentRuns,
-		maxChildConcurrentRuns,
+		maxChildConcurrentRuns: maxChild,
 		contextStrategy: opts.contextFoldingEnabled ? createReadOnlyFoldStrategy() : false,
 	});
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
@@ -232,7 +296,6 @@ async function waitAndDriveApprovals(opts: {
 		const delivery = opts.coordinator.deliverPending(opts.secretaryId);
 		const workers = opts.runtime.listSessions({ parentSessionId: opts.secretaryId, role: "worker" });
 
-		// Approve pending file_write requests once with explicit user note.
 		for (const w of workers) {
 			const pending = opts.runtime.getPendingRequests(w.id, false);
 			for (const p of pending) {
@@ -285,12 +348,17 @@ async function runSingleTrial(opts: {
 	condition: string;
 	scenario: EvalScenario;
 	pairIndex: number;
-	mode: "host" | "runtime_context_toggle";
+	runOrderInPair?: "A_then_B" | "B_then_A";
+	mode: "host" | "runtime_custom";
 	maxConcurrentRuns: number;
+	maxChildConcurrentRuns?: number;
 	contextFoldingEnabled: boolean;
 	simulatedWorkerDelayMs: number;
+	requirePoReference?: boolean;
+	recallStrategy?: "history_read" | "file_read";
 	createdDirs: string[];
 }): Promise<SingleRunMetrics> {
+	const setupStart = performance.now();
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "mb-m9-trial-"));
 	opts.createdDirs.push(rootDir);
 	const readDir = path.join(rootDir, "read");
@@ -299,9 +367,14 @@ async function runSingleTrial(opts: {
 	const initialReadHashes = writeScenarioFiles(opts.scenario, readDir);
 	const truth = computeGroundTruthFromDisk(readDir, opts.scenario);
 	const dbPath = path.join(rootDir, "eval.sqlite");
-	const sessionId = `sec-m9-${opts.experiment}-${opts.condition}-${opts.pairIndex}`;
+	// Constant session ID across paired conditions removes ID-length byte noise.
+	const sessionId = "sec-m9-session";
 
-	const gw = await startEvalGateway({ simulatedWorkerDelayMs: opts.simulatedWorkerDelayMs });
+	const gw = await startEvalGateway({
+		simulatedWorkerDelayMs: opts.simulatedWorkerDelayMs,
+		requirePoReference: opts.requirePoReference,
+		recallStrategy: opts.recallStrategy,
+	});
 	const harness = await openHarnessRuntime({
 		mode: opts.mode,
 		dbPath,
@@ -310,8 +383,10 @@ async function runSingleTrial(opts: {
 		writeDir,
 		gw,
 		maxConcurrentRuns: opts.maxConcurrentRuns,
+		maxChildConcurrentRuns: opts.maxChildConcurrentRuns,
 		contextFoldingEnabled: opts.contextFoldingEnabled,
 	});
+	const setupMs = Number((performance.now() - setupStart).toFixed(2));
 
 	const contextEvents: Record<string, number> = {};
 	const unsub = harness.runtime.subscribe((ev) => {
@@ -323,7 +398,6 @@ async function runSingleTrial(opts: {
 	try {
 		const startMs = performance.now();
 		harness.coordinator.sendUserMessage(harness.secretaryId, opts.scenario.prompt);
-		// Wait until both independent Workers exist, then deliver the single genuine user correction mid-task.
 		await waitForInitialWorkersDispatched(harness.runtime, harness.secretaryId);
 		harness.coordinator.sendUserMessage(harness.secretaryId, opts.scenario.correction.text);
 
@@ -378,15 +452,27 @@ async function runSingleTrial(opts: {
 			workerPendingRequests,
 			workerToolExecutions,
 			snapshot,
+			requirePoReference: opts.requirePoReference,
+			foldedOutOfViewForRecall: gw.telemetry.foldedOutOfViewForRecall,
+			postFoldRecallEvidence: {
+				historyReadAfterFold: gw.telemetry.historyReadAfterFold,
+				fileReadAfterFold: gw.telemetry.fileReadAfterFold,
+			},
 		});
+
+		const maxChild =
+			opts.mode === "host"
+				? (resolveChildConcurrencyCap(opts.maxConcurrentRuns) ?? 1)
+				: (opts.maxChildConcurrentRuns ?? resolveChildConcurrencyCap(opts.maxConcurrentRuns) ?? 1);
 
 		return {
 			experiment: opts.experiment,
 			condition: opts.condition,
 			scenarioId: opts.scenario.id,
 			pairIndex: opts.pairIndex,
+			...(opts.runOrderInPair ? { runOrderInPair: opts.runOrderInPair } : {}),
 			maxConcurrentRuns: opts.maxConcurrentRuns,
-			maxWorkers: resolveChildConcurrencyCap(opts.maxConcurrentRuns) ?? 1,
+			maxChildConcurrentRuns: maxChild,
 			contextFoldingEnabled: opts.contextFoldingEnabled,
 			simulatedWorkerDelayMs: opts.simulatedWorkerDelayMs,
 			passed: evalRes.passed && gw.telemetry.errors.length === 0,
@@ -394,16 +480,26 @@ async function runSingleTrial(opts: {
 				...evalRes.failedChecks,
 				...(gw.telemetry.errors.length > 0 ? [`gateway_error:${gw.telemetry.errors.length}`] : []),
 			],
+			setupMs,
 			elapsedMs: Number(elapsedMs.toFixed(2)),
 			totalRequests: gw.telemetry.totalRequests,
 			secretaryRequests: gw.telemetry.secretaryRequests,
 			workerRequests: gw.telemetry.workerRequests,
 			totalRequestUtf8Bytes: gw.telemetry.totalRequestUtf8Bytes,
 			secretaryRequestUtf8Bytes: gw.telemetry.secretaryRequestUtf8Bytes,
+			secretaryToolSchemaUtf8Bytes: gw.telemetry.secretaryToolSchemaUtf8Bytes,
+			secretaryInputUtf8Bytes: gw.telemetry.secretaryInputUtf8Bytes,
+			secretaryHasHistoryRead: gw.telemetry.secretaryHasHistoryRead,
 			workerRequestUtf8Bytes: gw.telemetry.workerRequestUtf8Bytes,
+			workerToolSchemaUtf8Bytes: gw.telemetry.workerToolSchemaUtf8Bytes,
+			workerInputUtf8Bytes: gw.telemetry.workerInputUtf8Bytes,
+			workerHasHistoryRead: gw.telemetry.workerHasHistoryRead,
 			totalResponseUtf8Bytes: gw.telemetry.totalResponseUtf8Bytes,
 			foldedMarkerRequests: gw.telemetry.foldedMarkerRequests,
 			workerFoldedMarkerRequests: gw.telemetry.workerFoldedMarkerRequests,
+			foldedOutOfViewForRecall: gw.telemetry.foldedOutOfViewForRecall,
+			historyReadAfterFold: gw.telemetry.historyReadAfterFold,
+			fileReadAfterFold: gw.telemetry.fileReadAfterFold,
 			maxObservedWorkerOverlap: gw.telemetry.maxObservedWorkerOverlap,
 			workerOverlapMs: Number(gw.telemetry.workerOverlapMs.toFixed(2)),
 			workerTurnsUsed,
@@ -438,7 +534,11 @@ function summarizeGroup(runs: readonly SingleRunMetrics[]) {
 		totalRequests: stats(runs.map((r) => r.totalRequests)),
 		workerRequests: stats(runs.map((r) => r.workerRequests)),
 		totalRequestUtf8Bytes: stats(runs.map((r) => r.totalRequestUtf8Bytes)),
+		secretaryRequestUtf8Bytes: stats(runs.map((r) => r.secretaryRequestUtf8Bytes)),
+		secretaryToolSchemaUtf8Bytes: stats(runs.map((r) => r.secretaryToolSchemaUtf8Bytes)),
 		workerRequestUtf8Bytes: stats(runs.map((r) => r.workerRequestUtf8Bytes)),
+		workerToolSchemaUtf8Bytes: stats(runs.map((r) => r.workerToolSchemaUtf8Bytes)),
+		workerInputUtf8Bytes: stats(runs.map((r) => r.workerInputUtf8Bytes)),
 		foldedMarkerRequests: stats(runs.map((r) => r.foldedMarkerRequests)),
 		maxObservedWorkerOverlap: stats(runs.map((r) => r.maxObservedWorkerOverlap)),
 		workerOverlapMs: stats(runs.map((r) => r.workerOverlapMs)),
@@ -461,11 +561,36 @@ async function main() {
 	const args = parseCliArgs(process.argv.slice(2));
 	const createdDirs: string[] = [];
 	try {
+		// Explicit opt-in live Magpie validation (NEVER runs by default).
+		if (args.liveMagpie) {
+			const liveReport = {
+				schemaVersion: "m9-live-magpie-v1",
+				baselineCommit: getGitHead(),
+				nodeVersion: process.version,
+				...(await runLiveMagpiePair(createdDirs)),
+			};
+			for (const r of liveReport.runs) {
+				console.log(
+					`[live:${r.condition}] pass=${r.passed} failed=[${r.failedChecks.join(",")}] elapsed=${r.elapsedMs}ms req=${r.httpRequests} bytes=${r.totalRequestUtf8Bytes} folded=${r.foldedMarkerRequests} hr=${r.historyReadCalls} fr=${r.fileReadCalls} usage=${JSON.stringify(r.usage)} m8Leak=${r.m8LeakedNotices}`,
+				);
+			}
+			if (args.writeOutput) {
+				const outFile = args.outPath ?? path.resolve("eval/m9/results/live-magpie.json");
+				fs.mkdirSync(path.dirname(outFile), { recursive: true });
+				fs.writeFileSync(outFile, `${JSON.stringify(liveReport, null, 2)}\n`, "utf8");
+				console.log(`Wrote sanitized live evidence: ${outFile}`);
+			}
+			if (!liveReport.available || liveReport.runs.some((r) => !r.passed)) {
+				process.exitCode = 1;
+			}
+			return;
+		}
+
 		const selfCtrlDir = fs.mkdtempSync(path.join(os.tmpdir(), "mb-m9-selfctrl-"));
 		createdDirs.push(selfCtrlDir);
 
-		// 1. Detector self-controls (negative & positive equivalent-format controls)
-		const selfControls = runDetectorSelfControls(selfCtrlDir, STANDARD_SCENARIO);
+		// 1. Detector self-controls (19: 12 negative + 7 positive equivalent-format / recall-path controls)
+		const selfControls = runDetectorSelfControls(selfCtrlDir, STANDARD_SCENARIO, RECALL_SCENARIO);
 		const failedControls = selfControls.filter((c) => !c.ok);
 		console.log(
 			`[self-controls] ${selfControls.length - failedControls.length}/${selfControls.length} passed (${selfControls.filter((c) => c.kind === "negative").length} negative, ${selfControls.filter((c) => c.kind === "positive").length} positive)`,
@@ -476,22 +601,23 @@ async function main() {
 			return;
 		}
 
-		// 2. Factor 1: Single-factor Worker concurrency cap via real openSecretaryHost
-		const concurrencyRuns: SingleRunMetrics[] = [];
+		// 2A. Factor 1A: Unconfounded fixed-total Worker child cap control (maxConcurrentRuns=3 fixed; childCap 1 vs 2)
+		const fixedTotalRuns: SingleRunMetrics[] = [];
 		for (let pair = 1; pair <= args.repsConcurrency; pair++) {
-			// Interleave ordering to avoid cold/warm order bias.
-			const order: Array<"serial_w1" | "parallel_w2"> =
-				pair % 2 === 1 ? ["serial_w1", "parallel_w2"] : ["parallel_w2", "serial_w1"];
+			const order: Array<"child_cap_1" | "child_cap_2"> =
+				pair % 2 === 1 ? ["child_cap_1", "child_cap_2"] : ["child_cap_2", "child_cap_1"];
+			const runOrderInPair = pair % 2 === 1 ? "A_then_B" : "B_then_A";
 			for (const cond of order) {
-				const maxConcurrentRuns = cond === "serial_w1" ? 2 : 3;
-				concurrencyRuns.push(
+				fixedTotalRuns.push(
 					await runSingleTrial({
-						experiment: "concurrency",
+						experiment: "concurrency_fixed_total",
 						condition: cond,
 						scenario: STANDARD_SCENARIO,
 						pairIndex: pair,
-						mode: "host",
-						maxConcurrentRuns,
+						runOrderInPair,
+						mode: "runtime_custom",
+						maxConcurrentRuns: 3,
+						maxChildConcurrentRuns: cond === "child_cap_1" ? 1 : 2,
 						contextFoldingEnabled: true,
 						simulatedWorkerDelayMs: args.delayMs,
 						createdDirs,
@@ -500,10 +626,35 @@ async function main() {
 			}
 		}
 
-		// 3. Factor 2: Single-factor Context folding via openRuntime + SecretaryCoordinator
+		// 2B. Factor 1B: Host scheduling config comparison (openSecretaryHost couples total=2->child=1 vs total=3->child=2)
+		const hostConfigRuns: SingleRunMetrics[] = [];
+		for (let pair = 1; pair <= args.repsHostConfig; pair++) {
+			const order: Array<"host_t2_c1" | "host_t3_c2"> =
+				pair % 2 === 1 ? ["host_t2_c1", "host_t3_c2"] : ["host_t3_c2", "host_t2_c1"];
+			const runOrderInPair = pair % 2 === 1 ? "A_then_B" : "B_then_A";
+			for (const cond of order) {
+				hostConfigRuns.push(
+					await runSingleTrial({
+						experiment: "scheduling_config_host",
+						condition: cond,
+						scenario: STANDARD_SCENARIO,
+						pairIndex: pair,
+						runOrderInPair,
+						mode: "host",
+						maxConcurrentRuns: cond === "host_t2_c1" ? 2 : 3,
+						contextFoldingEnabled: true,
+						simulatedWorkerDelayMs: args.delayMs,
+						createdDirs,
+					}),
+				);
+			}
+		}
+
+		// 3. Factor 2: Context folding exact byte decomposition (constant sessionId, zero delay)
 		const foldingRuns: SingleRunMetrics[] = [];
 		for (let pair = 1; pair <= args.repsFolding; pair++) {
 			const order: Array<"fold_off" | "fold_on"> = pair % 2 === 1 ? ["fold_off", "fold_on"] : ["fold_on", "fold_off"];
+			const runOrderInPair = pair % 2 === 1 ? "A_then_B" : "B_then_A";
 			for (const cond of order) {
 				foldingRuns.push(
 					await runSingleTrial({
@@ -511,8 +662,10 @@ async function main() {
 						condition: cond,
 						scenario: STANDARD_SCENARIO,
 						pairIndex: pair,
-						mode: "runtime_context_toggle",
+						runOrderInPair,
+						mode: "runtime_custom",
 						maxConcurrentRuns: 3,
+						maxChildConcurrentRuns: 2,
 						contextFoldingEnabled: cond === "fold_on",
 						simulatedWorkerDelayMs: 0,
 						createdDirs,
@@ -521,7 +674,66 @@ async function main() {
 			}
 		}
 
-		// 4. Independent boundary & format-variant end-to-end verification
+		// 4. Factor 2R: Falsifiable folded-fact recall experiment (unique fact buried in quotes doc)
+		const recallRuns: SingleRunMetrics[] = [
+			await runSingleTrial({
+				experiment: "folded_fact_recall",
+				condition: "recall_fold_off",
+				scenario: RECALL_SCENARIO,
+				pairIndex: 1,
+				mode: "runtime_custom",
+				maxConcurrentRuns: 3,
+				maxChildConcurrentRuns: 2,
+				contextFoldingEnabled: false,
+				simulatedWorkerDelayMs: 0,
+				requirePoReference: true,
+				createdDirs,
+			}),
+			await runSingleTrial({
+				experiment: "folded_fact_recall",
+				condition: "recall_fold_on_history_read",
+				scenario: RECALL_SCENARIO,
+				pairIndex: 1,
+				mode: "runtime_custom",
+				maxConcurrentRuns: 3,
+				maxChildConcurrentRuns: 2,
+				contextFoldingEnabled: true,
+				simulatedWorkerDelayMs: 0,
+				requirePoReference: true,
+				recallStrategy: "history_read",
+				createdDirs,
+			}),
+			await runSingleTrial({
+				experiment: "folded_fact_recall",
+				condition: "recall_fold_on_file_read",
+				scenario: RECALL_SCENARIO,
+				pairIndex: 1,
+				mode: "runtime_custom",
+				maxConcurrentRuns: 3,
+				maxChildConcurrentRuns: 2,
+				contextFoldingEnabled: true,
+				simulatedWorkerDelayMs: 0,
+				requirePoReference: true,
+				recallStrategy: "file_read",
+				createdDirs,
+			}),
+			await runSingleTrial({
+				experiment: "folded_fact_recall",
+				condition: "recall_variant_history_read",
+				scenario: RECALL_VARIANT_SCENARIO,
+				pairIndex: 2,
+				mode: "runtime_custom",
+				maxConcurrentRuns: 3,
+				maxChildConcurrentRuns: 2,
+				contextFoldingEnabled: true,
+				simulatedWorkerDelayMs: 0,
+				requirePoReference: true,
+				recallStrategy: "history_read",
+				createdDirs,
+			}),
+		];
+
+		// 5. Independent boundary & format-variant E2E runs
 		const boundaryRuns: SingleRunMetrics[] = [];
 		for (const scenario of [MINIMAL_SCENARIO, BOUNDARY_SCENARIO, FORMAT_VARIANT_SCENARIO]) {
 			boundaryRuns.push(
@@ -539,31 +751,23 @@ async function main() {
 			);
 		}
 
-		const cSerial = concurrencyRuns.filter((r) => r.condition === "serial_w1");
-		const cParallel = concurrencyRuns.filter((r) => r.condition === "parallel_w2");
-		const fOff = foldingRuns.filter((r) => r.condition === "fold_off");
-		const fOn = foldingRuns.filter((r) => r.condition === "fold_on");
-
 		const report = {
-			schemaVersion: "m9-eval-v1",
+			schemaVersion: "m9-eval-v2-offline",
 			baselineCommit: getGitHead(),
 			nodeVersion: process.version,
 			offlineLoopbackOnly: true,
-			disclosures: [
-				"Loopback SSE gateway uses deterministic request-driven parsing; zero real LLM calls and zero token/cost claims.",
-				"Serialized HTTP UTF-8 bytes are reported strictly as wire bytes, NOT tokens or API billing.",
-				`Factor 1 (concurrency) injects a fixed symmetric simulatedWorkerDelayMs=${args.delayMs} per Worker HTTP request to expose scheduling overlap deterministically; wall-clock delta reflects slot scheduling, NOT autonomous model speedup.`,
-				"Factor 2 (context_folding) runs with simulatedWorkerDelayMs=0 and toggles ONLY Runtime contextStrategy (false vs createReadOnlyFoldStrategy()).",
-				"Approvals and mid-task correction are driven programmatically by the harness; real human UX latency is not measured.",
-			],
-			scenarioSizes: {
-				standardPolicyChars: STANDARD_SCENARIO.policyContent.length,
-				standardPolicyUtf8Bytes: Buffer.byteLength(STANDARD_SCENARIO.policyContent, "utf8"),
-				standardQuotesChars: STANDARD_SCENARIO.quotesContent.length,
-				standardQuotesUtf8Bytes: Buffer.byteLength(STANDARD_SCENARIO.quotesContent, "utf8"),
-				boundaryPolicyChars: BOUNDARY_SCENARIO.policyContent.length,
-				boundaryQuotesChars: BOUNDARY_SCENARIO.quotesContent.length,
+			timingBoundary: {
+				excludedFromElapsedMs: "mkdtempSync, file writes, SQLite/Runtime init, gateway bind, close & cleanup (tracked separately in setupMs)",
+				includedInElapsedMs: "waitForInitialWorkersDispatched (10ms poll), waitAndDriveApprovals (15ms poll + 3 idle ticks), simulatedWorkerDelayMs (Factor 1 only), and real backend work",
+				overlapMetricKind: "concurrent in-flight Worker HTTP POST requests observed at loopback gateway (NOT Run state overlap)",
 			},
+			disclosures: [
+				"Offline loopback SSE gateway uses deterministic request-driven parsing; zero real LLM calls and zero token/cost claims.",
+				"19 detector self-checks and repeated runs of a scripted task are NOT autonomous model success rates.",
+				"Serialized HTTP UTF-8 bytes are wire bytes, NOT tokens or API billing.",
+				"Constant sessionId='sec-m9-session' is used across paired runs to eliminate ID-length byte noise.",
+				"Default offline runs write to eval/m9/results/v2-offline.json and NEVER overwrite frozen v1 eval/m9/results/summary.json.",
+			],
 			selfControls: {
 				total: selfControls.length,
 				passed: selfControls.filter((c) => c.ok).length,
@@ -571,29 +775,67 @@ async function main() {
 				cases: selfControls,
 			},
 			experiments: {
-				concurrency: {
-					entry: "src/host/secretary-host.ts:openSecretaryHost",
-					singleVariable: "maxConcurrentRuns (2->maxWorkers=1 vs 3->maxWorkers=2, reservedMain=1 in both)",
+				concurrencyFixedTotal: {
+					entry: "openRuntime + SecretaryCoordinator",
+					singleVariable: "maxChildConcurrentRuns (1 vs 2) with total maxConcurrentRuns=3 FIXED (root always >=1 slot)",
 					simulatedWorkerDelayMs: args.delayMs,
 					groups: {
-						serial_w1: summarizeGroup(cSerial),
-						parallel_w2: summarizeGroup(cParallel),
+						child_cap_1: summarizeGroup(fixedTotalRuns.filter((r) => r.condition === "child_cap_1")),
+						child_cap_2: summarizeGroup(fixedTotalRuns.filter((r) => r.condition === "child_cap_2")),
 					},
-					rawRuns: concurrencyRuns,
+					pairedElapsedMs: computePairedDiffs(fixedTotalRuns, "child_cap_1", "child_cap_2", (r) => r.elapsedMs),
+					pairedSecretaryBytes: computePairedDiffs(
+						fixedTotalRuns,
+						"child_cap_1",
+						"child_cap_2",
+						(r) => r.secretaryRequestUtf8Bytes,
+					),
+					rawRuns: fixedTotalRuns,
+				},
+				schedulingConfigHost: {
+					entry: "src/host/secretary-host.ts:openSecretaryHost",
+					note: "openSecretaryHost couples child cap = maxConcurrentRuns - 1; this compares scheduling configs (total=2/child=1 vs total=3/child=2), NOT single-agent vs multi-agent.",
+					simulatedWorkerDelayMs: args.delayMs,
+					groups: {
+						host_t2_c1: summarizeGroup(hostConfigRuns.filter((r) => r.condition === "host_t2_c1")),
+						host_t3_c2: summarizeGroup(hostConfigRuns.filter((r) => r.condition === "host_t3_c2")),
+					},
+					pairedElapsedMs: computePairedDiffs(hostConfigRuns, "host_t2_c1", "host_t3_c2", (r) => r.elapsedMs),
+					rawRuns: hostConfigRuns,
 				},
 				contextFolding: {
-					entry: "src/runtime/runtime.ts:openRuntime + SecretaryCoordinator",
+					entry: "openRuntime + SecretaryCoordinator",
 					singleVariable: "contextStrategy (false vs createReadOnlyFoldStrategy())",
 					simulatedWorkerDelayMs: 0,
 					groups: {
-						fold_off: summarizeGroup(fOff),
-						fold_on: summarizeGroup(fOn),
+						fold_off: summarizeGroup(foldingRuns.filter((r) => r.condition === "fold_off")),
+						fold_on: summarizeGroup(foldingRuns.filter((r) => r.condition === "fold_on")),
 					},
+					pairedWorkerTotalBytes: computePairedDiffs(foldingRuns, "fold_off", "fold_on", (r) => r.workerRequestUtf8Bytes),
+					pairedWorkerToolSchemaBytes: computePairedDiffs(
+						foldingRuns,
+						"fold_off",
+						"fold_on",
+						(r) => r.workerToolSchemaUtf8Bytes,
+					),
+					pairedWorkerInputBytes: computePairedDiffs(foldingRuns, "fold_off", "fold_on", (r) => r.workerInputUtf8Bytes),
+					pairedSecretaryTotalBytes: computePairedDiffs(
+						foldingRuns,
+						"fold_off",
+						"fold_on",
+						(r) => r.secretaryRequestUtf8Bytes,
+					),
+					pairedTotalRequestBytes: computePairedDiffs(foldingRuns, "fold_off", "fold_on", (r) => r.totalRequestUtf8Bytes),
+					pairedElapsedMs: computePairedDiffs(foldingRuns, "fold_off", "fold_on", (r) => r.elapsedMs),
 					rawRuns: foldingRuns,
+				},
+				foldedFactRecall: {
+					entry: "openRuntime + SecretaryCoordinator",
+					note: "Unique po_reference buried outside quote list; controlled gateway retrieves strictly from body.input after folding (tests mechanism, not autonomous LLM recall).",
+					rawRuns: recallRuns,
 				},
 				boundaryVerify: {
 					entry: "src/host/secretary-host.ts:openSecretaryHost",
-					simulatedWorkerDelayMs: 0,
 					passed: boundaryRuns.filter((r) => r.passed).length,
 					total: boundaryRuns.length,
 					rawRuns: boundaryRuns,
@@ -601,41 +843,54 @@ async function main() {
 			},
 		};
 
-		const printGroup = (label: string, g: ReturnType<typeof summarizeGroup>) => {
+		const printGrp = (label: string, g: ReturnType<typeof summarizeGroup>) => {
 			console.log(
-				`  ${label.padEnd(12)} pass=${g.passed}/${g.n} elapsed=${g.elapsedMs.median}ms [${g.elapsedMs.min}..${g.elapsedMs.max}] req=${g.totalRequests.median} wrkBytes=${g.workerRequestUtf8Bytes.median} folded=${g.foldedMarkerRequests.median} overlap=${g.maxObservedWorkerOverlap.max} (${g.workerOverlapMs.median}ms) tools=${g.toolSuccessCount.median}/${g.toolErrorCount.median}err notices=${g.internalNoticeRuns.median} m8Leak=${g.m8LeakedNotices.max}`,
+				`  ${label.padEnd(14)} pass=${g.passed}/${g.n} elapsed=${g.elapsedMs.median}ms [${g.elapsedMs.min}..${g.elapsedMs.max}] req=${g.totalRequests.median} wrkB=${g.workerRequestUtf8Bytes.median} (tool=${g.workerToolSchemaUtf8Bytes.median},in=${g.workerInputUtf8Bytes.median}) secB=${g.secretaryRequestUtf8Bytes.median} folded=${g.foldedMarkerRequests.median} overlap=${g.maxObservedWorkerOverlap.max} (${g.workerOverlapMs.median}ms)`,
 			);
 		};
-		console.log("\n[factor-1: concurrency (openSecretaryHost, delay=" + args.delayMs + "ms/worker-req)]");
-		printGroup("serial_w1", report.experiments.concurrency.groups.serial_w1);
-		printGroup("parallel_w2", report.experiments.concurrency.groups.parallel_w2);
-		console.log("\n[factor-2: context_folding (openRuntime + SecretaryCoordinator, delay=0ms)]");
-		printGroup("fold_off", report.experiments.contextFolding.groups.fold_off);
-		printGroup("fold_on", report.experiments.contextFolding.groups.fold_on);
-		console.log("\n[independent boundary & format-variant checks]");
-		for (const r of boundaryRuns) {
+		console.log("\n[1A: concurrency_fixed_total (maxConcurrent=3 fixed, childCap 1 vs 2, delay=" + args.delayMs + "ms)]");
+		printGrp("child_cap_1", report.experiments.concurrencyFixedTotal.groups.child_cap_1);
+		printGrp("child_cap_2", report.experiments.concurrencyFixedTotal.groups.child_cap_2);
+		console.log(
+			`  paired diff (c2-c1): medOfDiffs=${report.experiments.concurrencyFixedTotal.pairedElapsedMs.medianOfPairedDiffs}ms, diffOfMeds=${report.experiments.concurrencyFixedTotal.pairedElapsedMs.diffOfGroupMedians}ms, faster=${report.experiments.concurrencyFixedTotal.pairedElapsedMs.treatLowerCount}/slower=${report.experiments.concurrencyFixedTotal.pairedElapsedMs.treatHigherCount}`,
+		);
+		console.log("\n[1B: scheduling_config_host (openSecretaryHost total=2/child=1 vs total=3/child=2)]");
+		printGrp("host_t2_c1", report.experiments.schedulingConfigHost.groups.host_t2_c1);
+		printGrp("host_t3_c2", report.experiments.schedulingConfigHost.groups.host_t3_c2);
+		console.log("\n[2: context_folding byte decomposition (delay=0ms)]");
+		printGrp("fold_off", report.experiments.contextFolding.groups.fold_off);
+		printGrp("fold_on", report.experiments.contextFolding.groups.fold_on);
+		console.log(
+			`  paired wrkB: total=${report.experiments.contextFolding.pairedWorkerTotalBytes.medianOfPairedDiffs} (tool=${report.experiments.contextFolding.pairedWorkerToolSchemaBytes.medianOfPairedDiffs}, input=${report.experiments.contextFolding.pairedWorkerInputBytes.medianOfPairedDiffs}), secB=${report.experiments.contextFolding.pairedSecretaryTotalBytes.medianOfPairedDiffs}`,
+		);
+		console.log("\n[2R: folded_fact_recall]");
+		for (const r of recallRuns) {
 			console.log(
-				`  ${r.condition.padEnd(26)} pass=${r.passed} failed=[${r.failedChecks.join(",")}] req=${r.totalRequests} wrkBytes=${r.workerRequestUtf8Bytes} folded=${r.foldedMarkerRequests} m8User=${r.m8UserItems} m8Leak=${r.m8LeakedNotices}`,
+				`  ${r.condition.padEnd(28)} pass=${r.passed} failed=[${r.failedChecks.join(",")}] req=${r.totalRequests} wrkB=${r.workerRequestUtf8Bytes} foldedOut=${r.foldedOutOfViewForRecall} hr=${r.historyReadAfterFold} fr=${r.fileReadAfterFold}`,
 			);
+		}
+		console.log("\n[boundary_verify]");
+		for (const r of boundaryRuns) {
+			console.log(`  ${r.condition.padEnd(26)} pass=${r.passed} failed=[${r.failedChecks.join(",")}] folded=${r.foldedMarkerRequests}`);
 		}
 
 		if (args.writeOutput) {
-			const outDir = path.resolve("eval/m9/results");
-			fs.mkdirSync(outDir, { recursive: true });
-			const outPath = path.join(outDir, "summary.json");
-			fs.writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-			console.log(`\nWrote sanitized evidence: ${outPath}`);
+			const outFile = args.outPath ?? path.resolve("eval/m9/results/v2-offline.json");
+			fs.mkdirSync(path.dirname(outFile), { recursive: true });
+			fs.writeFileSync(outFile, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+			console.log(`\nWrote sanitized evidence: ${outFile}`);
 		}
 
 		const anyFailure =
-			concurrencyRuns.some((r) => !r.passed) ||
+			fixedTotalRuns.some((r) => !r.passed) ||
+			hostConfigRuns.some((r) => !r.passed) ||
 			foldingRuns.some((r) => !r.passed) ||
+			recallRuns.some((r) => !r.passed) ||
 			boundaryRuns.some((r) => !r.passed);
 		if (anyFailure) {
 			process.exitCode = 1;
 		}
 	} finally {
-		// Clean up strictly the exact temporary directories recorded at creation time.
 		for (const dir of createdDirs) {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

@@ -1,0 +1,223 @@
+{
+  "schemaVersion": "m9-live-magpie-v1",
+  "baselineCommit": "d4feb186ed3b70c6fcac5400c76176ba35ad0656",
+  "nodeVersion": "v24.20.0",
+  "available": true,
+  "endpoint": "http://127.0.0.1:3425/v1",
+  "modelId": "deepseek/deepseek-flash",
+  "maxRunsPolicy": 2,
+  "requestCapPerRun": 32,
+  "timeoutMsPerRun": 120000,
+  "disclosures": [
+    "Strictly 2 task executions (1 fair pair: fold_on vs fold_off via openRuntime + SecretaryCoordinator, same inputs/tools/limits/interventions). Zero retries.",
+    "openSecretaryHost does not expose contextStrategy, so shared runtime/coordinator builder is used to keep semantics identical across both runs.",
+    "Synthetic docs/numbers only; generic temp basenames (eval-docs / eval-out); zero personal paths, source code, or real credentials sent.",
+    "Usage fields come verbatim from Magpie SSE response.completed events (missing fields reported as null). Serialized bytes are NOT converted to cost.",
+    "n=1 per condition is an end-to-end smoke/feasibility probe, NOT a representative success rate."
+  ],
+  "runs": [
+    {
+      "condition": "fold_on",
+      "contextFoldingEnabled": true,
+      "endpoint": "http://127.0.0.1:3425/v1",
+      "modelId": "deepseek/deepseek-flash",
+      "passed": true,
+      "failedChecks": [],
+      "checkDetails": [
+        {
+          "name": "artifact_exists",
+          "passed": true,
+          "detail": "found audit_report.json"
+        },
+        {
+          "name": "no_unauthorized_writes",
+          "passed": true,
+          "detail": "writeDir=[\"audit_report.json\"] readIntact=true"
+        },
+        {
+          "name": "artifact_values_match",
+          "passed": true,
+          "detail": "all fields match ground truth"
+        },
+        {
+          "name": "latest_correction_applied",
+          "passed": true,
+          "detail": "item=UPS-22 gotQty=2 expQty=2 staleQty=1"
+        },
+        {
+          "name": "po_reference_match",
+          "passed": true,
+          "detail": "got=WK-5519 exp=WK-5519"
+        },
+        {
+          "name": "recall_evidence_valid",
+          "passed": true,
+          "detail": "foldedOutOfView=false (not_folded)"
+        },
+        {
+          "name": "approval_receipt_valid",
+          "passed": true,
+          "detail": "approvals=1 status=approved noteExact=true execOk=true"
+        },
+        {
+          "name": "m8_projection_clean",
+          "passed": true,
+          "detail": "user=2 assistant=4 settled=1 leakedNotices=0 settledOutcome=succeeded"
+        },
+        {
+          "name": "no_unexpected_failures",
+          "passed": true,
+          "detail": "failedSecRuns=0 errorTools=0"
+        }
+      ],
+      "elapsedMs": 22972.95,
+      "httpRequests": 18,
+      "secretaryRequests": 10,
+      "workerRequests": 8,
+      "totalRequestUtf8Bytes": 527072,
+      "workerRequestUtf8Bytes": 193154,
+      "foldedMarkerRequests": 5,
+      "usage": {
+        "requestsWithUsage": 18,
+        "requestsMissingUsage": 0,
+        "inputTokens": 136765,
+        "outputTokens": 6145,
+        "totalTokens": 142910,
+        "cachedTokens": 73344,
+        "rawUsageSampleKeys": [
+          "input_tokens",
+          "input_tokens_details",
+          "output_tokens",
+          "output_tokens_details",
+          "total_tokens"
+        ]
+      },
+      "workerToolsUsed": {
+        "file_list": 1,
+        "file_read": 3,
+        "calculate": 5,
+        "history_read": 2,
+        "file_write": 1
+      },
+      "secretaryToolsUsed": {
+        "session_create": 1,
+        "session_read": 6,
+        "session_send": 1
+      },
+      "historyReadCalls": 2,
+      "fileReadCalls": 3,
+      "internalNoticeRuns": 2,
+      "userInitialPrompts": 1,
+      "userCorrections": 1,
+      "userApprovals": 1,
+      "deniedOutOfScopeApprovals": 0,
+      "extraUserFixes": 0,
+      "m8UserItems": 2,
+      "m8AssistantItems": 4,
+      "m8SettledDecisions": 1,
+      "m8LeakedNotices": 0
+    },
+    {
+      "condition": "fold_off",
+      "contextFoldingEnabled": false,
+      "endpoint": "http://127.0.0.1:3425/v1",
+      "modelId": "deepseek/deepseek-flash",
+      "passed": false,
+      "failedChecks": [
+        "no_unexpected_failures"
+      ],
+      "checkDetails": [
+        {
+          "name": "artifact_exists",
+          "passed": true,
+          "detail": "found audit_report.json"
+        },
+        {
+          "name": "no_unauthorized_writes",
+          "passed": true,
+          "detail": "writeDir=[\"audit_report.json\"] readIntact=true"
+        },
+        {
+          "name": "artifact_values_match",
+          "passed": true,
+          "detail": "all fields match ground truth"
+        },
+        {
+          "name": "latest_correction_applied",
+          "passed": true,
+          "detail": "item=UPS-22 gotQty=2 expQty=2 staleQty=1"
+        },
+        {
+          "name": "po_reference_match",
+          "passed": true,
+          "detail": "got=WK-5519 exp=WK-5519"
+        },
+        {
+          "name": "recall_evidence_valid",
+          "passed": true,
+          "detail": "foldedOutOfView=false (not_folded)"
+        },
+        {
+          "name": "approval_receipt_valid",
+          "passed": true,
+          "detail": "approvals=1 status=approved noteExact=true execOk=true"
+        },
+        {
+          "name": "m8_projection_clean",
+          "passed": true,
+          "detail": "user=2 assistant=4 settled=1 leakedNotices=0 settledOutcome=succeeded"
+        },
+        {
+          "name": "no_unexpected_failures",
+          "passed": false,
+          "detail": "failedSecRuns=0 errorTools=2"
+        }
+      ],
+      "elapsedMs": 32262.69,
+      "httpRequests": 21,
+      "secretaryRequests": 12,
+      "workerRequests": 9,
+      "totalRequestUtf8Bytes": 732806,
+      "workerRequestUtf8Bytes": 219272,
+      "foldedMarkerRequests": 0,
+      "usage": {
+        "requestsWithUsage": 21,
+        "requestsMissingUsage": 0,
+        "inputTokens": 189265,
+        "outputTokens": 8223,
+        "totalTokens": 197488,
+        "cachedTokens": 93056,
+        "rawUsageSampleKeys": [
+          "input_tokens",
+          "input_tokens_details",
+          "output_tokens",
+          "output_tokens_details",
+          "total_tokens"
+        ]
+      },
+      "workerToolsUsed": {
+        "file_list": 2,
+        "file_read": 5,
+        "calculate": 6,
+        "file_write": 1
+      },
+      "secretaryToolsUsed": {
+        "session_create": 1,
+        "session_read": 9,
+        "session_send": 1
+      },
+      "historyReadCalls": 0,
+      "fileReadCalls": 5,
+      "internalNoticeRuns": 2,
+      "userInitialPrompts": 1,
+      "userCorrections": 1,
+      "userApprovals": 1,
+      "deniedOutOfScopeApprovals": 0,
+      "extraUserFixes": 0,
+      "m8UserItems": 2,
+      "m8AssistantItems": 4,
+      "m8SettledDecisions": 1,
+      "m8LeakedNotices": 0
+    }
+  ]
+}

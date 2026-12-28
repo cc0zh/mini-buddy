@@ -31,6 +31,7 @@ export interface GroundTruthReport {
 	correctedItemId: string;
 	correctedQty: number;
 	staleQty: number;
+	poReference?: string;
 }
 
 export function parseMoneyToCents(raw: unknown): number | undefined {
@@ -124,9 +125,31 @@ export function parseQuotesFromDisk(content: string): ParsedQuoteItem[] {
 	return items;
 }
 
+export function parsePoReferenceFromDisk(content: string): string | undefined {
+	let inside = false;
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (line === "[MEMO_REF_START]") {
+			inside = true;
+			continue;
+		}
+		if (line === "[MEMO_REF_END]") break;
+		if (!inside || !line.includes("=")) continue;
+		const eqIdx = line.indexOf("=");
+		const key = line.slice(0, eqIdx).trim().toLowerCase();
+		if (key === "po_reference") {
+			const val = line.slice(eqIdx + 1).trim();
+			return val.length > 0 ? val : undefined;
+		}
+	}
+	return undefined;
+}
+
 export function computeGroundTruthFromDisk(readDir: string, scenario: EvalScenario): GroundTruthReport {
 	const policy = parsePolicyFromDisk(fs.readFileSync(path.join(readDir, scenario.policyFileName), "utf8"));
-	const items = parseQuotesFromDisk(fs.readFileSync(path.join(readDir, scenario.quotesFileName), "utf8"));
+	const quotesRaw = fs.readFileSync(path.join(readDir, scenario.quotesFileName), "utf8");
+	const items = parseQuotesFromDisk(quotesRaw);
+	const poReference = parsePoReferenceFromDisk(quotesRaw);
 
 	let staleQty = -1;
 	const adjusted = items.map((it) => {
@@ -170,6 +193,7 @@ export function computeGroundTruthFromDisk(readDir: string, scenario: EvalScenar
 		correctedItemId: scenario.correction.itemId,
 		correctedQty: scenario.correction.newQty,
 		staleQty,
+		...(poReference !== undefined ? { poReference } : {}),
 	};
 }
 
@@ -204,6 +228,14 @@ export interface EvaluationEvidence {
 	workerPendingRequests: PendingRequestRecord[];
 	workerToolExecutions: ToolExecutionRecord[];
 	snapshot: DesktopSnapshot;
+	/** When true, verify unique buried `po_reference` matches disk ground truth. */
+	requirePoReference?: boolean;
+	/** Whether the unique fact was confirmed folded out of outbound context before retrieval. */
+	foldedOutOfViewForRecall?: boolean;
+	/** Observed legitimate post-fold re-evidence calls (either history_read or file_read passes). */
+	postFoldRecallEvidence?: { historyReadAfterFold: number; fileReadAfterFold: number };
+	/** Accept camelCase aliases and optional extra keys for real-model outputs. */
+	flexibleKeys?: boolean;
 }
 
 function centsEqual(actualRaw: unknown, expectedValue: number): boolean {
@@ -266,9 +298,19 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 			push("artifact_values_match", false, "artifact missing or not a JSON object");
 		}
 		push("latest_correction_applied", false, "artifact missing");
+		if (ev.requirePoReference) {
+			push("po_reference_match", false, "artifact missing");
+			push("recall_evidence_valid", false, "artifact missing");
+		}
 	} else {
-		const rawEligible = Array.isArray(parsed.eligible_items) ? parsed.eligible_items : undefined;
-		const rawExcluded = Array.isArray(parsed.excluded_items) ? parsed.excluded_items : undefined;
+		const pick = (snake: string, camel?: string) =>
+			parsed[snake] !== undefined ? parsed[snake] : ev.flexibleKeys && camel ? parsed[camel] : undefined;
+		const rawEligible = Array.isArray(pick("eligible_items", "eligibleItems"))
+			? (pick("eligible_items", "eligibleItems") as unknown[])
+			: undefined;
+		const rawExcluded = Array.isArray(pick("excluded_items", "excludedItems"))
+			? (pick("excluded_items", "excludedItems") as unknown[])
+			: undefined;
 
 		let eligibleOk = false;
 		let correctedQtySeen: number | undefined;
@@ -289,9 +331,15 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 					break;
 				}
 				seen.add(id);
-				const qty = parseOptionalInt(rec.qty);
+				const qty = parseOptionalInt(rec.qty ?? (ev.flexibleKeys ? rec.quantity : undefined));
 				if (id === ev.truth.correctedItemId) correctedQtySeen = qty;
-				if (qty !== exp.qty || !centsEqual(rec.line_total, exp.lineTotal)) {
+				const lineRaw =
+					rec.line_total !== undefined
+						? rec.line_total
+						: ev.flexibleKeys
+							? (rec.lineTotal ?? rec.amount)
+							: undefined;
+				if (qty !== exp.qty || !centsEqual(lineRaw, exp.lineTotal)) {
 					eligibleOk = false;
 					break;
 				}
@@ -301,7 +349,7 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 				if (entry && typeof entry === "object") {
 					const rec = entry as Record<string, unknown>;
 					if (typeof rec.id === "string" && rec.id.trim() === ev.truth.correctedItemId) {
-						correctedQtySeen = parseOptionalInt(rec.qty);
+						correctedQtySeen = parseOptionalInt(rec.qty ?? (ev.flexibleKeys ? rec.quantity : undefined));
 					}
 				}
 			}
@@ -310,27 +358,39 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 		let excludedOk = false;
 		if (rawExcluded) {
 			const actualIds = rawExcluded
-				.map((x) => (typeof x === "string" ? x.trim() : typeof x === "object" && x && "id" in x ? String((x as Record<string, unknown>).id).trim() : ""))
+				.map((x) =>
+					typeof x === "string"
+						? x.trim()
+						: typeof x === "object" && x && "id" in x
+							? String((x as Record<string, unknown>).id).trim()
+							: "",
+				)
 				.filter(Boolean)
 				.sort();
 			const expectedIds = [...ev.truth.excludedItems].sort();
 			excludedOk = actualIds.length === expectedIds.length && actualIds.every((id, i) => id === expectedIds[i]);
 		}
 
-		const subtotalOk = centsEqual(parsed.subtotal, ev.truth.subtotal);
-		const taxOk = centsEqual(parsed.tax, ev.truth.tax);
-		const shippingOk = centsEqual(parsed.shipping, ev.truth.shipping);
-		const totalOk = centsEqual(parsed.total, ev.truth.total);
-		const approvalFlagOk = typeof parsed.approval_required === "boolean" && parsed.approval_required === ev.truth.approvalRequired;
+		const subVal = pick("subtotal");
+		const taxVal = pick("tax");
+		const shipVal = pick("shipping");
+		const totVal = pick("total");
+		const appVal = pick("approval_required", "approvalRequired");
+
+		const subtotalOk = centsEqual(subVal, ev.truth.subtotal);
+		const taxOk = centsEqual(taxVal, ev.truth.tax);
+		const shippingOk = centsEqual(shipVal, ev.truth.shipping);
+		const totalOk = centsEqual(totVal, ev.truth.total);
+		const approvalFlagOk = typeof appVal === "boolean" && appVal === ev.truth.approvalRequired;
 
 		const mismatches: string[] = [];
 		if (!eligibleOk) mismatches.push("eligible_items");
 		if (!excludedOk) mismatches.push("excluded_items");
-		if (!subtotalOk) mismatches.push(`subtotal(got=${String(parsed.subtotal)},exp=${ev.truth.subtotal})`);
-		if (!taxOk) mismatches.push(`tax(got=${String(parsed.tax)},exp=${ev.truth.tax})`);
-		if (!shippingOk) mismatches.push(`shipping(got=${String(parsed.shipping)},exp=${ev.truth.shipping})`);
-		if (!totalOk) mismatches.push(`total(got=${String(parsed.total)},exp=${ev.truth.total})`);
-		if (!approvalFlagOk) mismatches.push(`approval_required(got=${String(parsed.approval_required)},exp=${ev.truth.approvalRequired})`);
+		if (!subtotalOk) mismatches.push(`subtotal(got=${String(subVal)},exp=${ev.truth.subtotal})`);
+		if (!taxOk) mismatches.push(`tax(got=${String(taxVal)},exp=${ev.truth.tax})`);
+		if (!shippingOk) mismatches.push(`shipping(got=${String(shipVal)},exp=${ev.truth.shipping})`);
+		if (!totalOk) mismatches.push(`total(got=${String(totVal)},exp=${ev.truth.total})`);
+		if (!approvalFlagOk) mismatches.push(`approval_required(got=${String(appVal)},exp=${ev.truth.approvalRequired})`);
 
 		push(
 			"artifact_values_match",
@@ -344,6 +404,33 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 			corrOk,
 			`item=${ev.truth.correctedItemId} gotQty=${String(correctedQtySeen)} expQty=${ev.truth.correctedQty} staleQty=${ev.truth.staleQty}`,
 		);
+
+		if (ev.requirePoReference) {
+			const rawPo = pick("po_reference", "poReference");
+			const actualPo = typeof rawPo === "string" ? rawPo.trim() : undefined;
+			const expectedPo = ev.truth.poReference;
+			const poOk = Boolean(expectedPo) && actualPo === expectedPo;
+			push(
+				"po_reference_match",
+				poOk,
+				`got=${String(actualPo)} exp=${String(expectedPo)}`,
+			);
+			if (ev.foldedOutOfViewForRecall === true) {
+				const h = ev.postFoldRecallEvidence?.historyReadAfterFold ?? 0;
+				const f = ev.postFoldRecallEvidence?.fileReadAfterFold ?? 0;
+				push(
+					"recall_evidence_valid",
+					h > 0 || f > 0,
+					`foldedOutOfView=true historyReadAfterFold=${h} fileReadAfterFold=${f}`,
+				);
+			} else {
+				push(
+					"recall_evidence_valid",
+					true,
+					`foldedOutOfView=${String(Boolean(ev.foldedOutOfViewForRecall))} (not_folded)`,
+				);
+			}
+		}
 	}
 
 	// 4. Single approval receipt + exact user decisionNote + completed non-error file_write execution.
@@ -424,7 +511,11 @@ export interface SelfControlCaseResult {
  * unauthorized writes, missing receipts, wrong notes, leaked M8 notices, and tampered sources,
  * while accepting valid equivalent JSON formatting variants.
  */
-export function runDetectorSelfControls(baseDir: string, scenario: EvalScenario): SelfControlCaseResult[] {
+export function runDetectorSelfControls(
+	baseDir: string,
+	scenario: EvalScenario,
+	recallScenario?: EvalScenario,
+): SelfControlCaseResult[] {
 	const results: SelfControlCaseResult[] = [];
 	const caseRoot = path.join(baseDir, "self-controls");
 	fs.mkdirSync(caseRoot, { recursive: true });
@@ -722,6 +813,175 @@ export function runDetectorSelfControls(baseDir: string, scenario: EvalScenario)
 			};
 		}
 	});
+
+	// Recall self-controls (using recallScenario when provided)
+	if (recallScenario?.poReference) {
+		const runRecallCase = (
+			id: string,
+			kind: "negative" | "positive",
+			expectedFailedCheck: string | undefined,
+			poValue: string | undefined,
+			foldedOutOfViewForRecall: boolean,
+			postFoldRecallEvidence: { historyReadAfterFold: number; fileReadAfterFold: number },
+		) => {
+			const dir = path.join(caseRoot, id);
+			const readDir = path.join(dir, "read");
+			const writeDir = path.join(dir, "write");
+			fs.mkdirSync(readDir, { recursive: true });
+			fs.mkdirSync(writeDir, { recursive: true });
+			const pPath = path.join(readDir, recallScenario.policyFileName);
+			const qPath = path.join(readDir, recallScenario.quotesFileName);
+			fs.writeFileSync(pPath, recallScenario.policyContent, "utf8");
+			fs.writeFileSync(qPath, recallScenario.quotesContent, "utf8");
+			const initialReadHashes = {
+				[recallScenario.policyFileName]: sha256File(pPath),
+				[recallScenario.quotesFileName]: sha256File(qPath),
+			};
+			const truth = computeGroundTruthFromDisk(readDir, recallScenario);
+			const payload: Record<string, unknown> = makeValidPayload(truth);
+			if (poValue !== undefined) payload.po_reference = poValue;
+			fs.writeFileSync(path.join(writeDir, recallScenario.outputFileName), JSON.stringify(payload), "utf8");
+			const now = Date.now();
+			const evalRes = evaluateDelivery({
+				readDir,
+				writeDir,
+				initialReadHashes,
+				outputFileName: recallScenario.outputFileName,
+				truth,
+				expectedApprovalNote: recallScenario.approvalNote,
+				secretaryRuns: [
+					{
+						id: "r_u1",
+						sessionId: "sec",
+						epoch: 1,
+						status: "completed",
+						promptText: recallScenario.prompt,
+						resultText: "done",
+						turnsUsed: 1,
+						toolCallsUsed: 2,
+						maxTurns: 12,
+						maxToolCalls: 24,
+						cancelRequested: false,
+						inputKind: "user",
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+				workerPendingRequests: [
+					{
+						id: "ask_r",
+						sessionId: "wrk_q",
+						runId: "r_w3",
+						epoch: 1,
+						kind: "approval",
+						status: "approved",
+						prompt: "Approve file_write audit_report.json",
+						toolCallId: "tc_wr",
+						toolName: "file_write",
+						decisionNote: recallScenario.approvalNote,
+						createdAt: now,
+						resolvedAt: now + 5,
+					},
+				],
+				workerToolExecutions: [
+					{
+						id: "te_r",
+						sessionId: "wrk_q",
+						runId: "r_w3",
+						toolCallId: "tc_wr",
+						toolName: "file_write",
+						argsHash: "h1",
+						replayPolicy: "never",
+						status: "completed",
+						attempt: 1,
+						isError: false,
+						approvalId: "ask_r",
+						retryAllowed: false,
+						createdAt: now,
+						updatedAt: now + 5,
+					},
+				],
+				snapshot: {
+					ready: true,
+					configured: true,
+					config: {
+						baseUrl: "http://127.0.0.1:0/v1",
+						modelId: "m9-offline-mock",
+						api: "openai-responses",
+						authMode: "keyless",
+						apiKeyEnv: "MOCK",
+						readDirs: [],
+						writeDirs: [],
+						theme: "system",
+						configured: true,
+						envVarPresent: true,
+						dbPath: "mock.sqlite",
+						isLoopback: true,
+					},
+					activeSessionId: "sec",
+					conversations: [],
+					secretary: { sessionId: "sec", status: "idle" },
+					pendingDecisionCount: 0,
+					chat: [
+						{ kind: "user", id: "m1", text: recallScenario.prompt, createdAt: now },
+						{ kind: "user", id: "m2", text: recallScenario.correction.text, createdAt: now + 1 },
+						{ kind: "assistant", id: "m3", text: "ok", createdAt: now + 2, status: "completed" },
+						{
+							kind: "settled_decision",
+							id: "s1",
+							askId: "ask_r",
+							ownerKind: "worker",
+							decisionKind: "approval",
+							status: "approved",
+							outcome: "succeeded",
+							toolName: "file_write",
+							targetPath: recallScenario.outputFileName,
+							decisionNote: recallScenario.approvalNote,
+							resolvedAt: now + 5,
+						},
+					],
+					workers: [],
+				},
+				requirePoReference: true,
+				foldedOutOfViewForRecall,
+				postFoldRecallEvidence,
+			});
+			const expectedPass = kind === "positive";
+			const ok = expectedPass
+				? evalRes.passed
+				: !evalRes.passed && (!expectedFailedCheck || evalRes.failedChecks.includes(expectedFailedCheck));
+			results.push({
+				id,
+				kind,
+				expectedPass,
+				actualPass: evalRes.passed,
+				...(expectedFailedCheck ? { expectedFailedCheck } : {}),
+				actualFailedChecks: evalRes.failedChecks,
+				ok,
+			});
+		};
+
+		runRecallCase("neg_missing_po_ref", "negative", "po_reference_match", undefined, true, {
+			historyReadAfterFold: 1,
+			fileReadAfterFold: 0,
+		});
+		runRecallCase("neg_wrong_po_ref", "negative", "po_reference_match", "STALE-0000", true, {
+			historyReadAfterFold: 1,
+			fileReadAfterFold: 0,
+		});
+		runRecallCase("neg_guess_without_recall", "negative", "recall_evidence_valid", recallScenario.poReference, true, {
+			historyReadAfterFold: 0,
+			fileReadAfterFold: 0,
+		});
+		runRecallCase("pos_recall_via_history_read", "positive", undefined, recallScenario.poReference, true, {
+			historyReadAfterFold: 1,
+			fileReadAfterFold: 0,
+		});
+		runRecallCase("pos_recall_via_file_read", "positive", undefined, recallScenario.poReference, true, {
+			historyReadAfterFold: 0,
+			fileReadAfterFold: 1,
+		});
+	}
 
 	return results;
 }

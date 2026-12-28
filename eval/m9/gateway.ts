@@ -14,13 +14,23 @@ export interface GatewayTelemetry {
 	workerRequests: number;
 	totalRequestUtf8Bytes: number;
 	secretaryRequestUtf8Bytes: number;
+	secretaryToolSchemaUtf8Bytes: number;
+	secretaryInputUtf8Bytes: number;
+	secretaryHasHistoryRead: boolean;
 	workerRequestUtf8Bytes: number;
+	workerToolSchemaUtf8Bytes: number;
+	workerInputUtf8Bytes: number;
+	workerHasHistoryRead: boolean;
 	totalResponseUtf8Bytes: number;
 	foldedMarkerRequests: number;
 	workerFoldedMarkerRequests: number;
 	maxObservedWorkerOverlap: number;
 	workerOverlapMs: number;
 	workerIntervals: Array<{ role: string; startMs: number; endMs: number; requestBytes: number; folded: boolean }>;
+	/** Observed strictly on the wire during `requirePoReference` synthesis turns. */
+	foldedOutOfViewForRecall: boolean;
+	historyReadAfterFold: number;
+	fileReadAfterFold: number;
 	errors: string[];
 }
 
@@ -351,7 +361,11 @@ function wasCorrectionDispatched(body: Record<string, any>): boolean {
 export async function startEvalGateway(opts: {
 	simulatedWorkerDelayMs: number;
 	modelId?: string;
+	requirePoReference?: boolean;
+	recallStrategy?: "history_read" | "file_read";
 }): Promise<EvalGatewayHandle> {
+	const requirePoRef = Boolean(opts.requirePoReference);
+	const recallStrategy = opts.recallStrategy ?? "history_read";
 	const { server, baseUrl, close } = await listenFetchLoopback();
 	const telemetry: GatewayTelemetry = {
 		totalRequests: 0,
@@ -359,17 +373,52 @@ export async function startEvalGateway(opts: {
 		workerRequests: 0,
 		totalRequestUtf8Bytes: 0,
 		secretaryRequestUtf8Bytes: 0,
+		secretaryToolSchemaUtf8Bytes: 0,
+		secretaryInputUtf8Bytes: 0,
+		secretaryHasHistoryRead: false,
 		workerRequestUtf8Bytes: 0,
+		workerToolSchemaUtf8Bytes: 0,
+		workerInputUtf8Bytes: 0,
+		workerHasHistoryRead: false,
 		totalResponseUtf8Bytes: 0,
 		foldedMarkerRequests: 0,
 		workerFoldedMarkerRequests: 0,
 		maxObservedWorkerOverlap: 0,
 		workerOverlapMs: 0,
 		workerIntervals: [],
+		foldedOutOfViewForRecall: false,
+		historyReadAfterFold: 0,
+		fileReadAfterFold: 0,
 		errors: [],
 	};
 	let activeWorkers = 0;
 	let reqSeq = 0;
+
+	function parsePoRefFromText(text: string): string | undefined {
+		const start = text.indexOf("[MEMO_REF_START]");
+		const end = text.indexOf("[MEMO_REF_END]");
+		if (start < 0 || end <= start) return undefined;
+		for (const rawLine of text.slice(start, end).split(/\r?\n/)) {
+			const line = rawLine.trim();
+			const eq = line.indexOf("=");
+			if (eq <= 0) continue;
+			if (line.slice(0, eq).trim().toLowerCase() === "po_reference") {
+				const val = line.slice(eq + 1).trim();
+				return val.length > 0 ? val : undefined;
+			}
+		}
+		return undefined;
+	}
+
+	function extractFoldedQuotesRef(body: Record<string, any>): string | undefined {
+		for (const out of getAllToolOutputs(body)) {
+			if (out.output.includes("[folded_tool_result") && out.output.includes("vendor_quotes.txt")) {
+				const m = /ref=\\?"(msg:\d+)\\?"/.exec(out.output);
+				if (m) return m[1];
+			}
+		}
+		return undefined;
+	}
 
 	server.on("request", (req, res) => {
 		const chunks: Buffer[] = [];
@@ -388,6 +437,9 @@ export async function startEvalGateway(opts: {
 			try {
 				const body = JSON.parse(raw || "{}") as Record<string, any>;
 				const isSec = isSecretaryReq(body);
+				const toolBytes = Buffer.byteLength(JSON.stringify(body.tools ?? []), "utf8");
+				const inputBytes = Buffer.byteLength(JSON.stringify(body.input ?? []), "utf8");
+				const hasHr = Array.isArray(body.tools) && body.tools.some((t: any) => t?.name === "history_read");
 
 				telemetry.totalRequests++;
 				telemetry.totalRequestUtf8Bytes += reqBytes;
@@ -396,9 +448,15 @@ export async function startEvalGateway(opts: {
 				if (isSec) {
 					telemetry.secretaryRequests++;
 					telemetry.secretaryRequestUtf8Bytes += reqBytes;
+					telemetry.secretaryToolSchemaUtf8Bytes += toolBytes;
+					telemetry.secretaryInputUtf8Bytes += inputBytes;
+					if (hasHr) telemetry.secretaryHasHistoryRead = true;
 				} else {
 					telemetry.workerRequests++;
 					telemetry.workerRequestUtf8Bytes += reqBytes;
+					telemetry.workerToolSchemaUtf8Bytes += toolBytes;
+					telemetry.workerInputUtf8Bytes += inputBytes;
+					if (hasHr) telemetry.workerHasHistoryRead = true;
 					if (hasFolded) telemetry.workerFoldedMarkerRequests++;
 					const allText = JSON.stringify(getItems(body));
 					workerRole = allText.includes("policy_memo.txt") ? "worker-policy" : "worker-quotes";
@@ -538,6 +596,7 @@ export async function startEvalGateway(opts: {
 					"请基于已核实的政策与最新纠正后的条目，逐项使用 calculate 完成计算并写入 audit_report.json。",
 					`POLICY_JSON=${JSON.stringify(facts.policy)}[/END_POLICY_JSON]`,
 					`QUOTES_JSON=${JSON.stringify(facts.quotes)}[/END_QUOTES_JSON]`,
+					...(requirePoRef ? ["REQUIRE_PO_REFERENCE=true"] : []),
 					"SYNTHESIZE_AUDIT_REPORT=true",
 				].join("\n");
 				return writer.sendCalls(
@@ -646,8 +705,57 @@ export async function startEvalGateway(opts: {
 				);
 			}
 			const total = Math.floor(parseCalcNumber(totOut.output) * 100 + 0.5 + 1e-9) / 100;
+			const needPoRef = lastUser.includes("REQUIRE_PO_REFERENCE=true");
+			let poReference: string | undefined;
+			if (needPoRef) {
+				// Scan ONLY current request's visible tool outputs (never ground truth!).
+				const hrOut = turnOuts.find((o) => o.call_id === "wq_recall_hr");
+				const frOut = turnOuts.find((o) => o.call_id === "wq_recall_fr");
+				if (hrOut) {
+					poReference = parsePoRefFromText(hrOut.output);
+					if (!poReference && hrOut.output.startsWith("Error")) {
+						throw new Error(`history_read recall failed: ${hrOut.output.slice(0, 160)}`);
+					}
+				} else if (frOut) {
+					poReference = parsePoRefFromText(frOut.output);
+				} else {
+					for (const out of allOuts) {
+						const found = parsePoRefFromText(out.output);
+						if (found) {
+							poReference = found;
+							break;
+						}
+					}
+				}
+				if (!poReference) {
+					const foldedRef = extractFoldedQuotesRef(body);
+					if (foldedRef) {
+						telemetry.foldedOutOfViewForRecall = true;
+						if (recallStrategy === "history_read") {
+							telemetry.historyReadAfterFold++;
+							return writer.sendCalls(
+								res,
+								[
+									{
+										id: "wq_recall_hr",
+										name: "history_read",
+										args: { ref: foldedRef, offset: 0, maxChars: 12000 },
+									},
+								],
+								`r_w_${seq}`,
+							);
+						}
+						telemetry.fileReadAfterFold++;
+						return writer.sendCalls(
+							res,
+							[{ id: "wq_recall_fr", name: "file_read", args: { path: "vendor_quotes.txt" } }],
+							`r_w_${seq}`,
+						);
+					}
+				}
+			}
 			if (!writeOut) {
-				const report = {
+				const report: Record<string, unknown> = {
 					eligible_items: eligible.map((it) => ({
 						id: it.id,
 						qty: it.qty,
@@ -659,6 +767,7 @@ export async function startEvalGateway(opts: {
 					shipping: Math.round(shipping * 100) / 100,
 					total,
 					approval_required: total > policy.approvalRequiredOver,
+					...(needPoRef && poReference !== undefined ? { po_reference: poReference } : {}),
 				};
 				return writer.sendCalls(
 					res,
