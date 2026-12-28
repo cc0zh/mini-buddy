@@ -1,12 +1,12 @@
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../model/index.ts";
 import { openRuntime } from "../runtime/index.ts";
 import { createCalculateTool, createFileReadTool } from "../tools/index.ts";
+import { listenFetchLoopback } from "./loopback.ts";
 
 /**
  * Minimal M2-1 cross-process demo using real M1 Pi + file_read + calculate + SQLite.
@@ -134,9 +134,14 @@ function sendText(res: http.ServerResponse, text: string, id: string) {
 	res.end();
 }
 
-function startLocalGateway(): Promise<{ baseUrl: string; getRequestCount: () => number; close: () => Promise<void> }> {
+async function startLocalGateway(): Promise<{
+	baseUrl: string;
+	getRequestCount: () => number;
+	close: () => Promise<void>;
+}> {
 	let requests = 0;
-	const server = http.createServer((req, res) => {
+	const { server, baseUrl, close } = await listenFetchLoopback();
+	server.on("request", (req, res) => {
 		const chunks: Buffer[] = [];
 		req.on("data", (c: Buffer) => chunks.push(c));
 		req.on("end", () => {
@@ -225,20 +230,7 @@ function startLocalGateway(): Promise<{ baseUrl: string; getRequestCount: () => 
 			sendText(res, `一年总价：${calc1yr.output}`, `r_${requests}`);
 		});
 	});
-	return new Promise((resolve) => {
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address() as AddressInfo;
-			resolve({
-				baseUrl: `http://127.0.0.1:${port}/v1`,
-				getRequestCount: () => requests,
-				close: () =>
-					new Promise<void>((done) => {
-						server.closeAllConnections?.();
-						server.close(() => done());
-					}),
-			});
-		});
-	});
+	return { baseUrl, getRequestCount: () => requests, close };
 }
 
 function getFlag(argv: readonly string[], name: string): string | undefined {

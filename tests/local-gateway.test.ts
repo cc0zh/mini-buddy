@@ -7,14 +7,18 @@ import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
 import { responses } from "./helpers/responses.ts";
 
 it("skips a Fetch-blocked allocation and releases it before serving an empty request", async () => {
-	let skipped: http.Server | undefined;
-	const address = vi.spyOn(http.Server.prototype, "address").mockImplementationOnce(function (this: http.Server) {
-		skipped = this;
-		return { address: "127.0.0.1", family: "IPv4", port: 10080 };
-	});
+	const skipped: http.Server[] = [];
+	const address = vi.spyOn(http.Server.prototype, "address");
+	for (const port of [10080, 6679]) {
+		address.mockImplementationOnce(function (this: http.Server) {
+			skipped.push(this);
+			return { address: "127.0.0.1", family: "IPv4", port };
+		});
+	}
 	try {
 		const gw = await startJsonGateway((_, res) => responses(0, 0).sendText(res, ["", "甲", "🧭"], "r0"));
-		expect(skipped?.listening).toBe(false);
+		expect(skipped.map((server) => server.listening)).toEqual([false, false]);
+		expect(new URL(gw.baseUrl).port).not.toBe("6679");
 		expect(new URL(gw.baseUrl).port).not.toBe("10080");
 		const res = await fetch(gw.baseUrl, { method: "POST" });
 		expect(gw.requests).toEqual([{}]);
