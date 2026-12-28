@@ -16,7 +16,7 @@ Note: `@earendil-works/pi-agent-core` (`1.12.0`, integrity `sha512-lOE6giImdk6Wi
 | Local File | Upstream File | SHA-256 (Upstream) | Modifications |
 | :--- | :--- | :--- | :--- |
 | `LICENSE` | `LICENSE` | `4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7` | Verbatim copy |
-| `agent-loop.ts` | `packages/agent/src/agent-loop.ts` | `62480ec03f459676bb05a3536daafb7a66c162d963ad1115824d80c472004379` | Verbatim copy |
+| `agent-loop.ts` | `packages/agent/src/agent-loop.ts` | `62480ec03f459676bb05a3536daafb7a66c162d963ad1115824d80c472004379` | M1-B abort guard (local SHA-256: `4c2860fbed2c83a77c18e3a28da4351b066aacb20d7a62456d24c907843e53c2`): exits after `turn_end` when `signal?.aborted` and guards `prepareRequest` / `transformContext` / `convertToLlm` / `getApiKey` / `streamFunction` so aborted runs never enter `streamFn` |
 | `agent.ts` | `packages/agent/src/agent.ts` | `30d3ff1c0f5bc01ff4649f4b79cc277b8f230f42c115abba495e0dc3e1c4b5fe` | Verbatim copy |
 | `stream-fn.ts` | `packages/agent/src/stream-fn.ts` | `1f9dee101a5ce1052558458d9ce47e53e05187224e879217899059a80d90bc45` | Verbatim copy |
 | `types.ts` | `packages/agent/src/types.ts` | `b6879c4489826b9fa2f00692e2f97f1572beaacd02d84a29b3f777782dc9a977` | Verbatim copy |

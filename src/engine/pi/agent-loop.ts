@@ -225,26 +225,28 @@ async function runLoop(
 			}
 			pendingMessages = [];
 
-			const requestUpdate = await config.prepareRequest?.(
-				{
-					context: currentContext,
-					model: config.model,
-					thinkingLevel: config.reasoning ?? "off",
-				},
-				signal,
-			);
-			if (requestUpdate) {
-				currentContext = requestUpdate.context ?? currentContext;
-				config = {
-					...config,
-					model: requestUpdate.model ?? config.model,
-					reasoning:
-						requestUpdate.thinkingLevel === undefined
-							? config.reasoning
-							: requestUpdate.thinkingLevel === "off"
-								? undefined
-								: requestUpdate.thinkingLevel,
-				};
+			if (!signal?.aborted) {
+				const requestUpdate = await config.prepareRequest?.(
+					{
+						context: currentContext,
+						model: config.model,
+						thinkingLevel: config.reasoning ?? "off",
+					},
+					signal,
+				);
+				if (requestUpdate) {
+					currentContext = requestUpdate.context ?? currentContext;
+					config = {
+						...config,
+						model: requestUpdate.model ?? config.model,
+						reasoning:
+							requestUpdate.thinkingLevel === undefined
+								? config.reasoning
+								: requestUpdate.thinkingLevel === "off"
+									? undefined
+									: requestUpdate.thinkingLevel,
+					};
+				}
 			}
 
 			// Stream assistant response
@@ -295,7 +297,7 @@ async function runLoop(
 			const decision = await config.finishTurn?.(lastCompletedTurn, signal);
 			await emit({ type: "turn_end", message, toolResults });
 
-			if (decision?.action === "end") {
+			if (decision?.action === "end" || signal?.aborted) {
 				await emit({ type: "agent_end", messages: newMessages });
 				return;
 			}
@@ -383,6 +385,27 @@ function withToolChanges(message: SystemMessage, { toolsAdded, toolsRemoved }: T
 	};
 }
 
+function createAbortedAssistantMessage(model: AgentLoopConfig["model"]): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "aborted",
+		errorMessage: "Request aborted",
+		timestamp: Date.now(),
+	};
+}
+
 /**
  * Stream an assistant response from the LLM.
  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
@@ -394,20 +417,41 @@ async function streamAssistantResponse(
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<AssistantMessage> {
+	const emitAbortedMessage = async (): Promise<AssistantMessage> => {
+		const abortedMessage = createAbortedAssistantMessage(config.model);
+		context.messages.push(abortedMessage);
+		await emit({ type: "message_start", message: { ...abortedMessage } });
+		await emit({ type: "message_end", message: abortedMessage });
+		return abortedMessage;
+	};
+
+	if (signal?.aborted) {
+		return await emitAbortedMessage();
+	}
+
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
 	if (config.transformContext) {
 		messages = await config.transformContext(messages, signal);
+	}
+	if (signal?.aborted) {
+		return await emitAbortedMessage();
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
 	const llmMessages = await config.convertToLlm(messages);
 
 	const llmContext = normalizeContext({ messages: llmMessages });
+	if (signal?.aborted) {
+		return await emitAbortedMessage();
+	}
 
 	// Resolve API key (important for expiring tokens)
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	if (signal?.aborted) {
+		return await emitAbortedMessage();
+	}
 
 	const response = await streamFunction(config.model, llmContext, {
 		...config,
