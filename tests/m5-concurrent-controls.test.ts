@@ -470,7 +470,7 @@ describe("M5 concurrent controls, reservation proof, and independent origin deli
 		expect(cliOut).toContain('"sessionId": "w_q"');
 	});
 
-	it("preserves terminal notices for independent originMessageId runs on the same worker while skipping same-origin superseded runs", async () => {
+	it("preserves terminal notices for explicit originMessageId runs (even same origin) while skipping untagged legacy superseded runs", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-orig-"), "o.sqlite");
 		const gw = await startGateway(async (_body, res, seq) => {
 			sendText(res, "ok", `r_${seq}`);
@@ -499,22 +499,35 @@ describe("M5 concurrent controls, reservation proof, and independent origin deli
 		const r2 = runtime.submit(wInd.id, "task-2", { originMessageId: 102 });
 		await runtime.waitForRun(wInd.id, r2.runId);
 
-		// Two runs for the SAME originMessageId -> older one skipped as stale!
+		// Two independent runs sharing the SAME explicit originMessageId -> BOTH must be delivered!
 		const wSame = runtime.createSession({ id: "w_same", role: "worker", parentSessionId: sec.id });
 		const s1 = runtime.submit(wSame.id, "same-1", { originMessageId: 200 });
 		await runtime.waitForRun(wSame.id, s1.runId);
 		const s2 = runtime.submit(wSame.id, "same-2", { originMessageId: 200 });
 		await runtime.waitForRun(wSame.id, s2.runId);
 
+		// Untagged legacy runs -> older superseded run stays skipped as stale!
+		const wLegacy = runtime.createSession({ id: "w_leg", role: "worker", parentSessionId: sec.id });
+		const l1 = runtime.submit(wLegacy.id, "leg-1");
+		await runtime.waitForRun(wLegacy.id, l1.runId);
+		const l2 = runtime.submit(wLegacy.id, "leg-2");
+		await runtime.waitForRun(wLegacy.id, l2.runId);
+
 		const d = coord.deliverPending(sec.id);
 		expect(d.delivered.some((x) => x.childRunId === r1.runId)).toBe(true);
 		expect(d.delivered.some((x) => x.childRunId === r2.runId)).toBe(true);
-		expect(d.skippedStale.some((x) => x.childRunId === s1.runId)).toBe(true);
+		expect(d.delivered.some((x) => x.childRunId === s1.runId)).toBe(true);
 		expect(d.delivered.some((x) => x.childRunId === s2.runId)).toBe(true);
+		expect(d.skippedStale.some((x) => x.childRunId === l1.runId)).toBe(true);
+		expect(d.delivered.some((x) => x.childRunId === l2.runId)).toBe(true);
 
 		const r1Notice = runtime.listRuns(sec.id).find((r) => r.promptText.includes(r1.runId));
 		expect(r1Notice?.promptText).toContain(`"newerRunId":"${r2.runId}"`);
 		expect(r1Notice?.promptText).not.toContain(`"isLatest":true`);
+
+		const s1Notice = runtime.listRuns(sec.id).find((r) => r.promptText.includes(s1.runId));
+		expect(s1Notice?.promptText).toContain(`"newerRunId":"${s2.runId}"`);
+		expect(s1Notice?.promptText).not.toContain(`"isLatest":true`);
 
 		// Repeat delivery emits 0 duplicates.
 		expect(coord.deliverPending(sec.id).delivered).toHaveLength(0);

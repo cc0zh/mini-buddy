@@ -478,4 +478,422 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 		// Verify zero notices ever falsely claimed isLatest: true!
 		expect(receivedNotices.every((n) => n.isLatest === undefined)).toBe(true);
 	});
+
+	it("Bug 1: excludes unstarted cancelled notices from countConsecutiveNoticeRuns without weakening real maxAutoRounds cap", async () => {
+		const dbPath = path.join(makeTempDir("mini-buddy-m5-b1-"), "b1.sqlite");
+		const gateSec = deferred();
+		let secBusy = false;
+		const gateMid = deferred();
+		let midBusy = false;
+		const gw = await startGateway(async (body, res, seq) => {
+			if (isSecretaryReq(body)) {
+				const last = getUserTexts(body).at(-1) ?? "";
+				if (last.includes("HOLD_SEC")) {
+					secBusy = true;
+					await gateSec.promise;
+					sendText(res, "released", `r_${seq}`);
+					return;
+				}
+				if (last.includes("HOLD_MID")) {
+					midBusy = true;
+					await gateMid.promise;
+					sendText(res, "mid-released", `r_${seq}`);
+					return;
+				}
+				sendText(res, "sec-ok", `r_${seq}`);
+				return;
+			}
+			const last = getUserTexts(body).at(-1) ?? "";
+			const outs = getTurnOutputs(body);
+			if (last.includes("ASK_Q") && outs.length === 0) {
+				sendCalls(res, [{ id: `q_${seq}`, name: "ask_user", args: { question: "选哪项？" } }], `r_${seq}`);
+				return;
+			}
+			sendText(res, `done:${last}`, `r_${seq}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		});
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 2,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_b1" });
+
+		// Hold secretary busy with maxAutoRounds=2; enqueue 2 waiting_input notices.
+		coord.sendUserMessage(sec.id, "HOLD_SEC");
+		await waitFor(() => secBusy, "sec busy");
+		const w1 = runtime.createSession({ id: "w1", title: "甲", role: "worker", parentSessionId: sec.id });
+		const w2 = runtime.createSession({ id: "w2", title: "乙", role: "worker", parentSessionId: sec.id });
+		const rw1 = runtime.submit(w1.id, "ASK_Q");
+		const rw2 = runtime.submit(w2.id, "ASK_Q");
+		await waitFor(
+			() =>
+				runtime.getRun(w1.id, rw1.runId)?.status === "waiting_input" &&
+				runtime.getRun(w2.id, rw2.runId)?.status === "waiting_input",
+			"both waiting_input",
+		);
+		const dWait = coord.deliverPending(sec.id);
+		expect(dWait.delivered).toHaveLength(2);
+		// While still queued (not cancelled), reservations MUST count as 2!
+		expect(runtime.countConsecutiveNoticeRuns(sec.id, 10)).toBe(2);
+
+		// User answers both directly -> both complete -> pruned waiting notices MUST NOT consume maxAutoRounds!
+		const a1 = runtime.getPendingRequests(w1.id, false)[0];
+		const a2 = runtime.getPendingRequests(w2.id, false)[0];
+		expect(runtime.answer(w1.id, a1.id, "方案A").ok).toBe(true);
+		expect(runtime.answer(w2.id, a2.id, "方案B").ok).toBe(true);
+		await waitFor(
+			() =>
+				runtime.getRun(w1.id, rw1.runId)?.status === "completed" &&
+				runtime.getRun(w2.id, rw2.runId)?.status === "completed",
+			"both completed",
+		);
+		const dDone = coord.deliverPending(sec.id);
+		expect(dDone.suppressedLimit).toHaveLength(0);
+		expect(dDone.delivered).toHaveLength(2);
+		expect(dDone.delivered.every((x) => x.eventType === "run.completed")).toBe(true);
+		expect(runtime.countConsecutiveNoticeRuns(sec.id, 10)).toBe(2);
+
+		// Repeat scan & reopen preserve dedup and real count.
+		expect(coord.deliverPending(sec.id).delivered).toHaveLength(0);
+		gateSec.resolve();
+		await runtime.waitForSessionIdle(sec.id);
+		await runtime.close();
+
+		const rt2 = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		}).runtime;
+		closers.push(() => rt2.close());
+		const coord2 = new SecretaryCoordinator({
+			runtime: rt2,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 2,
+		});
+		coord2.ensureSecretarySession({ id: sec.id });
+		// Real cap STILL triggers: sandwich an unstarted cancelled notice between 2 executed notices -> still 2!
+		const w3 = rt2.createSession({ id: "w3", title: "丙", role: "worker", parentSessionId: sec.id });
+		const r3 = rt2.submit(w3.id, "EXTRA");
+		await rt2.waitForRun(w3.id, r3.runId);
+		const dSup = coord2.deliverPending(sec.id);
+		expect(dSup.suppressedLimit.some((x) => x.childSessionId === w3.id)).toBe(true);
+		// User turn resets consecutive count to 0.
+		coord2.sendUserMessage(sec.id, "继续");
+		await rt2.waitForSessionIdle(sec.id);
+		expect(rt2.countConsecutiveNoticeRuns(sec.id, 10)).toBe(0);
+
+		// Sandwiched unstarted cancelled notice between 2 REAL executed notices MUST still count as 2!
+		const midHold = rt2.submit(sec.id, "HOLD_MID", { inputKind: "notice" });
+		await waitFor(() => midBusy, "mid busy");
+		const nUnstarted = rt2.submit(sec.id, "queued-then-cancelled", { inputKind: "notice" });
+		expect(rt2.stopRun(sec.id, nUnstarted.runId).cancelled).toBe(true);
+		const nAfter = rt2.submit(sec.id, "exec-after-cancelled", { inputKind: "notice" });
+		gateMid.resolve();
+		await rt2.waitForRun(sec.id, midHold.runId);
+		await waitFor(() => rt2.getRun(sec.id, nAfter.runId)?.status === "completed", "nAfter completed");
+		expect(rt2.getRun(sec.id, nUnstarted.runId)?.startedAt).toBeUndefined();
+		expect(rt2.getRun(sec.id, nUnstarted.runId)?.status).toBe("cancelled");
+		// Sequence: [user("继续"), HOLD_MID(completed), nUnstarted(cancelled, unstarted), nAfter(completed)] => 2!
+		expect(rt2.countConsecutiveNoticeRuns(sec.id, 10)).toBe(2);
+	});
+
+	it("Bug 2: traces originMessageId/originRunId through notice lineage instead of notice prompt or unrelated chat", async () => {
+		const dbPath = path.join(makeTempDir("mini-buddy-m5-b2-"), "b2.sqlite");
+		let w1Id = "";
+		let w2Id = "";
+		const gw = await startGateway(async (body, res, seq) => {
+			if (isSecretaryReq(body)) {
+				const last = getUserTexts(body).at(-1) ?? "";
+				const outs = getTurnOutputs(body);
+				if (last.includes("FIRST_USER_DELEGATE") && outs.length === 0) {
+					sendCalls(
+						res,
+						[{ id: "c1", name: "session_create", args: { title: "第一路", task: "FIRST_WORKER" } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (last.includes("FIRST_USER_DELEGATE")) {
+					w1Id = JSON.parse(outs.find((o) => o.call_id === "c1")!.output).sessionId;
+					sendText(res, "first-dispatched", `r_${seq}`);
+					return;
+				}
+				if (last.includes("CHILD_SESSION_UPDATE") && last.includes(w1Id) && outs.length === 0) {
+					sendCalls(
+						res,
+						[
+							{ id: "c2", name: "session_create", args: { title: "后续路", task: "SECOND_WORKER" } },
+							{ id: "s1", name: "session_send", args: { sessionId: w1Id, message: "FOLLOWUP_ON_W1" } },
+						],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (last.includes("CHILD_SESSION_UPDATE") && last.includes(w1Id)) {
+					w2Id = JSON.parse(outs.find((o) => o.call_id === "c2")!.output).sessionId;
+					sendText(res, "chained-done", `r_${seq}`);
+					return;
+				}
+				sendText(res, "ok", `r_${seq}`);
+				return;
+			}
+			sendText(res, "w-done", `r_${seq}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		});
+		closers.push(() => runtime.close());
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 10,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_b2" });
+
+		// User message 1 dispatches Worker 1.
+		const rUser1 = coord.sendUserMessage(sec.id, "FIRST_USER_DELEGATE");
+		await runtime.waitForRun(sec.id, rUser1.runId);
+		await waitFor(() => Boolean(w1Id) && runtime.getLatestRun(w1Id)?.status === "completed", "w1 done");
+		const origMsgId = runtime.getSession(w1Id)!.originMessageId!;
+		expect(origMsgId).toBeDefined();
+
+		// Interleave an UNRELATED user chat before delivering W1's completion notice!
+		const rChat = coord.sendUserMessage(sec.id, "UNRELATED_WEATHER_CHAT");
+		await runtime.waitForRun(sec.id, rChat.runId);
+		const unrelatedMsgId = runtime.getLastUserMessageId(sec.id, rChat.runId)!;
+		expect(unrelatedMsgId).not.toBe(origMsgId);
+
+		// Deliver notice -> Secretary dispatches W2 and follow-up on W1 from inside the notice turn!
+		coord.deliverPending(sec.id);
+		await waitFor(() => Boolean(w2Id), "w2 created from notice turn");
+		await runtime.waitForSessionIdle(sec.id);
+
+		const w2 = runtime.getSession(w2Id)!;
+		const w1Runs = runtime.listRuns(w1Id);
+		// MUST trace back to User Message 1 (origMsgId / rUser1.runId), NOT notice msg and NOT unrelated chat!
+		expect(w2.originMessageId).toBe(origMsgId);
+		expect(w2.originRunId).toBe(rUser1.runId);
+		expect(w1Runs[1].originMessageId).toBe(origMsgId);
+		expect(w1Runs[1].originRunId).toBe(rUser1.runId);
+	});
+
+	it("Bug 3: delivers both independent session_send(next_run) runs sharing one originMessageId and reports activeSameOriginRuns", async () => {
+		const dbPath = path.join(makeTempDir("mini-buddy-m5-b3-"), "b3.sqlite");
+		const gateB = deferred();
+		let bIn = false;
+		let wAId = "";
+		let wBId = "";
+		const gw = await startGateway(async (body, res, seq) => {
+			if (isSecretaryReq(body)) {
+				const last = getUserTexts(body).at(-1) ?? "";
+				const outs = getTurnOutputs(body);
+				if (last.includes("DO_TWO_NEXT") && outs.length === 0) {
+					sendCalls(
+						res,
+						[
+							{ id: "ca", name: "session_create", args: { title: "主Worker", task: "FIRST_JOB" } },
+							{ id: "cb", name: "session_create", args: { title: "并行Worker", task: "HOLD_B" } },
+						],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (last.includes("DO_TWO_NEXT") && outs.length === 2 && !outs.some((o) => o.call_id === "sa2")) {
+					wAId = JSON.parse(outs.find((o) => o.call_id === "ca")!.output).sessionId;
+					wBId = JSON.parse(outs.find((o) => o.call_id === "cb")!.output).sessionId;
+					sendCalls(
+						res,
+						[
+							{ id: "sa1", name: "session_send", args: { sessionId: wAId, message: "INDEP_1" } },
+							{ id: "sa2", name: "session_send", args: { sessionId: wAId, message: "INDEP_2" } },
+						],
+						`r_${seq}`,
+					);
+					return;
+				}
+				sendText(res, "ok", `r_${seq}`);
+				return;
+			}
+			const last = getUserTexts(body).at(-1) ?? "";
+			if (last.includes("HOLD_B")) {
+				bIn = true;
+				await gateB.promise;
+			}
+			sendText(res, `res:${last}`, `r_${seq}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		});
+		closers.push(() => runtime.close());
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 10,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_b3" });
+
+		const rUser = coord.sendUserMessage(sec.id, "DO_TWO_NEXT");
+		await runtime.waitForRun(sec.id, rUser.runId);
+		await waitFor(() => bIn && Boolean(wAId) && runtime.listRuns(wAId).length === 3, "wA 3 runs ready");
+		await waitFor(() => runtime.listRuns(wAId).every((r) => r.status === "completed"), "all wA runs completed");
+
+		const d = coord.deliverPending(sec.id);
+		const wARunIds = runtime.listRuns(wAId).map((r) => r.id);
+		// ALL 3 distinct same-origin runs on wA must be delivered while wB is still active!
+		for (const rid of wARunIds) {
+			expect(d.delivered.some((x) => x.childRunId === rid)).toBe(true);
+		}
+		const firstNotice = runtime.listRuns(sec.id).find((r) => r.promptText.includes(wARunIds[0]));
+		expect(firstNotice?.promptText).toContain(`"activeSameOriginRuns"`);
+		expect(firstNotice?.promptText).toContain(wBId);
+		expect(firstNotice?.promptText).not.toContain(`"isLatest":true`);
+
+		gateB.resolve();
+		await runtime.waitForSessionIdle(wBId);
+		const d2 = coord.deliverPending(sec.id);
+		expect(d2.delivered.some((x) => x.childSessionId === wBId)).toBe(true);
+		expect(coord.deliverPending(sec.id).delivered).toHaveLength(0);
+	});
+
+	it("Bug 4: cancels stale Secretary relay waiting_input when user answers or withdraws Worker Q directly, leaving unrelated Secretary ask intact", async () => {
+		const dbPath = path.join(makeTempDir("mini-buddy-m5-b4-"), "b4.sqlite");
+		const gw = await startGateway(async (body, res, seq) => {
+			if (isSecretaryReq(body)) {
+				const last = getUserTexts(body).at(-1) ?? "";
+				const outs = getTurnOutputs(body);
+				if (last.includes("CHILD_SESSION_UPDATE") && last.includes("run.waiting_input") && outs.length === 0) {
+					sendCalls(
+						res,
+						[{ id: "relay_q", name: "ask_user", args: { question: "转问：选 A 还是 B？" } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (last.includes("USER_OWN_ASK") && outs.length === 0) {
+					sendCalls(
+						res,
+						[{ id: "own_q", name: "ask_user", args: { question: "秘书自己的独立问题" } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				sendText(res, "sec-final", `r_${seq}`);
+				return;
+			}
+			const last = getUserTexts(body).at(-1) ?? "";
+			const outs = getTurnOutputs(body);
+			if (last.includes("WORKER_ASK") && outs.length === 0) {
+				sendCalls(res, [{ id: "wq", name: "ask_user", args: { question: "选 A 还是 B？" } }], `r_${seq}`);
+				return;
+			}
+			sendText(res, "worker-after-answer", `r_${seq}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		});
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 10,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_b4" });
+		const wQ = runtime.createSession({ id: "w_q4", title: "问询Q", role: "worker", parentSessionId: sec.id });
+		const rwQ = runtime.submit(wQ.id, "WORKER_ASK");
+		await waitFor(() => runtime.getRun(wQ.id, rwQ.runId)?.status === "waiting_input", "wQ waiting");
+
+		// Deliver waiting_input -> Secretary enters waiting_input relay!
+		const dWait = coord.deliverPending(sec.id);
+		const relayRunId = dWait.delivered[0].parentRunId;
+		await waitFor(() => runtime.getRun(sec.id, relayRunId)?.status === "waiting_input", "sec relay waiting");
+
+		// User answers Worker Q directly -> Q finishes -> deliverPending cancels stale relay & delivers completed!
+		const askQ = runtime.getPendingRequests(wQ.id, false)[0];
+		expect(runtime.answer(wQ.id, askQ.id, "选 A").ok).toBe(true);
+		await waitFor(() => runtime.getRun(wQ.id, rwQ.runId)?.status === "completed", "wQ completed");
+
+		const dAfter = coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, relayRunId)?.status).toBe("cancelled");
+		expect(dAfter.delivered.some((x) => x.childRunId === rwQ.runId && x.eventType === "run.completed")).toBe(true);
+		await runtime.waitForSessionIdle(sec.id);
+
+		// Unrelated Secretary user-turn waiting_input MUST remain untouched!
+		const rOwn = coord.sendUserMessage(sec.id, "USER_OWN_ASK");
+		await waitFor(() => runtime.getRun(sec.id, rOwn.runId)?.status === "waiting_input", "sec own ask waiting");
+		coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, rOwn.runId)?.status).toBe("waiting_input");
+		expect(runtime.getPendingRequests(sec.id, false)).toHaveLength(1);
+
+		// Reopen keeps state clean and idempotent.
+		await runtime.close();
+		const rt2 = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 3,
+			maxChildConcurrentRuns: 2,
+		}).runtime;
+		closers.push(() => rt2.close());
+		expect(rt2.getRun(sec.id, rOwn.runId)?.status).toBe("waiting_input");
+		const coord2 = new SecretaryCoordinator({
+			runtime: rt2,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 10,
+		});
+		coord2.ensureSecretarySession({ id: sec.id });
+		expect(coord2.deliverPending(sec.id).delivered).toHaveLength(0);
+		// Withdrawal variant: stopping Worker Q while Secretary is relaying Q's question also unblocks Secretary!
+		const wQ2 = rt2.createSession({ id: "w_q5", title: "问询Q2", role: "worker", parentSessionId: sec.id });
+		const rwQ2 = rt2.submit(wQ2.id, "WORKER_ASK");
+		await waitFor(() => rt2.getRun(wQ2.id, rwQ2.runId)?.status === "waiting_input", "wQ2 waiting");
+		// Answer secretary's own ask first so secretary can run wQ2's relay.
+		const ownAsk = rt2.getPendingRequests(sec.id, false)[0];
+		expect(rt2.answer(sec.id, ownAsk.id, "继续").ok).toBe(true);
+		await waitFor(() => rt2.getRun(sec.id, rOwn.runId)?.status === "completed", "rOwn completed");
+		const dWait2 = coord2.deliverPending(sec.id);
+		const relay2Id = dWait2.delivered.find((x) => x.childSessionId === wQ2.id)!.parentRunId;
+		await waitFor(() => rt2.getRun(sec.id, relay2Id)?.status === "waiting_input", "relay2 waiting");
+		expect(rt2.stopRun(wQ2.id, rwQ2.runId).cancelled).toBe(true);
+		const dWithdraw = coord2.deliverPending(sec.id);
+		expect(rt2.getRun(sec.id, relay2Id)?.status).toBe("cancelled");
+		expect(dWithdraw.delivered.some((x) => x.childRunId === rwQ2.runId && x.eventType === "run.cancelled")).toBe(
+			true,
+		);
+	});
 });

@@ -192,14 +192,21 @@ export class SecretaryCoordinator {
 	}
 
 	/**
-	 * Cancel unstarted `queued` waiting_input/waiting_approval notice runs whose
-	 * authoritative request is no longer `pending`, preventing premature/duplicate
-	 * reports while keeping `source_event_id` persisted so the event is never re-sent.
+	 * Cancel stale `notice` runs (`queued` or `waiting_input` relay) whose exact target
+	 * child question/approval is no longer `pending`, preventing premature reports and
+	 * deadlocked relay prompts while preserving `source_event_id` so it is never re-sent.
+	 * Never touches `inputKind === "user"`, unrelated asks, or still-pending targets.
 	 */
-	private pruneStaleQueuedWaitingNotices(parentId: string): number {
+	private pruneStaleWaitingNotices(parentId: string): number {
 		let pruned = 0;
 		for (const run of this.runtime.listRuns(parentId)) {
-			if (run.status !== "queued" || run.inputKind !== "notice" || run.sourceEventId === undefined) continue;
+			if (
+				(run.status !== "queued" && run.status !== "waiting_input") ||
+				run.inputKind !== "notice" ||
+				run.sourceEventId === undefined
+			) {
+				continue;
+			}
 			const jsonLine = run.promptText.split("\n").find((l) => l.startsWith("{"));
 			if (!jsonLine) continue;
 			let parsed: Record<string, unknown>;
@@ -244,7 +251,7 @@ export class SecretaryCoordinator {
 						)
 					: this.runtime.listSessions({ role: "secretary" });
 				for (const sec of secretaries) {
-					this.pruneStaleQueuedWaitingNotices(sec.id);
+					this.pruneStaleWaitingNotices(sec.id);
 				}
 				const PAGE_SIZE = 100;
 				let afterEventId = 0;
@@ -281,16 +288,16 @@ export class SecretaryCoordinator {
 
 						const isWaitingEvent = ev.type === "run.waiting_input" || ev.type === "run.waiting_approval";
 						const newerRun = latestRun && latestRun.id !== childRun.id ? latestRun : undefined;
-						const sameOriginAsLatest =
-							newerRun !== undefined &&
-							(childRun.originMessageId === undefined ||
-								newerRun.originMessageId === undefined ||
-								childRun.originMessageId === newerRun.originMessageId);
 
 						// Do NOT swallow live pending questions/approvals just because another run was queued later.
-						// Do NOT swallow terminal results belonging to a DIFFERENT explicit user message (originMessageId).
-						// Only skip terminal events superseded by a newer run for the same user delegation (or untagged).
-						if (!isWaitingEvent && newerRun && sameOriginAsLatest) {
+						// Do NOT swallow terminal results that carry an explicit originMessageId: shared originMessageId
+						// does NOT prove superseding (e.g. two independent next_run dispatches from the same user message).
+						// Only skip untagged legacy runs superseded by a newer untagged run.
+						const bothUntagged =
+							childRun.originMessageId === undefined &&
+							newerRun !== undefined &&
+							newerRun.originMessageId === undefined;
+						if (!isWaitingEvent && newerRun && bothUntagged) {
 							summary.skippedStale.push({
 								parentSessionId: parentId,
 								childSessionId: child.id,
@@ -301,6 +308,26 @@ export class SecretaryCoordinator {
 							});
 							continue;
 						}
+
+						const originMessageId = childRun.originMessageId ?? child.originMessageId;
+						const activeSameOrigin =
+							!isWaitingEvent && originMessageId !== undefined
+								? this.runtime.listSessions({ parentSessionId: parentId, role: "worker" }).flatMap((w) =>
+										this.runtime
+											.listRuns(w.id)
+											.filter(
+												(r) =>
+													!(w.id === child.id && r.id === childRun.id) &&
+													r.originMessageId === originMessageId &&
+													(r.status === "running" ||
+														r.status === "queued" ||
+														r.status === "ready" ||
+														r.status === "waiting_input" ||
+														r.status === "waiting_approval"),
+											)
+											.map((r) => ({ sessionId: w.id, title: w.title, runId: r.id, status: r.status })),
+									)
+								: [];
 
 						const payload: Record<string, unknown> = {
 							childSessionId: child.id,
@@ -313,7 +340,8 @@ export class SecretaryCoordinator {
 							// Never stamp live pending asks/approvals as superseded; only note a queued follow-up factually.
 							...(isWaitingEvent && newerRun ? { queuedFollowUpRunId: newerRun.id } : {}),
 							...(!isWaitingEvent && newerRun ? { newerRunId: newerRun.id } : {}),
-							originMessageId: childRun.originMessageId ?? child.originMessageId,
+							...(activeSameOrigin.length > 0 ? { activeSameOriginRuns: activeSameOrigin } : {}),
+							originMessageId,
 						};
 
 						if (isWaitingEvent) {

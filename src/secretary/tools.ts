@@ -117,14 +117,41 @@ function extractMessageText(message: { role: string; content?: unknown }): strin
 function findOrigin(
 	runtime: Runtime,
 	secretarySessionId: string,
-	originRunId: string | undefined,
+	execRunId: string | undefined,
 ): { originMessageId?: number; originRunId?: string } {
-	const originMessageId =
-		(originRunId ? runtime.getLastUserMessageId(secretarySessionId, originRunId) : undefined) ??
-		runtime.getLastUserMessageId(secretarySessionId);
+	if (!execRunId) return {};
+	const execRun = runtime.getRun(secretarySessionId, execRunId);
+	if (!execRun) return {};
+
+	if (execRun.inputKind === "notice") {
+		// Never treat synthetic system-notice text as a user message, and never fall back to
+		// the global latest user message (which may be an unrelated interleaved chat turn).
+		let originMessageId = execRun.originMessageId;
+		let originRunId = execRun.originRunId;
+		if (originMessageId === undefined && execRun.sourceEventId !== undefined) {
+			const workers = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
+			for (const w of workers) {
+				const matchedEvent = runtime.listEvents(w.id).find((e) => e.id === execRun.sourceEventId);
+				if (matchedEvent?.runId) {
+					const srcRun = runtime.getRun(w.id, matchedEvent.runId);
+					if (srcRun) {
+						originMessageId = srcRun.originMessageId;
+						originRunId = originRunId ?? srcRun.originRunId;
+						break;
+					}
+				}
+			}
+		}
+		return {
+			...(originMessageId !== undefined ? { originMessageId } : {}),
+			...(originRunId !== undefined ? { originRunId } : {}),
+		};
+	}
+
+	const originMessageId = runtime.getLastUserMessageId(secretarySessionId, execRunId);
 	return {
 		...(originMessageId !== undefined ? { originMessageId } : {}),
-		...(originRunId ? { originRunId } : {}),
+		originRunId: execRunId,
 	};
 }
 

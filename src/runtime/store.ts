@@ -647,8 +647,15 @@ export class RuntimeStore {
 	}
 
 	countConsecutiveNoticeRuns(sessionId: string, limit = 100): number {
+		// Exclude notice runs cancelled before they ever started (e.g. pruned stale waiting notices)
+		// inside SQL WHERE before LIMIT so neither real auto-rounds nor user boundaries get masked.
 		const rows = this.db
-			.prepare("SELECT input_kind FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT ?")
+			.prepare(
+				`SELECT input_kind FROM runs
+				 WHERE session_id = ?
+				   AND NOT (COALESCE(input_kind, 'user') = 'notice' AND status = 'cancelled' AND started_at IS NULL)
+				 ORDER BY rowid DESC LIMIT ?`,
+			)
 			.all(sessionId, limit) as Array<{ input_kind?: string }>;
 		let count = 0;
 		for (const row of rows) {
