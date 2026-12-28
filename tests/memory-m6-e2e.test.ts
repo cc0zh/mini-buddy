@@ -12,7 +12,7 @@ import { createCalculateTool, createFileWriteTool, describeFileWriteApproval } f
 import { responsesGateway } from "./helpers/gateway.ts";
 import { getToolNames } from "./helpers/requests.ts";
 import { makeTempDir } from "./helpers/resources.ts";
-import { responses } from "./helpers/responses.ts";
+import { responses, sendHttpError } from "./helpers/responses.ts";
 import { waitForSettled } from "./helpers/wait.ts";
 
 const startGateway = responsesGateway({
@@ -673,89 +673,123 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 		}
 	});
 
-	it("never double-injects memory view on overflow retry and keeps session_summaries free of injected memory", async () => {
-		const tmp = makeTempDir("mini-buddy-m6-retry-");
-		const dbPath = path.join(tmp, "retry.sqlite");
-		const seenHeaderCounts: number[] = [];
+	it.each([
+		{ overflow: true, message: "Your input exceeds the context window of this model." },
+		{ overflow: false, message: "Malformed response format." },
+	])(
+		"keeps memory out of summaries and retries only a reduced overflow request (overflow=$overflow)",
+		async ({ overflow, message }) => {
+			const dbPath = path.join(makeTempDir("mini-buddy-m6-retry-"), "retry.sqlite");
+			const current = "请按现行偏好给出最终结论";
+			const summary = "早期资料摘要：总数为 37。";
+			const background = "背景材料内容".repeat(900);
+			const wire: string[] = [];
+			const gw = await startGateway(
+				(body, res, idx) => {
+					const input = JSON.stringify(body.input);
+					if (!body.tools?.length) {
+						wire.push("summary");
+						return sendText(res, summary, `sum_${idx}`);
+					}
+					if (!input.includes(current)) return sendText(res, "收到。", `seed_${idx}`);
+					// A deterministic receiving limit for this turn. The original history cannot
+					// pass by merely resending the same request, even with a different request ID.
+					if (input.length > background.length) {
+						wire.push("400");
+						return sendHttpError(res, 400, message);
+					}
+					wire.push("retry");
+					return sendText(res, "结论是 37。", `final_${idx}`);
+				},
+				{ contextWindow: 32_000, maxTokens: 1_024 },
+			);
 
-		const gw = await startGateway(
-			(body, res, idx) => {
-				const inputJson = JSON.stringify(body.input ?? []);
-				const count = inputJson.split(MEMORY_VIEW_HEADER).length - 1;
-				seenHeaderCounts.push(count);
-				if (idx === 0) {
-					res.writeHead(400, { "content-type": "application/json" });
-					res.end(
-						JSON.stringify({
-							error: {
-								message: "Your input exceeds the context window of this model.",
-								type: "invalid_request_error",
-							},
-						}),
-					);
+			const { runtime } = openRuntime({
+				dbPath,
+				models: gw.models,
+				defaultModel: gw.model,
+				defaultAuthSource: gw.authSource,
+				contextStrategy: createReadOnlyFoldStrategy(),
+				defaultLimits: { maxTurns: 6, maxToolCalls: 8 },
+			});
+			const memoryStore = new MemoryStore(runtime.getDatabase(), {
+				redactText: (t, max) => runtime.getRedactor().text(t, max),
+			});
+			memoryStore.upsert(
+				{
+					key: "pref/retry_probe",
+					title: "重试去重探针",
+					content: "MEM_BODY_UNIQUE_PROBE 先给结论再给依据。",
+					pinned: true,
+				},
+				{ sourceSessionId: "seed", sourceRunId: "seed", originMessageId: 1 },
+			);
+			const coordinator = new SecretaryCoordinator({
+				runtime,
+				capabilities: { hasFileRead: false, hasCalculate: false },
+				createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+				secretaryBinding: { model: gw.model, authSource: gw.authSource },
+				memory: { store: memoryStore, enabled: true },
+			});
+			coordinator.start();
+
+			try {
+				const sec = coordinator.ensureSecretarySession({ id: "sec-retry" });
+				// M4 protects the latest turn and four recent messages. Fill the earlier
+				// slice via completed Runs, with no synthetic rows or injected context.
+				for (const prompt of [`早期总数为 37。${background}`, "第二轮核对出处", "第三轮确认格式"]) {
+					const seed = coordinator.sendUserMessage(sec.id, prompt);
+					await runtime.waitForRun(sec.id, seed.runId);
+					expect(runtime.getRun(sec.id, seed.runId)?.status).toBe("completed");
+				}
+				expect(gw.requests).toHaveLength(3);
+				expect(runtime.getSessionSummary(sec.id)).toBeUndefined();
+				const { runId } = coordinator.sendUserMessage(sec.id, current);
+				await runtime.waitForRun(sec.id, runId);
+				const run = runtime.getRun(sec.id, runId)!;
+				const events = runtime.listEvents(sec.id, runId);
+				const retries = events.filter((e) => e.type === "context.overflow_retry");
+				const compactions = events.filter((e) => e.type === "context.compacted");
+				const inputs = gw.requests.slice(3).map((body) => JSON.stringify(body.input));
+				expect(wire).toEqual(overflow ? ["400", "summary", "retry"] : ["400"]);
+				expect(inputs).toHaveLength(overflow ? 3 : 1);
+				expect(inputs[0]).toContain(background);
+				expect(inputs[0]).toContain(current);
+				for (const body of gw.requests) {
+					const input = JSON.stringify(body.input);
+					expect(input.split(MEMORY_VIEW_HEADER).length - 1).toBe(body.tools?.length ? 1 : 0);
+					expect(input.includes("MEM_BODY_UNIQUE_PROBE")).toBe(Boolean(body.tools?.length));
+				}
+				const history = JSON.stringify(runtime.getHistory(sec.id));
+				expect(history).not.toContain(MEMORY_VIEW_HEADER);
+				expect(history).not.toContain("MEM_BODY_UNIQUE_PROBE");
+				expect(history).toContain(background);
+				expect(events.filter((e) => e.type === "context.overflow_unrecoverable")).toHaveLength(0);
+				if (!overflow) {
+					expect(run.status).toBe("failed");
+					expect(retries).toHaveLength(0);
+					expect(compactions).toHaveLength(0);
+					expect(runtime.getSessionSummary(sec.id)).toBeUndefined();
 					return;
 				}
-				if (!body.tools || body.tools.length === 0) {
-					sendText(res, "摘要：用户讨论了长文本分析需求，保留关键结论与 [msg:2] 引用。", "resp_sum");
-					return;
-				}
-				sendText(res, "重试成功。", "resp_ok");
-			},
-			{ contextWindow: 8_000, maxTokens: 1_024 },
-		);
-
-		const { runtime } = openRuntime({
-			dbPath,
-			models: gw.models,
-			defaultModel: gw.model,
-			defaultAuthSource: gw.authSource,
-			contextStrategy: createReadOnlyFoldStrategy(),
-			defaultLimits: { maxTurns: 6, maxToolCalls: 8 },
-		});
-		const memoryStore = new MemoryStore(runtime.getDatabase(), {
-			redactText: (t, max) => runtime.getRedactor().text(t, max),
-		});
-		memoryStore.upsert(
-			{
-				key: "pref/retry_probe",
-				title: "重试去重探针",
-				content: "MEM_BODY_UNIQUE_PROBE 先给结论再给依据。",
-				pinned: true,
-			},
-			{ sourceSessionId: "seed", sourceRunId: "seed", originMessageId: 1 },
-		);
-		const coordinator = new SecretaryCoordinator({
-			runtime,
-			capabilities: { hasFileRead: false, hasCalculate: false },
-			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
-			secretaryBinding: { model: gw.model, authSource: gw.authSource },
-			memory: { store: memoryStore, enabled: true },
-		});
-		coordinator.start();
-
-		try {
-			const sec = coordinator.ensureSecretarySession({ id: "sec-retry" });
-			// Seed enough raw history so overflow retry can compact real messages (NOT the ephemeral memory view!)
-			const longUser = `先分析这段背景材料：${"背景材料内容".repeat(200)}`;
-			const first = coordinator.sendUserMessage(sec.id, longUser);
-			await waitForSettled(runtime, coordinator, sec.id);
-			expect(first.runId).toBeTruthy();
-
-			// Every non-summary request must see the memory view AT MOST ONCE (never duplicated!)
-			expect(seenHeaderCounts[0]).toBe(1);
-			for (const c of seenHeaderCounts) {
-				expect(c).toBeLessThanOrEqual(1);
+				expect(inputs[1]).toContain("早期总数为 37");
+				expect(inputs[1]).not.toContain(current);
+				expect(inputs[2]).toContain(summary);
+				expect(inputs[2]).toContain(current);
+				expect(inputs[2]).not.toContain(background);
+				expect(inputs[2].length).toBeLessThan(inputs[0].length * 0.95);
+				expect(compactions).toMatchObject([{ payload: { trigger: "overflow" } }]);
+				expect(retries).toMatchObject([{ payload: { attempt: 1, strategy: "compaction" } }]);
+				expect(retries[0].payload.savedChars).toBeGreaterThanOrEqual(150);
+				expect(run).toMatchObject({ status: "completed", resultText: "结论是 37。", turnsUsed: 2 });
+				const saved = runtime.getSessionSummary(sec.id);
+				expect(saved).toMatchObject({ revision: 1, summaryText: summary });
+				expect(JSON.stringify(saved)).not.toContain(MEMORY_VIEW_HEADER);
+				expect(JSON.stringify(saved)).not.toContain("MEM_BODY_UNIQUE_PROBE");
+			} finally {
+				coordinator.stop();
+				await runtime.close();
 			}
-			// Persisted summary (if created) and raw history must NEVER contain PERSONAL_MEMORY_VIEW
-			const sum = runtime.getSessionSummary(sec.id);
-			if (sum) {
-				expect(sum.summaryText).not.toContain(MEMORY_VIEW_HEADER);
-				expect(sum.summaryText).not.toContain("MEM_BODY_UNIQUE_PROBE");
-			}
-			expect(JSON.stringify(runtime.getHistory(sec.id))).not.toContain(MEMORY_VIEW_HEADER);
-		} finally {
-			coordinator.stop();
-			await runtime.close();
-		}
-	});
+		},
+	);
 });
