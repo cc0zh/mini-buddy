@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ScheduleAction, ScheduleKind, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus } from "./types.ts";
 
-const SCHEDULER_SCHEMA_VERSION = 1;
+const SCHEDULER_SCHEMA_VERSION = 2;
 
 const SCHEDULER_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS scheduler_schema_meta (
@@ -14,13 +14,15 @@ CREATE TABLE IF NOT EXISTS schedules (
 	owner_session_id TEXT NOT NULL,
 	name TEXT NOT NULL,
 	kind TEXT NOT NULL CHECK (kind IN ('once', 'cron')),
-	action TEXT NOT NULL CHECK (action IN ('notify')),
+	action TEXT NOT NULL CHECK (action IN ('notify', 'run')),
 	at_ms INTEGER,
 	cron_expr TEXT,
 	timezone TEXT NOT NULL,
 	message TEXT NOT NULL,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	revision INTEGER NOT NULL DEFAULT 1,
+	state_epoch INTEGER NOT NULL DEFAULT 1,
+	last_state_json TEXT,
 	next_run_at_ms INTEGER,
 	last_scheduled_for_ms INTEGER,
 	last_wall_clock_key TEXT,
@@ -41,9 +43,12 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 	schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
 	owner_session_id TEXT NOT NULL,
 	revision INTEGER NOT NULL,
+	state_epoch INTEGER NOT NULL DEFAULT 1,
+	action TEXT NOT NULL DEFAULT 'notify' CHECK (action IN ('notify', 'run')),
+	runtime_run_id TEXT,
 	scheduled_for_ms INTEGER NOT NULL,
 	wall_clock_key TEXT,
-	status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'uncertain', 'skipped_missed', 'skipped_paused', 'cancelled')),
+	status TEXT NOT NULL CHECK (status IN ('pending', 'dispatched', 'delivered', 'quiet', 'uncertain', 'failed', 'skipped_missed', 'skipped_paused', 'skipped_busy', 'cancelled')),
 	delayed INTEGER NOT NULL DEFAULT 0,
 	missed_count INTEGER,
 	missed_from_ms INTEGER,
@@ -58,6 +63,7 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON schedule_runs(schedule_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_wall ON schedule_runs(schedule_id, revision, wall_clock_key)
 	WHERE wall_clock_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status ON schedule_runs(action, status);
 
 CREATE TABLE IF NOT EXISTS schedule_mutations (
 	mutation_id TEXT PRIMARY KEY,
@@ -81,6 +87,8 @@ interface RawScheduleRow {
 	message: string;
 	enabled: number;
 	revision: number;
+	state_epoch?: number;
+	last_state_json?: string | null;
 	next_run_at_ms: number | null;
 	last_scheduled_for_ms: number | null;
 	last_wall_clock_key: string | null;
@@ -98,6 +106,9 @@ interface RawScheduleRunRow {
 	schedule_id: string;
 	owner_session_id: string;
 	revision: number;
+	state_epoch?: number;
+	action?: ScheduleAction;
+	runtime_run_id?: string | null;
 	scheduled_for_ms: number;
 	wall_clock_key: string | null;
 	status: ScheduleRunStatus;
@@ -125,6 +136,8 @@ function mapSchedule(row: RawScheduleRow): ScheduleRecord {
 		message: row.message,
 		enabled: row.enabled === 1,
 		revision: row.revision,
+		stateEpoch: row.state_epoch ?? 1,
+		...(row.last_state_json !== null && row.last_state_json !== undefined ? { lastState: row.last_state_json } : {}),
 		...(row.next_run_at_ms !== null ? { nextRunAtMs: row.next_run_at_ms } : {}),
 		...(row.last_scheduled_for_ms !== null ? { lastScheduledForMs: row.last_scheduled_for_ms } : {}),
 		...(row.last_wall_clock_key !== null ? { lastWallClockKey: row.last_wall_clock_key } : {}),
@@ -144,6 +157,9 @@ function mapScheduleRun(row: RawScheduleRunRow): ScheduleRunRecord {
 		scheduleId: row.schedule_id,
 		ownerSessionId: row.owner_session_id,
 		revision: row.revision,
+		stateEpoch: row.state_epoch ?? 1,
+		action: row.action ?? "notify",
+		...(row.runtime_run_id !== null && row.runtime_run_id !== undefined ? { runtimeRunId: row.runtime_run_id } : {}),
 		scheduledForMs: row.scheduled_for_ms,
 		...(row.wall_clock_key !== null ? { wallClockKey: row.wall_clock_key } : {}),
 		status: row.status,
@@ -200,7 +216,119 @@ export class SchedulerStore {
 		return this.hasTablesCache;
 	}
 
+	private getTableSql(table: string): string | undefined {
+		const row = this.db
+			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+			.get(table) as { sql: string } | undefined;
+		return row?.sql;
+	}
+
 	private migrate(): void {
+		const schedSql = this.getTableSql("schedules");
+		const runsSql = this.getTableSql("schedule_runs");
+		const needsV2Rebuild =
+			(schedSql !== undefined && !schedSql.includes("'run'")) ||
+			(runsSql !== undefined && !runsSql.includes("'dispatched'"));
+
+		if (needsV2Rebuild) {
+			// PRAGMA foreign_keys cannot change inside a transaction; disable temporarily to rebuild CHECK constraints.
+			this.db.exec("PRAGMA foreign_keys = OFF;");
+			try {
+				this.transaction(() => {
+					if (schedSql !== undefined && !schedSql.includes("'run'")) {
+						this.db.exec(`
+							ALTER TABLE schedules RENAME TO schedules_v1_bak;
+							CREATE TABLE schedules (
+								id TEXT PRIMARY KEY,
+								owner_session_id TEXT NOT NULL,
+								name TEXT NOT NULL,
+								kind TEXT NOT NULL CHECK (kind IN ('once', 'cron')),
+								action TEXT NOT NULL CHECK (action IN ('notify', 'run')),
+								at_ms INTEGER,
+								cron_expr TEXT,
+								timezone TEXT NOT NULL,
+								message TEXT NOT NULL,
+								enabled INTEGER NOT NULL DEFAULT 1,
+								revision INTEGER NOT NULL DEFAULT 1,
+								state_epoch INTEGER NOT NULL DEFAULT 1,
+								last_state_json TEXT,
+								next_run_at_ms INTEGER,
+								last_scheduled_for_ms INTEGER,
+								last_wall_clock_key TEXT,
+								last_delivered_at_ms INTEGER,
+								missed_count INTEGER NOT NULL DEFAULT 0,
+								last_missed_at_ms INTEGER,
+								create_mutation_id TEXT UNIQUE,
+								created_at INTEGER NOT NULL,
+								updated_at INTEGER NOT NULL,
+								completed_at INTEGER,
+								cancelled_at INTEGER
+							);
+							INSERT INTO schedules (
+								id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
+								enabled, revision, state_epoch, last_state_json, next_run_at_ms, last_scheduled_for_ms,
+								last_wall_clock_key, last_delivered_at_ms, missed_count, last_missed_at_ms,
+								create_mutation_id, created_at, updated_at, completed_at, cancelled_at
+							)
+							SELECT
+								id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
+								enabled, revision, 1, NULL, next_run_at_ms, last_scheduled_for_ms,
+								last_wall_clock_key, last_delivered_at_ms, missed_count, last_missed_at_ms,
+								create_mutation_id, created_at, updated_at, completed_at, cancelled_at
+							FROM schedules_v1_bak;
+							DROP TABLE schedules_v1_bak;
+						`);
+					}
+					if (runsSql !== undefined && !runsSql.includes("'dispatched'")) {
+						this.db.exec(`
+							ALTER TABLE schedule_runs RENAME TO schedule_runs_v1_bak;
+							CREATE TABLE schedule_runs (
+								id TEXT PRIMARY KEY,
+								schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+								owner_session_id TEXT NOT NULL,
+								revision INTEGER NOT NULL,
+								state_epoch INTEGER NOT NULL DEFAULT 1,
+								action TEXT NOT NULL DEFAULT 'notify' CHECK (action IN ('notify', 'run')),
+								runtime_run_id TEXT,
+								scheduled_for_ms INTEGER NOT NULL,
+								wall_clock_key TEXT,
+								status TEXT NOT NULL CHECK (status IN ('pending', 'dispatched', 'delivered', 'quiet', 'uncertain', 'failed', 'skipped_missed', 'skipped_paused', 'skipped_busy', 'cancelled')),
+								delayed INTEGER NOT NULL DEFAULT 0,
+								missed_count INTEGER,
+								missed_from_ms INTEGER,
+								missed_to_ms INTEGER,
+								attempt_at_ms INTEGER NOT NULL,
+								delivered_at_ms INTEGER,
+								detail TEXT,
+								created_at INTEGER NOT NULL,
+								updated_at INTEGER NOT NULL,
+								UNIQUE(schedule_id, scheduled_for_ms)
+							);
+							INSERT INTO schedule_runs (
+								id, schedule_id, owner_session_id, revision, state_epoch, action, runtime_run_id,
+								scheduled_for_ms, wall_clock_key, status, delayed, missed_count, missed_from_ms,
+								missed_to_ms, attempt_at_ms, delivered_at_ms, detail, created_at, updated_at
+							)
+							SELECT
+								id, schedule_id, owner_session_id, revision, 1, 'notify', NULL,
+								scheduled_for_ms, wall_clock_key, status, delayed, missed_count, missed_from_ms,
+								missed_to_ms, attempt_at_ms, delivered_at_ms, detail, created_at, updated_at
+							FROM schedule_runs_v1_bak;
+							DROP TABLE schedule_runs_v1_bak;
+						`);
+					}
+					this.db.exec(SCHEDULER_SCHEMA_SQL);
+					this.db
+						.prepare("INSERT OR REPLACE INTO scheduler_schema_meta (key, value) VALUES ('schema_version', ?)")
+						.run(String(SCHEDULER_SCHEMA_VERSION));
+					this.hasTablesCache = true;
+				});
+			} finally {
+				this.db.exec("PRAGMA foreign_keys = ON;");
+			}
+			return;
+		}
+
 		this.transaction(() => {
 			this.db.exec(SCHEDULER_SCHEMA_SQL);
 			this.db
@@ -310,8 +438,8 @@ export class SchedulerStore {
 			.prepare(
 				`INSERT INTO schedules (
 					id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
-					enabled, revision, next_run_at_ms, missed_count, create_mutation_id, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?, ?)`,
+					enabled, revision, state_epoch, last_state_json, next_run_at_ms, missed_count, create_mutation_id, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, NULL, ?, 0, ?, ?, ?)`,
 			)
 			.run(
 				input.id,
@@ -384,6 +512,7 @@ export class SchedulerStore {
 		patch: {
 			name?: string;
 			kind?: ScheduleKind;
+			action?: ScheduleAction;
 			atMs?: number | null;
 			cronExpr?: string | null;
 			timezone?: string;
@@ -391,6 +520,7 @@ export class SchedulerStore {
 			enabled?: boolean;
 			nextRunAtMs?: number | null;
 			completedAt?: number | null;
+			resetObservationState?: boolean;
 		},
 	): ScheduleRecord | undefined {
 		this.assertWritable();
@@ -403,6 +533,10 @@ export class SchedulerStore {
 		if (patch.kind !== undefined) {
 			sets.push("kind = ?");
 			params.push(patch.kind);
+		}
+		if (patch.action !== undefined) {
+			sets.push("action = ?");
+			params.push(patch.action);
 		}
 		if (patch.atMs !== undefined) {
 			sets.push("at_ms = ?");
@@ -432,6 +566,10 @@ export class SchedulerStore {
 			sets.push("completed_at = ?");
 			params.push(patch.completedAt);
 		}
+		if (patch.resetObservationState) {
+			sets.push("state_epoch = state_epoch + 1");
+			sets.push("last_state_json = NULL");
+		}
 		params.push(id, ownerSessionId, expectedRevision);
 		const info = this.db
 			.prepare(
@@ -441,6 +579,22 @@ export class SchedulerStore {
 			.run(...params);
 		if (Number(info.changes) !== 1) return undefined;
 		return this.getSchedule(id, ownerSessionId);
+	}
+
+	saveObservationState(
+		scheduleId: string,
+		ownerSessionId: string,
+		expectedStateEpoch: number,
+		stateText: string,
+	): boolean {
+		this.assertWritable();
+		const info = this.db
+			.prepare(
+				`UPDATE schedules SET last_state_json = ?, updated_at = ?
+				 WHERE id = ? AND owner_session_id = ? AND state_epoch = ? AND cancelled_at IS NULL`,
+			)
+			.run(stateText, this.now(), scheduleId, ownerSessionId, expectedStateEpoch);
+		return Number(info.changes) === 1;
 	}
 
 	cancelScheduleCas(id: string, ownerSessionId: string, expectedRevision: number): ScheduleRecord | undefined {
@@ -457,6 +611,14 @@ export class SchedulerStore {
 		return this.getSchedule(id, ownerSessionId);
 	}
 
+	getRunById(runRecordId: string, ownerSessionId: string): ScheduleRunRecord | undefined {
+		if (!this.hasTables()) return undefined;
+		const row = this.db
+			.prepare("SELECT * FROM schedule_runs WHERE id = ? AND owner_session_id = ? LIMIT 1")
+			.get(runRecordId, ownerSessionId) as RawScheduleRunRow | undefined;
+		return row ? mapScheduleRun(row) : undefined;
+	}
+
 	hasRunForSlot(scheduleId: string, scheduledForMs: number): boolean {
 		if (!this.hasTables()) return false;
 		const row = this.db
@@ -471,11 +633,47 @@ export class SchedulerStore {
 			.prepare(
 				`SELECT 1 AS ok FROM schedule_runs
 				 WHERE schedule_id = ? AND revision = ? AND wall_clock_key = ?
-				   AND status IN ('pending', 'delivered', 'uncertain')
+				   AND status IN ('pending', 'dispatched', 'delivered', 'quiet', 'uncertain')
 				 LIMIT 1`,
 			)
 			.get(scheduleId, revision, wallClockKey);
 		return row !== undefined;
+	}
+
+	hasActiveRunForSchedule(scheduleId: string): boolean {
+		if (!this.hasTables()) return false;
+		const row = this.db
+			.prepare(
+				`SELECT 1 AS ok FROM schedule_runs
+				 WHERE schedule_id = ? AND action = 'run' AND status IN ('pending', 'dispatched')
+				 LIMIT 1`,
+			)
+			.get(scheduleId);
+		return row !== undefined;
+	}
+
+	listActiveRunOccurrences(): ScheduleRunRecord[] {
+		if (!this.hasTables()) return [];
+		const rows = this.db
+			.prepare(
+				`SELECT * FROM schedule_runs
+				 WHERE action = 'run' AND status IN ('pending', 'dispatched')
+				 ORDER BY created_at ASC, id ASC`,
+			)
+			.all() as unknown as RawScheduleRunRow[];
+		return rows.map(mapScheduleRun);
+	}
+
+	listDispatchedRuntimeRunIds(scheduleId: string, ownerSessionId: string): string[] {
+		if (!this.hasTables()) return [];
+		const rows = this.db
+			.prepare(
+				`SELECT runtime_run_id FROM schedule_runs
+				 WHERE schedule_id = ? AND owner_session_id = ? AND action = 'run'
+				   AND status = 'dispatched' AND runtime_run_id IS NOT NULL`,
+			)
+			.all(scheduleId, ownerSessionId) as Array<{ runtime_run_id: string }>;
+		return rows.map((r) => r.runtime_run_id);
 	}
 
 	claimOccurrence(input: {
@@ -483,6 +681,9 @@ export class SchedulerStore {
 		scheduleId: string;
 		ownerSessionId: string;
 		revision: number;
+		stateEpoch: number;
+		action: ScheduleAction;
+		runtimeRunId?: string;
 		scheduledForMs: number;
 		wallClockKey?: string;
 		delayed: boolean;
@@ -493,7 +694,7 @@ export class SchedulerStore {
 		return this.transaction(() => {
 			const current = this.db
 				.prepare(
-					`SELECT enabled, revision, cancelled_at, completed_at, last_wall_clock_key
+					`SELECT enabled, revision, cancelled_at, completed_at
 					 FROM schedules WHERE id = ? AND owner_session_id = ?`,
 				)
 				.get(input.scheduleId, input.ownerSessionId) as
@@ -502,7 +703,6 @@ export class SchedulerStore {
 						revision: number;
 						cancelled_at: number | null;
 						completed_at: number | null;
-						last_wall_clock_key: string | null;
 				  }
 				| undefined;
 			if (!current) return { claimed: false, reason: "missing" };
@@ -515,7 +715,6 @@ export class SchedulerStore {
 				return { claimed: false, reason: "duplicate_slot" };
 			}
 			if (input.wallClockKey && this.hasRunForWallClock(input.scheduleId, input.revision, input.wallClockKey)) {
-				// Advance next_run_at_ms past the duplicate wall-clock slot without firing.
 				this.db
 					.prepare(
 						"UPDATE schedules SET next_run_at_ms = ?, updated_at = ? WHERE id = ? AND owner_session_id = ? AND revision = ?",
@@ -528,15 +727,18 @@ export class SchedulerStore {
 			this.db
 				.prepare(
 					`INSERT INTO schedule_runs (
-						id, schedule_id, owner_session_id, revision, scheduled_for_ms, wall_clock_key,
-						status, delayed, attempt_at_ms, created_at, updated_at
-					) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+						id, schedule_id, owner_session_id, revision, state_epoch, action, runtime_run_id,
+						scheduled_for_ms, wall_clock_key, status, delayed, attempt_at_ms, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
 				)
 				.run(
 					input.runRecordId,
 					input.scheduleId,
 					input.ownerSessionId,
 					input.revision,
+					input.stateEpoch,
+					input.action,
+					input.runtimeRunId ?? null,
 					input.scheduledForMs,
 					input.wallClockKey ?? null,
 					input.delayed ? 1 : 0,
@@ -573,18 +775,35 @@ export class SchedulerStore {
 		});
 	}
 
-	settleOccurrence(runRecordId: string, status: "delivered" | "uncertain", detail?: string): void {
+	markRunDispatched(runRecordId: string, detail?: string): boolean {
 		this.assertWritable();
-		this.transaction(() => {
+		const info = this.db
+			.prepare(
+				`UPDATE schedule_runs SET status = 'dispatched', detail = COALESCE(?, detail), updated_at = ?
+				 WHERE id = ? AND status = 'pending'`,
+			)
+			.run(detail ?? null, this.now(), runRecordId);
+		return Number(info.changes) === 1;
+	}
+
+	settleOccurrence(
+		runRecordId: string,
+		status: "delivered" | "quiet" | "uncertain" | "failed" | "skipped_missed",
+		detail?: string,
+		allowedFrom: readonly ScheduleRunStatus[] = ["pending", "dispatched"],
+	): boolean {
+		this.assertWritable();
+		return this.transaction(() => {
 			const now = this.now();
+			const ph = allowedFrom.map(() => "?").join(", ");
 			const info = this.db
 				.prepare(
 					`UPDATE schedule_runs
 					 SET status = ?, delivered_at_ms = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at_ms END,
 					     detail = ?, updated_at = ?
-					 WHERE id = ? AND status = 'pending'`,
+					 WHERE id = ? AND status IN (${ph})`,
 				)
-				.run(status, status, now, detail ?? null, now, runRecordId);
+				.run(status, status, now, detail ?? null, now, runRecordId, ...allowedFrom);
 			if (Number(info.changes) === 1 && status === "delivered") {
 				const row = this.db.prepare("SELECT schedule_id FROM schedule_runs WHERE id = ?").get(runRecordId) as
 					| { schedule_id: string }
@@ -595,6 +814,61 @@ export class SchedulerStore {
 						.run(now, now, row.schedule_id);
 				}
 			}
+			return Number(info.changes) === 1;
+		});
+	}
+
+	recordBusySkip(input: {
+		runRecordId: string;
+		scheduleId: string;
+		ownerSessionId: string;
+		revision: number;
+		stateEpoch: number;
+		scheduledForMs: number;
+		nextRunAtMs: number | null;
+		detail: string;
+	}): boolean {
+		this.assertWritable();
+		return this.transaction(() => {
+			const current = this.db
+				.prepare(
+					"SELECT enabled, revision, cancelled_at, completed_at FROM schedules WHERE id = ? AND owner_session_id = ?",
+				)
+				.get(input.scheduleId, input.ownerSessionId) as
+				| { enabled: number; revision: number; cancelled_at: number | null; completed_at: number | null }
+				| undefined;
+			if (!current || current.enabled !== 1 || current.cancelled_at !== null || current.completed_at !== null) {
+				return false;
+			}
+			if (current.revision !== input.revision) return false;
+			const now = this.now();
+			if (!this.hasRunForSlot(input.scheduleId, input.scheduledForMs)) {
+				this.db
+					.prepare(
+						`INSERT INTO schedule_runs (
+							id, schedule_id, owner_session_id, revision, state_epoch, action,
+							scheduled_for_ms, status, delayed, attempt_at_ms, detail, created_at, updated_at
+						) VALUES (?, ?, ?, ?, ?, 'run', ?, 'skipped_busy', 0, ?, ?, ?, ?)`,
+					)
+					.run(
+						input.runRecordId,
+						input.scheduleId,
+						input.ownerSessionId,
+						input.revision,
+						input.stateEpoch,
+						input.scheduledForMs,
+						now,
+						input.detail,
+						now,
+						now,
+					);
+			}
+			this.db
+				.prepare(
+					"UPDATE schedules SET next_run_at_ms = ?, updated_at = ? WHERE id = ? AND owner_session_id = ? AND revision = ?",
+				)
+				.run(input.nextRunAtMs, now, input.scheduleId, input.ownerSessionId, input.revision);
+			return true;
 		});
 	}
 
@@ -603,10 +877,13 @@ export class SchedulerStore {
 		scheduleId: string;
 		ownerSessionId: string;
 		revision: number;
+		stateEpoch: number;
+		action: ScheduleAction;
 		firstMissedMs: number;
 		lastMissedMs: number;
 		missedCount: number;
 		nextRunAtMs: number | null;
+		markCompleted?: boolean;
 		detail: string;
 	}): boolean {
 		this.assertWritable();
@@ -627,16 +904,18 @@ export class SchedulerStore {
 				this.db
 					.prepare(
 						`INSERT INTO schedule_runs (
-							id, schedule_id, owner_session_id, revision, scheduled_for_ms,
+							id, schedule_id, owner_session_id, revision, state_epoch, action, scheduled_for_ms,
 							status, delayed, missed_count, missed_from_ms, missed_to_ms,
 							attempt_at_ms, detail, created_at, updated_at
-						) VALUES (?, ?, ?, ?, ?, 'skipped_missed', 0, ?, ?, ?, ?, ?, ?, ?)`,
+						) VALUES (?, ?, ?, ?, ?, ?, ?, 'skipped_missed', 0, ?, ?, ?, ?, ?, ?, ?)`,
 					)
 					.run(
 						input.runRecordId,
 						input.scheduleId,
 						input.ownerSessionId,
 						input.revision,
+						input.stateEpoch,
+						input.action,
 						input.firstMissedMs,
 						input.missedCount,
 						input.firstMissedMs,
@@ -653,6 +932,8 @@ export class SchedulerStore {
 					 SET next_run_at_ms = ?,
 					     missed_count = missed_count + ?,
 					     last_missed_at_ms = ?,
+					     enabled = CASE WHEN ? = 1 THEN 0 ELSE enabled END,
+					     completed_at = CASE WHEN ? = 1 THEN ? ELSE completed_at END,
 					     updated_at = ?
 					 WHERE id = ? AND owner_session_id = ? AND revision = ?`,
 				)
@@ -660,6 +941,9 @@ export class SchedulerStore {
 					input.nextRunAtMs,
 					input.missedCount,
 					input.lastMissedMs,
+					input.markCompleted ? 1 : 0,
+					input.markCompleted ? 1 : 0,
+					now,
 					now,
 					input.scheduleId,
 					input.ownerSessionId,
@@ -669,7 +953,7 @@ export class SchedulerStore {
 		});
 	}
 
-	markOrphanedPendingUncertain(): number {
+	markOrphanedNotifyPendingUncertain(): number {
 		this.assertWritable();
 		const now = this.now();
 		const info = this.db
@@ -678,7 +962,7 @@ export class SchedulerStore {
 				 SET status = 'uncertain',
 				     detail = 'Process exited before notification delivery was confirmed.',
 				     updated_at = ?
-				 WHERE status = 'pending'`,
+				 WHERE action = 'notify' AND status = 'pending'`,
 			)
 			.run(now);
 		return Number(info.changes);

@@ -14,6 +14,7 @@ export {
 	zonedWallClockToEpochMs,
 } from "./cron.ts";
 export {
+	buildScheduledRunPrompt,
 	buildTimeContextViewText,
 	DEFAULT_LATE_GRACE_MS,
 	formatNotificationLine,
@@ -24,14 +25,17 @@ export {
 export { SchedulerStore, type SchedulerStoreOptions } from "./store.ts";
 export { createScheduleTools, type ScheduleToolsOptions } from "./tools.ts";
 export type {
+	ChainRunInfo,
 	ScheduleAction,
 	ScheduleCreateInput,
+	ScheduleDispatchContext,
 	ScheduleKind,
 	ScheduleListOptions,
 	ScheduleMutationAuthority,
 	ScheduleMutationResult,
 	ScheduleNotificationEvent,
 	ScheduleRecord,
+	ScheduleReportInput,
 	ScheduleRunRecord,
 	ScheduleRunStatus,
 	SchedulerOptions,

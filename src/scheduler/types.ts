@@ -1,15 +1,19 @@
 export type ScheduleKind = "once" | "cron";
 
-export type ScheduleAction = "notify";
+export type ScheduleAction = "notify" | "run";
 
 export type ScheduleState = "active" | "paused" | "completed" | "cancelled";
 
 export type ScheduleRunStatus =
 	| "pending"
+	| "dispatched"
 	| "delivered"
+	| "quiet"
 	| "uncertain"
+	| "failed"
 	| "skipped_missed"
 	| "skipped_paused"
+	| "skipped_busy"
 	| "cancelled";
 
 export type ScheduleMutationAuthority =
@@ -28,6 +32,8 @@ export interface ScheduleRecord {
 	message: string;
 	enabled: boolean;
 	revision: number;
+	stateEpoch: number;
+	lastState?: string;
 	nextRunAtMs?: number;
 	lastScheduledForMs?: number;
 	lastWallClockKey?: string;
@@ -45,6 +51,9 @@ export interface ScheduleRunRecord {
 	scheduleId: string;
 	ownerSessionId: string;
 	revision: number;
+	stateEpoch: number;
+	action: ScheduleAction;
+	runtimeRunId?: string;
 	scheduledForMs: number;
 	wallClockKey?: string;
 	status: ScheduleRunStatus;
@@ -68,6 +77,8 @@ export interface ScheduleView {
 	state: ScheduleState;
 	enabled: boolean;
 	revision: number;
+	stateEpoch: number;
+	lastState?: string;
 	timezone: string;
 	atMs?: number;
 	atLocal?: string;
@@ -90,6 +101,8 @@ export interface ScheduleView {
 export interface ScheduleCreateInput {
 	name: string;
 	kind: ScheduleKind;
+	/** `notify` (default, direct zero-model reminder) or `run` (scheduled Secretary execution). */
+	action?: ScheduleAction;
 	/** Once target: ISO-8601 string, local wall-clock "YYYY-MM-DD HH:mm(:ss)?", or UTC epoch ms. */
 	at?: string | number;
 	/** Once relative delay in milliseconds (mutually exclusive with `at`). */
@@ -98,7 +111,7 @@ export interface ScheduleCreateInput {
 	cron?: string;
 	/** IANA timezone (defaults to system local IANA timezone). */
 	timezone?: string;
-	/** Untrusted display text emitted when the reminder fires. */
+	/** For `notify`: display text. For `run`: task instruction & optional notification condition. */
 	message: string;
 	/** Defaults to true. */
 	enabled?: boolean;
@@ -107,6 +120,7 @@ export interface ScheduleCreateInput {
 export interface ScheduleUpdateInput {
 	id: string;
 	name?: string;
+	action?: ScheduleAction;
 	at?: string | number;
 	afterMs?: number;
 	cron?: string;
@@ -114,6 +128,13 @@ export interface ScheduleUpdateInput {
 	message?: string;
 	enabled?: boolean;
 	expectedRevision?: number;
+}
+
+export interface ScheduleReportInput {
+	scheduleRunId?: string;
+	outcome: "notify" | "quiet";
+	summary: string;
+	observationState?: string;
 }
 
 export interface ScheduleListOptions {
@@ -132,6 +153,7 @@ export interface ScheduleNotificationEvent {
 	scheduleId: string;
 	ownerSessionId: string;
 	revision: number;
+	action: ScheduleAction;
 	name: string;
 	/** Sanitized untrusted display message (control sequences stripped). */
 	message: string;
@@ -142,12 +164,40 @@ export interface ScheduleNotificationEvent {
 	emittedAtMs: number;
 	delayed: boolean;
 	kind: ScheduleKind;
+	severity?: "reminder" | "report" | "error";
+}
+
+export interface ScheduleDispatchContext {
+	runRecordId: string;
+	runtimeRunId: string;
+	scheduleId: string;
+	ownerSessionId: string;
+	revision: number;
+	stateEpoch: number;
+	name: string;
+	task: string;
+	lastState?: string;
+	scheduledForMs: number;
+	scheduledForLocal: string;
+	timezone: string;
+	prompt: string;
+}
+
+export interface ChainRunInfo {
+	sessionId: string;
+	runId: string;
+	status: string;
+	isChild: boolean;
+	errorSummary?: string;
 }
 
 export interface SchedulerTickSummary {
 	delivered: string[];
+	dispatched: string[];
 	uncertain: string[];
+	failed: string[];
 	skippedMissed: Array<{ scheduleId: string; count: number; fromMs: number; toMs: number }>;
+	skippedBusy: Array<{ scheduleId: string; scheduledForMs: number }>;
 	skippedStale: string[];
 }
 
@@ -156,5 +206,11 @@ export interface SchedulerOptions {
 	lateGraceMs?: number;
 	defaultTimezone?: string;
 	onNotify?: (event: ScheduleNotificationEvent) => boolean | undefined;
+	/** Dispatch callback for `action: "run"`. MUST run outside any SQLite transaction. */
+	onDispatchRun?: (ctx: ScheduleDispatchContext) => { ok: boolean; status?: string; error?: string };
+	/** Inspect all Runtime runs belonging to one structured `triggerChainId`. */
+	inspectChainRuns?: (triggerChainId: string) => ReadonlyArray<ChainRunInfo>;
+	/** Best-effort cancel of an unstarted `queued` Runtime run when its schedule is paused/cancelled. */
+	stopQueuedRun?: (ownerSessionId: string, runtimeRunId: string) => void;
 	onTick?: (summary: SchedulerTickSummary) => void;
 }

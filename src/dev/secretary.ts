@@ -44,6 +44,7 @@ export interface SecretaryCliOptions {
 	scheduleList: boolean;
 	scheduleAdd: boolean;
 	scheduleName?: string;
+	scheduleAction?: "notify" | "run";
 	scheduleMessage?: string;
 	scheduleAt?: string;
 	scheduleAfterMs?: number;
@@ -197,6 +198,14 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			case "--schedule-name":
 				opts.scheduleName = takeNonBlankValue(i++, arg);
 				break;
+			case "--schedule-action": {
+				const act = takeNonBlankValue(i++, arg);
+				if (act !== "notify" && act !== "run") {
+					throw new Error(`Invalid --schedule-action "${act}". Expected notify or run.`);
+				}
+				opts.scheduleAction = act;
+				break;
+			}
 			case "--schedule-message":
 				opts.scheduleMessage = takeNonBlankValue(i++, arg);
 				break;
@@ -356,8 +365,9 @@ Options:
   --memory-list            Read-only listing of active personal memories (0 model calls)
   --memory-delete <key>    Delete an active personal memory by key (0 model calls)
   --schedules              Read-only listing of schedules and recent delivery records (0 model calls, no lock)
-  --schedule-add           Add a direct Notify reminder (host action, 0 model calls; does not start timers)
-    --schedule-name <t>    Reminder title (required with --schedule-add)
+  --schedule-add           Add a schedule (host action, 0 model calls; does not start timers)
+    --schedule-action <m>  notify (default, zero-model reminder) | run (scheduled Worker execution)
+    --schedule-name <t>    Title (required with --schedule-add)
     --schedule-message <t> Reminder display text (required with --schedule-add)
     --schedule-at <t>      Once target (ISO-8601 w/ offset, "YYYY-MM-DD HH:mm(:ss)?", or epoch ms)
     --schedule-after-ms <n> Once relative delay in ms (mutually exclusive with --schedule-at / --schedule-cron)
@@ -601,6 +611,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 						name: opts.scheduleName,
 						message: opts.scheduleMessage,
 						kind: isCron ? "cron" : "once",
+						action: opts.scheduleAction ?? "notify",
 						...(isCron ? { cron: opts.scheduleCron } : {}),
 						...(opts.scheduleAt !== undefined ? { at: opts.scheduleAt } : {}),
 						...(opts.scheduleAfterMs !== undefined ? { afterMs: opts.scheduleAfterMs } : {}),
@@ -728,6 +739,29 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			console.log(`\n${formatNotificationLine(event)}\n`);
 			return true;
 		},
+		onDispatchRun: (ctx) => {
+			const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
+				runId: ctx.runtimeRunId,
+				idempotent: true,
+				inputKind: "notice",
+				triggerChainId: ctx.runRecordId,
+			});
+			return { ok: true, status: res.status };
+		},
+		inspectChainRuns: (triggerChainId) =>
+			runtime.listRunsByTriggerChain(triggerChainId).map((r) => ({
+				sessionId: r.sessionId,
+				runId: r.id,
+				status: r.status,
+				isChild: r.sessionId !== opts.sessionId,
+				errorSummary: r.errorSummary,
+			})),
+		stopQueuedRun: (ownerSessionId, runtimeRunId) => {
+			const existing = runtime.getRun(ownerSessionId, runtimeRunId);
+			if (existing && existing.status === "queued") {
+				runtime.stopRun(ownerSessionId, runtimeRunId);
+			}
+		},
 	});
 
 	const coordinator = new SecretaryCoordinator({
@@ -769,6 +803,14 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	const unsub = runtime.subscribe((ev) => {
 		if (ev.type === "run.completed" && ev.sessionId === secretary.id) {
 			const run = ev.runId ? runtime.getRun(secretary.id, ev.runId) : undefined;
+			// Suppress routine scheduled-run prose so quiet checks never leak intermediate chatter.
+			// Explicit user-visible reports go through scheduler.onNotify via schedule_report(outcome="notify").
+			if (run?.triggerChainId !== undefined) {
+				queueMicrotask(() => {
+					if (scheduler.isRunning()) scheduler.reconcileActiveRuns();
+				});
+				return;
+			}
 			if (run?.resultText) {
 				console.log(`\n[secretary] ${run.resultText}\n`);
 			}
@@ -779,6 +821,18 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			);
 			if (run?.resultText) {
 				console.error(`[secretary:truncated_partial] ${run.resultText}\n`);
+			}
+			if (run?.triggerChainId !== undefined) {
+				queueMicrotask(() => {
+					if (scheduler.isRunning()) scheduler.reconcileActiveRuns();
+				});
+			}
+		} else if (ev.type === "run.cancelled" && ev.sessionId === secretary.id) {
+			const run = ev.runId ? runtime.getRun(secretary.id, ev.runId) : undefined;
+			if (run?.triggerChainId !== undefined) {
+				queueMicrotask(() => {
+					if (scheduler.isRunning()) scheduler.reconcileActiveRuns();
+				});
 			}
 		} else if (ev.type === "run.waiting_input" && ev.sessionId === secretary.id) {
 			console.log(`\n[secretary:ask ${String(ev.payload.askId ?? "")}] ${String(ev.payload.prompt ?? "")}\n`);
@@ -796,6 +850,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 				ev.type === "run.waiting_input") &&
 			ev.sessionId !== secretary.id
 		) {
+			const childRun = ev.runId ? runtime.getRun(ev.sessionId, ev.runId) : undefined;
+			if (childRun?.triggerChainId !== undefined && ev.type !== "run.failed" && ev.type !== "run.waiting_input") {
+				return;
+			}
 			console.error(`[worker ${ev.sessionId}] ${ev.type}${ev.runId ? ` (${ev.runId})` : ""}`);
 		}
 	});

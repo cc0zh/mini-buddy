@@ -58,6 +58,45 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
       pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --prompt "在原报告中增加一节上下文工程比较，保留原分析"
       ```
     - Read-only inspection (0 model/tool calls): `pnpm run dev:secretary --db "$d\rt.sqlite" --status`.
+- **M7 Scheduler (`src/scheduler/`, `src/dev/secretary.ts`)**:
+  - Personal reminders (`action: "notify"`, zero model calls) and scheduled background execution (`action: "run"`, delegates to real Workers via the same Secretary/Worker Runtime and settles explicitly with `schedule_report`).
+  - Uses exact MIT dependency `croner@9.1.0` strictly for pure 5-field Vixie cron next-run math (no library timers), paired with `Intl.DateTimeFormat` IANA timezone checks (DST spring-forward nonexistent times skipped for cron / rejected for once; DST fall-back repeated wall clocks deduplicated to fire once).
+  - Self-managed tables (`schedules`, `schedule_runs`, `schedule_mutations`) inside the single SQLite DB, isolated by `owner_session_id` and `revision` CAS. Automated `run` chains carry a structured `trigger_chain_id` on `runs` so each trigger occurrence and its delegated Worker follow-ups share an independent `maxAutoRounds` quota without starving normal chat or subsequent cycles, while staying `inputKind: "notice"` (no memory writes, no schedule mutations, no approval bypass).
+  - Quiet scheduled checks (`schedule_report(outcome="quiet")`) are rejected if any child Worker in the chain is failed/interrupted/cancelled/waiting, suppressed from user-visible stdout/stderr and excluded from normal user-turn model history; forgetting `schedule_report` settles as `uncertain` (never silently `quiet`) with a visible `[SCHEDULE_FAILED]` alert.
+  - **Lifecycle, missed, overlap & cancel semantics**:
+    - Only interactive `dev:secretary` enables live timers (`scheduler.start()`); `--status`, `--schedules`, opening the DB, and `--schedule-add/pause/resume/cancel` never start timers, and read-only commands create no `.lock` and run 0 model calls. Exiting the CLI or sleeping the host does not promise on-time delivery; no OS scheduled tasks or system tray are registered (left to M8).
+    - **Once `notify`** missed while offline catches up once with `[REMINDER · 延迟补发]` showing the original planned time and timezone. **Once `run`** missed past the grace window (60s) is skipped visibly (`skipped_missed`, never blindly replayed).
+    - **Cron `notify` / `run`** skips missed backlogs (recording bounded `skipped_missed` count) and advances to the next strictly future slot; normal slight timer lateness (`<= 60s`) fires normally.
+    - **Overlap**: if a prior `run` occurrence or any child Worker in its chain is still active/waiting, the overlapping cron slot records `skipped_busy` and advances without piling up queued runs.
+    - **Pause / Update / Cancel**: bumps `revision` so stale timer callbacks cannot fire, stops unstarted `queued` Runtime runs (without falsely claiming already-started side effects were undone), and clears `last_state_json` (bumping `state_epoch`) whenever `message` or `action` changes.
+  - **Runnable Windows PowerShell examples (synthetic temp dir)**:
+    ```powershell
+    $d = Join-Path ([IO.Path]::GetTempPath()) "mini-buddy-m7-demo"
+    New-Item -ItemType Directory -Path "$d\data" -Force | Out-Null
+    Set-Content -Path "$d\data\status.txt" -Value "v1" -Encoding utf8
+
+    # Read-only inspection (0 model calls, no .lock)
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedules
+
+    # Direct reminder (Once, zero model calls on delivery)
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-add `
+      --schedule-name "break" --schedule-message "stand up and stretch" --schedule-after-ms 10000
+
+    # Periodic Worker check (Cron x Run, notifies only via schedule_report)
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-add `
+      --schedule-action run --schedule-name "watch-status" `
+      --schedule-cron "*/15 * * * *" --schedule-tz "Asia/Shanghai" `
+      --schedule-message "Check status.txt via Worker; notify on baseline or change, otherwise quiet."
+
+    # Pause / resume / cancel without starting timers
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-pause <scheduleId>
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-resume <scheduleId>
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-cancel <scheduleId>
+
+    # Start interactive CLI (only mode that runs live timers; also supports /schedules [all], /schedule-pause|resume|cancel)
+    $env:OPENAI_API_KEY = "<your-key>"
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --allow-dir "$d\data" --provider openai
+    ```
 - **M4 Context Engineering (`src/context/`, `src/runtime/context-hook.ts`, `src/runtime/history-read.ts`)**:
   - Single SQLite `SCHEMA_VERSION = 5` (safe in-place upgrade from v3/v4; original `messages` table is never mutated or deleted).
   - **Bounded `session_read`**: metadata-default overview (`maxResponseChars=16,000`, hard cap `32,000` with structural priority trimming and `omissions`), preserving M3 approval vs. execution outcome distinctions (`approved` + `blocked_before_execution`, `denied`, `revoked`, `expired`, `unknown`) and stable `resultRef: "msg:<id>"`. Recall mode shrinks page size on heavy JSON escaping so persisted JSON stays valid.

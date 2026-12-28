@@ -443,14 +443,15 @@ describe("M7 Secretary tool integration, authority boundary, and ephemeral time 
 			coordinator.sendUserMessage(sec.id, "remind me to drink water in 1 minute");
 			await waitForSettled(runtime, coordinator, sec.id);
 
-			// Tool contract: Notify only (no action=run exposed), no auth flag in parameters
+			// Tool contract: action supports notify|run, no auth flag exposed in parameters
 			const toolNames = getToolNames(gw.requests[0]);
 			expect(toolNames).toContain("schedule_create");
 			expect(toolNames).toContain("schedule_list");
 			expect(toolNames).toContain("schedule_update");
 			expect(toolNames).toContain("schedule_cancel");
+			expect(toolNames).toContain("schedule_report");
 			const createSchema = gw.requests[0].tools.find((t: any) => t.name === "schedule_create").parameters;
-			expect(Object.keys(createSchema.properties)).not.toContain("action");
+			expect(Object.keys(createSchema.properties)).toContain("action");
 			expect(Object.keys(createSchema.properties)).not.toContain("authority");
 
 			// Ephemeral CURRENT_TIME_VIEW was sent to model, NOT persisted in SQLite history
