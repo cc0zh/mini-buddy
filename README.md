@@ -1,6 +1,6 @@
 # mini-buddy
 
-Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kernel) and **M1-B** (direct `@earendil-works/pi-ai` provider/model registry, real streaming transport, cancellation boundary fix, and minimal interactive dev entry).
+Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kernel), **M1-B** (direct `@earendil-works/pi-ai` provider/model registry, real streaming transport, cancellation boundary fix, and minimal interactive dev entry), and **M1-C** (caller-assembled `file_read` and `calculate` tools).
 
 ## Current Scope
 
@@ -14,8 +14,12 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - Only reads API keys from local runtime environment variables (never probes ambient disk credentials such as `~/.config/gcloud` or stores secrets in git, logs, or CLI arguments).
   - Minimal interactive dev chat entry at [src/dev/chat.ts](src/dev/chat.ts) with incremental text streaming, same-process multi-turn history, error/stop-reason reporting, cancellation (`/cancel` and `Ctrl+C`), and injectable `streamFn` for offline mock streams.
   - Fixed Pi `agent-loop.ts` cancellation boundary so aborting during tool execution or before a request never enters `streamFn`, `prepareRequest`, `prepareNextTurn`, `transformContext`, `getApiKey`, `onPayload`, `fetch`, or issues a new HTTP request. Documented in [src/engine/pi/UPSTREAM.md](src/engine/pi/UPSTREAM.md).
-- **Deferred (M1-C and later)**:
-  - Production tools, Runtime orchestration, Secretary layer, formal CLI/TUI, desktop UI (M8), and dedicated evaluation suite (M9).
+- **M1-C (`src/tools/`, `src/dev/chat.ts`)**:
+  - `file_read` ([src/tools/file-read.ts](src/tools/file-read.ts)): read-only plain UTF-8 text reader strictly bounded to caller-granted directories (`allowedRoots`), with optional 1-based `startLine`/`endLine`, identifiable truncation (`max_lines`, `max_bytes`, `max_scan_bytes`), abort handling, binary/invalid-UTF-8 rejection, sensitive credential filename blocking, and path/symlink/NTFS junction/Windows variant containment checks.
+  - `calculate` ([src/tools/calculate.ts](src/tools/calculate.ts)): restricted recursive-descent arithmetic evaluator (`+ - * / % ^`, parentheses, IEEE 754 double precision) with length/token/depth/operation/exponent bounds, explicit division-by-zero and non-finite rejection, and zero `eval`/`Function`/`vm` execution.
+  - Tools are assembled by the caller (`src/dev/chat.ts`); `src/engine/` remains free of business/tool dependencies. Passing neither `--allow-dir` nor `--enable-calculate` keeps the original tool-less chat behavior unchanged.
+- **Deferred (M1-D and later)**:
+  - Execution control hardening, Runtime orchestration, Secretary layer, file write/network tools, formal CLI/TUI, desktop UI (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 
@@ -79,6 +83,26 @@ $env:MY_GATEWAY_KEY = "<your-key>"
 pnpm run dev:chat --base-url http://127.0.0.1:8000/v1 --model my-model --api-key-env MY_GATEWAY_KEY
 ```
 
+### M1-C Tool-Enabled File Analysis Examples
+
+Grant **only** an isolated directory containing plain text files via `--allow-dir` (repeatable). This enables `file_read` (scoped strictly to the granted directories) and `calculate`, and prints non-secret `[tool] start/end` trace lines to stderr while keeping model output on stdout:
+
+```powershell
+# Analyze a synthetic file inside an isolated directory (do NOT grant secrets or whole user folders)
+$sandbox = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "mini-buddy-demo") -Force
+Set-Content -Path (Join-Path $sandbox "order.txt") -Value "unit_price=19.5`nqty=4`nshipping=7" -Encoding utf8
+
+# Replace env var and endpoint with your configured provider or local gateway
+$env:MY_GATEWAY_KEY = "<your-key>"
+pnpm run dev:chat --base-url http://127.0.0.1:3425/v1 --api openai-responses --model deepseek/deepseek-flash --api-key-env MY_GATEWAY_KEY --allow-dir $sandbox --prompt "Read order.txt and calculate unit_price * qty + shipping."
+```
+
+Enable `calculate` without granting any file access:
+
+```powershell
+pnpm run dev:chat --base-url http://127.0.0.1:3425/v1 --api openai-responses --model deepseek/deepseek-flash --api-key-env MY_GATEWAY_KEY --enable-calculate --prompt "Compute (125 * 4) + 37."
+```
+
 ### Interactive Commands
 
 - `/models` — list tool-capable chat models for the active provider
@@ -94,4 +118,5 @@ pnpm run dev:chat --base-url http://127.0.0.1:8000/v1 --model my-model --api-key
   - Engine offline E2E (`tests/engine-e2e.test.ts`).
   - Real `@earendil-works/pi-ai` HTTP/SSE transport against a local controllable `127.0.0.1` gateway (`tests/model-sse-e2e.test.ts`), covering incremental streaming, multi-turn Unicode history, `openai-completions` and `openai-responses`, HTTP 500 error recovery, tool-execution cancellation regression, in-flight SSE abort, pre-aborted/mid-hook abort regression, and chunked 32KB Unicode payloads.
   - Dev entry E2E (`tests/dev-chat-e2e.test.ts`), covering CLI parsing, direct Node 24 execution, secret non-leakage, missing-credential guidance, REPL multi-turn commands, `/cancel`, and mock stream injection.
+  - Tool unit tests (`tests/tools.test.ts`) and M1-C controlled-gateway E2E (`tests/tools-e2e.test.ts`), covering `file_read` authorization/Windows variants/NTFS junction escape/sensitive files/truncation/UTF-8 safety, `calculate` precedence/resource bounds/injection rejection, real Pi `file_read -> calculate` call ID pairing over `openai-responses` and `openai-completions`, abort during tool execution, and tool-less mode compatibility.
 - **Real provider API**: requires a valid provider key configured in your local process environment. Offline local-SSE tests do **not** count as live provider verification.

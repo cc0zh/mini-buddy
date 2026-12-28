@@ -12,7 +12,7 @@
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"test:upstream": "vitest run tests/upstream",
-		"test:e2e": "vitest run tests/engine-e2e.test.ts tests/model-sse-e2e.test.ts tests/dev-chat-e2e.test.ts",
+		"test:e2e": "vitest run tests/engine-e2e.test.ts tests/model-sse-e2e.test.ts tests/dev-chat-e2e.test.ts tests/tools-e2e.test.ts",
 		"lint": "biome check",
 		"check": "pnpm run typecheck && pnpm run lint && pnpm run test"
 	},

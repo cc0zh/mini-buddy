@@ -1,7 +1,7 @@
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
-import type { Agent, AgentEvent, AgentMessage, StreamFn } from "../engine/index.ts";
+import type { Agent, AgentEvent, AgentMessage, AgentTool, StreamFn } from "../engine/index.ts";
 import {
 	createConversationAgent,
 	createCustomOpenAIProvider,
@@ -11,6 +11,7 @@ import {
 	type SupportedCustomApi,
 	selectConfiguredModel,
 } from "../model/index.ts";
+import { createCalculateTool, createFileReadTool } from "../tools/index.ts";
 
 export interface DevChatArgs {
 	provider?: string;
@@ -20,6 +21,10 @@ export interface DevChatArgs {
 	apiKeyEnv?: string;
 	systemPrompt?: string;
 	prompt?: string;
+	/** Explicitly granted local directories for read-only `file_read` (repeatable). */
+	allowDirs: string[];
+	/** Enable `calculate` tool even when no `--allow-dir` is passed. */
+	enableCalculate: boolean;
 	listProviders: boolean;
 	listModels: boolean;
 	help: boolean;
@@ -39,6 +44,8 @@ export interface DevChatRunOptions {
 	streamFn?: StreamFn;
 	/** Optional custom fetch passed to `models.streamSimple` (for local SSE tests). */
 	fetch?: FetchFunction;
+	/** Optional explicit tool array override (otherwise assembled from `allowDirs` / `enableCalculate`). */
+	tools?: AgentTool<any>[];
 	/** Optional external abort signal to cancel the active turn. */
 	signal?: AbortSignal;
 	/** Optional hook called once the underlying `Agent` is constructed. */
@@ -46,7 +53,7 @@ export interface DevChatRunOptions {
 }
 
 const USAGE = [
-	"mini-buddy M1-B minimal dev chat entry",
+	"mini-buddy M1-B minimal dev chat entry (with M1-C tools)",
 	"",
 	"Usage:",
 	"  pnpm run dev:chat [options]",
@@ -60,6 +67,8 @@ const USAGE = [
 	"  --base-url <url>        Custom OpenAI-compatible base URL (env: MINI_BUDDY_BASE_URL)",
 	"  --api <kind>            openai-completions | openai-responses (env: MINI_BUDDY_API)",
 	"  --api-key-env <name>    Env var NAME holding the API key for --base-url (env: MINI_BUDDY_API_KEY_ENV)",
+	"  --allow-dir <path>      Grant read-only file_read access to <path> (repeatable; also enables calculate)",
+	"  --enable-calculate      Enable restricted arithmetic calculate tool without granting file access",
 	"  --system <text>         Optional system prompt",
 	"  --prompt <text>         Run a single turn and exit (streaming to stdout)",
 	"  --list-providers        List providers and non-secret local auth status",
@@ -92,6 +101,8 @@ export function parseDevChatArgs(
 		baseUrl: env.MINI_BUDDY_BASE_URL?.trim() || undefined,
 		api: parseCustomApi(env.MINI_BUDDY_API?.trim() || undefined),
 		apiKeyEnv: env.MINI_BUDDY_API_KEY_ENV?.trim() || undefined,
+		allowDirs: [],
+		enableCalculate: false,
 		listProviders: false,
 		listModels: false,
 		help: false,
@@ -109,6 +120,12 @@ export function parseDevChatArgs(
 				break;
 			case "--list-models":
 				parsed.listModels = true;
+				break;
+			case "--enable-calculate":
+				parsed.enableCalculate = true;
+				break;
+			case "--allow-dir":
+				parsed.allowDirs.push(requireFlagValue(token, argv[++i]));
 				break;
 			case "--provider":
 				parsed.provider = requireFlagValue(token, argv[++i]);
@@ -327,10 +344,29 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 		}
 	}
 
+	let tools: AgentTool<any>[];
+	if (options.tools) {
+		tools = [...options.tools];
+	} else {
+		tools = [];
+		try {
+			if (args.allowDirs.length > 0) {
+				tools.push(createFileReadTool({ allowedRoots: args.allowDirs }));
+				tools.push(createCalculateTool());
+			} else if (args.enableCalculate) {
+				tools.push(createCalculateTool());
+			}
+		} catch (error) {
+			writeLine(errorOutput, `Error: ${error instanceof Error ? error.message : String(error)}`);
+			return 1;
+		}
+	}
+
 	const agent = createConversationAgent({
 		models,
 		model: selectedModel,
 		systemPrompt: args.systemPrompt,
+		tools,
 		streamFn: options.streamFn,
 		fetch: options.fetch,
 	});
@@ -338,13 +374,25 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 
 	let wroteAnyDelta = false;
 	let sawError = false;
+	let cancelledThisTurn = false;
 	let lastStopReason: string | undefined;
 	let lastErrorMessage: string | undefined;
+	const emitToolTrace = tools.length > 0;
 
 	agent.subscribe((event: AgentEvent) => {
 		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
 			output.write(event.assistantMessageEvent.delta);
 			wroteAnyDelta = true;
+			return;
+		}
+		if (emitToolTrace && event.type === "tool_execution_start") {
+			writeLine(errorOutput, `[tool] start ${event.toolName} id=${event.toolCallId}`);
+			return;
+		}
+		if (emitToolTrace && event.type === "tool_execution_end") {
+			const status = event.isError ? "error" : "ok";
+			const dur = event.durationMs !== undefined ? ` duration=${event.durationMs}ms` : "";
+			writeLine(errorOutput, `[tool] end ${event.toolName} id=${event.toolCallId} status=${status}${dur}`);
 			return;
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
@@ -361,6 +409,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 	const runTurn = async (promptText: string, onSettled?: () => void): Promise<void> => {
 		wroteAnyDelta = false;
 		sawError = false;
+		cancelledThisTurn = false;
 		lastStopReason = undefined;
 		lastErrorMessage = undefined;
 
@@ -375,7 +424,8 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 		if (wroteAnyDelta) {
 			output.write("\n");
 		}
-		if (lastStopReason === "aborted") {
+		if (lastStopReason === "aborted" || cancelledThisTurn) {
+			sawError = true;
 			writeLine(errorOutput, "[aborted] Request cancelled.");
 		} else if (lastStopReason === "error") {
 			writeLine(errorOutput, `[error] ${formatSafeProviderError(lastErrorMessage, authSource)}`);
@@ -387,6 +437,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 	const externalAbort = options.signal;
 	const onExternalAbort = () => {
 		if (agent.state.isStreaming) {
+			cancelledThisTurn = true;
 			agent.abort();
 		}
 	};
@@ -412,6 +463,12 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 			output,
 			`Connected model: ${selectedModel.provider}/${selectedModel.id} (api=${selectedModel.api}, auth=${authSource})`,
 		);
+		if (tools.length > 0) {
+			const toolNames = tools.map((t) => t.name).join(", ");
+			const scopeNote =
+				args.allowDirs.length > 0 && !options.tools ? ` (allowed dirs: ${args.allowDirs.length})` : "";
+			writeLine(output, `Tools enabled: ${toolNames}${scopeNote}`);
+		}
 		writeLine(output, "Type a message and press Enter. Commands: /models, /cancel, /reset, /history, /exit");
 
 		const rl = readline.createInterface({
@@ -424,6 +481,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 
 		rl.on("SIGINT", () => {
 			if (agent.state.isStreaming) {
+				cancelledThisTurn = true;
 				agent.abort();
 				writeLine(errorOutput, "\n[cancelling...]");
 				return;
@@ -447,6 +505,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 
 				if (trimmed === "/exit" || trimmed === "/quit") {
 					if (agent.state.isStreaming) {
+						cancelledThisTurn = true;
 						agent.abort();
 					}
 					rl.close();
@@ -454,6 +513,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 				}
 				if (trimmed === "/cancel") {
 					if (agent.state.isStreaming) {
+						cancelledThisTurn = true;
 						agent.abort();
 						writeLine(errorOutput, "[cancelling...]");
 					} else {
