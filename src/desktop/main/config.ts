@@ -16,6 +16,8 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	readDirs: [],
 	writeDirs: [],
 	theme: "system",
+	memoryEnabled: true,
+	hideHintShown: false,
 };
 
 function sanitizeDirList(input: unknown): string[] {
@@ -51,6 +53,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 			? raw.lastSessionId.trim()
 			: fallback.lastSessionId;
 
+	const memoryEnabled = typeof raw?.memoryEnabled === "boolean" ? raw.memoryEnabled : (fallback.memoryEnabled ?? true);
+	const hideHintShown =
+		typeof raw?.hideHintShown === "boolean" ? raw.hideHintShown : (fallback.hideHintShown ?? false);
+
 	return {
 		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
 		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
@@ -61,6 +67,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
 		theme,
 		...(lastSessionId ? { lastSessionId } : {}),
+		memoryEnabled,
+		hideHintShown,
 	};
 }
 
@@ -127,6 +135,8 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		writeDirs: config.writeDirs,
 		theme: config.theme,
 		...(config.lastSessionId ? { lastSessionId: config.lastSessionId } : {}),
+		memoryEnabled: config.memoryEnabled ?? true,
+		hideHintShown: config.hideHintShown ?? false,
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;
 	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");

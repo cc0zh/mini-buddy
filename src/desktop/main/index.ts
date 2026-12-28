@@ -1,8 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
-import type { DesktopConfig, ThemeMode } from "../shared/contracts.ts";
+import type { DesktopConfig, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
 import { DesktopController } from "./controller.ts";
+import { TrayAndNotifier } from "./tray-notify.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER_INDEX = path.join(__dirname, "renderer", "index.html");
@@ -10,6 +11,8 @@ const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 
 let mainWindow: BrowserWindow | null = null;
 let controller: DesktopController | null = null;
+let trayNotifier: TrayAndNotifier | null = null;
+let isQuitting = false;
 let quitFinalized = false;
 
 function getWindowBackground(theme: ThemeMode): string {
@@ -17,10 +20,34 @@ function getWindowBackground(theme: ThemeMode): string {
 	return isDark ? "#111113" : "#f3f3f5";
 }
 
+function showAndFocusWindow(target?: { sessionId?: string; workerSessionId?: string }): void {
+	if (target?.sessionId && controller) {
+		controller.selectConversation(target.sessionId);
+	}
+	if (!mainWindow && controller) {
+		mainWindow = createWindow(controller);
+	}
+	if (!mainWindow) return;
+	if (mainWindow.isMinimized()) mainWindow.restore();
+	mainWindow.show();
+	mainWindow.focus();
+	if (target?.workerSessionId) {
+		mainWindow.webContents.send("mb:navigate", {
+			sessionId: target.sessionId,
+			workerSessionId: target.workerSessionId,
+		});
+	}
+}
+
+function requestFullQuit(): void {
+	isQuitting = true;
+	app.quit();
+}
+
 function createWindow(ctrl: DesktopController): BrowserWindow {
 	const win = new BrowserWindow({
-		width: 1220,
-		height: 780,
+		width: 1260,
+		height: 800,
 		minWidth: 720,
 		minHeight: 520,
 		title: "mini-buddy",
@@ -36,7 +63,6 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 		},
 	});
 
-	// Block all unintended navigation and popups.
 	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 	win.webContents.on("will-navigate", (event, url) => {
 		const isLocalFile = url.startsWith("file://") && url.includes("renderer");
@@ -45,7 +71,6 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 		}
 	});
 
-	// Strict CSP header for renderer document.
 	win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
 		callback({
 			responseHeaders: {
@@ -58,6 +83,25 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 	});
 
 	void win.loadFile(RENDERER_INDEX);
+
+	// Close-to-tray when tray is available (explains once); otherwise cleanly exit so no unreachable process remains.
+	win.on("close", (event) => {
+		if (isQuitting) return;
+		if (trayNotifier?.isTrayAvailable()) {
+			event.preventDefault();
+			win.hide();
+			if (!ctrl.isHideHintShown()) {
+				ctrl.markHideHintShown();
+				trayNotifier.notify({
+					kind: "report",
+					sessionId: "__tray_hint__",
+					title: "mini-buddy 仍在后台运行",
+					body: "定时提醒与后台任务会继续工作，可在托盘重新打开或彻底退出。",
+				});
+			}
+		}
+	});
+
 	win.on("closed", () => {
 		if (mainWindow === win) mainWindow = null;
 	});
@@ -70,7 +114,7 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:pickDirectory", async (_e, kind: "read" | "write") => {
 		const target = mainWindow;
 		if (!target) return { ok: false, paths: [] };
-		const title = kind === "write" ? "选择可写工作目录（修改需经你审批）" : "选择只读资料目录";
+		const title = kind === "write" ? "选择可写工作目录（改动需经你确认）" : "选择只读资料目录";
 		const res = await dialog.showOpenDialog(target, {
 			title,
 			properties: ["openDirectory", "multiSelections", "createDirectory"],
@@ -117,10 +161,80 @@ function registerIpc(ctrl: DesktopController): void {
 	});
 	ipcMain.handle("mb:createConversation", () => ctrl.createConversation());
 	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:listSchedules", () => ctrl.listSchedules());
+	ipcMain.handle("mb:createSchedule", (_e, form: ScheduleFormInput, ownerSessionId?: string) =>
+		ctrl.createSchedule(form, typeof ownerSessionId === "string" ? ownerSessionId : undefined),
+	);
+	ipcMain.handle(
+		"mb:updateSchedule",
+		(
+			_e,
+			ownerSessionId: string,
+			scheduleId: string,
+			expectedRevision: number,
+			patch: Partial<ScheduleFormInput> & { enabled?: boolean },
+		) =>
+			ctrl.updateSchedule(
+				String(ownerSessionId ?? ""),
+				String(scheduleId ?? ""),
+				Number(expectedRevision),
+				patch ?? {},
+			),
+	);
+	ipcMain.handle("mb:cancelSchedule", (_e, ownerSessionId: string, scheduleId: string) =>
+		ctrl.cancelSchedule(String(ownerSessionId ?? ""), String(scheduleId ?? "")),
+	);
+	ipcMain.handle("mb:listMemories", (_e, query?: string) =>
+		ctrl.listMemories(typeof query === "string" ? query : undefined),
+	);
+	ipcMain.handle("mb:deleteMemory", (_e, key: string) => ctrl.deleteMemory(String(key ?? "")));
+	ipcMain.handle("mb:setMemoryEnabled", (_e, enabled: boolean) => ctrl.setMemoryEnabled(Boolean(enabled)));
+	ipcMain.handle("mb:getTrayStatus", () => ({
+		trayAvailable: trayNotifier?.isTrayAvailable() ?? false,
+		hideHintShown: ctrl.isHideHintShown(),
+	}));
+	ipcMain.handle("mb:quitApp", () => {
+		requestFullQuit();
+	});
 }
 
 async function main(): Promise<void> {
+	const gotLock = app.requestSingleInstanceLock();
+	if (!gotLock) {
+		app.quit();
+		return;
+	}
+	app.on("second-instance", () => {
+		showAndFocusWindow();
+	});
+
 	await app.whenReady();
+
+	const captureOnly = process.env.MINI_BUDDY_E2E_CAPTURE_NOTIFY === "1";
+	trayNotifier = new TrayAndNotifier({
+		captureOnly,
+		isWindowFocusedOn: (sessionId) => {
+			if (!mainWindow || mainWindow.isDestroyed()) return false;
+			if (!mainWindow.isVisible() || !mainWindow.isFocused()) return false;
+			return controller?.getActiveSessionId() === sessionId;
+		},
+		onShowWindow: (target) => showAndFocusWindow(target),
+		onQuit: () => requestFullQuit(),
+	});
+	trayNotifier.initTray();
+	if (captureOnly) {
+		(globalThis as Record<string, unknown>).__mbE2E = {
+			getNotifications: () => trayNotifier?.getCaptured() ?? [],
+			clickNotification: (id: string) => trayNotifier?.simulateNotificationClick(id) ?? false,
+			isTrayAvailable: () => trayNotifier?.isTrayAvailable() ?? false,
+			isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+			closeWindow: () => {
+				if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+			},
+			quitApp: () => requestFullQuit(),
+			getActiveSessionId: () => controller?.getActiveSessionId() ?? "",
+		};
+	}
 
 	const userDataDir = app.getPath("userData");
 	controller = new DesktopController({
@@ -130,27 +244,36 @@ async function main(): Promise<void> {
 				mainWindow.webContents.send("mb:event", event);
 			}
 		},
+		onNotify: (input) => {
+			trayNotifier?.notify(input);
+		},
+		onPendingCountChange: (total) => {
+			trayNotifier?.updateMenu(total);
+		},
 	});
 	await controller.init();
 	registerIpc(controller);
 	mainWindow = createWindow(controller);
 
 	app.on("activate", () => {
-		if (BrowserWindow.getAllWindows().length === 0 && controller) {
-			mainWindow = createWindow(controller);
-		}
+		showAndFocusWindow();
 	});
 }
 
-// First increment has no tray icon: closing the last window cleanly exits and releases the Runtime lock.
 app.on("window-all-closed", () => {
-	app.quit();
+	// If tray is active we keep running in background; if tray creation failed we exit cleanly.
+	if (isQuitting || !trayNotifier?.isTrayAvailable()) {
+		app.quit();
+	}
 });
 
 app.on("before-quit", (event) => {
+	isQuitting = true;
 	if (quitFinalized) return;
 	event.preventDefault();
 	quitFinalized = true;
+	trayNotifier?.destroy();
+	trayNotifier = null;
 	const ctrl = controller;
 	controller = null;
 	if (!ctrl) {

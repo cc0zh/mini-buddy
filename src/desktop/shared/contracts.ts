@@ -14,6 +14,84 @@ export interface DesktopConfig {
 	writeDirs: string[];
 	theme: ThemeMode;
 	lastSessionId?: string;
+	memoryEnabled?: boolean;
+	hideHintShown?: boolean;
+}
+
+export interface ScheduleFormInput {
+	name: string;
+	message: string;
+	action: "notify" | "run";
+	preset: "once_after" | "once_at" | "hourly" | "daily" | "weekdays" | "weekly" | "custom_cron";
+	afterMinutes?: number;
+	at?: string;
+	timeOfDay?: string;
+	dayOfWeek?: number;
+	cron?: string;
+	timezone?: string;
+}
+
+export interface ScheduleItemView {
+	id: string;
+	ownerSessionId: string;
+	ownerTitle: string;
+	name: string;
+	kind: "once" | "cron";
+	action: "notify" | "run";
+	state: "active" | "paused" | "completed" | "cancelled";
+	enabled: boolean;
+	revision: number;
+	timezone: string;
+	cronExpr?: string;
+	atLocal?: string;
+	message: string;
+	nextRunAtLocal?: string;
+	nextRunAtMs?: number;
+	missedCount: number;
+	isRunning: boolean;
+	latestRun?: {
+		id: string;
+		status: string;
+		statusLabel: string;
+		scheduledForLocal: string;
+		delayed: boolean;
+		detail?: string;
+	};
+	recentRuns: Array<{
+		id: string;
+		status: string;
+		statusLabel: string;
+		scheduledForLocal: string;
+		delayed: boolean;
+		detail?: string;
+	}>;
+	updatedAt: number;
+}
+
+export interface MemoryItemView {
+	key: string;
+	kind: "preference" | "fact";
+	title: string;
+	content: string;
+	pinned: boolean;
+	version: number;
+	updatedAt: number;
+}
+
+export interface MemoryListView {
+	enabled: boolean;
+	items: MemoryItemView[];
+	query: string;
+}
+
+export interface CapturedNotification {
+	id: string;
+	kind: "reminder" | "report" | "waiting_input" | "waiting_approval" | "error";
+	sessionId: string;
+	workerSessionId?: string;
+	title: string;
+	body: string;
+	createdAt: number;
 }
 
 export interface ConversationSummaryView {
@@ -91,6 +169,7 @@ export interface SettledDecisionChatItem {
 	workerTitle?: string;
 	decisionKind: "question" | "approval";
 	status: string;
+	outcome?: "succeeded" | "failed" | "pending_exec";
 	toolName?: string;
 	targetPath?: string;
 	responseText?: string;
@@ -273,6 +352,20 @@ export interface MiniBuddyDesktopApi {
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
 	createConversation(): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;
+	listSchedules(): Promise<{ defaultTimezone: string; items: ScheduleItemView[] }>;
+	createSchedule(form: ScheduleFormInput, ownerSessionId?: string): Promise<ActionResult & { scheduleId?: string }>;
+	updateSchedule(
+		ownerSessionId: string,
+		scheduleId: string,
+		expectedRevision: number,
+		patch: Partial<ScheduleFormInput> & { enabled?: boolean },
+	): Promise<ActionResult>;
+	cancelSchedule(ownerSessionId: string, scheduleId: string): Promise<ActionResult>;
+	listMemories(query?: string): Promise<MemoryListView>;
+	deleteMemory(key: string): Promise<ActionResult>;
+	setMemoryEnabled(enabled: boolean): Promise<ActionResult>;
+	getTrayStatus(): Promise<{ trayAvailable: boolean; hideHintShown: boolean }>;
+	quitApp(): Promise<void>;
 	subscribe(listener: (event: DesktopPushEvent) => void): () => void;
 }
 

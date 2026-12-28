@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopConfig, DesktopPushEvent, MiniBuddyDesktopApi, ThemeMode } from "../shared/contracts.ts";
+import type {
+	DesktopConfig,
+	DesktopPushEvent,
+	MiniBuddyDesktopApi,
+	ScheduleFormInput,
+	ThemeMode,
+} from "../shared/contracts.ts";
 
 const api: MiniBuddyDesktopApi = {
 	getSnapshot: () => ipcRenderer.invoke("mb:getSnapshot"),
@@ -19,6 +25,22 @@ const api: MiniBuddyDesktopApi = {
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
 	createConversation: () => ipcRenderer.invoke("mb:createConversation"),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
+	listSchedules: () => ipcRenderer.invoke("mb:listSchedules"),
+	createSchedule: (form: ScheduleFormInput, ownerSessionId?: string) =>
+		ipcRenderer.invoke("mb:createSchedule", form, ownerSessionId),
+	updateSchedule: (
+		ownerSessionId: string,
+		scheduleId: string,
+		expectedRevision: number,
+		patch: Partial<ScheduleFormInput> & { enabled?: boolean },
+	) => ipcRenderer.invoke("mb:updateSchedule", ownerSessionId, scheduleId, expectedRevision, patch),
+	cancelSchedule: (ownerSessionId: string, scheduleId: string) =>
+		ipcRenderer.invoke("mb:cancelSchedule", ownerSessionId, scheduleId),
+	listMemories: (query?: string) => ipcRenderer.invoke("mb:listMemories", query),
+	deleteMemory: (key: string) => ipcRenderer.invoke("mb:deleteMemory", key),
+	setMemoryEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setMemoryEnabled", enabled),
+	getTrayStatus: () => ipcRenderer.invoke("mb:getTrayStatus"),
+	quitApp: () => ipcRenderer.invoke("mb:quitApp"),
 	subscribe: (listener: (event: DesktopPushEvent) => void) => {
 		const wrapped = (_event: unknown, payload: DesktopPushEvent) => {
 			listener(payload);

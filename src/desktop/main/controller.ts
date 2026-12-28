@@ -13,7 +13,10 @@ import type {
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
+	MemoryListView,
 	NotificationChatItem,
+	ScheduleFormInput,
+	ScheduleItemView,
 	ThemeMode,
 	WorkerDetailView,
 } from "../shared/contracts.ts";
@@ -25,7 +28,15 @@ import {
 	validateDesktopConfigForConnection,
 } from "./config.ts";
 import { parseUnifiedDiffLines } from "./diff.ts";
+import { deleteMemoryView, listActiveMemoriesView } from "./memory-service.ts";
 import { buildDesktopSnapshot, buildWorkerDetail } from "./projection.ts";
+import {
+	cancelScheduleById,
+	createScheduleFromForm,
+	listAllSchedules,
+	updateScheduleFromForm,
+} from "./schedule-service.ts";
+import type { DesktopNotificationInput } from "./tray-notify.ts";
 
 const DEFAULT_SECRETARY_SESSION_ID = "secretary-main";
 const MAX_PREVIEW_BYTES = 256 * 1024;
@@ -37,6 +48,8 @@ export interface DesktopControllerOptions {
 	dbPath?: string;
 	sessionId?: string;
 	onPush: (event: DesktopPushEvent) => void;
+	onNotify?: (input: DesktopNotificationInput) => void;
+	onPendingCountChange?: (totalPending: number) => void;
 }
 
 export class DesktopController {
@@ -44,6 +57,8 @@ export class DesktopController {
 	private readonly dbPath: string;
 	private activeSessionId: string;
 	private readonly onPush: (event: DesktopPushEvent) => void;
+	private readonly onNotify?: (input: DesktopNotificationInput) => void;
+	private readonly onPendingCountChange?: (totalPending: number) => void;
 
 	private config: DesktopConfig;
 	private host?: SecretaryHostHandle;
@@ -59,6 +74,8 @@ export class DesktopController {
 		this.userDataDir = path.resolve(opts.userDataDir);
 		this.dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(this.userDataDir, "mini-buddy.sqlite");
 		this.onPush = opts.onPush;
+		this.onNotify = opts.onNotify;
+		this.onPendingCountChange = opts.onPendingCountChange;
 		this.config = loadDesktopConfig(this.userDataDir);
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 	}
@@ -111,6 +128,7 @@ export class DesktopController {
 				modelBundle,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,
+				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				onNotify: (event) => {
 					const sev =
@@ -131,6 +149,13 @@ export class DesktopController {
 						createdAt: Date.now(),
 					});
 					this.notificationsBySession.set(event.ownerSessionId, bucket.slice(-50));
+					// Privacy-first OS notification: never include full message/file/secret contents.
+					this.onNotify?.({
+						kind: sev === "error" ? "error" : sev === "report" ? "report" : "reminder",
+						sessionId: event.ownerSessionId,
+						title: sev === "error" ? "定时任务异常" : sev === "report" ? "任务有新进展" : "定时提醒",
+						body: `${safeName}（${event.scheduledForLocal}）`,
+					});
 					this.scheduleSnapshotPush();
 					return true;
 				},
@@ -143,7 +168,41 @@ export class DesktopController {
 			this.host = handle;
 			this.activeSessionId = handle.secretary.id;
 			this.lastError = undefined;
-			this.unsubEvents = handle.runtime.subscribe(() => {
+			this.unsubEvents = handle.runtime.subscribe((ev) => {
+				if (ev.type === "run.waiting_approval" || ev.type === "run.waiting_input") {
+					const sess = handle.runtime.getSession(ev.sessionId);
+					const rootSessionId =
+						sess?.role === "worker" && sess.parentSessionId ? sess.parentSessionId : ev.sessionId;
+					const taskTitle =
+						sess?.role === "worker"
+							? handle.runtime.getRedactor().text(sess.title || "后台任务", 40)
+							: "个人秘书";
+					this.onNotify?.({
+						kind: ev.type === "run.waiting_approval" ? "waiting_approval" : "waiting_input",
+						sessionId: rootSessionId,
+						...(sess?.role === "worker" ? { workerSessionId: sess.id } : {}),
+						title: ev.type === "run.waiting_approval" ? "需要你确认文件改动" : "需要你回答问题",
+						body: `${taskTitle}，点击回到对应对话处理`,
+					});
+				} else if (ev.type === "run.failed") {
+					const sess = handle.runtime.getSession(ev.sessionId);
+					const run = ev.runId ? handle.runtime.getRun(ev.sessionId, ev.runId) : undefined;
+					if (run?.triggerChainId === undefined) {
+						const rootSessionId =
+							sess?.role === "worker" && sess.parentSessionId ? sess.parentSessionId : ev.sessionId;
+						const taskTitle =
+							sess?.role === "worker"
+								? handle.runtime.getRedactor().text(sess.title || "后台任务", 40)
+								: "个人秘书";
+						this.onNotify?.({
+							kind: "error",
+							sessionId: rootSessionId,
+							...(sess?.role === "worker" ? { workerSessionId: sess.id } : {}),
+							title: "任务未能完成",
+							body: `${taskTitle}，点击查看详情`,
+						});
+					}
+				}
 				this.scheduleSnapshotPush();
 			});
 			this.unsubStream = handle.runtime.subscribeStream((ev) => {
@@ -183,7 +242,93 @@ export class DesktopController {
 
 	private pushSnapshotNow(): void {
 		if (this.disposed) return;
-		this.onPush({ type: "snapshot", snapshot: this.getSnapshot() });
+		const snapshot = this.getSnapshot();
+		const totalPending = snapshot.conversations.reduce((acc, c) => acc + c.pendingCount, 0);
+		this.onPendingCountChange?.(totalPending);
+		this.onPush({ type: "snapshot", snapshot });
+	}
+
+	getActiveSessionId(): string {
+		return this.activeSessionId;
+	}
+
+	isHideHintShown(): boolean {
+		return Boolean(this.config.hideHintShown);
+	}
+
+	markHideHintShown(): void {
+		if (this.config.hideHintShown) return;
+		this.config = { ...this.config, hideHintShown: true };
+		saveDesktopConfig(this.userDataDir, this.config);
+	}
+
+	listSchedules(): { defaultTimezone: string; items: ScheduleItemView[] } {
+		if (!this.host) {
+			return { defaultTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", items: [] };
+		}
+		return {
+			defaultTimezone: this.host.scheduler.getDefaultTimezone(),
+			items: listAllSchedules(this.host.runtime, this.host.scheduler),
+		};
+	}
+
+	createSchedule(form: ScheduleFormInput, ownerSessionId?: string): ActionResult & { scheduleId?: string } {
+		if (!this.host) return { ok: false, error: "请先完成模型连接设置。" };
+		const targetSession = ownerSessionId?.trim() || this.activeSessionId;
+		const sess = this.host.runtime.getSession(targetSession);
+		if (!sess || sess.role !== "secretary" || sess.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		const res = createScheduleFromForm(this.host.scheduler, targetSession, form);
+		if (!res.ok) return { ok: false, error: res.error };
+		if (this.host.scheduler.isRunning()) {
+			this.host.scheduler.start();
+		}
+		this.pushSnapshotNow();
+		return { ok: true, scheduleId: res.schedule.id };
+	}
+
+	updateSchedule(
+		ownerSessionId: string,
+		scheduleId: string,
+		expectedRevision: number,
+		patch: Partial<ScheduleFormInput> & { enabled?: boolean },
+	): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const res = updateScheduleFromForm(this.host.scheduler, ownerSessionId, scheduleId, expectedRevision, patch);
+		if (!res.ok) return { ok: false, error: res.error };
+		if (this.host.scheduler.isRunning()) {
+			this.host.scheduler.start();
+		}
+		this.pushSnapshotNow();
+		return { ok: true };
+	}
+
+	cancelSchedule(ownerSessionId: string, scheduleId: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const res = cancelScheduleById(this.host.scheduler, ownerSessionId, scheduleId);
+		if (res.ok) this.pushSnapshotNow();
+		return res;
+	}
+
+	listMemories(query?: string): MemoryListView {
+		const enabled = this.config.memoryEnabled !== false;
+		if (!this.host) return { enabled, items: [], query: query?.trim() ?? "" };
+		return listActiveMemoriesView(this.host.runtime, this.host.memoryStore, enabled, query);
+	}
+
+	deleteMemory(key: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const res = deleteMemoryView(this.host.runtime, this.host.memoryStore, key, this.activeSessionId);
+		if (res.ok) this.pushSnapshotNow();
+		return res;
+	}
+
+	async setMemoryEnabled(enabled: boolean): Promise<ActionResult> {
+		this.config = { ...this.config, memoryEnabled: Boolean(enabled) };
+		saveDesktopConfig(this.userDataDir, this.config);
+		if (!this.host) return { ok: true };
+		return this.restartHost();
 	}
 
 	getTheme(): ThemeMode {

@@ -151,6 +151,18 @@ function buildSettledItem(
 	workerTitle?: string,
 ): SettledDecisionChatItem {
 	const targetPath = extractTargetPath(req);
+	let outcome: SettledDecisionChatItem["outcome"];
+	if (req.kind === "approval" && req.status === "approved") {
+		const execs = runtime.getToolExecutions(req.sessionId, req.runId);
+		const linked = execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
+		if (!linked || linked.status === "intent") {
+			outcome = "pending_exec";
+		} else if (linked.status === "completed" && !linked.isError) {
+			outcome = "succeeded";
+		} else {
+			outcome = "failed";
+		}
+	}
 	return {
 		kind: "settled_decision",
 		id: `settled_${req.id}`,
@@ -159,6 +171,7 @@ function buildSettledItem(
 		...(workerTitle ? { workerTitle } : {}),
 		decisionKind: req.kind,
 		status: req.status,
+		...(outcome ? { outcome } : {}),
 		...(req.kind === "approval" ? { toolName: req.toolName } : {}),
 		...(targetPath ? { targetPath } : {}),
 		...(req.responseText ? { responseText: redact(runtime, req.responseText, 240) } : {}),
