@@ -4,11 +4,13 @@ import type { PendingRequestRecord, RunRecord, RunStatus, Runtime, StoredMessage
 import type {
 	ArtifactRef,
 	ChatItem,
+	ConversationSummaryView,
 	DecisionCardView,
 	DesktopConfigView,
 	DesktopSnapshot,
 	NotificationChatItem,
 	ResolvedDecisionView,
+	SettledDecisionChatItem,
 	WorkerBadgeStatus,
 	WorkerDetailView,
 	WorkerSummaryView,
@@ -26,7 +28,6 @@ function extractVisibleText(message: StoredMessageRecord["message"]): string {
 	if (!Array.isArray(message.content)) return "";
 	const parts: string[] = [];
 	for (const block of message.content) {
-		// Strictly exclude thinking/toolCall blocks from chat presentation.
 		if (block && typeof block === "object" && "type" in block && block.type === "text" && "text" in block) {
 			if (typeof block.text === "string" && block.text.length > 0) parts.push(block.text);
 		}
@@ -36,6 +37,19 @@ function extractVisibleText(message: StoredMessageRecord["message"]): string {
 
 function redact(runtime: Runtime, text: string, maxChars = MAX_MESSAGE_CHARS): string {
 	return runtime.getRedactor().text(text, maxChars);
+}
+
+function extractTargetPath(req: PendingRequestRecord): string | undefined {
+	if (req.kind !== "approval") return undefined;
+	const argsObj =
+		typeof req.argsSummary === "object" && req.argsSummary !== null
+			? (req.argsSummary as Record<string, unknown>)
+			: undefined;
+	if (typeof argsObj?.path === "string") return argsObj.path;
+	const targetMatch = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/m.exec(req.prompt);
+	if (targetMatch) return targetMatch[1].trim();
+	const patchMatch = /^Approve file_patch on\s+(.+?)\s+\(/m.exec(req.prompt);
+	return patchMatch ? patchMatch[1].trim() : undefined;
 }
 
 function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): ArtifactRef[] {
@@ -123,9 +137,83 @@ function buildDecisionCard(
 		...(preview?.previewText ? { previewText: redact(runtime, preview.previewText, 12_000) } : {}),
 		...(preview?.diffLines ? { diffLines: preview.diffLines } : {}),
 		...(preview?.isTruncated ? { isTruncated: true } : {}),
+		...(preview?.warning ? { warning: preview.warning } : {}),
+		...(preview?.blocked ? { blocked: true } : {}),
 		...(req.expiresAt !== undefined ? { expiresAt: req.expiresAt } : {}),
 		createdAt: req.createdAt,
 	};
+}
+
+function buildSettledItem(
+	runtime: Runtime,
+	req: PendingRequestRecord,
+	ownerKind: "secretary" | "worker",
+	workerTitle?: string,
+): SettledDecisionChatItem {
+	const targetPath = extractTargetPath(req);
+	return {
+		kind: "settled_decision",
+		id: `settled_${req.id}`,
+		askId: req.id,
+		ownerKind,
+		...(workerTitle ? { workerTitle } : {}),
+		decisionKind: req.kind,
+		status: req.status,
+		...(req.kind === "approval" ? { toolName: req.toolName } : {}),
+		...(targetPath ? { targetPath } : {}),
+		...(req.responseText ? { responseText: redact(runtime, req.responseText, 240) } : {}),
+		...(req.decisionNote ? { decisionNote: redact(runtime, req.decisionNote, 240) } : {}),
+		resolvedAt: req.resolvedAt ?? req.createdAt,
+	};
+}
+
+export function listSecretaryConversations(runtime: Runtime): ConversationSummaryView[] {
+	const secretaries = runtime.listSessions({ role: "secretary" });
+	const out: ConversationSummaryView[] = [];
+	for (const sec of secretaries) {
+		if (sec.parentSessionId !== undefined) continue;
+		const runs = runtime.listRuns(sec.id);
+		const firstUserRun = runs.find(
+			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
+		);
+		const rawTitle = firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
+		const title = redact(runtime, rawTitle, 32);
+
+		const secPending = runtime.getPendingRequests(sec.id, false);
+		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
+		let pendingCount = secPending.length;
+		let waitingApproval = secPending.some((p) => p.kind === "approval");
+		let waitingInput = secPending.some((p) => p.kind === "question");
+		let running = runs.some((r) => r.status === "running" || r.status === "ready" || r.status === "queued");
+		let latestAt = Math.max(sec.updatedAt, runs[runs.length - 1]?.updatedAt ?? 0);
+
+		for (const w of workers) {
+			const wp = runtime.getPendingRequests(w.id, false);
+			pendingCount += wp.length;
+			if (wp.some((p) => p.kind === "approval")) waitingApproval = true;
+			if (wp.some((p) => p.kind === "question")) waitingInput = true;
+			const wr = runtime.listRuns(w.id);
+			if (wr.some((r) => r.status === "running" || r.status === "ready")) running = true;
+			latestAt = Math.max(latestAt, w.updatedAt, wr[wr.length - 1]?.updatedAt ?? 0);
+		}
+
+		const status = waitingApproval
+			? "waiting_approval"
+			: waitingInput
+				? "waiting_input"
+				: running
+					? "running"
+					: "idle";
+		out.push({
+			sessionId: sec.id,
+			title,
+			status,
+			pendingCount,
+			updatedAt: latestAt,
+		});
+	}
+	out.sort((a, b) => b.updatedAt - a.updatedAt);
+	return out;
 }
 
 export function buildDesktopSnapshot(opts: {
@@ -136,30 +224,39 @@ export function buildDesktopSnapshot(opts: {
 	streaming?: { runId: string; text: string };
 }): DesktopSnapshot {
 	const { runtime, secretarySessionId, config, notifications, streaming } = opts;
+	const conversations = listSecretaryConversations(runtime);
 	const secRuns = runtime.listRuns(secretarySessionId);
 	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
 	const secHistory = runtime.getHistory(secretarySessionId);
-	const secPending = runtime.getPendingRequests(secretarySessionId, false);
+	const secAllReqs = runtime.getPendingRequests(secretarySessionId, true);
+	const secPending = secAllReqs.filter((p) => p.status === "pending");
+	const secResolved = secAllReqs.filter((p) => p.status !== "pending");
 
 	const workersRaw = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
 	const workers: WorkerSummaryView[] = [];
 	const workerCards: Array<{ item: ChatItem; sortAt: number }> = [];
 	const pendingDecisions: DecisionCardView[] = [];
+	const settledDecisions: SettledDecisionChatItem[] = [];
 
 	for (const p of secPending) {
 		pendingDecisions.push(buildDecisionCard(runtime, p, "secretary"));
+	}
+	for (const p of secResolved) {
+		settledDecisions.push(buildSettledItem(runtime, p, "secretary"));
 	}
 
 	for (const w of workersRaw) {
 		const runs = runtime.listRuns(w.id);
 		const latest = runs[runs.length - 1];
-		// Do not surface routine quiet scheduled-run internal workers unless they failed or need user decision.
-		const pending = runtime.getPendingRequests(w.id, false);
+		const allReqs = runtime.getPendingRequests(w.id, true);
+		const pending = allReqs.filter((p) => p.status === "pending");
+		const resolved = allReqs.filter((p) => p.status !== "pending");
 		const isScheduledOnly =
 			runs.length > 0 && runs.every((r) => r.triggerChainId !== undefined) && pending.length === 0;
 		const hasFailure = runs.some((r) => r.status === "failed");
 		if (isScheduledOnly && !hasFailure) continue;
 
+		const safeTitle = redact(runtime, w.title || "后台任务", 120);
 		const status = computeWorkerBadgeStatus(runs, pending);
 		const artifacts = extractWorkerArtifacts(runtime, w.id);
 		const toolExecs = runtime.getToolExecutions(w.id);
@@ -173,7 +270,7 @@ export function buildDesktopSnapshot(opts: {
 
 		workers.push({
 			sessionId: w.id,
-			title: redact(runtime, w.title || "后台任务", 120),
+			title: safeTitle,
 			status,
 			...(latest ? { latestRunId: latest.id, latestStatus: latest.status } : {}),
 			turnsUsed: runs.reduce((acc, r) => acc + r.turnsUsed, 0),
@@ -187,7 +284,10 @@ export function buildDesktopSnapshot(opts: {
 		});
 
 		for (const p of pending) {
-			pendingDecisions.push(buildDecisionCard(runtime, p, "worker", redact(runtime, w.title || "后台任务", 80)));
+			pendingDecisions.push(buildDecisionCard(runtime, p, "worker", safeTitle));
+		}
+		for (const p of resolved) {
+			settledDecisions.push(buildSettledItem(runtime, p, "worker", safeTitle));
 		}
 
 		workerCards.push({
@@ -196,7 +296,7 @@ export function buildDesktopSnapshot(opts: {
 				kind: "worker_card",
 				id: `wrkcard_${w.id}`,
 				workerSessionId: w.id,
-				title: redact(runtime, w.title || "后台任务", 120),
+				title: safeTitle,
 				status,
 				...(latest ? { runId: latest.id } : {}),
 				...(summaryText ? { summary: summaryText } : {}),
@@ -240,8 +340,6 @@ export function buildDesktopSnapshot(opts: {
 				},
 			});
 		} else if (row.role === "assistant") {
-			// Skip internal notice-run prose that only asks to relay? Wait: notice runs DO deliver real final review replies to the user!
-			// They are NOT user messages (filtered above via run.inputKind !== "user"), while their visible assistant text IS the secretary's reply.
 			timeline.push({
 				sortAt: row.createdAt,
 				seq: row.id,
@@ -257,7 +355,6 @@ export function buildDesktopSnapshot(opts: {
 		}
 	}
 
-	// Surface failed user-initiated secretary runs clearly even when no assistant text was persisted.
 	for (const run of secRuns) {
 		if (run.triggerChainId !== undefined) continue;
 		if (run.status !== "failed") continue;
@@ -285,6 +382,9 @@ export function buildDesktopSnapshot(opts: {
 	for (const wc of workerCards) {
 		timeline.push({ sortAt: wc.sortAt, seq: 1_600_000_000 + wc.sortAt, item: wc.item });
 	}
+	for (const sd of settledDecisions) {
+		timeline.push({ sortAt: sd.resolvedAt, seq: 1_750_000_000 + sd.resolvedAt, item: sd });
+	}
 	for (const dec of pendingDecisions) {
 		timeline.push({ sortAt: dec.createdAt, seq: 1_900_000_000 + dec.createdAt, item: dec });
 	}
@@ -310,6 +410,8 @@ export function buildDesktopSnapshot(opts: {
 		ready: true,
 		configured: config.configured,
 		config,
+		activeSessionId: secretarySessionId,
+		conversations,
 		secretary: {
 			sessionId: secretarySessionId,
 			...(activeSecRun ? { activeRunId: activeSecRun.id } : {}),

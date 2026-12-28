@@ -263,7 +263,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 				sessionId: r.sessionId,
 				runId: r.id,
 				status: r.status,
-				isChild: r.sessionId !== opts.sessionId,
+				isChild: runtime.getSession(r.sessionId)?.role === "worker",
 				errorSummary: r.errorSummary,
 			})),
 		stopQueuedRun: (ownerSessionId, runtimeRunId) => {

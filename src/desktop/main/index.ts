@@ -14,7 +14,7 @@ let quitFinalized = false;
 
 function getWindowBackground(theme: ThemeMode): string {
 	const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
-	return isDark ? "#1a1a1d" : "#ffffff";
+	return isDark ? "#111113" : "#f3f3f5";
 }
 
 function createWindow(ctrl: DesktopController): BrowserWindow {
@@ -115,6 +115,8 @@ function registerIpc(ctrl: DesktopController): void {
 		}
 		return res;
 	});
+	ipcMain.handle("mb:createConversation", () => ctrl.createConversation());
+	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
 }
 
 async function main(): Promise<void> {

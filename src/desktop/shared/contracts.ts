@@ -13,6 +13,15 @@ export interface DesktopConfig {
 	readDirs: string[];
 	writeDirs: string[];
 	theme: ThemeMode;
+	lastSessionId?: string;
+}
+
+export interface ConversationSummaryView {
+	sessionId: string;
+	title: string;
+	status: "idle" | "running" | "waiting_input" | "waiting_approval";
+	pendingCount: number;
+	updatedAt: number;
 }
 
 export interface DesktopConfigView extends DesktopConfig {
@@ -68,8 +77,25 @@ export interface DecisionCardView {
 	previewText?: string;
 	diffLines?: DiffLine[];
 	isTruncated?: boolean;
+	warning?: string;
+	blocked?: boolean;
 	expiresAt?: number;
 	createdAt: number;
+}
+
+export interface SettledDecisionChatItem {
+	kind: "settled_decision";
+	id: string;
+	askId: string;
+	ownerKind: "secretary" | "worker";
+	workerTitle?: string;
+	decisionKind: "question" | "approval";
+	status: string;
+	toolName?: string;
+	targetPath?: string;
+	responseText?: string;
+	decisionNote?: string;
+	resolvedAt: number;
 }
 
 export interface UserChatItem {
@@ -113,7 +139,13 @@ export interface WorkerCardChatItem {
 	artifacts: ArtifactRef[];
 }
 
-export type ChatItem = UserChatItem | AssistantChatItem | NotificationChatItem | WorkerCardChatItem | DecisionCardView;
+export type ChatItem =
+	| UserChatItem
+	| AssistantChatItem
+	| NotificationChatItem
+	| WorkerCardChatItem
+	| DecisionCardView
+	| SettledDecisionChatItem;
 
 export interface WorkerSummaryView {
 	sessionId: string;
@@ -201,6 +233,8 @@ export interface DesktopSnapshot {
 	ready: boolean;
 	configured: boolean;
 	config: DesktopConfigView;
+	activeSessionId: string;
+	conversations: ConversationSummaryView[];
 	secretary: {
 		sessionId: string;
 		activeRunId?: string;
@@ -237,6 +271,8 @@ export interface MiniBuddyDesktopApi {
 	getWorkerDetail(workerSessionId: string): Promise<WorkerDetailView | null>;
 	previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult>;
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
+	createConversation(): Promise<ActionResult & { sessionId?: string }>;
+	selectConversation(sessionId: string): Promise<ActionResult>;
 	subscribe(listener: (event: DesktopPushEvent) => void): () => void;
 }
 

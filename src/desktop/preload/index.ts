@@ -17,6 +17,8 @@ const api: MiniBuddyDesktopApi = {
 	previewArtifact: (targetPath: string, diffText?: string) =>
 		ipcRenderer.invoke("mb:previewArtifact", targetPath, diffText),
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
+	createConversation: () => ipcRenderer.invoke("mb:createConversation"),
+	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
 	subscribe: (listener: (event: DesktopPushEvent) => void) => {
 		const wrapped = (_event: unknown, payload: DesktopPushEvent) => {
 			listener(payload);

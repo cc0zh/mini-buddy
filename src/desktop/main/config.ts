@@ -46,6 +46,11 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
 	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
 
+	const lastSessionId =
+		typeof raw?.lastSessionId === "string" && raw.lastSessionId.trim().length > 0
+			? raw.lastSessionId.trim()
+			: fallback.lastSessionId;
+
 	return {
 		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
 		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
@@ -55,6 +60,7 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		readDirs: raw?.readDirs !== undefined ? sanitizeDirList(raw.readDirs) : [...fallback.readDirs],
 		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
 		theme,
+		...(lastSessionId ? { lastSessionId } : {}),
 	};
 }
 
@@ -120,6 +126,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		readDirs: config.readDirs,
 		writeDirs: config.writeDirs,
 		theme: config.theme,
+		...(config.lastSessionId ? { lastSessionId: config.lastSessionId } : {}),
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;
 	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");

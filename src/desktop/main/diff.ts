@@ -48,6 +48,8 @@ export function extractApprovalPreview(
 	previewText?: string;
 	diffLines?: DiffLine[];
 	isTruncated?: boolean;
+	warning?: string;
+	blocked?: boolean;
 } {
 	const argsObj =
 		typeof argsSummary === "object" && argsSummary !== null ? (argsSummary as Record<string, unknown>) : undefined;
@@ -61,22 +63,36 @@ export function extractApprovalPreview(
 	}
 
 	const isTruncated = /\[(?:diff )?truncated/i.test(prompt);
+	let warning: string | undefined;
+	let blocked = false;
+	if (/VERSION MISMATCH/i.test(prompt)) {
+		warning = "文件在你确认前已被外部修改，本次变更已阻止覆盖。请先拒绝，让助手重新读取最新文件后再修改。";
+		blocked = true;
+	} else if (/\((?:BLOCKED|WILL FAIL):/i.test(prompt)) {
+		warning = "检测到目标文件或权限校验未通过，无法直接执行。请拒绝后让助手重新核对。";
+		blocked = true;
+	}
 
 	if (toolName === "file_write") {
 		const marker = "--- preview ---\n";
 		const idx = prompt.indexOf(marker);
 		const previewText = idx >= 0 ? prompt.slice(idx + marker.length) : prompt;
-		return { targetPath, previewText, isTruncated };
+		return { targetPath, previewText, isTruncated, ...(warning ? { warning, blocked } : {}) };
 	}
 
 	if (toolName === "file_patch") {
 		const diffIdx = prompt.indexOf("--- a/");
 		if (diffIdx >= 0) {
 			const diffText = prompt.slice(diffIdx);
-			return { targetPath, diffLines: parseUnifiedDiffLines(diffText), isTruncated };
+			return {
+				targetPath,
+				diffLines: parseUnifiedDiffLines(diffText),
+				isTruncated,
+				...(warning ? { warning, blocked } : {}),
+			};
 		}
-		return { targetPath, previewText: prompt, isTruncated };
+		return { targetPath, previewText: prompt, isTruncated, ...(warning ? { warning, blocked } : {}) };
 	}
 
-	return { targetPath, previewText: prompt, isTruncated };
+	return { targetPath, previewText: prompt, isTruncated, ...(warning ? { warning, blocked } : {}) };
 }

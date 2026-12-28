@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
@@ -41,7 +42,7 @@ export interface DesktopControllerOptions {
 export class DesktopController {
 	private readonly userDataDir: string;
 	private readonly dbPath: string;
-	private readonly sessionId: string;
+	private activeSessionId: string;
 	private readonly onPush: (event: DesktopPushEvent) => void;
 
 	private config: DesktopConfig;
@@ -49,7 +50,7 @@ export class DesktopController {
 	private unsubEvents?: () => void;
 	private unsubStream?: () => void;
 	private lastError?: string;
-	private notifications: NotificationChatItem[] = [];
+	private notificationsBySession = new Map<string, NotificationChatItem[]>();
 	private streamingState?: { runId: string; text: string };
 	private pushTimer?: NodeJS.Timeout;
 	private disposed = false;
@@ -57,9 +58,9 @@ export class DesktopController {
 	constructor(opts: DesktopControllerOptions) {
 		this.userDataDir = path.resolve(opts.userDataDir);
 		this.dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(this.userDataDir, "mini-buddy.sqlite");
-		this.sessionId = opts.sessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 		this.onPush = opts.onPush;
 		this.config = loadDesktopConfig(this.userDataDir);
+		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 	}
 
 	async init(): Promise<void> {
@@ -106,7 +107,7 @@ export class DesktopController {
 			});
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
-				sessionId: this.sessionId,
+				sessionId: this.activeSessionId,
 				modelBundle,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,
@@ -120,7 +121,8 @@ export class DesktopController {
 								: "reminder";
 					const safeName = handle.runtime.getRedactor().text(event.name, 120);
 					const safeMsg = handle.runtime.getRedactor().text(event.message, 2_000);
-					this.notifications.push({
+					const bucket = this.notificationsBySession.get(event.ownerSessionId) ?? [];
+					bucket.push({
 						kind: "notification",
 						id: `note_${event.runRecordId}`,
 						severity: sev,
@@ -128,20 +130,24 @@ export class DesktopController {
 						text: safeMsg,
 						createdAt: Date.now(),
 					});
-					if (this.notifications.length > 50) {
-						this.notifications = this.notifications.slice(-50);
-					}
+					this.notificationsBySession.set(event.ownerSessionId, bucket.slice(-50));
 					this.scheduleSnapshotPush();
 					return true;
 				},
 			});
+			// Bind all other persisted secretary sessions so switching conversations never duplicates Runtime or loses pending work.
+			for (const sec of handle.runtime.listSessions({ role: "secretary" })) {
+				if (sec.parentSessionId !== undefined || sec.id === handle.secretary.id) continue;
+				handle.coordinator.ensureSecretarySession({ id: sec.id });
+			}
 			this.host = handle;
+			this.activeSessionId = handle.secretary.id;
 			this.lastError = undefined;
 			this.unsubEvents = handle.runtime.subscribe(() => {
 				this.scheduleSnapshotPush();
 			});
 			this.unsubStream = handle.runtime.subscribeStream((ev) => {
-				if (ev.sessionId !== this.sessionId) return;
+				if (ev.sessionId !== this.activeSessionId) return;
 				if (ev.phase === "clear") {
 					if (this.streamingState?.runId === ev.runId) {
 						this.streamingState = undefined;
@@ -186,28 +192,63 @@ export class DesktopController {
 
 	getSnapshot(): DesktopSnapshot {
 		const configView = toConfigView(this.config, this.dbPath, this.lastError);
+		const notes = this.notificationsBySession.get(this.activeSessionId) ?? [];
 		if (!this.host) {
 			return {
 				ready: true,
 				configured: false,
 				config: configView,
+				activeSessionId: this.activeSessionId,
+				conversations: [],
 				secretary: {
-					sessionId: this.sessionId,
+					sessionId: this.activeSessionId,
 					status: "idle",
 					...(this.lastError ? { errorSummary: this.lastError } : {}),
 				},
 				pendingDecisionCount: 0,
-				chat: [...this.notifications],
+				chat: [...notes],
 				workers: [],
 			};
 		}
 		return buildDesktopSnapshot({
 			runtime: this.host.runtime,
-			secretarySessionId: this.host.secretary.id,
+			secretarySessionId: this.activeSessionId,
 			config: configView,
-			notifications: this.notifications,
+			notifications: notes,
 			streaming: this.streamingState,
 		});
+	}
+
+	createConversation(): ActionResult & { sessionId?: string } {
+		if (!this.host) return { ok: false, error: "请先完成模型连接设置。" };
+		// Reuse empty current conversation instead of piling up blank rows.
+		const curRuns = this.host.runtime.listRuns(this.activeSessionId);
+		if (curRuns.length === 0) {
+			return { ok: true, sessionId: this.activeSessionId };
+		}
+		const id = `sec-${randomUUID().slice(0, 8)}`;
+		this.host.coordinator.ensureSecretarySession({ id });
+		this.activeSessionId = id;
+		this.streamingState = undefined;
+		this.config = { ...this.config, lastSessionId: id };
+		saveDesktopConfig(this.userDataDir, this.config);
+		this.pushSnapshotNow();
+		return { ok: true, sessionId: id };
+	}
+
+	selectConversation(sessionId: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		this.host.coordinator.ensureSecretarySession({ id: target.id });
+		this.activeSessionId = target.id;
+		this.streamingState = undefined;
+		this.config = { ...this.config, lastSessionId: target.id };
+		saveDesktopConfig(this.userDataDir, this.config);
+		this.pushSnapshotNow();
+		return { ok: true };
 	}
 
 	async saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
@@ -240,7 +281,7 @@ export class DesktopController {
 		if (!trimmed) {
 			return { ok: false, error: "请输入内容后再发送。" };
 		}
-		const secPending = this.host.runtime.getPendingRequests(this.host.secretary.id, false);
+		const secPending = this.host.runtime.getPendingRequests(this.activeSessionId, false);
 		if (secPending.length > 0) {
 			return {
 				ok: false,
@@ -248,7 +289,7 @@ export class DesktopController {
 			};
 		}
 		try {
-			const res = this.host.coordinator.sendUserMessage(this.host.secretary.id, trimmed);
+			const res = this.host.coordinator.sendUserMessage(this.activeSessionId, trimmed);
 			this.pushSnapshotNow();
 			return { ok: true, runId: res.runId, status: res.status };
 		} catch (error) {
@@ -258,9 +299,12 @@ export class DesktopController {
 
 	private isOwnedSession(targetSessionId: string): boolean {
 		if (!this.host) return false;
-		if (targetSessionId === this.host.secretary.id) return true;
 		const session = this.host.runtime.getSession(targetSessionId);
-		return session !== undefined && session.role === "worker" && session.parentSessionId === this.host.secretary.id;
+		if (!session) return false;
+		if (session.role === "secretary" && session.parentSessionId === undefined) {
+			return session.id === this.activeSessionId;
+		}
+		return session.role === "worker" && session.parentSessionId === this.activeSessionId;
 	}
 
 	stopRun(sessionId: string, runId: string): ActionResult {
@@ -318,8 +362,8 @@ export class DesktopController {
 	): ActionResult {
 		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
 		const session = this.host.runtime.getSession(workerSessionId);
-		if (!session || session.role !== "worker" || session.parentSessionId !== this.host.secretary.id) {
-			return { ok: false, error: "目标 Worker 不存在或不属于当前秘书。" };
+		if (!session || session.role !== "worker" || session.parentSessionId !== this.activeSessionId) {
+			return { ok: false, error: "目标任务不存在或不属于当前对话。" };
 		}
 		const trimmed = text.trim();
 		if (!trimmed) return { ok: false, error: "请输入修改要求后再发送。" };
@@ -339,7 +383,7 @@ export class DesktopController {
 
 	getWorkerDetail(workerSessionId: string): WorkerDetailView | null {
 		if (!this.host) return null;
-		return buildWorkerDetail(this.host.runtime, this.host.secretary.id, workerSessionId);
+		return buildWorkerDetail(this.host.runtime, this.activeSessionId, workerSessionId);
 	}
 
 	async previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult> {
