@@ -133,7 +133,7 @@ export interface CapturedNotification {
 export interface ConversationSummaryView {
 	sessionId: string;
 	title: string;
-	status: "idle" | "running" | "waiting_input" | "waiting_approval";
+	status: "idle" | "running" | "waiting_input" | "waiting_approval" | "interrupted";
 	pendingCount: number;
 	updatedAt: number;
 }
@@ -219,6 +219,7 @@ export interface UserChatItem {
 	runId?: string;
 	text: string;
 	createdAt: number;
+	status?: RunStatus;
 }
 
 export interface AssistantChatItem {
@@ -344,6 +345,17 @@ export interface ActionResult {
 	status?: string;
 }
 
+export interface BlockingRunView {
+	runId: string;
+	inputKind: "user" | "notice";
+	status: "interrupted";
+	createdAt: number;
+	summary: string;
+	queuedAfterCount: number;
+	unknownToolCount: number;
+	canResume: boolean;
+}
+
 export interface DesktopSnapshot {
 	ready: boolean;
 	configured: boolean;
@@ -353,7 +365,8 @@ export interface DesktopSnapshot {
 	secretary: {
 		sessionId: string;
 		activeRunId?: string;
-		status: "idle" | "running" | "waiting_input" | "waiting_approval";
+		status: "idle" | "running" | "waiting_input" | "waiting_approval" | "interrupted";
+		blockingRun?: BlockingRunView;
 		errorSummary?: string;
 	};
 	pendingDecisionCount: number;
@@ -376,6 +389,8 @@ export interface MiniBuddyDesktopApi {
 	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
 	sendMessage(text: string, targetSessionId?: string): Promise<ActionResult>;
 	stopRun(sessionId: string, runId: string): Promise<ActionResult>;
+	resumeInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
+	skipInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
 	answerQuestion(sessionId: string, askId: string, text: string): Promise<ActionResult>;
 	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): Promise<ActionResult>;
 	sendWorkerFollowUp(

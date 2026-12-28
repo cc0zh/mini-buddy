@@ -33,7 +33,12 @@ import {
 } from "./config.ts";
 import { parseUnifiedDiffLines } from "./diff.ts";
 import { deleteMemoryView, listActiveMemoriesView } from "./memory-service.ts";
-import { buildDesktopSnapshot, buildWorkerDetail } from "./projection.ts";
+import {
+	buildDesktopSnapshot,
+	buildWorkerDetail,
+	countUnknownBlockingTools,
+	findHeadBlockingRun,
+} from "./projection.ts";
 import {
 	cancelScheduleById,
 	createScheduleFromForm,
@@ -574,6 +579,65 @@ export class DesktopController {
 		const res = this.host.runtime.stopRun(sessionId, runId);
 		this.pushSnapshotNow();
 		return { ok: res.cancelled, ...(res.cancelled ? {} : { error: res.reason ?? "当前运行无法停止。" }) };
+	}
+
+	private verifyInterruptedHead(sessionId: string, runId: string): ActionResult & { runId?: string } {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		if (!this.isOwnedSession(sessionId)) {
+			return { ok: false, error: "无权操作该会话。" };
+		}
+		const runs = this.host.runtime.listRuns(sessionId);
+		const target = runs.find((r) => r.id === runId);
+		if (!target) {
+			return { ok: false, error: "目标中断项不存在或不属于当前对话。" };
+		}
+		if (target.status !== "interrupted") {
+			return { ok: false, error: "该中断项已处理或状态已变化。" };
+		}
+		const head = findHeadBlockingRun(runs);
+		if (!head || head.id !== runId) {
+			return { ok: false, error: "前序仍有未完成的任务，请先处理队首项。" };
+		}
+		return { ok: true, runId };
+	}
+
+	async resumeInterruptedRun(sessionId: string, runId: string): Promise<ActionResult> {
+		const check = this.verifyInterruptedHead(sessionId, runId);
+		if (!check.ok || !this.host) return check;
+		if (countUnknownBlockingTools(this.host.runtime, sessionId, runId) > 0) {
+			return {
+				ok: false,
+				runId,
+				status: "blocked_unknown",
+				error: "检测到有操作结果待核实，为避免重复执行，已阻止自动继续；请核实后选择「跳过并继续」。",
+			};
+		}
+		const res = await this.host.runtime.resumeRun(sessionId, runId);
+		this.pushSnapshotNow();
+		if (res.status === "resumed") {
+			return { ok: true, runId, status: res.status };
+		}
+		if (res.status === "blocked_unknown") {
+			return {
+				ok: false,
+				runId,
+				status: res.status,
+				error: "检测到有操作结果待核实，为避免重复执行，无法直接继续；请确认后选择「跳过并继续」。",
+			};
+		}
+		return { ok: false, runId, status: res.status, error: res.reason ?? "当前中断项无法继续。" };
+	}
+
+	skipInterruptedRun(sessionId: string, runId: string): ActionResult {
+		const check = this.verifyInterruptedHead(sessionId, runId);
+		if (!check.ok || !this.host) return check;
+		const res = this.host.runtime.stopRun(sessionId, runId);
+		this.pushSnapshotNow();
+		return {
+			ok: res.cancelled,
+			runId,
+			...(res.cancelled ? { status: "cancelled" } : { error: res.reason ?? "无法跳过该中断项。" }),
+		};
 	}
 
 	answerQuestion(sessionId: string, askId: string, text: string): ActionResult {

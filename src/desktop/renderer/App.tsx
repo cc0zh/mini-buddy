@@ -1,4 +1,5 @@
 import {
+	AlertTriangle,
 	ArrowDown,
 	ArrowUp,
 	Bell,
@@ -80,6 +81,7 @@ export function App() {
 	// In-memory per-conversation draft map (never persisted to SQLite/IPC logs/model context).
 	const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 	const [sending, setSending] = useState(false);
+	const [recoveryBusy, setRecoveryBusy] = useState(false);
 	const [bannerError, setBannerError] = useState<string | undefined>();
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [activeView, setActiveView] = useState<"chat" | "schedules" | "memory">("chat");
@@ -349,6 +351,30 @@ export function App() {
 		if (!res.ok && res.error) setBannerError(res.error);
 	};
 
+	const handleResumeBlocked = async (sessionId: string, runId: string) => {
+		if (recoveryBusy) return;
+		setRecoveryBusy(true);
+		setBannerError(undefined);
+		try {
+			const res = await window.miniBuddy.resumeInterruptedRun(sessionId, runId);
+			if (!res.ok && res.error) setBannerError(res.error);
+		} finally {
+			setRecoveryBusy(false);
+		}
+	};
+
+	const handleSkipBlocked = async (sessionId: string, runId: string) => {
+		if (recoveryBusy) return;
+		setRecoveryBusy(true);
+		setBannerError(undefined);
+		try {
+			const res = await window.miniBuddy.skipInterruptedRun(sessionId, runId);
+			if (!res.ok && res.error) setBannerError(res.error);
+		} finally {
+			setRecoveryBusy(false);
+		}
+	};
+
 	const handleAnswer = async (sessionId: string, askId: string, text: string) => {
 		setBannerError(undefined);
 		const res = await window.miniBuddy.answerQuestion(sessionId, askId, text);
@@ -400,6 +426,7 @@ export function App() {
 	}
 
 	const isRunning = snapshot.secretary.status === "running";
+	const blockingRun = snapshot.secretary.blockingRun;
 	const hasPanel = Boolean(selectedWorkerId && workerDetail);
 	const totalDirs = snapshot.config.readDirs.length + snapshot.config.writeDirs.length;
 	const shellClass = [
@@ -504,6 +531,8 @@ export function App() {
 											<span className="nav-badge" title={`${conv.pendingCount} 项待确认`}>
 												{conv.pendingCount}
 											</span>
+										) : conv.status === "interrupted" ? (
+											<span className="status-dot interrupted" aria-hidden="true" title="有中断待处理" />
 										) : conv.status === "running" ? (
 											<span className="status-dot running" aria-hidden="true" />
 										) : null}
@@ -568,12 +597,17 @@ export function App() {
 						<span className="topbar-title" title={topTitle}>
 							{topTitle}
 						</span>
-						{isRunning && (
+						{isRunning ? (
 							<span className="topbar-status-pill">
 								<span className="status-dot running" aria-hidden="true" />
 								思考中
 							</span>
-						)}
+						) : blockingRun ? (
+							<span className="topbar-status-pill interrupted">
+								<span className="status-dot interrupted" aria-hidden="true" />
+								待恢复
+							</span>
+						) : null}
 					</div>
 					<div className="topbar-right">
 						<button
@@ -686,9 +720,20 @@ export function App() {
 								<div className="chat-column">
 									{snapshot.chat.map((item) => {
 										if (item.kind === "user") {
+											const statusHint =
+												item.status === "queued"
+													? "排队等待前序完成"
+													: item.status === "interrupted"
+														? "上次退出时中断"
+														: item.status === "cancelled"
+															? "已跳过"
+															: undefined;
 											return (
-												<div key={item.id} className="msg-user">
-													{item.text}
+												<div key={item.id} className="msg-user-wrap">
+													<div className="msg-user">{item.text}</div>
+													{statusHint && (
+														<div className={`msg-user-status ${item.status}`}>{statusHint}</div>
+													)}
 												</div>
 											);
 										}
@@ -798,6 +843,55 @@ export function App() {
 									<ArrowDown size={13} />
 									<span>回到底部</span>
 								</button>
+							)}
+							{blockingRun && (
+								<output className="recovery-banner" data-testid="interrupted-recovery-banner">
+									<div className="recovery-banner-main">
+										<AlertTriangle size={15} className="recovery-banner-icon" aria-hidden="true" />
+										<div className="recovery-banner-body">
+											<div className="recovery-banner-title">
+												{blockingRun.inputKind === "notice"
+													? "上次退出时有一条后台通知被中断"
+													: "上次退出时有一条消息未处理完"}
+											</div>
+											<div className="recovery-banner-desc">
+												{blockingRun.inputKind === "user" && `「${blockingRun.summary}」`}
+												{blockingRun.queuedAfterCount > 0
+													? `${blockingRun.inputKind === "user" ? "，" : ""}后续有 ${blockingRun.queuedAfterCount} 项正在排队等待。`
+													: ""}
+												{!blockingRun.canResume
+													? "检测到有操作结果待核实，为避免重复执行，请勿直接继续。"
+													: blockingRun.inputKind === "notice"
+														? "可继续处理，或跳过它直接接收后续进展。"
+														: "可继续处理，或放弃它后继续后续对话。"}
+											</div>
+										</div>
+									</div>
+									<div className="recovery-banner-actions">
+										{blockingRun.canResume && (
+											<button
+												type="button"
+												className="btn btn-primary"
+												data-testid="recovery-resume-btn"
+												disabled={recoveryBusy}
+												onClick={() =>
+													void handleResumeBlocked(snapshot.secretary.sessionId, blockingRun.runId)
+												}
+											>
+												继续处理
+											</button>
+										)}
+										<button
+											type="button"
+											className="btn"
+											data-testid="recovery-skip-btn"
+											disabled={recoveryBusy}
+											onClick={() => void handleSkipBlocked(snapshot.secretary.sessionId, blockingRun.runId)}
+										>
+											{blockingRun.inputKind === "notice" ? "跳过并继续" : "放弃并继续"}
+										</button>
+									</div>
+								</output>
 							)}
 							{bannerError && (
 								<div className="error-banner" role="alert">

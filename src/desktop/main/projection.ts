@@ -3,6 +3,7 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { PendingRequestRecord, RunRecord, RunStatus, Runtime, StoredMessageRecord } from "../../runtime/index.ts";
 import type {
 	ArtifactRef,
+	BlockingRunView,
 	ChatItem,
 	ConversationSummaryView,
 	DecisionCardView,
@@ -189,6 +190,36 @@ function buildSettledItem(
 	};
 }
 
+const BLOCKING_RUN_STATUSES = new Set<RunStatus>([
+	"running",
+	"waiting_input",
+	"waiting_approval",
+	"ready",
+	"interrupted",
+]);
+
+/** Match `RuntimeStore.getBlockingRun()` ordering (`created_at ASC`, deterministic tie-breakers). */
+export function sortRunsByCreation(runs: readonly RunRecord[]): RunRecord[] {
+	return [...runs].sort((a, b) =>
+		a.createdAt !== b.createdAt
+			? a.createdAt - b.createdAt
+			: a.epoch !== b.epoch
+				? a.epoch - b.epoch
+				: a.id.localeCompare(b.id),
+	);
+}
+
+export function findHeadBlockingRun(runs: readonly RunRecord[]): RunRecord | undefined {
+	return sortRunsByCreation(runs).find((r) => BLOCKING_RUN_STATUSES.has(r.status));
+}
+
+export function countUnknownBlockingTools(runtime: Runtime, sessionId: string, runId: string): number {
+	return runtime
+		.getToolExecutions(sessionId, runId)
+		.filter((t) => t.status === "unknown" || (t.status === "intent" && t.replayPolicy === "never" && !t.retryAllowed))
+		.length;
+}
+
 export function listSecretaryConversations(runtime: Runtime): ConversationSummaryView[] {
 	const secretaries = runtime.listSessions({ role: "secretary" });
 	const out: ConversationSummaryView[] = [];
@@ -203,10 +234,12 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 
 		const secPending = runtime.getPendingRequests(sec.id, false);
 		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
+		const headBlocking = findHeadBlockingRun(runs);
 		let pendingCount = secPending.length;
 		let waitingApproval = secPending.some((p) => p.kind === "approval");
 		let waitingInput = secPending.some((p) => p.kind === "question");
-		let running = runs.some((r) => r.status === "running" || r.status === "ready" || r.status === "queued");
+		const hasInterrupted = headBlocking?.status === "interrupted";
+		let running = !hasInterrupted && runs.some((r) => r.status === "running" || r.status === "ready");
 		let latestAt = Math.max(sec.updatedAt, runs[runs.length - 1]?.updatedAt ?? 0);
 
 		for (const w of workers) {
@@ -223,9 +256,11 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 			? "waiting_approval"
 			: waitingInput
 				? "waiting_input"
-				: running
-					? "running"
-					: "idle";
+				: hasInterrupted
+					? "interrupted"
+					: running
+						? "running"
+						: "idle";
 		out.push({
 			sessionId: sec.id,
 			title,
@@ -350,6 +385,10 @@ export function buildDesktopSnapshot(opts: {
 		const text = extractVisibleText(row.message);
 		if (!text.trim()) continue;
 		if (row.role === "user") {
+			const userRunStatus =
+				run && (run.status === "queued" || run.status === "interrupted" || run.status === "cancelled")
+					? run.status
+					: undefined;
 			timeline.push({
 				sortAt: row.createdAt,
 				seq: row.id,
@@ -359,6 +398,7 @@ export function buildDesktopSnapshot(opts: {
 					runId: row.runId,
 					text: redact(runtime, text, MAX_MESSAGE_CHARS),
 					createdAt: row.createdAt,
+					...(userRunStatus ? { status: userRunStatus } : {}),
 				},
 			});
 		} else if (row.role === "assistant") {
@@ -372,6 +412,27 @@ export function buildDesktopSnapshot(opts: {
 					text: redact(runtime, text, MAX_MESSAGE_CHARS),
 					createdAt: row.createdAt,
 					...(run ? { status: run.status } : {}),
+				},
+			});
+		}
+	}
+
+	for (const run of secRuns) {
+		if (run.triggerChainId !== undefined) continue;
+		if (run.inputKind !== "user") continue;
+		if (run.status !== "queued" && run.status !== "interrupted" && run.status !== "cancelled") continue;
+		const alreadyShown = timeline.some((t) => t.item.kind === "user" && t.item.runId === run.id);
+		if (!alreadyShown && run.promptText.trim()) {
+			timeline.push({
+				sortAt: run.createdAt,
+				seq: 900_000_000 + run.createdAt,
+				item: {
+					kind: "user",
+					id: `queued_user_${run.id}`,
+					runId: run.id,
+					text: redact(runtime, run.promptText, MAX_MESSAGE_CHARS),
+					createdAt: run.createdAt,
+					status: run.status,
 				},
 			});
 		}
@@ -414,18 +475,44 @@ export function buildDesktopSnapshot(opts: {
 	timeline.sort((a, b) => (a.sortAt !== b.sortAt ? a.sortAt - b.sortAt : a.seq - b.seq));
 	const chat = timeline.slice(-MAX_CHAT_ITEMS).map((t) => t.item);
 
-	const activeSecRun = [...secRuns]
-		.reverse()
-		.find((r) => r.status === "running" || r.status === "ready" || r.status === "queued");
+	const headBlockingRun = findHeadBlockingRun(secRuns);
+	const interruptedBlocker = headBlockingRun?.status === "interrupted" ? headBlockingRun : undefined;
+	const blockingRun: BlockingRunView | undefined = interruptedBlocker
+		? (() => {
+				const unknownToolCount = countUnknownBlockingTools(runtime, secretarySessionId, interruptedBlocker.id);
+				const queuedAfterCount = secRuns.filter((r) => r.status === "queued").length;
+				const summary =
+					interruptedBlocker.inputKind === "notice"
+						? "后台任务进度通知"
+						: redactTitle(runtime, interruptedBlocker.promptText, 48) || "上一条消息";
+				return {
+					runId: interruptedBlocker.id,
+					inputKind: interruptedBlocker.inputKind,
+					status: "interrupted",
+					createdAt: interruptedBlocker.createdAt,
+					summary,
+					queuedAfterCount,
+					unknownToolCount,
+					canResume: unknownToolCount === 0,
+				};
+			})()
+		: undefined;
+
+	// Never point `activeRunId` at a trailing `queued` follow-up while an `interrupted` head blocker holds the queue.
+	const activeSecRun = interruptedBlocker
+		? undefined
+		: [...secRuns].reverse().find((r) => r.status === "running" || r.status === "ready");
 	const waitingApproval = secPending.some((p) => p.kind === "approval");
 	const waitingInput = secPending.some((p) => p.kind === "question");
 	const secretaryStatus = waitingApproval
 		? "waiting_approval"
 		: waitingInput
 			? "waiting_input"
-			: activeSecRun
-				? "running"
-				: "idle";
+			: interruptedBlocker
+				? "interrupted"
+				: activeSecRun
+					? "running"
+					: "idle";
 	const latestSecRun = secRuns[secRuns.length - 1];
 
 	return {
@@ -438,6 +525,7 @@ export function buildDesktopSnapshot(opts: {
 			sessionId: secretarySessionId,
 			...(activeSecRun ? { activeRunId: activeSecRun.id } : {}),
 			status: secretaryStatus,
+			...(blockingRun ? { blockingRun } : {}),
 			...(latestSecRun?.status === "failed" && latestSecRun.errorSummary
 				? { errorSummary: redact(runtime, latestSecRun.errorSummary, 600) }
 				: {}),

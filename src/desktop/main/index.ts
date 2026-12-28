@@ -144,6 +144,12 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:stopRun", (_e, sessionId: string, runId: string) =>
 		ctrl.stopRun(String(sessionId ?? ""), String(runId ?? "")),
 	);
+	ipcMain.handle("mb:resumeInterruptedRun", (_e, sessionId: string, runId: string) =>
+		ctrl.resumeInterruptedRun(String(sessionId ?? ""), String(runId ?? "")),
+	);
+	ipcMain.handle("mb:skipInterruptedRun", (_e, sessionId: string, runId: string) =>
+		ctrl.skipInterruptedRun(String(sessionId ?? ""), String(runId ?? "")),
+	);
 	ipcMain.handle("mb:answerQuestion", (_e, sessionId: string, askId: string, text: string) =>
 		ctrl.answerQuestion(String(sessionId ?? ""), String(askId ?? ""), String(text ?? "")),
 	);

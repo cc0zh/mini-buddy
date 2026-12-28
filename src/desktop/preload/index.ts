@@ -13,6 +13,10 @@ const api: MiniBuddyDesktopApi = {
 	pickDirectory: (kind: "read" | "write") => ipcRenderer.invoke("mb:pickDirectory", kind),
 	sendMessage: (text: string, targetSessionId?: string) => ipcRenderer.invoke("mb:sendMessage", text, targetSessionId),
 	stopRun: (sessionId: string, runId: string) => ipcRenderer.invoke("mb:stopRun", sessionId, runId),
+	resumeInterruptedRun: (sessionId: string, runId: string) =>
+		ipcRenderer.invoke("mb:resumeInterruptedRun", sessionId, runId),
+	skipInterruptedRun: (sessionId: string, runId: string) =>
+		ipcRenderer.invoke("mb:skipInterruptedRun", sessionId, runId),
 	answerQuestion: (sessionId: string, askId: string, text: string) =>
 		ipcRenderer.invoke("mb:answerQuestion", sessionId, askId, text),
 	decideApproval: (sessionId: string, askId: string, approved: boolean, note?: string) =>

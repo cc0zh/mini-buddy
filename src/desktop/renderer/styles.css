@@ -1335,6 +1335,81 @@ select:focus-visible {
 	gap: 8px;
 }
 
+.topbar-status-pill.interrupted {
+	background: var(--accent-amber-soft);
+	color: var(--accent-amber);
+}
+
+.msg-user-wrap {
+	align-self: flex-end;
+	max-width: 82%;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 3px;
+}
+.msg-user-wrap .msg-user {
+	max-width: 100%;
+}
+.msg-user-status {
+	font-size: 11.5px;
+	color: var(--text-muted);
+	padding-right: 4px;
+}
+.msg-user-status.interrupted {
+	color: var(--accent-amber);
+}
+
+.recovery-banner {
+	max-width: 720px;
+	margin: 0 auto 8px;
+	padding: 10px 12px;
+	border-radius: var(--radius-card);
+	border: 1px solid var(--accent-amber-ring);
+	background: var(--accent-amber-soft);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.recovery-banner .btn:not(.btn-primary) {
+	background: var(--bg-sheet);
+}
+.recovery-banner-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+	flex: 1 1 260px;
+}
+.recovery-banner-icon {
+	color: var(--accent-amber);
+	flex-shrink: 0;
+	margin-top: 2px;
+}
+.recovery-banner-body {
+	min-width: 0;
+}
+.recovery-banner-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-primary);
+	line-height: 1.4;
+}
+.recovery-banner-desc {
+	font-size: 12px;
+	color: var(--text-secondary);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.recovery-banner-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
 /* Balanced Document-First Right Preview Sheet */
 .side-panel {
 	display: flex;
