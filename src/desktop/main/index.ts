@@ -189,6 +189,11 @@ function registerIpc(ctrl: DesktopController): void {
 	);
 	ipcMain.handle("mb:deleteMemory", (_e, key: string) => ctrl.deleteMemory(String(key ?? "")));
 	ipcMain.handle("mb:setMemoryEnabled", (_e, enabled: boolean) => ctrl.setMemoryEnabled(Boolean(enabled)));
+	ipcMain.handle("mb:getCapabilities", () => ctrl.getCapabilities());
+	ipcMain.handle("mb:setMcpServerEnabled", (_e, serverId: string, enabled: boolean) =>
+		ctrl.setMcpServerEnabled(String(serverId ?? ""), Boolean(enabled)),
+	);
+	ipcMain.handle("mb:restartMcpServer", (_e, serverId: string) => ctrl.restartMcpServer(String(serverId ?? "")));
 	ipcMain.handle("mb:getTrayStatus", () => ({
 		trayAvailable: trayNotifier?.isTrayAvailable() ?? false,
 		hideHintShown: ctrl.isHideHintShown(),

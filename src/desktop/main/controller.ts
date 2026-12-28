@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
+import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
+import { loadTrustedSkillCatalog } from "../../tools/index.ts";
 import {
 	readRegularFileForHashOrPatch,
 	resolveAllowedRoots,
@@ -10,6 +13,7 @@ import {
 import type {
 	ActionResult,
 	ArtifactPreviewResult,
+	CapabilitiesView,
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
@@ -122,12 +126,17 @@ export class DesktopController {
 				apiKeyEnv: this.config.apiKeyEnv,
 				noApiKey: this.config.authMode === "keyless",
 			});
+			const builtinSkillsDir = resolveBuiltinSkillsDir();
+			const mcpDefs = this.getTrustedMcpDefinitions();
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
 				sessionId: this.activeSessionId,
 				modelBundle,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,
+				skillDirs: builtinSkillsDir ? [builtinSkillsDir] : [],
+				mcpDefinitions: mcpDefs,
+				mcpEnabledOverrides: this.config.mcpEnabled,
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				onNotify: (event) => {
@@ -321,6 +330,83 @@ export class DesktopController {
 		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
 		const res = deleteMemoryView(this.host.runtime, this.host.memoryStore, key, this.activeSessionId);
 		if (res.ok) this.pushSnapshotNow();
+		return res;
+	}
+
+	private getTrustedMcpDefinitions(): TrustedMcpServerDefinition[] {
+		const defs: TrustedMcpServerDefinition[] = [];
+		const timeTools = createBuiltinTimeToolsDefinition(true);
+		if (timeTools) defs.push(timeTools);
+		return defs;
+	}
+
+	async getCapabilities(): Promise<CapabilitiesView> {
+		const hasReadDirs = this.config.readDirs.length > 0 || this.config.writeDirs.length > 0;
+		const hasWriteDirs = this.config.writeDirs.length > 0;
+		const hasCalculate = hasReadDirs;
+		if (this.host) {
+			return {
+				hasReadDirs,
+				hasWriteDirs,
+				hasCalculate,
+				skills: this.host.skillCatalog.map((s) => ({
+					name: s.name,
+					description: s.description,
+					available: true,
+				})),
+				mcpServers: this.host.mcpManager.getStatuses(),
+			};
+		}
+		const builtinSkillsDir = resolveBuiltinSkillsDir();
+		const fallbackSkills = builtinSkillsDir ? await loadTrustedSkillCatalog([builtinSkillsDir]).catch(() => []) : [];
+		const defs = this.getTrustedMcpDefinitions();
+		return {
+			hasReadDirs,
+			hasWriteDirs,
+			hasCalculate,
+			skills: fallbackSkills.map((s) => ({
+				name: s.name,
+				description: s.description,
+				available: true,
+			})),
+			mcpServers: defs.map((d) => {
+				const enabled = this.config.mcpEnabled?.[d.id] ?? d.defaultEnabled;
+				return {
+					id: d.id,
+					label: d.label,
+					description: d.description,
+					builtin: d.builtin,
+					runtimeLabel: d.builtin ? "内置运行时（无需全局 Node）" : "可选外部命令",
+					enabled,
+					status: enabled ? "connecting" : "disabled",
+					allowedTools: [...d.allowedTools],
+					discoveredTools: [],
+					skippedTools: [],
+				};
+			}),
+		};
+	}
+
+	async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<ActionResult> {
+		const defs = this.getTrustedMcpDefinitions();
+		if (!defs.some((d) => d.id === serverId)) {
+			return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
+		}
+		const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
+		this.config = { ...this.config, mcpEnabled: nextOverrides };
+		saveDesktopConfig(this.userDataDir, this.config);
+		if (!this.host) return { ok: true };
+		return this.restartHost();
+	}
+
+	async restartMcpServer(serverId: string): Promise<ActionResult> {
+		if (!this.host) return { ok: false, error: "请先完成模型连接设置。" };
+		const defs = this.getTrustedMcpDefinitions();
+		if (!defs.some((d) => d.id === serverId)) {
+			return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
+		}
+		const res = await this.host.mcpManager.restartServer(serverId);
+		this.pushSnapshotNow();
 		return res;
 	}
 

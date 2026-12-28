@@ -39,6 +39,10 @@ const api: MiniBuddyDesktopApi = {
 	listMemories: (query?: string) => ipcRenderer.invoke("mb:listMemories", query),
 	deleteMemory: (key: string) => ipcRenderer.invoke("mb:deleteMemory", key),
 	setMemoryEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setMemoryEnabled", enabled),
+	getCapabilities: () => ipcRenderer.invoke("mb:getCapabilities"),
+	setMcpServerEnabled: (serverId: string, enabled: boolean) =>
+		ipcRenderer.invoke("mb:setMcpServerEnabled", serverId, enabled),
+	restartMcpServer: (serverId: string) => ipcRenderer.invoke("mb:restartMcpServer", serverId),
 	getTrayStatus: () => ipcRenderer.invoke("mb:getTrayStatus"),
 	quitApp: () => ipcRenderer.invoke("mb:quitApp"),
 	subscribe: (listener: (event: DesktopPushEvent) => void) => {

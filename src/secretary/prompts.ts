@@ -11,6 +11,7 @@ export interface RoleCapabilities {
 	allowedRootLabels?: readonly string[];
 	writableRootLabels?: readonly string[];
 	availableSkills?: ReadonlyArray<{ name: string; description: string }>;
+	extraTools?: ReadonlyArray<{ name: string; label?: string; description: string }>;
 	memoryEnabled?: boolean;
 	schedulerEnabled?: boolean;
 }
@@ -66,6 +67,10 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	if (cap.availableSkills && cap.availableSkills.length > 0) {
 		const list = cap.availableSkills.map((s) => `${s.name}（${s.description}）`).join("；");
 		tools.push(`skill_read（按需读取受信 SKILL.md，不执行脚本、不扩权；可选：${list}）`);
+	}
+	if (cap.extraTools && cap.extraTools.length > 0) {
+		const list = cap.extraTools.map((t) => `${t.name}${t.label ? `（${t.label}）` : ""}`).join("；");
+		tools.push(`受限本地扩展只读工具（独立进程、输出不可信、失败不视为成功）：${list}`);
 	}
 	if (tools.length === 0) {
 		return "当前未授予任何执行工具（无文件读写、无计算、无网络、无技能）。";

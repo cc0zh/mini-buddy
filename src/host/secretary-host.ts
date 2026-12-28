@@ -1,5 +1,7 @@
 import path from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import type { AgentTool } from "../engine/index.ts";
+import { McpManager, type TrustedMcpServerDefinition } from "../mcp/manager.ts";
 import { MemoryStore } from "../memory/index.ts";
 import {
 	createCustomOpenAIProvider,
@@ -108,6 +110,7 @@ export interface WorkerBindingFactoryOptions {
 	allowDomains: readonly string[];
 	searchProvider?: WebSearchProvider;
 	skillCatalog: readonly SkillEntry[];
+	extraTools?: readonly AgentTool<any, any>[] | (() => readonly AgentTool<any, any>[]);
 	model: Model<Api>;
 	authSource: string;
 	maxTurns: number;
@@ -155,6 +158,16 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 		if (opts.skillCatalog.length > 0) {
 			tools.push(createSkillReadTool(opts.skillCatalog));
 		}
+		if (opts.extraTools) {
+			const extras = typeof opts.extraTools === "function" ? opts.extraTools() : opts.extraTools;
+			const usedNames = new Set(tools.map((t) => (typeof t === "object" && "tool" in t ? t.tool.name : t.name)));
+			for (const ext of extras) {
+				if (!usedNames.has(ext.name)) {
+					tools.push(ext);
+					usedNames.add(ext.name);
+				}
+			}
+		}
 		return {
 			tools,
 			model: opts.model,
@@ -171,6 +184,8 @@ export interface OpenSecretaryHostOptions {
 	allowDirs: readonly string[];
 	allowWriteDirs: readonly string[];
 	skillDirs?: readonly string[];
+	mcpDefinitions?: readonly TrustedMcpServerDefinition[];
+	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
 	enableWeb?: boolean;
 	allowDomains?: readonly string[];
@@ -195,6 +210,8 @@ export interface SecretaryHostHandle {
 	scheduler: Scheduler;
 	coordinator: SecretaryCoordinator;
 	secretary: SessionRecord;
+	mcpManager: McpManager;
+	skillCatalog: SkillEntry[];
 	readRoots: string[];
 	writeRoots: string[];
 	close(): Promise<void>;
@@ -226,6 +243,25 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 
 	const allReadRoots = [...allowDirs, ...allowWriteDirs];
 	const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
+	const reservedToolNames = [
+		"file_list",
+		"file_read",
+		"file_write",
+		"file_patch",
+		"calculate",
+		"web_search",
+		"web_fetch",
+		"skill_read",
+		"ask_user",
+		"history_read",
+	];
+	const mcpManager = new McpManager({
+		definitions: opts.mcpDefinitions ?? [],
+		reservedToolNames,
+		enabledOverrides: opts.mcpEnabledOverrides,
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
+	});
+	await mcpManager.startAll();
 	const searchProvider = enableWeb
 		? resolveWebSearchProvider(opts.searchProvider ?? "auto", { apiKeyEnv: opts.searchApiKeyEnv })
 		: undefined;
@@ -237,6 +273,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		allowDomains,
 		searchProvider,
 		skillCatalog,
+		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
 		model: opts.modelBundle.model,
 		authSource: opts.modelBundle.authSource,
 		maxTurns,
@@ -290,6 +327,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			allowedRootLabels: allowDirs.map((d) => path.basename(d)),
 			writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),
 			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			extraTools: mcpManager.getToolBindings().map((b) => ({
+				name: b.toolName,
+				label: b.label,
+				description: b.description,
+			})),
 			schedulerEnabled: true,
 		},
 		createWorkerBinding,
@@ -318,6 +360,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		scheduler,
 		coordinator,
 		secretary,
+		mcpManager,
+		skillCatalog,
 		readRoots: allowDirs,
 		writeRoots: allowWriteDirs,
 		async close() {
@@ -325,6 +369,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			closed = true;
 			scheduler.stop();
 			coordinator.stop();
+			await mcpManager.closeAll();
 			await runtime.close();
 		},
 	};

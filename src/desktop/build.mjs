@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -21,6 +22,7 @@ async function run() {
 		external: [
 			"electron",
 			"@earendil-works/pi-ai",
+			"@earendil-works/pi-mcp",
 			"@earendil-works/pi-schema",
 			"croner",
 			"node:*",
@@ -50,6 +52,14 @@ async function run() {
 			target: "es2024",
 		},
 	});
+
+	// Copy bundled read-only resources (built-in skills + built-in stdio MCP servers) next to main.mjs.
+	const srcResources = path.join(rootDir, "resources");
+	const dstResources = path.join(outDir, "resources");
+	if (fs.existsSync(srcResources)) {
+		fs.rmSync(dstResources, { recursive: true, force: true });
+		fs.cpSync(srcResources, dstResources, { recursive: true });
+	}
 }
 
 run().catch((error) => {

@@ -16,6 +16,42 @@ export interface DesktopConfig {
 	lastSessionId?: string;
 	memoryEnabled?: boolean;
 	hideHintShown?: boolean;
+	mcpEnabled?: Record<string, boolean>;
+}
+
+export interface McpServerView {
+	id: string;
+	label: string;
+	description: string;
+	builtin: boolean;
+	runtimeLabel: string;
+	enabled: boolean;
+	status: "connected" | "disabled" | "error" | "connecting";
+	error?: string;
+	allowedTools: string[];
+	discoveredTools: Array<{
+		rawName: string;
+		toolName: string;
+		label: string;
+		description: string;
+		allowed: boolean;
+	}>;
+	skippedTools: Array<{ rawName: string; reason: string }>;
+	serverInfo?: { name: string; version: string };
+}
+
+export interface SkillInfoView {
+	name: string;
+	description: string;
+	available: boolean;
+}
+
+export interface CapabilitiesView {
+	hasReadDirs: boolean;
+	hasWriteDirs: boolean;
+	hasCalculate: boolean;
+	skills: SkillInfoView[];
+	mcpServers: McpServerView[];
 }
 
 export interface ScheduleFormInput {
@@ -364,6 +400,9 @@ export interface MiniBuddyDesktopApi {
 	listMemories(query?: string): Promise<MemoryListView>;
 	deleteMemory(key: string): Promise<ActionResult>;
 	setMemoryEnabled(enabled: boolean): Promise<ActionResult>;
+	getCapabilities(): Promise<CapabilitiesView>;
+	setMcpServerEnabled(serverId: string, enabled: boolean): Promise<ActionResult>;
+	restartMcpServer(serverId: string): Promise<ActionResult>;
 	getTrayStatus(): Promise<{ trayAvailable: boolean; hideHintShown: boolean }>;
 	quitApp(): Promise<void>;
 	subscribe(listener: (event: DesktopPushEvent) => void): () => void;

@@ -6,6 +6,20 @@ import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../s
 
 const CONFIG_FILENAME = "desktop-config.json";
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
+const SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function sanitizeMcpEnabled(input: unknown, fallback?: Record<string, boolean>): Record<string, boolean> {
+	if (!input || typeof input !== "object" || Array.isArray(input)) {
+		return fallback ? { ...fallback } : {};
+	}
+	const out: Record<string, boolean> = {};
+	for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+		if (SERVER_ID_RE.test(k) && typeof v === "boolean") {
+			out[k] = v;
+		}
+	}
+	return out;
+}
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	baseUrl: "",
@@ -18,6 +32,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	theme: "system",
 	memoryEnabled: true,
 	hideHintShown: false,
+	mcpEnabled: {},
 };
 
 function sanitizeDirList(input: unknown): string[] {
@@ -56,6 +71,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 	const memoryEnabled = typeof raw?.memoryEnabled === "boolean" ? raw.memoryEnabled : (fallback.memoryEnabled ?? true);
 	const hideHintShown =
 		typeof raw?.hideHintShown === "boolean" ? raw.hideHintShown : (fallback.hideHintShown ?? false);
+	const mcpEnabled =
+		raw?.mcpEnabled !== undefined ? sanitizeMcpEnabled(raw.mcpEnabled) : sanitizeMcpEnabled(fallback.mcpEnabled);
 
 	return {
 		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
@@ -69,6 +86,7 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		...(lastSessionId ? { lastSessionId } : {}),
 		memoryEnabled,
 		hideHintShown,
+		mcpEnabled,
 	};
 }
 
@@ -137,6 +155,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		...(config.lastSessionId ? { lastSessionId: config.lastSessionId } : {}),
 		memoryEnabled: config.memoryEnabled ?? true,
 		hideHintShown: config.hideHintShown ?? false,
+		mcpEnabled: sanitizeMcpEnabled(config.mcpEnabled),
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;
 	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
