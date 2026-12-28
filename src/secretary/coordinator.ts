@@ -192,6 +192,39 @@ export class SecretaryCoordinator {
 	}
 
 	/**
+	 * Cancel unstarted `queued` waiting_input/waiting_approval notice runs whose
+	 * authoritative request is no longer `pending`, preventing premature/duplicate
+	 * reports while keeping `source_event_id` persisted so the event is never re-sent.
+	 */
+	private pruneStaleQueuedWaitingNotices(parentId: string): number {
+		let pruned = 0;
+		for (const run of this.runtime.listRuns(parentId)) {
+			if (run.status !== "queued" || run.inputKind !== "notice" || run.sourceEventId === undefined) continue;
+			const jsonLine = run.promptText.split("\n").find((l) => l.startsWith("{"));
+			if (!jsonLine) continue;
+			let parsed: Record<string, unknown>;
+			try {
+				parsed = JSON.parse(jsonLine) as Record<string, unknown>;
+			} catch {
+				continue;
+			}
+			const evType = parsed.eventType;
+			if (evType !== "run.waiting_input" && evType !== "run.waiting_approval") continue;
+			const childSessionId = typeof parsed.childSessionId === "string" ? parsed.childSessionId : undefined;
+			const childRunId = typeof parsed.childRunId === "string" ? parsed.childRunId : undefined;
+			const askId = typeof parsed.askId === "string" ? parsed.askId : undefined;
+			if (!childSessionId || !childRunId || !askId) continue;
+			const childRun = this.runtime.getRun(childSessionId, childRunId);
+			const req = this.runtime.getPendingRequests(childSessionId, true).find((p) => p.id === askId);
+			const expectedStatus = evType === "run.waiting_input" ? "waiting_input" : "waiting_approval";
+			if (!req || req.status !== "pending" || !childRun || childRun.status !== expectedStatus) {
+				if (this.runtime.stopRun(parentId, run.id).cancelled) pruned++;
+			}
+		}
+		return pruned;
+	}
+
+	/**
 	 * Explicit, idempotent delivery scan over persisted undelivered child events.
 	 * Safe to call after process restart (zero effect on already-delivered events).
 	 */
@@ -205,6 +238,14 @@ export class SecretaryCoordinator {
 		try {
 			do {
 				this.rescanRequested = false;
+				const secretaries = parentSessionId
+					? [this.runtime.getSession(parentSessionId)].filter(
+							(s): s is SessionRecord => s !== undefined && s.role === "secretary",
+						)
+					: this.runtime.listSessions({ role: "secretary" });
+				for (const sec of secretaries) {
+					this.pruneStaleQueuedWaitingNotices(sec.id);
+				}
 				const PAGE_SIZE = 100;
 				let afterEventId = 0;
 				while (true) {
@@ -296,6 +337,8 @@ export class SecretaryCoordinator {
 							payload.pendingKind = req.kind;
 							payload.questionOrApproval = req.prompt;
 							payload.requiresUserApproval = req.kind === "approval";
+							payload.note =
+								"若 session_read 显示此 askId 已非 pending（如已批准/已答复/已取消），则本提醒已失效：仅简短确认已处理，不要提前汇报最终结论，请等待对应的终态通知。";
 						} else if (ev.type === "run.failed" && childRun.errorSummary) {
 							payload.errorSummary = childRun.errorSummary;
 						} else if (ev.type === "run.completed") {
