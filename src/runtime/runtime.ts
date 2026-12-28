@@ -2027,8 +2027,13 @@ export class Runtime {
 				resolveRef: (msg) => refByMessageObj.get(msg),
 				getInjectedViewMessages: viewProvider,
 				projectMessageForView: viewProjector,
-				getSummary: () => this.store.getSessionSummary(ctx.sessionId),
-				saveSummary: (summary) => this.store.upsertSessionSummary(ctx.sessionId, summary),
+				// Keep scheduled trigger chains strictly isolated from the normal user session summary.
+				getSummary: () =>
+					run.triggerChainId !== undefined ? undefined : this.store.getSessionSummary(ctx.sessionId),
+				saveSummary: (summary) => {
+					if (run.triggerChainId !== undefined) return false;
+					return this.store.upsertSessionSummary(ctx.sessionId, summary);
+				},
 				redactor: this.redactor,
 				now: this.now,
 				isCancelled: () => ctx.cancelled || this.closing,

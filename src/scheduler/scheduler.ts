@@ -642,6 +642,39 @@ export class Scheduler {
 		this.timer.unref?.();
 	}
 
+	/**
+	 * Structurally prevent a cancelled/paused/stale-revision scheduled run from starting new Worker work.
+	 */
+	canDelegateForChain(
+		ownerSessionId: string,
+		triggerChainId: string,
+	): { allowed: true } | { allowed: false; reason: string } {
+		const occ = this.store.getRunById(triggerChainId, ownerSessionId);
+		if (!occ || occ.action !== "run") {
+			return { allowed: false, reason: `Scheduled run "${triggerChainId}" not found for this session.` };
+		}
+		if (occ.status !== "dispatched" && occ.status !== "pending") {
+			return { allowed: false, reason: `Scheduled run "${triggerChainId}" is already settled (${occ.status}).` };
+		}
+		const sched = this.store.getSchedule(occ.scheduleId, ownerSessionId);
+		if (!sched || sched.cancelledAt !== undefined) {
+			return { allowed: false, reason: "Schedule was cancelled; refusing to start new Worker work." };
+		}
+		// For a `once` run, claiming the slot sets enabled=0 AND completed_at!=null immediately.
+		// Only block when the user explicitly paused it (enabled=0 with completed_at still undefined).
+		if (!sched.enabled && sched.completedAt === undefined) {
+			return { allowed: false, reason: "Schedule is paused; refusing to start new Worker work." };
+		}
+		if (sched.revision !== occ.revision || sched.stateEpoch !== occ.stateEpoch) {
+			return {
+				allowed: false,
+				reason:
+					"Schedule was modified after this run started; refusing to start new Worker work for the stale plan.",
+			};
+		}
+		return { allowed: true };
+	}
+
 	// ──────────────────── Structured Report for Scheduled Run ────────────────────
 
 	reportOutcome(
@@ -689,12 +722,44 @@ export class Scheduler {
 
 		const cleanSummary = normalizeMessage(input.summary);
 		const cleanState = normalizeObservationState(input.observationState);
+		const sched = this.store.getSchedule(occ.scheduleId, ownerSessionId);
+
+		// Late report after schedule cancellation: suppress notification & state mutation, preserve audit detail.
+		if (!sched || sched.cancelledAt !== undefined) {
+			const detail = `Schedule cancelled while run was in flight; late report suppressed. Summary: ${cleanSummary}`;
+			this.store.settleOccurrence(occ.id, "cancelled", detail, ["pending", "dispatched"]);
+			const payload = { scheduleRunId: occ.id, status: "cancelled", observationSaved: false };
+			if (mutationId) {
+				this.store.saveMutation(mutationId, ownerSessionId, "report", occ.scheduleId, payload);
+			}
+			return { ok: true, value: payload };
+		}
+
+		const chainRuns = this.inspectChainRuns?.(targetRunId) ?? [];
+		const childRuns = chainRuns.filter((r) => r.isChild);
+		const activeChild = childRuns.find((r) => ACTIVE_RUNTIME_STATUSES.has(r.status));
+		if (activeChild) {
+			return {
+				ok: false,
+				code: "PREMATURE_REPORT",
+				error: `Cannot settle scheduled run while child Worker run "${activeChild.runId}" is still "${activeChild.status}". Wait for all delegated Workers to finish.`,
+			};
+		}
 
 		if (input.outcome === "quiet") {
-			// Structurally forbid hiding failed/interrupted/cancelled or waiting child Workers as "quiet"!
-			const chainRuns = this.inspectChainRuns?.(targetRunId) ?? [];
-			const badChild = chainRuns.find(
-				(r) => r.isChild && (FAILED_RUNTIME_STATUSES.has(r.status) || WAITING_RUNTIME_STATUSES.has(r.status)),
+			if (childRuns.length === 0) {
+				return {
+					ok: false,
+					code: "NO_WORKER_EXECUTED",
+					error: "Cannot mark quiet before any delegated Worker has completed the check. Delegate a Worker first or report the issue with outcome='notify'.",
+				};
+			}
+			// Structurally forbid hiding failed/interrupted/cancelled/waiting or incomplete child Workers as "quiet"!
+			const badChild = childRuns.find(
+				(r) =>
+					FAILED_RUNTIME_STATUSES.has(r.status) ||
+					WAITING_RUNTIME_STATUSES.has(r.status) ||
+					r.status !== "completed",
 			);
 			if (badChild) {
 				return {
@@ -709,7 +774,7 @@ export class Scheduler {
 
 		let observationSaved = false;
 		if (cleanState !== undefined) {
-			// Guarded by state_epoch: if user updated task/condition mid-flight, stale observation is discarded!
+			// Guarded by enabled=1, cancelled_at IS NULL, and state_epoch: stale/paused/updated plans cannot overwrite!
 			observationSaved = this.store.saveObservationState(occ.scheduleId, ownerSessionId, occ.stateEpoch, cleanState);
 		}
 

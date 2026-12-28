@@ -310,6 +310,14 @@ export class SecretaryCoordinator {
 			workerSystemPrompt: workerPrompt,
 			createWorkerBinding: this.createWorkerBinding,
 			maxPreviewChars: this.maxPreviewChars,
+			canDelegateForRun: this.scheduler
+				? (execCtx) => {
+						const run = this.runtime.getRun(execCtx.sessionId, execCtx.runId);
+						if (!run?.triggerChainId) return true;
+						const check = this.scheduler!.canDelegateForChain(session.id, run.triggerChainId);
+						return check.allowed ? true : check.reason;
+					}
+				: undefined,
 		});
 		if (memoryEnabled && this.memory) {
 			const memStore = this.memory.store;

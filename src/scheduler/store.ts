@@ -3,12 +3,7 @@ import type { ScheduleAction, ScheduleKind, ScheduleRecord, ScheduleRunRecord, S
 
 const SCHEDULER_SCHEMA_VERSION = 2;
 
-const SCHEDULER_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS scheduler_schema_meta (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
+const SCHEDULES_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS schedules (
 	id TEXT PRIMARY KEY,
 	owner_session_id TEXT NOT NULL,
@@ -34,10 +29,9 @@ CREATE TABLE IF NOT EXISTS schedules (
 	updated_at INTEGER NOT NULL,
 	completed_at INTEGER,
 	cancelled_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_schedules_owner ON schedules(owner_session_id, cancelled_at, next_run_at_ms);
-CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, cancelled_at, completed_at, next_run_at_ms);
+);`;
 
+const SCHEDULE_RUNS_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS schedule_runs (
 	id TEXT PRIMARY KEY,
 	schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
@@ -59,7 +53,19 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
 	UNIQUE(schedule_id, scheduled_for_ms)
+);`;
+
+const SCHEDULER_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS scheduler_schema_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
 );
+
+${SCHEDULES_TABLE_SQL}
+CREATE INDEX IF NOT EXISTS idx_schedules_owner ON schedules(owner_session_id, cancelled_at, next_run_at_ms);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, cancelled_at, completed_at, next_run_at_ms);
+
+${SCHEDULE_RUNS_TABLE_SQL}
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON schedule_runs(schedule_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_wall ON schedule_runs(schedule_id, revision, wall_clock_key)
 	WHERE wall_clock_key IS NOT NULL;
@@ -238,32 +244,7 @@ export class SchedulerStore {
 					if (schedSql !== undefined && !schedSql.includes("'run'")) {
 						this.db.exec(`
 							ALTER TABLE schedules RENAME TO schedules_v1_bak;
-							CREATE TABLE schedules (
-								id TEXT PRIMARY KEY,
-								owner_session_id TEXT NOT NULL,
-								name TEXT NOT NULL,
-								kind TEXT NOT NULL CHECK (kind IN ('once', 'cron')),
-								action TEXT NOT NULL CHECK (action IN ('notify', 'run')),
-								at_ms INTEGER,
-								cron_expr TEXT,
-								timezone TEXT NOT NULL,
-								message TEXT NOT NULL,
-								enabled INTEGER NOT NULL DEFAULT 1,
-								revision INTEGER NOT NULL DEFAULT 1,
-								state_epoch INTEGER NOT NULL DEFAULT 1,
-								last_state_json TEXT,
-								next_run_at_ms INTEGER,
-								last_scheduled_for_ms INTEGER,
-								last_wall_clock_key TEXT,
-								last_delivered_at_ms INTEGER,
-								missed_count INTEGER NOT NULL DEFAULT 0,
-								last_missed_at_ms INTEGER,
-								create_mutation_id TEXT UNIQUE,
-								created_at INTEGER NOT NULL,
-								updated_at INTEGER NOT NULL,
-								completed_at INTEGER,
-								cancelled_at INTEGER
-							);
+							${SCHEDULES_TABLE_SQL}
 							INSERT INTO schedules (
 								id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
 								enabled, revision, state_epoch, last_state_json, next_run_at_ms, last_scheduled_for_ms,
@@ -282,28 +263,7 @@ export class SchedulerStore {
 					if (runsSql !== undefined && !runsSql.includes("'dispatched'")) {
 						this.db.exec(`
 							ALTER TABLE schedule_runs RENAME TO schedule_runs_v1_bak;
-							CREATE TABLE schedule_runs (
-								id TEXT PRIMARY KEY,
-								schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
-								owner_session_id TEXT NOT NULL,
-								revision INTEGER NOT NULL,
-								state_epoch INTEGER NOT NULL DEFAULT 1,
-								action TEXT NOT NULL DEFAULT 'notify' CHECK (action IN ('notify', 'run')),
-								runtime_run_id TEXT,
-								scheduled_for_ms INTEGER NOT NULL,
-								wall_clock_key TEXT,
-								status TEXT NOT NULL CHECK (status IN ('pending', 'dispatched', 'delivered', 'quiet', 'uncertain', 'failed', 'skipped_missed', 'skipped_paused', 'skipped_busy', 'cancelled')),
-								delayed INTEGER NOT NULL DEFAULT 0,
-								missed_count INTEGER,
-								missed_from_ms INTEGER,
-								missed_to_ms INTEGER,
-								attempt_at_ms INTEGER NOT NULL,
-								delivered_at_ms INTEGER,
-								detail TEXT,
-								created_at INTEGER NOT NULL,
-								updated_at INTEGER NOT NULL,
-								UNIQUE(schedule_id, scheduled_for_ms)
-							);
+							${SCHEDULE_RUNS_TABLE_SQL}
 							INSERT INTO schedule_runs (
 								id, schedule_id, owner_session_id, revision, state_epoch, action, runtime_run_id,
 								scheduled_for_ms, wall_clock_key, status, delayed, missed_count, missed_from_ms,
@@ -591,7 +551,7 @@ export class SchedulerStore {
 		const info = this.db
 			.prepare(
 				`UPDATE schedules SET last_state_json = ?, updated_at = ?
-				 WHERE id = ? AND owner_session_id = ? AND state_epoch = ? AND cancelled_at IS NULL`,
+				 WHERE id = ? AND owner_session_id = ? AND state_epoch = ? AND enabled = 1 AND cancelled_at IS NULL`,
 			)
 			.run(stateText, this.now(), scheduleId, ownerSessionId, expectedStateEpoch);
 		return Number(info.changes) === 1;
@@ -788,7 +748,7 @@ export class SchedulerStore {
 
 	settleOccurrence(
 		runRecordId: string,
-		status: "delivered" | "quiet" | "uncertain" | "failed" | "skipped_missed",
+		status: "delivered" | "quiet" | "uncertain" | "failed" | "skipped_missed" | "cancelled",
 		detail?: string,
 		allowedFrom: readonly ScheduleRunStatus[] = ["pending", "dispatched"],
 	): boolean {

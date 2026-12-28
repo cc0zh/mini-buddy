@@ -164,7 +164,6 @@ describe("M7 Increment 2: Cron/Once × Run, independent trigger chains, quiet re
 			callCounter++;
 			const id = `r_${callCounter}`;
 			const isWorker = hasToolNamed(body, "file_read");
-			const inputJson = JSON.stringify(body.input ?? "");
 			const lastUser = getLastUserText(body);
 
 			if (isWorker) {

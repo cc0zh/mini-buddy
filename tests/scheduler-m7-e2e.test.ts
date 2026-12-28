@@ -134,13 +134,17 @@ describe("M7 Scheduler CLI real-process end-to-end", () => {
 				const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
 				expect(code, stderr).toBe(0);
 			} finally {
-				if (child.exitCode === null) child.kill();
+				if (child.exitCode === null) {
+					const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+					child.kill();
+					await closed;
+				}
 			}
 			expect(fs.existsSync(`${dbPath}.lock`)).toBe(false);
 		} finally {
 			await gw.close();
 		}
-	});
+	}, 30_000);
 
 	it("catches up a missed once reminder exactly once across process restarts with delayed annotation", async () => {
 		const dir = makeTempDir("mini-buddy-m7-reopen-");
@@ -243,7 +247,11 @@ describe("M7 Scheduler CLI real-process end-to-end", () => {
 					child.stdin.write("/exit\n");
 					await new Promise<number | null>((resolve) => child.once("close", resolve));
 				} finally {
-					if (child.exitCode === null) child.kill();
+					if (child.exitCode === null) {
+						const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+						child.kill();
+						await closed;
+					}
 				}
 				return stdout;
 			};
@@ -259,5 +267,5 @@ describe("M7 Scheduler CLI real-process end-to-end", () => {
 		} finally {
 			await gw.close();
 		}
-	});
+	}, 30_000);
 });

@@ -27,6 +27,8 @@ export interface SecretaryToolsOptions {
 	maxPreviewChars?: number;
 	/** Total JSON character budget for session_read overview responses (default 16,000, hard max 32,000). */
 	maxResponseChars?: number;
+	/** Optional host guard checked before `session_create`/`session_send` starts new Worker work. */
+	canDelegateForRun?: (execCtx: { sessionId: string; runId: string; toolCallId: string }) => true | string;
 }
 
 const DEFAULT_MAX_PREVIEW_CHARS = 1_200;
@@ -248,6 +250,12 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				const execCtx = getToolExecutionContext();
 				if (!execCtx || execCtx.sessionId !== secretarySessionId) {
 					return jsonResult({ ok: false, error: "Invalid secretary tool execution context." }, true);
+				}
+				if (opts.canDelegateForRun) {
+					const allowed = opts.canDelegateForRun(execCtx);
+					if (allowed !== true) {
+						return jsonResult({ ok: false, code: "DELEGATION_BLOCKED", error: allowed }, true);
+					}
 				}
 				const out = ensureWorkerBoundAndDispatched(opts, params, execCtx.runId, toolCallId);
 				return jsonResult({ ok: true, ...out });
@@ -752,6 +760,12 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				const execCtx = getToolExecutionContext();
 				if (!execCtx || execCtx.sessionId !== secretarySessionId) {
 					return jsonResult({ ok: false, error: "Invalid secretary tool execution context." }, true);
+				}
+				if (opts.canDelegateForRun) {
+					const allowed = opts.canDelegateForRun(execCtx);
+					if (allowed !== true) {
+						return jsonResult({ ok: false, code: "DELEGATION_BLOCKED", error: allowed }, true);
+					}
 				}
 
 				if (params.mode === "steer") {
