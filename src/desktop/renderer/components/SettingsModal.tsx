@@ -31,6 +31,11 @@ const MCP_STATUS_CLASS: Record<McpServerView["status"], string> = {
 	connecting: "pill amber",
 };
 
+const SKILL_DISPLAY_NAME: Record<string, string> = {
+	"meeting-brief": "会议简报整理",
+	"source-fact-check": "来源核查与修订",
+};
+
 export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 	const [tab, setTab] = useState<SettingsTab>("model");
 	const [baseUrl, setBaseUrl] = useState(config.baseUrl);
@@ -319,20 +324,19 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 							<div className="cap-trust-note">
 								<ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 1 }} />
 								<span>
-									所有扩展服务均由主进程白名单控制，独立进程运行且<strong>不继承宿主环境变量</strong>
-									。模型与工作目录无权启动任意命令或扩大权限；文件写入始终需要你逐次确认。
+									以下工具均为内置只读辅助能力，仅按你的授权开关运行，不会访问无关电脑环境或修改文件；任何新建或改写文件都会先请你确认。
 								</span>
 							</div>
 
 							<div className="cap-section">
 								<div className="cap-section-title">
 									<Wrench size={13} />
-									<span>本地扩展服务（stdio MCP）</span>
+									<span>本地扩展工具</span>
 								</div>
 								{!caps ? (
 									<div className="field-hint">正在读取当前能力状态…</div>
 								) : caps.mcpServers.length === 0 ? (
-									<div className="field-hint">当前未注册扩展服务，普通对话与文件整理仍可正常使用。</div>
+									<div className="field-hint">当前未开启扩展工具，普通对话与文件整理仍可正常使用。</div>
 								) : (
 									caps.mcpServers.map((srv) => (
 										<div key={srv.id} className="cap-card" data-testid={`mcp-server-${srv.id}`}>
@@ -366,14 +370,10 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 													</button>
 												</div>
 											</div>
-											<div className="field-hint">{srv.description}</div>
-											<div className="cap-meta-line">
-												<span>运行方式：{srv.runtimeLabel}</span>
-												{srv.serverInfo && (
-													<span>
-														· {srv.serverInfo.name} v{srv.serverInfo.version}
-													</span>
-												)}
+											<div className="field-hint">
+												{srv.builtin
+													? "用于在本地精确换算不同时区、夏令时、工作重叠时段与相对日期，无需联网。"
+													: srv.description}
 											</div>
 											{srv.error && (
 												<div className="field-hint" style={{ color: "var(--accent-red)" }}>
@@ -386,13 +386,25 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 														<span
 															key={t.toolName}
 															className={`pill${t.allowed ? " blue" : ""}`}
-															title={t.allowed ? t.description : "未列入主机允许清单"}
+															title={t.allowed ? t.description : "当前未开放使用"}
 														>
 															{t.label}
 														</span>
 													))}
 												</div>
 											)}
+											<details className="memory-details">
+												<summary>技术详情</summary>
+												<div className="memory-details-body">
+													<span className="tool-item-tech">服务标识：{srv.id}</span>
+													<span className="tool-item-tech">运行方式：{srv.runtimeLabel}</span>
+													{srv.serverInfo && (
+														<span className="tool-item-tech">
+															{srv.serverInfo.name} v{srv.serverInfo.version}
+														</span>
+													)}
+												</div>
+											</details>
 										</div>
 									))
 								)}
@@ -401,20 +413,26 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 							<div className="cap-section">
 								<div className="cap-section-title">
 									<BookOpen size={13} />
-									<span>内置参考方法（按需加载）</span>
+									<span>内置整理方法</span>
 								</div>
 								{!caps || caps.skills.length === 0 ? (
-									<div className="field-hint">暂未发现内置参考方法。</div>
+									<div className="field-hint">暂未发现内置整理方法。</div>
 								) : (
 									caps.skills.map((sk) => (
 										<div key={sk.name} className="cap-card" data-testid={`skill-item-${sk.name}`}>
 											<div className="cap-card-head">
 												<div className="cap-badges">
-													<strong>{sk.name}</strong>
+													<strong>{SKILL_DISPLAY_NAME[sk.name] ?? sk.name}</strong>
 													<span className="pill green">只读可用</span>
 												</div>
 											</div>
 											<div className="field-hint">{sk.description}</div>
+											<details className="memory-details">
+												<summary>技术详情</summary>
+												<div className="memory-details-body">
+													<span className="tool-item-tech">方法标识：{sk.name}</span>
+												</div>
+											</details>
 										</div>
 									))
 								)}

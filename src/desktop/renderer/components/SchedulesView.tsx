@@ -272,7 +272,7 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 															? "已完成"
 															: "已取消"}
 										</span>
-										<span className="pill">{s.action === "run" ? "后台检查" : "直接提醒"}</span>
+										<span className="pill">{s.action === "run" ? "执行检查" : "直接提醒"}</span>
 										<strong className="mgmt-card-title" title={s.name}>
 											{s.name}
 										</strong>
@@ -393,8 +393,8 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 										value={action}
 										onChange={(e) => setAction(e.target.value as "notify" | "run")}
 									>
-										<option value="notify">仅提醒我（到点通知）</option>
-										<option value="run">后台检查（有变化或异常才通知）</option>
+										<option value="notify">仅提醒我（到点原样提醒，不调用模型）</option>
+										<option value="run">执行检查（会调用模型和工具；有变化或异常才通知）</option>
 									</select>
 								</div>
 								<div className="field">
@@ -492,7 +492,10 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 								/>
 							</div>
 							<div className="field-hint">
-								时区：{defaultTz}。关闭窗口后仍会在后台按时运行；彻底退出或电脑休眠期间无法准时提醒。
+								{action === "run"
+									? "到点后会启动助手核对材料；无变化保持安静，有变化、需确认或异常时再提醒你。"
+									: "到点后直接弹出上面的文字提醒，不会调用模型或修改文件。"}{" "}
+								时区：{defaultTz}。关闭窗口后仍会继续工作；彻底退出或电脑休眠期间无法准时提醒。
 							</div>
 						</div>
 						<div className="modal-footer">
