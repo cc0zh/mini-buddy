@@ -3,9 +3,12 @@ import { pathToFileURL } from "node:url";
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
 import type { Agent, AgentEvent, AgentMessage, AgentTool, StreamFn } from "../engine/index.ts";
 import {
+	type AgentLimitReached,
 	createConversationAgent,
 	createCustomOpenAIProvider,
 	createModelRegistry,
+	DEFAULT_MAX_TOOL_CALLS,
+	DEFAULT_MAX_TURNS,
 	listProvidersWithAuth,
 	listToolCapableModels,
 	type SupportedCustomApi,
@@ -25,6 +28,10 @@ export interface DevChatArgs {
 	allowDirs: string[];
 	/** Enable `calculate` tool even when no `--allow-dir` is passed. */
 	enableCalculate: boolean;
+	/** Per-run maximum model turns (defaults to `DEFAULT_MAX_TURNS`). */
+	maxTurns: number;
+	/** Per-run maximum validated tool calls (defaults to `DEFAULT_MAX_TOOL_CALLS`). */
+	maxToolCalls: number;
 	listProviders: boolean;
 	listModels: boolean;
 	help: boolean;
@@ -69,6 +76,8 @@ const USAGE = [
 	"  --api-key-env <name>    Env var NAME holding the API key for --base-url (env: MINI_BUDDY_API_KEY_ENV)",
 	"  --allow-dir <path>      Grant read-only file_read access to <path> (repeatable; also enables calculate)",
 	"  --enable-calculate      Enable restricted arithmetic calculate tool without granting file access",
+	`  --max-turns <n>         Max model turns per run (default: ${DEFAULT_MAX_TURNS})`,
+	`  --max-tool-calls <n>    Max validated tool calls per run (default: ${DEFAULT_MAX_TOOL_CALLS})`,
 	"  --system <text>         Optional system prompt",
 	"  --prompt <text>         Run a single turn and exit (streaming to stdout)",
 	"  --list-providers        List providers and non-secret local auth status",
@@ -76,6 +85,7 @@ const USAGE = [
 	"  --help, -h              Show this help",
 	"",
 	"Interactive commands:",
+	"  <text>    Send a message (while running, queues as a steering message for the next step)",
 	"  /models   List tool-capable models for the active provider",
 	"  /cancel   Abort the active streaming response",
 	"  /reset    Clear conversation history",
@@ -91,6 +101,17 @@ function requireFlagValue(flag: string, value: string | undefined): string {
 	return value;
 }
 
+function parsePositiveIntFlag(flag: string, raw: string): number {
+	if (!/^\d+$/.test(raw.trim())) {
+		throw new Error(`Option ${flag} requires a positive integer, got "${raw}".`);
+	}
+	const parsed = Number(raw.trim());
+	if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+		throw new Error(`Option ${flag} requires a positive integer, got "${raw}".`);
+	}
+	return parsed;
+}
+
 export function parseDevChatArgs(
 	argv: readonly string[],
 	env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>> = process.env,
@@ -103,6 +124,8 @@ export function parseDevChatArgs(
 		apiKeyEnv: env.MINI_BUDDY_API_KEY_ENV?.trim() || undefined,
 		allowDirs: [],
 		enableCalculate: false,
+		maxTurns: DEFAULT_MAX_TURNS,
+		maxToolCalls: DEFAULT_MAX_TOOL_CALLS,
 		listProviders: false,
 		listModels: false,
 		help: false,
@@ -126,6 +149,12 @@ export function parseDevChatArgs(
 				break;
 			case "--allow-dir":
 				parsed.allowDirs.push(requireFlagValue(token, argv[++i]));
+				break;
+			case "--max-turns":
+				parsed.maxTurns = parsePositiveIntFlag(token, requireFlagValue(token, argv[++i]));
+				break;
+			case "--max-tool-calls":
+				parsed.maxToolCalls = parsePositiveIntFlag(token, requireFlagValue(token, argv[++i]));
 				break;
 			case "--provider":
 				parsed.provider = requireFlagValue(token, argv[++i]);
@@ -362,25 +391,47 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 		}
 	}
 
+	const turnState: { limitHit?: AgentLimitReached } = {};
+	const readLimitHit = (): AgentLimitReached | undefined => turnState.limitHit;
 	const agent = createConversationAgent({
 		models,
 		model: selectedModel,
 		systemPrompt: args.systemPrompt,
 		tools,
+		limits: {
+			maxTurns: args.maxTurns,
+			maxToolCalls: args.maxToolCalls,
+		},
+		onLimitReached: (limit) => {
+			turnState.limitHit = limit;
+		},
 		streamFn: options.streamFn,
 		fetch: options.fetch,
 	});
 	options.onAgentCreated?.(agent);
 
 	let wroteAnyDelta = false;
+	let needTurnSeparator = false;
 	let sawError = false;
 	let cancelledThisTurn = false;
+	let discardedQueuedThisTurn = false;
 	let lastStopReason: string | undefined;
 	let lastErrorMessage: string | undefined;
 	const emitToolTrace = tools.length > 0;
 
+	const clearQueuedForStop = (): void => {
+		if (agent.hasQueuedMessages()) {
+			discardedQueuedThisTurn = true;
+			agent.clearAllQueues();
+		}
+	};
+
 	agent.subscribe((event: AgentEvent) => {
 		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+			if (needTurnSeparator && event.assistantMessageEvent.delta.length > 0) {
+				output.write("\n");
+				needTurnSeparator = false;
+			}
 			output.write(event.assistantMessageEvent.delta);
 			wroteAnyDelta = true;
 			return;
@@ -396,6 +447,9 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 			return;
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
+			if (wroteAnyDelta) {
+				needTurnSeparator = true;
+			}
 			lastStopReason = event.message.stopReason;
 			lastErrorMessage = event.message.errorMessage;
 			if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
@@ -408,27 +462,54 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 
 	const runTurn = async (promptText: string, onSettled?: () => void): Promise<void> => {
 		wroteAnyDelta = false;
+		needTurnSeparator = false;
 		sawError = false;
 		cancelledThisTurn = false;
+		discardedQueuedThisTurn = false;
+		turnState.limitHit = undefined;
 		lastStopReason = undefined;
 		lastErrorMessage = undefined;
 
 		try {
 			await agent.prompt(promptText);
 		} finally {
+			if (
+				cancelledThisTurn ||
+				lastStopReason === "aborted" ||
+				lastStopReason === "error" ||
+				turnState.limitHit !== undefined
+			) {
+				clearQueuedForStop();
+			}
 			// Release turn lock before emitting completion markers so callers observing
 			// stdout/stderr completion can immediately submit the next turn without racing.
 			onSettled?.();
 		}
 
+		const limitHit = readLimitHit();
 		if (wroteAnyDelta) {
 			output.write("\n");
 		}
 		if (lastStopReason === "aborted" || cancelledThisTurn) {
 			sawError = true;
 			writeLine(errorOutput, "[aborted] Request cancelled.");
+			if (discardedQueuedThisTurn) {
+				writeLine(errorOutput, "[discarded] Queued steering message(s) cleared on cancellation.");
+			}
 		} else if (lastStopReason === "error") {
 			writeLine(errorOutput, `[error] ${formatSafeProviderError(lastErrorMessage, authSource)}`);
+			if (discardedQueuedThisTurn) {
+				writeLine(errorOutput, "[discarded] Queued steering message(s) cleared on error.");
+			}
+		} else if (limitHit) {
+			sawError = true;
+			writeLine(
+				errorOutput,
+				`[limit] Stopped: reached ${limitHit.kind} limit (${limitHit.used}/${limitHit.limit}).`,
+			);
+			if (limitHit.hadQueuedMessages || discardedQueuedThisTurn) {
+				writeLine(errorOutput, "[discarded] Queued steering message(s) cleared on execution limit.");
+			}
 		} else if (lastStopReason && lastStopReason !== "stop" && lastStopReason !== "toolUse") {
 			writeLine(errorOutput, `[stopReason=${lastStopReason}]`);
 		}
@@ -438,6 +519,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 	const onExternalAbort = () => {
 		if (agent.state.isStreaming) {
 			cancelledThisTurn = true;
+			clearQueuedForStop();
 			agent.abort();
 		}
 	};
@@ -482,6 +564,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 		rl.on("SIGINT", () => {
 			if (agent.state.isStreaming) {
 				cancelledThisTurn = true;
+				clearQueuedForStop();
 				agent.abort();
 				writeLine(errorOutput, "\n[cancelling...]");
 				return;
@@ -506,6 +589,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 				if (trimmed === "/exit" || trimmed === "/quit") {
 					if (agent.state.isStreaming) {
 						cancelledThisTurn = true;
+						clearQueuedForStop();
 						agent.abort();
 					}
 					rl.close();
@@ -514,6 +598,7 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 				if (trimmed === "/cancel") {
 					if (agent.state.isStreaming) {
 						cancelledThisTurn = true;
+						clearQueuedForStop();
 						agent.abort();
 						writeLine(errorOutput, "[cancelling...]");
 					} else {
@@ -546,7 +631,12 @@ export async function runDevChat(options: DevChatRunOptions): Promise<number> {
 					return;
 				}
 				if (activeTurn) {
-					writeLine(errorOutput, "A response is still streaming. Use /cancel (or Ctrl+C) to abort.");
+					agent.steer({
+						role: "user",
+						content: [{ type: "text", text: line }],
+						timestamp: Date.now(),
+					});
+					writeLine(errorOutput, "[queued] Steering message queued for the next step.");
 					return;
 				}
 

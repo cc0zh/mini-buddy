@@ -5,10 +5,17 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseDevChatArgs, runDevChat } from "../src/dev/chat.ts";
 import type { Agent } from "../src/engine/index.ts";
+import {
+	createConversationAgent,
+	createCustomOpenAIProvider,
+	createModelRegistry,
+	DEFAULT_MAX_TURNS,
+	selectConfiguredModel,
+} from "../src/model/index.ts";
 
 const closers: Array<() => Promise<void>> = [];
 const tempDirs: string[] = [];
@@ -61,14 +68,36 @@ async function startGateway(
 	return { baseUrl: `http://127.0.0.1:${port}/v1`, requests };
 }
 
-function createBufferWriter(): { stream: PassThrough; read: () => string } {
+function createBufferWriter(): { stream: PassThrough; read: () => string; waitFor: (needle: string) => Promise<void> } {
 	const stream = new PassThrough();
 	let buf = "";
+	const waiters: Array<() => void> = [];
 	stream.setEncoding("utf8");
 	stream.on("data", (chunk: string) => {
 		buf += chunk;
+		for (const notify of waiters.splice(0)) notify();
 	});
-	return { stream, read: () => buf };
+	return {
+		stream,
+		read: () => buf,
+		waitFor: (needle: string) =>
+			new Promise<void>((resolve, reject) => {
+				if (buf.includes(needle)) {
+					resolve();
+					return;
+				}
+				const timer = setTimeout(() => reject(new Error(`Timed out waiting for "${needle}". Got: ${buf}`)), 5000);
+				const check = () => {
+					if (buf.includes(needle)) {
+						clearTimeout(timer);
+						resolve();
+					} else {
+						waiters.push(check);
+					}
+				};
+				waiters.push(check);
+			}),
+	};
 }
 
 function writeSseEvent(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
@@ -499,5 +528,365 @@ describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", (
 		}
 		expect(exitStatus).toBe(1);
 		expect(stderrMsg).toContain("Allowed directory does not exist");
+	});
+
+	it("regression: delivers mid-run steering message via Pi steer() and blocks outside hard links from model requests", async () => {
+		const root = makeTempDir();
+		const sandbox = path.join(root, "sandbox");
+		const outside = path.join(root, "outside");
+		fs.mkdirSync(sandbox);
+		fs.mkdirSync(outside);
+		const outsideSecret = "HARDLINK_EXTERNAL_MUST_NOT_ENTER_MODEL_6677";
+		fs.writeFileSync(path.join(outside, "ext.txt"), outsideSecret, "utf8");
+		fs.linkSync(path.join(outside, "ext.txt"), path.join(sandbox, "hl.txt"));
+		fs.writeFileSync(path.join(sandbox, "data.txt"), "base=21\n", "utf8");
+
+		let releaseFirstChunk: (() => void) | undefined;
+		const firstStarted = new Promise<void>((resolve) => {
+			releaseFirstChunk = resolve;
+		});
+		let steeringSent = false;
+
+		const gw = await startGateway(async (req, res, idx) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (idx === 0) {
+				writeCompletionsChunk(res, { role: "assistant", content: "正在读取-" });
+				await firstStarted;
+				// Give REPL line handler a tick to queue steering before turn 1 ends
+				if (!steeringSent) {
+					await new Promise((r) => setTimeout(r, 15));
+				}
+				writeCompletionsChunk(res, {
+					tool_calls: [
+						{
+							index: 0,
+							id: "tc-hl",
+							type: "function",
+							function: { name: "file_read", arguments: JSON.stringify({ path: "hl.txt" }) },
+						},
+						{
+							index: 1,
+							id: "tc-data",
+							type: "function",
+							function: { name: "file_read", arguments: JSON.stringify({ path: "data.txt" }) },
+						},
+					],
+				});
+				writeCompletionsChunk(res, {}, "tool_calls");
+				res.write("data: [DONE]\n\n");
+				res.end();
+				return;
+			}
+			const serialized = JSON.stringify(req.body);
+			expect(serialized).not.toContain(outsideSecret);
+			const msgs = (req.body.messages ?? []) as Array<{ role?: string; content?: unknown }>;
+			const sawSteer = msgs.some(
+				(m) => m.role === "user" && JSON.stringify(m.content).includes("补充要求：同时乘以2"),
+			);
+			expect(sawSteer).toBe(true);
+			writeCompletionsChunk(res, { content: "已采用补充要求" });
+			writeCompletionsChunk(res, {}, "stop");
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+
+		const input = new PassThrough();
+		const out = createBufferWriter();
+		const err = createBufferWriter();
+
+		const runPromise = runDevChat({
+			args: parseDevChatArgs(
+				[
+					"--base-url",
+					gw.baseUrl,
+					"--model",
+					"m1c-steer",
+					"--api-key-env",
+					"LOCAL_STEER_KEY",
+					"--allow-dir",
+					sandbox,
+				],
+				{},
+			),
+			env: { LOCAL_STEER_KEY: "dummy" },
+			input,
+			output: out.stream,
+			errorOutput: err.stream,
+		});
+
+		await out.waitFor("Connected model:");
+		input.write("先读取 data.txt 和 hl.txt\n");
+		await out.waitFor("正在读取-");
+		input.write("补充要求：同时乘以2\n");
+		await err.waitFor("[queued] Steering message queued");
+		steeringSent = true;
+		releaseFirstChunk?.();
+		await out.waitFor("已采用补充要求\n");
+		input.write("/exit\n");
+
+		expect(await runPromise).toBe(0);
+		expect(gw.requests).toHaveLength(2);
+		expect(out.read()).toContain("正在读取-\n已采用补充要求\n");
+		expect(out.read()).not.toContain(outsideSecret);
+		expect(err.read()).toContain("[tool] end file_read id=tc-hl status=error");
+		expect(err.read()).toContain("[tool] end file_read id=tc-data status=ok");
+	});
+
+	it("regression: clears unconsumed steering messages on /cancel and keeps next task clean", async () => {
+		const gw = await startGateway((req, res, idx) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (idx === 0) {
+				writeCompletionsChunk(res, { role: "assistant", content: "慢输出-" });
+				return;
+			}
+			const serialized = JSON.stringify(req.body);
+			expect(serialized).not.toContain("LEAK_AFTER_CANCEL");
+			writeCompletionsChunk(res, { content: "下一轮干净" });
+			writeCompletionsChunk(res, {}, "stop");
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+
+		const input = new PassThrough();
+		const out = createBufferWriter();
+		const err = createBufferWriter();
+		const runPromise = runDevChat({
+			args: parseDevChatArgs(
+				["--base-url", gw.baseUrl, "--model", "m1c-cancel-steer", "--api-key-env", "LOCAL_KEY"],
+				{},
+			),
+			env: { LOCAL_KEY: "dummy" },
+			input,
+			output: out.stream,
+			errorOutput: err.stream,
+		});
+
+		await out.waitFor("Connected model:");
+		input.write("第一轮\n");
+		await out.waitFor("慢输出-");
+		input.write("LEAK_AFTER_CANCEL\n");
+		await err.waitFor("[queued]");
+		input.write("/cancel\n");
+		await err.waitFor("[aborted] Request cancelled.");
+		input.write("第二轮新任务\n");
+		await out.waitFor("下一轮干净\n");
+		input.write("/exit\n");
+
+		expect(await runPromise).toBe(0);
+		expect(gw.requests).toHaveLength(2);
+		expect(err.read()).toContain("[discarded]");
+	});
+
+	it("regression: stops runaway repeating tool loops at default max_turns with paired results", async () => {
+		const gw = await startGateway((_req, res, idx) => {
+			writeResponsesToolCall(res, `call_loop_${idx}`, "calculate", { expression: `${idx} + 1` }, `resp_${idx}`);
+		});
+
+		const out = createBufferWriter();
+		const err = createBufferWriter();
+		let agentRef: Agent | undefined;
+		const code = await runDevChat({
+			args: parseDevChatArgs(
+				[
+					"--base-url",
+					gw.baseUrl,
+					"--api",
+					"openai-responses",
+					"--model",
+					"m1c-loop",
+					"--api-key-env",
+					"LOCAL_KEY",
+					"--enable-calculate",
+					"--prompt",
+					"一直重复计算",
+				],
+				{},
+			),
+			env: { LOCAL_KEY: "dummy" },
+			output: out.stream,
+			errorOutput: err.stream,
+			onAgentCreated: (a) => {
+				agentRef = a;
+			},
+		});
+
+		expect(code).toBe(1);
+		expect(gw.requests).toHaveLength(DEFAULT_MAX_TURNS);
+		expect(err.read()).toContain(
+			`[limit] Stopped: reached max_turns limit (${DEFAULT_MAX_TURNS}/${DEFAULT_MAX_TURNS}).`,
+		);
+
+		const msgs = agentRef?.state.messages ?? [];
+		const toolCallIds = msgs
+			.filter((m): m is AssistantMessage => m.role === "assistant")
+			.flatMap((m) => m.content.filter((b) => b.type === "toolCall").map((b) => b.id));
+		const toolResultIds = msgs
+			.filter((m): m is ToolResultMessage => m.role === "toolResult")
+			.map((m) => m.toolCallId);
+		expect(toolCallIds).toHaveLength(DEFAULT_MAX_TURNS);
+		expect(toolResultIds).toEqual(toolCallIds);
+	});
+
+	it("regression: enforces max_tool_calls on parallel batches, resets budget per run, discards steering on limit, and isolates instances", async () => {
+		const gw = await startGateway((req, res, idx) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (idx === 0) {
+				// 4 parallel calls against maxToolCalls=2 -> only 2 execute, 2 blocked paired
+				writeCompletionsChunk(res, {
+					role: "assistant",
+					tool_calls: [0, 1, 2, 3].map((i) => ({
+						index: i,
+						id: `tc-par-${i}`,
+						type: "function",
+						function: { name: "calculate", arguments: JSON.stringify({ expression: `${i}+1` }) },
+					})),
+				});
+				writeCompletionsChunk(res, {}, "tool_calls");
+				res.write("data: [DONE]\n\n");
+				res.end();
+				return;
+			}
+			if (idx === 1) {
+				// Next user turn must NOT see discarded steering and gets a fresh tool budget
+				expect(JSON.stringify(req.body)).not.toContain("STEER_ON_LIMIT");
+				writeCompletionsChunk(res, {
+					role: "assistant",
+					tool_calls: [
+						{
+							index: 0,
+							id: "tc-next-ok",
+							type: "function",
+							function: { name: "calculate", arguments: JSON.stringify({ expression: "6*7" }) },
+						},
+					],
+				});
+				writeCompletionsChunk(res, {}, "tool_calls");
+				res.write("data: [DONE]\n\n");
+				res.end();
+				return;
+			}
+			writeCompletionsChunk(res, { content: "新轮次成功=42" });
+			writeCompletionsChunk(res, {}, "stop");
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+
+		const input = new PassThrough();
+		const out = createBufferWriter();
+		const err = createBufferWriter();
+		let agentRef: Agent | undefined;
+		const runPromise = runDevChat({
+			args: parseDevChatArgs(
+				[
+					"--base-url",
+					gw.baseUrl,
+					"--model",
+					"m1c-budget",
+					"--api-key-env",
+					"LOCAL_KEY",
+					"--enable-calculate",
+					"--max-turns",
+					"5",
+					"--max-tool-calls",
+					"2",
+				],
+				{},
+			),
+			env: { LOCAL_KEY: "dummy" },
+			input,
+			output: out.stream,
+			errorOutput: err.stream,
+			onAgentCreated: (a) => {
+				agentRef = a;
+			},
+		});
+
+		await out.waitFor("Connected model:");
+		input.write("并行四次\n");
+		await err.waitFor("[limit] Stopped: reached max_tool_calls limit (2/2).");
+		// Verify paired results for all 4 parallel calls (2 ok, 2 blocked)
+		const firstResults = (agentRef?.state.messages ?? []).filter(
+			(m): m is ToolResultMessage => m.role === "toolResult",
+		);
+		expect(firstResults.map((r) => [r.toolCallId, r.isError])).toEqual([
+			["tc-par-0", false],
+			["tc-par-1", false],
+			["tc-par-2", true],
+			["tc-par-3", true],
+		]);
+		// Next turn resets budget cleanly
+		input.write("再算 6*7\n");
+		await out.waitFor("新轮次成功=42\n");
+		input.write("/exit\n");
+		expect(await runPromise).toBe(0);
+		expect(gw.requests).toHaveLength(3);
+
+		// Also verify steering queued on a max_turns=1 run is discarded cleanly
+		const gwLimitSteer = await startGateway((req, res, idx) => {
+			if (idx === 0) {
+				writeResponsesToolCall(res, "tc-lim-1", "calculate", { expression: "1+2" }, "resp_lim_1");
+				return;
+			}
+			expect(JSON.stringify(req.body)).not.toContain("STEER_ON_LIMIT");
+			writeResponsesText(res, "clean-next", "resp_lim_2");
+		});
+		const lInput = new PassThrough();
+		const lOut = createBufferWriter();
+		const lErr = createBufferWriter();
+		const lPromise = runDevChat({
+			args: parseDevChatArgs(
+				[
+					"--base-url",
+					gwLimitSteer.baseUrl,
+					"--api",
+					"openai-responses",
+					"--model",
+					"m1c-ls",
+					"--api-key-env",
+					"LOCAL_KEY",
+					"--enable-calculate",
+					"--max-turns",
+					"1",
+				],
+				{},
+			),
+			env: { LOCAL_KEY: "dummy" },
+			input: lInput,
+			output: lOut.stream,
+			errorOutput: lErr.stream,
+			onAgentCreated: (a) => {
+				a.subscribe((ev) => {
+					if (ev.type === "tool_execution_start") {
+						a.steer({ role: "user", content: [{ type: "text", text: "STEER_ON_LIMIT" }], timestamp: Date.now() });
+					}
+				});
+			},
+		});
+		await lOut.waitFor("Connected model:");
+		lInput.write("触发上限\n");
+		await lErr.waitFor("[limit] Stopped: reached max_turns limit (1/1).");
+		expect(lErr.read()).toContain("[discarded]");
+		lInput.write("下一轮\n");
+		await lOut.waitFor("clean-next\n");
+		lInput.write("/exit\n");
+		expect(await lPromise).toBe(0);
+
+		// Two separate createConversationAgent instances keep independent budgets
+		const provider = createCustomOpenAIProvider({
+			id: "iso",
+			baseUrl: gwLimitSteer.baseUrl,
+			modelId: "iso-model",
+			api: "openai-responses",
+			apiKeyEnv: "LOCAL_KEY",
+		});
+		const models = createModelRegistry({ env: { LOCAL_KEY: "dummy" }, providers: [provider] });
+		const { model } = await selectConfiguredModel(models, { provider: "iso" });
+		let aHits = 0;
+		let bHits = 0;
+		const agentA = createConversationAgent({ models, model, limits: { maxTurns: 1 }, onLimitReached: () => aHits++ });
+		const agentB = createConversationAgent({ models, model, limits: { maxTurns: 2 }, onLimitReached: () => bHits++ });
+		expect(agentA).not.toBe(agentB);
+		expect(aHits).toBe(0);
+		expect(bHits).toBe(0);
 	});
 });

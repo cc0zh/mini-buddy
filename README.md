@@ -15,11 +15,12 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - Minimal interactive dev chat entry at [src/dev/chat.ts](src/dev/chat.ts) with incremental text streaming, same-process multi-turn history, error/stop-reason reporting, cancellation (`/cancel` and `Ctrl+C`), and injectable `streamFn` for offline mock streams.
   - Fixed Pi `agent-loop.ts` cancellation boundary so aborting during tool execution or before a request never enters `streamFn`, `prepareRequest`, `prepareNextTurn`, `transformContext`, `getApiKey`, `onPayload`, `fetch`, or issues a new HTTP request. Documented in [src/engine/pi/UPSTREAM.md](src/engine/pi/UPSTREAM.md).
 - **M1-C (`src/tools/`, `src/dev/chat.ts`)**:
-  - `file_read` ([src/tools/file-read.ts](src/tools/file-read.ts)): read-only plain UTF-8 text reader strictly bounded to caller-granted directories (`allowedRoots`), with optional 1-based `startLine`/`endLine`, identifiable truncation (`max_lines`, `max_bytes`, `max_scan_bytes`), abort handling, binary/invalid-UTF-8 rejection, sensitive credential filename blocking, and path/symlink/NTFS junction/Windows variant containment checks.
-  - `calculate` ([src/tools/calculate.ts](src/tools/calculate.ts)): restricted recursive-descent arithmetic evaluator (`+ - * / % ^`, parentheses, IEEE 754 double precision) with length/token/depth/operation/exponent bounds, explicit division-by-zero and non-finite rejection, and zero `eval`/`Function`/`vm` execution.
+  - `file_read` ([src/tools/file-read.ts](src/tools/file-read.ts)): read-only plain UTF-8 text reader strictly bounded to caller-granted directories (`allowedRoots`), with optional 1-based `startLine`/`endLine`, exact truncation/continuation reporting (`max_lines`, `max_bytes`, `max_scan_bytes`, plus `partialLine`/`cannotContinueByLine` when line-based continuation cannot safely proceed), abort handling, binary/invalid-UTF-8 rejection, sensitive credential filename blocking, path/symlink/NTFS junction containment checks, and conservative rejection of multi-hard-link files (`nlink > 1`) via the opened file handle before reading content.
+  - `calculate` ([src/tools/calculate.ts](src/tools/calculate.ts)): restricted recursive-descent arithmetic evaluator (`+ - * / % ^`, parentheses, IEEE 754 double precision) with length/token/depth/operation/exponent bounds (JSON schema `maxLength` generated directly from `limits.maxExpressionLength`), explicit division-by-zero and non-finite rejection, and zero `eval`/`Function`/`vm` execution.
+  - Execution control in `createConversationAgent` ([src/model/index.ts](src/model/index.ts)) and `src/dev/chat.ts`: reuses Pi's native `steer()` queue for mid-run follow-up instructions (clearing unconsumed queues on cancel/error/limit so they never leak into the next task) and enforces default per-run finite budgets (`--max-turns`, default `8`; `--max-tool-calls`, default `16`) via Pi's native hooks (`prepareRequest`, `beforeToolCall`, `finishTurn`).
   - Tools are assembled by the caller (`src/dev/chat.ts`); `src/engine/` remains free of business/tool dependencies. Passing neither `--allow-dir` nor `--enable-calculate` keeps the original tool-less chat behavior unchanged.
-- **Deferred (M1-D and later)**:
-  - Execution control hardening, Runtime orchestration, Secretary layer, file write/network tools, formal CLI/TUI, desktop UI (M8), and dedicated evaluation suite (M9).
+- **Deferred (M2 and later)**:
+  - Runtime orchestration, SQLite history, Secretary/Worker delegation, file write/network tools, formal CLI/TUI, desktop UI (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 
@@ -105,6 +106,7 @@ pnpm run dev:chat --base-url http://127.0.0.1:3425/v1 --api openai-responses --m
 
 ### Interactive Commands
 
+- `<text>` — send a message; if typed while a run is active, queues as a steering message via Pi's native `steer()` for the next step (unconsumed steering messages are cleared on cancel, error, or limit hit)
 - `/models` — list tool-capable chat models for the active provider
 - `/cancel` — abort the active streaming response (or press `Ctrl+C` while streaming)
 - `/reset` — clear conversation history for the current process

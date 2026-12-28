@@ -38,14 +38,18 @@ type Token =
 	| { type: "lparen" }
 	| { type: "rparen" };
 
-const calculateParameters = obj({
-	expression: str({
-		minLength: 1,
-		maxLength: DEFAULT_MAX_EXPRESSION_LENGTH,
-		description:
-			"Restricted arithmetic expression using base-10 numbers, whitespace, parentheses (), and binary/unary operators + - * / % ^ (IEEE 754 double precision). No variables, functions, or code execution.",
-	}),
-});
+function buildCalculateParameters(maxExpressionLength: number) {
+	return obj({
+		expression: str({
+			minLength: 1,
+			maxLength: maxExpressionLength,
+			description:
+				"Restricted arithmetic expression using base-10 numbers, whitespace, parentheses (), and binary/unary operators + - * / % ^ (IEEE 754 double precision). No variables, functions, or code execution.",
+		}),
+	});
+}
+
+type CalculateParametersSchema = ReturnType<typeof buildCalculateParameters>;
 
 class CalcError extends Error {
 	readonly code: NonNullable<CalculateDetails["code"]>;
@@ -341,13 +345,24 @@ export function evaluateArithmetic(expression: string, limits?: CalculateLimits)
 /**
  * Create the restricted arithmetic `calculate` tool.
  */
-export function createCalculateTool(limits?: CalculateLimits): AgentTool<typeof calculateParameters, CalculateDetails> {
+export function createCalculateTool(limits?: CalculateLimits): AgentTool<CalculateParametersSchema, CalculateDetails> {
+	const maxExpressionLength = normalizePositiveLimit(
+		limits?.maxExpressionLength,
+		DEFAULT_MAX_EXPRESSION_LENGTH,
+		"maxExpressionLength",
+	);
+	const resolvedLimits: CalculateLimits = {
+		...limits,
+		maxExpressionLength,
+	};
+	const parameters = buildCalculateParameters(maxExpressionLength);
+
 	return {
 		name: "calculate",
 		label: "Calculate",
 		description:
 			"Evaluate a restricted basic arithmetic expression (+ - * / % ^ and parentheses, IEEE 754 double precision). Rejects variables, functions, code execution, division by zero, non-finite values, and oversized inputs.",
-		parameters: calculateParameters,
+		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal): Promise<AgentToolResult<CalculateDetails>> {
 			const expr = typeof params.expression === "string" ? params.expression : "";
@@ -359,7 +374,7 @@ export function createCalculateTool(limits?: CalculateLimits): AgentTool<typeof 
 				};
 			}
 			try {
-				const value = evaluateArithmetic(expr, limits);
+				const value = evaluateArithmetic(expr, resolvedLimits);
 				return {
 					content: [{ type: "text", text: String(value) }],
 					details: { ok: true, expression: expr, value },

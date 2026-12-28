@@ -56,6 +56,24 @@ export interface SelectedModel {
 	authSource: string;
 }
 
+export const DEFAULT_MAX_TURNS = 8;
+export const DEFAULT_MAX_TOOL_CALLS = 16;
+
+export interface AgentExecutionLimits {
+	/** Maximum model requests (turns) allowed per single run. Defaults to 8. */
+	maxTurns?: number;
+	/** Maximum validated tool executions allowed per single run. Defaults to 16. */
+	maxToolCalls?: number;
+}
+
+export interface AgentLimitReached {
+	kind: "max_turns" | "max_tool_calls";
+	limit: number;
+	used: number;
+	/** True when unconsumed queued steering/follow-up messages were cleared on stop. */
+	hadQueuedMessages: boolean;
+}
+
 export interface CreateConversationAgentOptions {
 	models: Models;
 	model: Model<Api>;
@@ -71,6 +89,10 @@ export interface CreateConversationAgentOptions {
 	 * (useful for local controllable HTTP/SSE gateways or tracing tests).
 	 */
 	fetch?: FetchFunction;
+	/** Per-run finite execution limits (defaults to maxTurns=8, maxToolCalls=16). */
+	limits?: AgentExecutionLimits;
+	/** Optional callback invoked when a run stops due to hitting an execution limit. */
+	onLimitReached?: (limit: AgentLimitReached) => void;
 	/** Optional non-secret payload hook forwarded to `Agent`. */
 	onPayload?: Agent["onPayload"];
 	/** Optional response metadata hook forwarded to `Agent`. */
@@ -278,14 +300,27 @@ export async function selectConfiguredModel(models: Models, options: SelectModel
 	throw new Error(formatMissingConfigHint());
 }
 
+function normalizePositiveLimit(value: number | undefined, fallback: number, name: string): number {
+	const resolved = value ?? fallback;
+	if (!Number.isSafeInteger(resolved) || resolved <= 0) {
+		throw new Error(`Invalid execution limit ${name}: expected a positive safe integer.`);
+	}
+	return resolved;
+}
+
 /**
  * Construct an `Agent` (the existing vendored Pi 1.12.0 execution kernel) wired
  * directly to pi-ai's `Models.streamSimple` — or an injected `StreamFn` for
  * deterministic offline testing / mock stream injection.
  *
- * Does not introduce a second agent loop.
+ * Enforces per-run finite `maxTurns` and `maxToolCalls` budgets through Pi's
+ * native lifecycle hooks (`prepareRequest`, `beforeToolCall`, `finishTurn`).
+ * Each new run resets its own budget; separate instances remain isolated.
  */
 export function createConversationAgent(options: CreateConversationAgentOptions): Agent {
+	const maxTurns = normalizePositiveLimit(options.limits?.maxTurns, DEFAULT_MAX_TURNS, "maxTurns");
+	const maxToolCalls = normalizePositiveLimit(options.limits?.maxToolCalls, DEFAULT_MAX_TOOL_CALLS, "maxToolCalls");
+
 	const resolvedStreamFn: StreamFn =
 		options.streamFn ??
 		((model, context, streamOptions) =>
@@ -295,7 +330,29 @@ export function createConversationAgent(options: CreateConversationAgentOptions)
 				options.fetch ? { ...streamOptions, fetch: options.fetch } : streamOptions,
 			));
 
-	return new Agent({
+	let turnsUsed = 0;
+	let toolCallsUsed = 0;
+	let limitHit: { kind: "max_turns" | "max_tool_calls"; limit: number; used: number } | undefined;
+	let limitNotified = false;
+
+	const resetBudget = () => {
+		turnsUsed = 0;
+		toolCallsUsed = 0;
+		limitHit = undefined;
+		limitNotified = false;
+	};
+
+	const notifyLimitOnce = (targetAgent: Agent) => {
+		if (!limitHit || limitNotified) return;
+		limitNotified = true;
+		const hadQueuedMessages = targetAgent.hasQueuedMessages();
+		if (hadQueuedMessages) {
+			targetAgent.clearAllQueues();
+		}
+		options.onLimitReached?.({ ...limitHit, hadQueuedMessages });
+	};
+
+	const agent = new Agent({
 		initialState: {
 			model: options.model,
 			...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
@@ -304,5 +361,48 @@ export function createConversationAgent(options: CreateConversationAgentOptions)
 		streamFn: resolvedStreamFn,
 		onPayload: options.onPayload,
 		onResponse: options.onResponse,
+		prepareRequest: async (_request, signal) => {
+			if (signal?.aborted) return undefined;
+			turnsUsed++;
+			return undefined;
+		},
+		beforeToolCall: async (_context, signal) => {
+			if (signal?.aborted) return undefined;
+			if (toolCallsUsed >= maxToolCalls) {
+				limitHit = { kind: "max_tool_calls", limit: maxToolCalls, used: toolCallsUsed };
+				return {
+					block: true,
+					reason: `Execution limit reached: maximum tool calls (${maxToolCalls}) exceeded.`,
+					terminate: true,
+				};
+			}
+			toolCallsUsed++;
+			return undefined;
+		},
+		finishTurn: async (turn, signal) => {
+			if (signal?.aborted) return undefined;
+			if (turn.message.stopReason === "error" || turn.message.stopReason === "aborted") {
+				return undefined;
+			}
+			if (limitHit) {
+				notifyLimitOnce(agent);
+				return { action: "end" };
+			}
+			const needsAnotherTurn = turn.toolResults.length > 0 || agent.hasQueuedMessages();
+			if (turnsUsed >= maxTurns && needsAnotherTurn) {
+				limitHit = { kind: "max_turns", limit: maxTurns, used: turnsUsed };
+				notifyLimitOnce(agent);
+				return { action: "end" };
+			}
+			return undefined;
+		},
 	});
+
+	agent.subscribe((event) => {
+		if (event.type === "agent_start") {
+			resetBudget();
+		}
+	});
+
+	return agent;
 }

@@ -36,6 +36,7 @@ export interface FileReadDetails {
 		| "INVALID_PATH"
 		| "INVALID_RANGE"
 		| "OUTSIDE_ALLOWED_ROOT"
+		| "HARD_LINK_NOT_ALLOWED"
 		| "SENSITIVE_FILE"
 		| "NOT_FOUND"
 		| "NOT_REGULAR_FILE"
@@ -53,6 +54,17 @@ export interface FileReadDetails {
 	bytesReturned?: number;
 	truncated?: boolean;
 	truncationReason?: FileReadTruncationReason;
+	/** True when the last returned line was cut mid-line (not a complete line). */
+	partialLine?: boolean;
+	/**
+	 * True when `file_read` cannot continue cleanly via `startLine`
+	 * (e.g. a single line exceeded `maxOutputBytes` or the scan budget was exhausted).
+	 */
+	cannotContinueByLine?: boolean;
+	/**
+	 * Next 1-based line to read, set ONLY when the preceding returned lines are complete
+	 * and line-based continuation is safe and lossless.
+	 */
 	nextStartLine?: number;
 }
 
@@ -178,25 +190,25 @@ function toDisplayRelativePath(targetPath: string, rootPath: string): string {
 }
 
 /**
- * Reject Windows device/UNC paths, ADS streams, drive-relative paths, reserved device names,
- * trailing dots/spaces in segments, and control characters (including NUL).
+ * Reject non-strings, Windows device/UNC paths, ADS streams, drive-relative paths,
+ * reserved device names, trailing dots/spaces in segments, and control chars (incl. NUL).
  */
-function hasInvalidPathVariant(rawPath: string): string | undefined {
+function hasInvalidPathVariant(rawPath: unknown): string | undefined {
+	if (typeof rawPath !== "string") {
+		return "File path must be a string.";
+	}
 	if (rawPath.length === 0 || rawPath.trim().length === 0) {
 		return "File path must not be empty or whitespace-only.";
 	}
 	if (/[\x00-\x1f]/.test(rawPath)) {
 		return "File path contains control characters or NUL bytes.";
 	}
-	// Reject UNC / extended-length / device prefixes (\\server, \\?\, \\.\, //server, //?/, //./).
 	if (/^(\\\\|\/\/)/.test(rawPath)) {
 		return "UNC and Windows device paths are not allowed.";
 	}
-	// Reject drive-relative paths like "C:secret.txt" (no slash immediately after colon).
 	if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) {
 		return "Drive-relative paths are not allowed.";
 	}
-	// Strip leading valid drive prefix ("C:" on Windows) before checking remaining colons for ADS.
 	const withoutDrive = /^[a-zA-Z]:[\\/]/.test(rawPath) ? rawPath.slice(2) : rawPath;
 	if (withoutDrive.includes(":")) {
 		return "Alternate data streams or colons in path segments are not allowed.";
@@ -249,7 +261,7 @@ interface ResolvedAuthorizedTarget {
 }
 
 async function resolveAndAuthorizePath(
-	rawPath: string,
+	rawPath: unknown,
 	allowedRoots: readonly string[],
 	signal?: AbortSignal,
 ): Promise<{ ok: true; target: ResolvedAuthorizedTarget } | { ok: false; result: AgentToolResult<FileReadDetails> }> {
@@ -267,14 +279,14 @@ async function resolveAndAuthorizePath(
 	if (invalidReason) {
 		return { ok: false, result: errorResult(invalidReason, "INVALID_PATH") };
 	}
+	const pathStr = rawPath as string;
 
-	// On Windows, treat leading slash without drive (e.g. "\Windows\System32") as outside any root.
 	const isAbsolute =
-		path.isAbsolute(rawPath) || isWindowsAbsolutePath(rawPath) || rawPath.startsWith("/") || rawPath.startsWith("\\");
+		path.isAbsolute(pathStr) || isWindowsAbsolutePath(pathStr) || pathStr.startsWith("/") || pathStr.startsWith("\\");
 
 	const candidates: Array<{ candidate: string; root: string }> = [];
 	if (isAbsolute) {
-		const absolute = path.resolve(rawPath);
+		const absolute = path.resolve(pathStr);
 		const matchedRoot = findMatchingRoot(absolute, allowedRoots);
 		if (!matchedRoot) {
 			return {
@@ -285,7 +297,7 @@ async function resolveAndAuthorizePath(
 		candidates.push({ candidate: absolute, root: matchedRoot });
 	} else {
 		for (const root of allowedRoots) {
-			const candidate = path.resolve(root, rawPath);
+			const candidate = path.resolve(root, pathStr);
 			if (!isPathStrictlyInsideRoot(candidate, root)) {
 				continue;
 			}
@@ -299,7 +311,6 @@ async function resolveAndAuthorizePath(
 		}
 	}
 
-	// Reject obviously sensitive requested paths before touching disk metadata.
 	for (const { candidate, root } of candidates) {
 		if (isSensitiveRelativePath(path.relative(root, candidate))) {
 			return {
@@ -340,7 +351,6 @@ async function resolveAndAuthorizePath(
 
 		const realRoot = findMatchingRoot(realPath, allowedRoots);
 		if (!realRoot) {
-			// Symlink or NTFS junction resolves outside allowed roots — never leak target path or existence.
 			sawOutsideRealpath = true;
 			continue;
 		}
@@ -394,22 +404,29 @@ async function resolveAndAuthorizePath(
  * Truncate a UTF-8 string to at most `maxBytes` without splitting multi-byte codepoints
  * or UTF-16 surrogate pairs.
  */
-function truncateUtf8(text: string, maxBytes: number): { value: string; bytes: number; truncated: boolean } {
+function truncateUtf8(text: string, maxBytes: number): { value: string; bytes: number } {
 	if (maxBytes <= 0) {
-		return { value: "", bytes: 0, truncated: text.length > 0 };
+		return { value: "", bytes: 0 };
 	}
 	const buf = Buffer.from(text, "utf8");
 	if (buf.byteLength <= maxBytes) {
-		return { value: text, bytes: buf.byteLength, truncated: false };
+		return { value: text, bytes: buf.byteLength };
 	}
 	let end = maxBytes;
-	// Back up off any UTF-8 continuation bytes (0b10xxxxxx).
 	while (end > 0 && (buf[end] & 0xc0) === 0x80) {
 		end--;
 	}
 	const slice = buf.subarray(0, end);
-	return { value: slice.toString("utf8"), bytes: slice.byteLength, truncated: true };
+	return { value: slice.toString("utf8"), bytes: slice.byteLength };
 }
+
+type ReadStopState =
+	| { kind: "eof" }
+	| { kind: "end_line"; nextStartLine: number }
+	| { kind: "max_lines"; nextStartLine: number }
+	| { kind: "max_bytes_before_line"; nextStartLine: number }
+	| { kind: "max_bytes_mid_line" }
+	| { kind: "max_scan_bytes"; partialLine: boolean };
 
 async function readBoundedTextFile(
 	target: ResolvedAuthorizedTarget,
@@ -429,8 +446,15 @@ async function readBoundedTextFile(
 		if (!st.isFile()) {
 			return errorResult("Requested path is not a regular text file.", "NOT_REGULAR_FILE");
 		}
+		// Conservative hard-link defense: realpath() cannot detect alternate hard-link names
+		// pointing outside allowed roots or at sensitive files on the same volume.
+		if (st.nlink > 1) {
+			return errorResult(
+				"Access denied: files with multiple hard links are rejected because all link paths cannot be verified inside the allowed directory.",
+				"HARD_LINK_NOT_ALLOWED",
+			);
+		}
 
-		// Re-check canonical path? We already resolved symlinks/junctions to realPath and passed O_NOFOLLOW.
 		if (st.size === 0) {
 			return {
 				content: [
@@ -461,77 +485,69 @@ async function readBoundedTextFile(
 		let outputBytes = 0;
 		const lines: string[] = [];
 		let lastReturnedLine = 0;
-		let truncated = false;
-		let truncationReason: FileReadTruncationReason | undefined;
-		let nextStartLine: number | undefined;
-		let reachedEof = false;
-		let sawAnyNewlineTerminated = false;
+		let stop: ReadStopState | undefined;
 
-		const appendLine = (rawLine: string, lineNo: number, hasMoreAfter: boolean): boolean => {
-			if (lineNo < startLine) return true;
-			if (endLine !== undefined && lineNo > endLine) {
-				truncated = true;
-				truncationReason = undefined;
-				nextStartLine = lineNo;
-				return false;
-			}
+		const emitCompleteLine = (rawLine: string, lineNo: number): ReadStopState | undefined => {
+			if (lineNo < startLine) return undefined;
 			if (lines.length >= limits.maxLines) {
-				truncated = true;
-				truncationReason = "max_lines";
-				nextStartLine = lineNo;
-				return false;
+				return { kind: "max_lines", nextStartLine: lineNo };
 			}
 			const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 			const separatorBytes = lines.length > 0 ? 1 : 0;
 			const lineBytes = Buffer.byteLength(cleanLine, "utf8");
 			if (outputBytes + separatorBytes + lineBytes > limits.maxOutputBytes) {
 				if (lines.length === 0) {
-					// Single line exceeds maxOutputBytes: emit a valid UTF-8 prefix and mark truncated.
 					const cut = truncateUtf8(cleanLine, limits.maxOutputBytes);
 					lines.push(cut.value);
-					outputBytes += cut.bytes;
+					outputBytes = cut.bytes;
 					lastReturnedLine = lineNo;
-					truncated = true;
-					truncationReason = "max_bytes";
-					nextStartLine = hasMoreAfter ? lineNo + 1 : undefined;
-				} else {
-					truncated = true;
-					truncationReason = "max_bytes";
-					nextStartLine = lineNo;
+					return { kind: "max_bytes_mid_line" };
 				}
-				return false;
+				return { kind: "max_bytes_before_line", nextStartLine: lineNo };
 			}
 			lines.push(cleanLine);
 			outputBytes += separatorBytes + lineBytes;
 			lastReturnedLine = lineNo;
-			return true;
+			return undefined;
 		};
 
-		let stoppedEarly = false;
-		let stoppedByEndLine = false;
-
-		while (!stoppedEarly) {
+		while (!stop) {
 			if (signal?.aborted) {
 				return errorResult("Operation aborted.", "ABORTED");
 			}
 			const remainingScan = limits.maxScanBytes - bytesScanned;
 			if (remainingScan <= 0) {
-				truncated = true;
-				truncationReason = "max_scan_bytes";
+				let partialLine = false;
 				if (lines.length === 0 && currentLineNo >= startLine && lineBuffer.length > 0) {
 					const cleanPrefix = lineBuffer.endsWith("\r") ? lineBuffer.slice(0, -1) : lineBuffer;
 					const cut = truncateUtf8(cleanPrefix, limits.maxOutputBytes);
 					lines.push(cut.value);
 					outputBytes = cut.bytes;
 					lastReturnedLine = currentLineNo;
+					partialLine = true;
 				}
-				nextStartLine = lines.length > 0 ? lastReturnedLine + 1 : startLine;
+				stop = { kind: "max_scan_bytes", partialLine };
 				break;
 			}
 			const toRead = Math.min(buffer.length, remainingScan);
 			const { bytesRead } = await handle.read(buffer, 0, toRead, position);
 			if (bytesRead === 0) {
-				reachedEof = true;
+				let tail: string;
+				try {
+					tail = decoder.decode();
+				} catch {
+					return errorResult("File is not valid UTF-8 plain text.", "INVALID_UTF8");
+				}
+				lineBuffer += tail;
+				if (lineBuffer.length > 0) {
+					stop = emitCompleteLine(lineBuffer, currentLineNo);
+					if (!stop) {
+						currentLineNo++;
+						stop = { kind: "eof" };
+					}
+				} else {
+					stop = { kind: "eof" };
+				}
 				break;
 			}
 
@@ -552,108 +568,78 @@ async function readBoundedTextFile(
 
 			let newlineIndex = lineBuffer.indexOf("\n");
 			while (newlineIndex !== -1) {
-				sawAnyNewlineTerminated = true;
-				const line = lineBuffer.slice(0, newlineIndex);
+				const rawLine = lineBuffer.slice(0, newlineIndex);
 				lineBuffer = lineBuffer.slice(newlineIndex + 1);
-				const hasMoreAfter = lineBuffer.length > 0 || position < st.size;
-				if (!appendLine(line, currentLineNo, hasMoreAfter)) {
-					if (endLine !== undefined && currentLineNo > endLine) {
-						stoppedByEndLine = true;
-					}
-					stoppedEarly = true;
-					break;
-				}
+				stop = emitCompleteLine(rawLine, currentLineNo);
+				if (stop) break;
 				currentLineNo++;
 				if (endLine !== undefined && currentLineNo > endLine) {
-					// We have emitted up to endLine; check if file still has more content.
-					if (lineBuffer.length > 0 || position < st.size) {
-						stoppedByEndLine = true;
-						truncated = true;
-						nextStartLine = currentLineNo;
-					} else {
-						reachedEof = true;
-					}
-					stoppedEarly = true;
+					stop =
+						lineBuffer.length > 0 || position < st.size
+							? { kind: "end_line", nextStartLine: currentLineNo }
+							: { kind: "eof" };
 					break;
 				}
 				newlineIndex = lineBuffer.indexOf("\n");
 			}
 
-			// Guard single enormous line buffer when we haven't seen a newline yet.
-			if (!stoppedEarly && lineBuffer.length > 0 && currentLineNo >= startLine) {
-				const maxBufferedChars = limits.maxOutputBytes + 4;
-				if (Buffer.byteLength(lineBuffer, "utf8") > maxBufferedChars) {
+			// Guard an unterminated line that already exceeds `maxOutputBytes`.
+			if (!stop && currentLineNo >= startLine && Buffer.byteLength(lineBuffer, "utf8") > limits.maxOutputBytes + 4) {
+				if (lines.length === 0) {
 					const cleanPrefix = lineBuffer.endsWith("\r") ? lineBuffer.slice(0, -1) : lineBuffer;
-					if (lines.length === 0) {
-						const cut = truncateUtf8(cleanPrefix, limits.maxOutputBytes);
-						lines.push(cut.value);
-						outputBytes = cut.bytes;
-						lastReturnedLine = currentLineNo;
-					}
-					truncated = true;
-					truncationReason = "max_bytes";
-					nextStartLine = position < st.size ? currentLineNo + 1 : undefined;
-					stoppedEarly = true;
+					const cut = truncateUtf8(cleanPrefix, limits.maxOutputBytes);
+					lines.push(cut.value);
+					outputBytes = cut.bytes;
+					lastReturnedLine = currentLineNo;
+					stop = { kind: "max_bytes_mid_line" };
+				} else {
+					stop = { kind: "max_bytes_before_line", nextStartLine: currentLineNo };
 				}
 			}
 		}
 
-		if (reachedEof) {
-			let tail: string;
-			try {
-				tail = decoder.decode();
-			} catch {
-				return errorResult("File is not valid UTF-8 plain text.", "INVALID_UTF8");
-			}
-			lineBuffer += tail;
-			if (lineBuffer.length > 0) {
-				appendLine(lineBuffer, currentLineNo, false);
-				currentLineNo++;
-			} else if (!sawAnyNewlineTerminated) {
-				// Already handled empty file above.
-			}
-		}
-
-		const totalLinesKnown = reachedEof ? currentLineNo - 1 : undefined;
-		if (lines.length === 0 && reachedEof && totalLinesKnown !== undefined && startLine > totalLinesKnown) {
+		const finalStop: ReadStopState = stop ?? { kind: "eof" };
+		const totalLinesKnown = finalStop.kind === "eof" ? currentLineNo - 1 : undefined;
+		if (
+			lines.length === 0 &&
+			finalStop.kind === "eof" &&
+			totalLinesKnown !== undefined &&
+			startLine > totalLinesKnown
+		) {
 			return errorResult(
 				`Invalid line range: startLine (${startLine}) exceeds total lines (${totalLinesKnown}).`,
 				"RANGE_OUT_OF_BOUNDS",
 			);
 		}
-		if (lines.length === 0 && !reachedEof && truncationReason === "max_scan_bytes") {
-			return {
-				content: [
-					{
-						type: "text",
-						text: `[file_read] path=${target.displayPath} lines=none truncated=true reason=max_scan_bytes maxScanBytes=${limits.maxScanBytes}`,
-					},
-				],
-				details: {
-					ok: true,
-					path: target.displayPath,
-					startLine,
-					endLine,
-					linesReturned: 0,
-					bytesReturned: 0,
-					truncated: true,
-					truncationReason: "max_scan_bytes",
-					nextStartLine,
-				},
-			};
-		}
 
-		// When stopped strictly because the requested endLine was satisfied, distinguish
-		// caller-bounded range from limit-driven truncation in the header.
-		const effectiveTruncated = stoppedByEndLine ? false : truncated;
+		const truncated = finalStop.kind !== "eof" && finalStop.kind !== "end_line";
+		const truncationReason: FileReadTruncationReason | undefined =
+			finalStop.kind === "max_lines"
+				? "max_lines"
+				: finalStop.kind === "max_bytes_before_line" || finalStop.kind === "max_bytes_mid_line"
+					? "max_bytes"
+					: finalStop.kind === "max_scan_bytes"
+						? "max_scan_bytes"
+						: undefined;
+		const partialLine =
+			finalStop.kind === "max_bytes_mid_line" || (finalStop.kind === "max_scan_bytes" && finalStop.partialLine);
+		const cannotContinueByLine = finalStop.kind === "max_bytes_mid_line" || finalStop.kind === "max_scan_bytes";
+		const nextStartLine =
+			finalStop.kind === "end_line" || finalStop.kind === "max_lines" || finalStop.kind === "max_bytes_before_line"
+				? finalStop.nextStartLine
+				: undefined;
+
+		const lineSpan = lastReturnedLine > 0 ? `${startLine}-${lastReturnedLine}` : "none";
 		const headerParts = [
 			`[file_read] path=${target.displayPath}`,
-			`lines=${lastReturnedLine > 0 ? `${startLine}-${lastReturnedLine}` : "0-0"}`,
+			`lines=${lineSpan}`,
 			...(totalLinesKnown !== undefined ? [`totalLines=${totalLinesKnown}`] : []),
-			`truncated=${effectiveTruncated}`,
-			...(effectiveTruncated && truncationReason ? [`reason=${truncationReason}`] : []),
-			...(effectiveTruncated && nextStartLine !== undefined ? [`nextStartLine=${nextStartLine}`] : []),
-			...(stoppedByEndLine && nextStartLine !== undefined ? [`hasMore=true nextStartLine=${nextStartLine}`] : []),
+			`truncated=${truncated}`,
+			...(truncationReason ? [`reason=${truncationReason}`] : []),
+			...(partialLine ? ["partialLine=true"] : []),
+			...(cannotContinueByLine ? ["cannotContinueByLine=true"] : []),
+			...(truncated && nextStartLine !== undefined ? [`nextStartLine=${nextStartLine}`] : []),
+			...(finalStop.kind === "end_line" ? [`hasMore=true nextStartLine=${finalStop.nextStartLine}`] : []),
 		];
 
 		const body = lines.join("\n");
@@ -669,8 +655,10 @@ async function readBoundedTextFile(
 				linesReturned: lines.length,
 				...(totalLinesKnown !== undefined ? { totalLinesKnown } : {}),
 				bytesReturned: outputBytes,
-				truncated: effectiveTruncated,
-				...(effectiveTruncated && truncationReason ? { truncationReason } : {}),
+				truncated,
+				...(truncationReason ? { truncationReason } : {}),
+				...(partialLine ? { partialLine } : {}),
+				...(cannotContinueByLine ? { cannotContinueByLine } : {}),
 				...(nextStartLine !== undefined ? { nextStartLine } : {}),
 			},
 		};
@@ -718,7 +706,7 @@ export function createFileReadTool(
 		name: "file_read",
 		label: "File Read",
 		description:
-			"Read a plain UTF-8 text file inside an explicitly allowed directory. Supports optional 1-based startLine and endLine. Output is bounded and reports truncation clearly. Rejects directories outside the allowed scope, symlinks/junctions escaping scope, binary files, and sensitive credential files.",
+			"Read a plain UTF-8 text file inside an explicitly allowed directory. Supports optional 1-based startLine and endLine. Output is bounded and reports truncation clearly (if cannotContinueByLine=true, do not retry the same line or skip ahead blindly). Rejects paths outside allowed scope, symlinks/junctions escaping scope, multi-hard-link files, binary files, and sensitive credential files.",
 		parameters: fileReadParameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AgentToolResult } from "../src/engine/index.ts";
+import { Agent, type AgentToolResult, type StreamFn } from "../src/engine/index.ts";
 import {
 	createCalculateTool,
 	createFileReadTool,
@@ -147,7 +148,131 @@ describe("file_read tool", () => {
 			ok: true,
 			truncated: true,
 			truncationReason: "max_scan_bytes",
+			partialLine: true,
+			cannotContinueByLine: true,
 		});
+		expect(r3.details.nextStartLine).toBeUndefined();
+		expect(textOf(r3)).toContain("cannotContinueByLine=true");
+		expect(textOf(r3)).not.toContain("nextStartLine=");
+	});
+
+	it("regression: preserves lossless continuation, never jumps past partial lines, handles empty lines & non-string path", async () => {
+		const root = makeTempDir();
+		fs.writeFileSync(path.join(root, "hdr_long.txt"), `hdr\n${"a".repeat(200)}`, "utf8");
+		fs.writeFileSync(path.join(root, "hdr_long_l3.txt"), `hdr\n${"a".repeat(200)}\nline3\n`, "utf8");
+		fs.writeFileSync(path.join(root, "single_nl.txt"), "\n", "utf8");
+		fs.writeFileSync(path.join(root, "empty_mid.txt"), "第一行\n\n第三行\n", "utf8");
+		fs.writeFileSync(path.join(root, "complete_then_scan.txt"), `${"a".repeat(30)}\n${"b".repeat(100)}\n`, "utf8");
+
+		const tool50 = createFileReadTool({ allowedRoots: [root], limits: { maxOutputBytes: 50 } });
+
+		// hdr + unterminated long line: stops before line 2 and MUST provide nextStartLine: 2
+		const rHdrLong = await tool50.execute("hl-1", { path: "hdr_long.txt" });
+		expect(rHdrLong.isError).toBeFalsy();
+		expect(rHdrLong.details).toMatchObject({
+			ok: true,
+			startLine: 1,
+			endLine: 1,
+			linesReturned: 1,
+			truncated: true,
+			truncationReason: "max_bytes",
+			nextStartLine: 2,
+		});
+		expect(rHdrLong.details.partialLine).toBeFalsy();
+		expect(rHdrLong.details.cannotContinueByLine).toBeFalsy();
+
+		// hdr + long line + line3: turn 1 stops before line 2; turn 2 emits partial line 2 and MUST NOT jump to line 3
+		const rL1 = await tool50.execute("hl3-1", { path: "hdr_long_l3.txt" });
+		expect(rL1.details).toMatchObject({
+			ok: true,
+			linesReturned: 1,
+			truncated: true,
+			truncationReason: "max_bytes",
+			nextStartLine: 2,
+		});
+		const rL2 = await tool50.execute("hl3-2", { path: "hdr_long_l3.txt", startLine: 2 });
+		expect(rL2.details).toMatchObject({
+			ok: true,
+			startLine: 2,
+			endLine: 2,
+			linesReturned: 1,
+			truncated: true,
+			truncationReason: "max_bytes",
+			partialLine: true,
+			cannotContinueByLine: true,
+		});
+		expect(rL2.details.nextStartLine).toBeUndefined();
+		expect(textOf(rL2)).toContain("partialLine=true cannotContinueByLine=true");
+		expect(textOf(rL2)).not.toContain("nextStartLine=");
+
+		// Complete line followed by max_scan_bytes: must NOT suggest retrying from byte 0
+		const scanTool = createFileReadTool({
+			allowedRoots: [root],
+			limits: { maxScanBytes: 40, maxOutputBytes: 1024 },
+		});
+		const rScan = await scanTool.execute("sc-1", { path: "complete_then_scan.txt" });
+		expect(rScan.details).toMatchObject({
+			ok: true,
+			linesReturned: 1,
+			truncated: true,
+			truncationReason: "max_scan_bytes",
+			cannotContinueByLine: true,
+		});
+		expect(rScan.details.nextStartLine).toBeUndefined();
+
+		// Empty lines preserved accurately
+		const rSingleNl = await tool50.execute("nl-1", { path: "single_nl.txt" });
+		expect(rSingleNl.details).toMatchObject({ ok: true, linesReturned: 1, totalLinesKnown: 1, truncated: false });
+		const rMid = await tool50.execute("mid-1", { path: "empty_mid.txt" });
+		expect(rMid.details).toMatchObject({ ok: true, linesReturned: 3, totalLinesKnown: 3, truncated: false });
+		expect(textOf(rMid)).toContain("第一行\n\n第三行");
+
+		// Direct non-string path must return structured INVALID_PATH instead of throwing TypeError
+		for (const badPath of [123, null, undefined, { nested: "a.txt" }, ["a.txt"]]) {
+			const rBad = await tool50.execute("non-str", { path: badPath as unknown as string });
+			expect(rBad.isError).toBe(true);
+			expect(rBad.details.code).toBe("INVALID_PATH");
+		}
+	});
+
+	it("regression: rejects hard links pointing outside allowed root or to sensitive files while allowing normal files", async () => {
+		const base = makeTempDir();
+		const root = path.join(base, "allowed");
+		const outside = path.join(base, "outside");
+		fs.mkdirSync(root);
+		fs.mkdirSync(outside);
+
+		const extSecret = "EXTERNAL_HARDLINK_SECRET_9911";
+		const envSecret = "ENV_HARDLINK_SECRET_8822";
+		const extFile = path.join(outside, "ext.txt");
+		const envFile = path.join(root, ".env");
+		const normalFile = path.join(root, "normal.txt");
+
+		fs.writeFileSync(extFile, extSecret, "utf8");
+		fs.writeFileSync(envFile, envSecret, "utf8");
+		fs.writeFileSync(normalFile, "standalone-normal-ok", "utf8");
+
+		const hlOutside = path.join(root, "hl-outside.txt");
+		const hlEnv = path.join(root, "hl-env.txt");
+		fs.linkSync(extFile, hlOutside);
+		fs.linkSync(envFile, hlEnv);
+
+		const tool = createFileReadTool({ allowedRoots: [root] });
+
+		const rExt = await tool.execute("hl-1", { path: "hl-outside.txt" });
+		expect(rExt.isError).toBe(true);
+		expect(rExt.details.code).toBe("HARD_LINK_NOT_ALLOWED");
+		expect(textOf(rExt)).not.toContain(extSecret);
+
+		const rEnv = await tool.execute("hl-2", { path: "hl-env.txt" });
+		expect(rEnv.isError).toBe(true);
+		expect(rEnv.details.code).toBe("HARD_LINK_NOT_ALLOWED");
+		expect(textOf(rEnv)).not.toContain(envSecret);
+
+		// Normal standalone file (nlink === 1) continues to succeed
+		const rNormal = await tool.execute("hl-ok", { path: "normal.txt" });
+		expect(rNormal.isError).toBeFalsy();
+		expect(textOf(rNormal)).toContain("standalone-normal-ok");
 	});
 
 	it("handles multi-root disambiguation and rejects outside paths, Windows variants, links, and secrets", async () => {
@@ -361,5 +486,115 @@ describe("calculate tool", () => {
 		const aborted = await tool.execute("c-abort", { expression: "1+1" }, ac.signal);
 		expect(aborted.isError).toBe(true);
 		expect(aborted.details.code).toBe("ABORTED");
+	});
+
+	it("regression: aligns calculate JSON schema maxLength with custom maxExpressionLength through real Pi validation", async () => {
+		const calc512 = createCalculateTool({ maxExpressionLength: 512, maxTokens: 512, maxOperations: 512 });
+		const schema512 = calc512.parameters as { properties: { expression: { maxLength: number } } };
+		expect(schema512.properties.expression.maxLength).toBe(512);
+
+		const calc20 = createCalculateTool({ maxExpressionLength: 20 });
+		const schema20 = calc20.parameters as { properties: { expression: { maxLength: number } } };
+		expect(schema20.properties.expression.maxLength).toBe(20);
+
+		const mockModel: Model<"openai-completions"> = {
+			id: "schema-check",
+			name: "Schema Check",
+			api: "openai-completions",
+			provider: "mock",
+			baseUrl: "https://mock.invalid/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 16_000,
+			maxTokens: 256,
+		};
+
+		// Valid 299-char expression (150 ones summed) exceeds old fixed 256 limit but fits custom 512
+		const expr299 = Array.from({ length: 150 }, () => "1").join("+");
+		expect(expr299.length).toBe(299);
+		const expr513 = `${" ".repeat(512)}7`;
+		expect(expr513.length).toBe(513);
+
+		let step = 0;
+		const capturedResults: Array<{ id: string; isError: boolean; text: string }> = [];
+		const streamFn: StreamFn = (_model, context) => {
+			const s = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				if (step === 0) {
+					step++;
+					s.push({
+						type: "done",
+						reason: "toolUse",
+						message: {
+							role: "assistant",
+							content: [
+								{ type: "toolCall", id: "ok-299", name: "calculate", arguments: { expression: expr299 } },
+								{ type: "toolCall", id: "bad-513", name: "calculate", arguments: { expression: expr513 } },
+							],
+							api: mockModel.api,
+							provider: mockModel.provider,
+							model: mockModel.id,
+							usage: {
+								input: 0,
+								output: 0,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 0,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							stopReason: "toolUse",
+							timestamp: Date.now(),
+						},
+					});
+					return;
+				}
+				for (const m of context.messages) {
+					if (m.role === "toolResult") {
+						capturedResults.push({
+							id: m.toolCallId,
+							isError: m.isError,
+							text: m.content
+								.filter((b): b is { type: "text"; text: string } => b.type === "text")
+								.map((b) => b.text)
+								.join(""),
+						});
+					}
+				}
+				s.push({
+					type: "done",
+					reason: "stop",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: "done" }],
+						api: mockModel.api,
+						provider: mockModel.provider,
+						model: mockModel.id,
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "stop",
+						timestamp: Date.now(),
+					},
+				});
+			});
+			return s;
+		};
+
+		const agent = new Agent({
+			initialState: { model: mockModel, tools: [calc512] },
+			streamFn,
+		});
+		await agent.prompt("check schema");
+
+		expect(capturedResults).toEqual([
+			{ id: "ok-299", isError: false, text: "150" },
+			{ id: "bad-513", isError: true, text: expect.stringContaining('Validation failed for tool "calculate"') },
+		]);
 	});
 });
