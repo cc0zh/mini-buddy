@@ -1,8 +1,11 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { AgentMessage } from "../engine/index.ts";
 import type {
+	ContextBudgetBreakdown,
+	ContextBudgetReport,
 	ContextFoldPolicy,
+	ContextPressureLevel,
 	ContextStrategy,
 	ContextTransformInput,
 	ContextTransformResult,
@@ -13,7 +16,10 @@ import type {
 } from "./types.ts";
 
 export type {
+	ContextBudgetBreakdown,
+	ContextBudgetReport,
 	ContextFoldPolicy,
+	ContextPressureLevel,
 	ContextStrategy,
 	ContextTransformInput,
 	ContextTransformResult,
@@ -23,9 +29,12 @@ export type {
 	ToolResultSourceMeta,
 } from "./types.ts";
 
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export const DEFAULT_OUTPUT_RESERVE_TOKENS = 4_096;
 export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 2;
 export const DEFAULT_KEEP_RECENT_HISTORY_READS = 2;
 export const DEFAULT_FOLD_THRESHOLD_CHARS = 1_200;
+export const PRESSURE_TRIGGER_RATIO = 0.85;
 
 export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = [
 	"web_fetch",
@@ -430,140 +439,337 @@ function normalizeNonNegativeInt(value: number | undefined, fallback: number): n
  * - Protects recent tool turns and recent `history_read` results from premature folding.
  * - Emits deterministic placeholders (no wall-clock timestamps) to preserve cacheable prefixes.
  */
+function messageApproxChars(msg: AgentMessage): number {
+	if (msg.role === "system") {
+		const toolsLen =
+			(msg.toolsAdded ? JSON.stringify(msg.toolsAdded).length : 0) +
+			(msg.toolsRemoved ? JSON.stringify(msg.toolsRemoved).length : 0);
+		const contentLen =
+			typeof msg.content === "string" ? msg.content.length : JSON.stringify(msg.content ?? "").length;
+		return contentLen + toolsLen;
+	}
+	if (msg.role === "user" || msg.role === "toolResult") {
+		return extractToolResultText(msg).length;
+	}
+	if (msg.role === "assistant" && Array.isArray(msg.content)) {
+		let sum = 0;
+		for (const block of msg.content) {
+			if (block.type === "text") sum += block.text.length;
+			else if (block.type === "thinking") sum += block.thinking.length;
+			else if (block.type === "toolCall") {
+				sum += block.name.length + JSON.stringify(block.arguments ?? {}).length;
+			}
+		}
+		return sum;
+	}
+	return JSON.stringify(msg).length;
+}
+
+/**
+ * Compute an explainable request-level budget report distinguishing:
+ * - actual `model.contextWindow` vs fallback `DEFAULT_CONTEXT_WINDOW`
+ * - `outputReserveTokens` and `safetyMarginTokens`
+ * - `usage_anchored` (real non-error assistant input usage ONLY when prefix is unmodified)
+ *   vs `local_estimate` (`pi-ai` `estimateMessageTokens`)
+ * - exact UTF-8 bytes and UTF-16 chars (never equated with tokens)
+ */
+export function estimateRequestBudget(
+	messages: readonly AgentMessage[],
+	model: { contextWindow?: number; maxTokens?: number } | undefined,
+	options: { foldedCount: number; nonFoldableToolResults: number; level: ContextPressureLevel },
+): ContextBudgetReport {
+	const hasModelWindow =
+		typeof model?.contextWindow === "number" && Number.isFinite(model.contextWindow) && model.contextWindow > 0;
+	const contextWindow = hasModelWindow ? Math.floor(model!.contextWindow!) : DEFAULT_CONTEXT_WINDOW;
+	const outputReserveTokens =
+		typeof model?.maxTokens === "number" && Number.isFinite(model.maxTokens) && model.maxTokens > 0
+			? Math.min(Math.floor(model.maxTokens), Math.max(1, Math.floor(contextWindow / 2)))
+			: Math.min(DEFAULT_OUTPUT_RESERVE_TOKENS, Math.max(1, Math.floor(contextWindow / 2)));
+	const safetyMarginTokens = Math.min(4_096, Math.max(512, Math.floor(contextWindow * 0.1)));
+	const maxInputTokens = Math.max(1, contextWindow - outputReserveTokens - safetyMarginTokens);
+
+	const breakdown: ContextBudgetBreakdown = {
+		systemAndToolsChars: 0,
+		userChars: 0,
+		assistantChars: 0,
+		toolResultChars: 0,
+		nonFoldableToolResults: options.nonFoldableToolResults,
+	};
+	let totalChars = 0;
+	let totalUtf8Bytes = 0;
+	let localTokens = 0;
+
+	let latestPrefixTs = Number.NEGATIVE_INFINITY;
+	let anchoredIdx: number | undefined;
+	let anchoredInputTokens = 0;
+
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		const chars = messageApproxChars(msg);
+		totalChars += chars;
+		const serialized = JSON.stringify(msg);
+		totalUtf8Bytes += Buffer.byteLength(serialized, "utf8");
+		localTokens += estimateMessageTokens(msg);
+
+		if (msg.role === "system") breakdown.systemAndToolsChars += chars;
+		else if (msg.role === "user") breakdown.userChars += chars;
+		else if (msg.role === "assistant") {
+			breakdown.assistantChars += chars;
+			const ts = typeof msg.timestamp === "number" ? msg.timestamp : Number.NEGATIVE_INFINITY;
+			const inputOnly = (msg.usage?.input ?? 0) + (msg.usage?.cacheRead ?? 0) + (msg.usage?.cacheWrite ?? 0);
+			if (ts >= latestPrefixTs && msg.stopReason !== "error" && msg.stopReason !== "aborted" && inputOnly > 0) {
+				anchoredIdx = i;
+				anchoredInputTokens = inputOnly;
+			}
+		} else if (msg.role === "toolResult") {
+			breakdown.toolResultChars += chars;
+		}
+		if ("timestamp" in msg && typeof msg.timestamp === "number") {
+			latestPrefixTs = Math.max(latestPrefixTs, msg.timestamp);
+		}
+	}
+
+	// Only trust anchored provider usage when folding did NOT alter any message at or before that turn.
+	let estimateSource: "usage_anchored" | "local_estimate" = "local_estimate";
+	let estimatedInputTokens = localTokens;
+	let anchoredUsageTokens: number | undefined;
+	if (options.foldedCount === 0 && anchoredIdx !== undefined) {
+		let trailingTokens = 0;
+		for (let i = anchoredIdx + 1; i < messages.length; i++) {
+			trailingTokens += estimateMessageTokens(messages[i]);
+		}
+		estimateSource = "usage_anchored";
+		anchoredUsageTokens = anchoredInputTokens;
+		estimatedInputTokens = anchoredInputTokens + trailingTokens;
+	}
+
+	const overBudget = estimatedInputTokens > maxInputTokens;
+	return {
+		level: overBudget && options.level === "tight" ? "over_budget_irreducible" : options.level,
+		contextWindow,
+		windowSource: hasModelWindow ? "model" : "fallback",
+		outputReserveTokens,
+		safetyMarginTokens,
+		maxInputTokens,
+		estimatedInputTokens,
+		estimateSource,
+		...(anchoredUsageTokens !== undefined ? { anchoredUsageTokens } : {}),
+		totalChars,
+		totalUtf8Bytes,
+		overBudget,
+		breakdown,
+	};
+}
+
 export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): ContextStrategy {
 	const enabled = policy.enabled !== false;
-	const keepRecentToolTurns = normalizeNonNegativeInt(policy.keepRecentToolTurns, DEFAULT_KEEP_RECENT_TOOL_TURNS);
-	const keepRecentHistoryReads = normalizeNonNegativeInt(
+	const baseKeepRecentToolTurns = normalizeNonNegativeInt(policy.keepRecentToolTurns, DEFAULT_KEEP_RECENT_TOOL_TURNS);
+	const baseKeepRecentHistoryReads = normalizeNonNegativeInt(
 		policy.keepRecentHistoryReads,
 		DEFAULT_KEEP_RECENT_HISTORY_READS,
 	);
-	const foldThresholdChars = normalizeNonNegativeInt(policy.foldThresholdChars, DEFAULT_FOLD_THRESHOLD_CHARS);
+	const baseFoldThresholdChars = normalizeNonNegativeInt(policy.foldThresholdChars, DEFAULT_FOLD_THRESHOLD_CHARS);
 	const eligibleSet = new Set(policy.eligibleTools ?? DEFAULT_FOLD_ELIGIBLE_TOOLS);
+
+	const runPass = (
+		input: ContextTransformInput,
+		tier: {
+			level: ContextPressureLevel;
+			keepRecentToolTurns: number;
+			keepRecentHistoryReads: number;
+			foldThresholdChars: number;
+		},
+	): ContextTransformResult => {
+		const stats: ContextTransformStats = {
+			foldedCount: 0,
+			protectedCount: 0,
+			missingRefCount: 0,
+			legacyTruncatedJsonCount: 0,
+			originalChars: 0,
+			transformedChars: 0,
+			originalUtf8Bytes: 0,
+			transformedUtf8Bytes: 0,
+		};
+
+		const src = input.messages;
+		if (!enabled || input.canRecall === false || src.length === 0) {
+			let nonFoldable = 0;
+			for (const msg of src) {
+				if (msg.role === "toolResult") {
+					nonFoldable++;
+					const m = measureTextMetrics(extractToolResultText(msg));
+					stats.originalChars += m.chars;
+					stats.transformedChars += m.chars;
+					stats.originalUtf8Bytes += m.utf8Bytes;
+					stats.transformedUtf8Bytes += m.utf8Bytes;
+				}
+			}
+			const budget = input.model
+				? estimateRequestBudget(src, input.model, {
+						foldedCount: 0,
+						nonFoldableToolResults: nonFoldable,
+						level: tier.level,
+					})
+				: undefined;
+			return { messages: src.slice(), stats, ...(budget ? { budget } : {}) };
+		}
+
+		// Group consecutive toolResult messages into tool turns.
+		const turnGroups: number[][] = [];
+		const historyReadIndices: number[] = [];
+		let curGroup: number[] = [];
+		for (let i = 0; i < src.length; i++) {
+			const msg = src[i];
+			if (msg.role === "toolResult") {
+				curGroup.push(i);
+				if (msg.toolName === "history_read") {
+					historyReadIndices.push(i);
+				}
+			} else if (curGroup.length > 0) {
+				turnGroups.push(curGroup);
+				curGroup = [];
+			}
+		}
+		if (curGroup.length > 0) turnGroups.push(curGroup);
+
+		const protectedIndices = new Set<number>();
+		if (tier.keepRecentToolTurns > 0) {
+			for (const group of turnGroups.slice(-tier.keepRecentToolTurns)) {
+				for (const idx of group) protectedIndices.add(idx);
+			}
+		}
+		if (tier.keepRecentHistoryReads > 0) {
+			for (const idx of historyReadIndices.slice(-tier.keepRecentHistoryReads)) {
+				protectedIndices.add(idx);
+			}
+		}
+
+		const pairedIndices = collectPairedToolResultIndices(src);
+		const out: AgentMessage[] = src.slice();
+
+		for (let i = 0; i < src.length; i++) {
+			const msg = src[i];
+			if (msg.role !== "toolResult") continue;
+			const text = extractToolResultText(msg);
+			const origMetrics = measureTextMetrics(text);
+			stats.originalChars += origMetrics.chars;
+			stats.originalUtf8Bytes += origMetrics.utf8Bytes;
+
+			const keepOriginal = () => {
+				stats.protectedCount++;
+				stats.transformedChars += origMetrics.chars;
+				stats.transformedUtf8Bytes += origMetrics.utf8Bytes;
+			};
+
+			if (protectedIndices.has(i)) {
+				keepOriginal();
+				continue;
+			}
+			if (!eligibleSet.has(msg.toolName)) {
+				keepOriginal();
+				continue;
+			}
+			if (origMetrics.chars <= tier.foldThresholdChars) {
+				keepOriginal();
+				continue;
+			}
+			if (!pairedIndices.has(i)) {
+				keepOriginal();
+				continue;
+			}
+			if (shouldProtectBySignal(msg, text)) {
+				keepOriginal();
+				continue;
+			}
+
+			const refInfo = input.resolveToolResultRef(msg);
+			if (!refInfo) {
+				stats.missingRefCount++;
+				keepOriginal();
+				continue;
+			}
+
+			const meta = extractToolResultMeta(msg.toolName, text, msg.details);
+			if (meta.legacyTruncatedJson) {
+				stats.legacyTruncatedJsonCount++;
+			}
+			const placeholder = buildFoldPlaceholder(msg, refInfo, origMetrics, meta, input.role);
+			const nextMetrics = measureTextMetrics(placeholder);
+			if (nextMetrics.chars >= origMetrics.chars) {
+				keepOriginal();
+				continue;
+			}
+
+			out[i] = {
+				...msg,
+				content: [{ type: "text", text: placeholder }],
+			};
+			stats.foldedCount++;
+			stats.transformedChars += nextMetrics.chars;
+			stats.transformedUtf8Bytes += nextMetrics.utf8Bytes;
+		}
+
+		const budget = input.model
+			? estimateRequestBudget(out, input.model, {
+					foldedCount: stats.foldedCount,
+					nonFoldableToolResults: stats.protectedCount,
+					level: tier.level,
+				})
+			: undefined;
+		return { messages: out, stats, ...(budget ? { budget } : {}) };
+	};
+
+	const tierFor = (level: "normal" | "pressure" | "tight") => {
+		if (level === "pressure") {
+			return {
+				level,
+				keepRecentToolTurns: Math.min(baseKeepRecentToolTurns, 1),
+				keepRecentHistoryReads: Math.min(baseKeepRecentHistoryReads, 1),
+				foldThresholdChars: Math.min(baseFoldThresholdChars, 400),
+			};
+		}
+		if (level === "tight") {
+			return {
+				level,
+				keepRecentToolTurns: 0,
+				keepRecentHistoryReads: Math.min(baseKeepRecentHistoryReads, 1),
+				foldThresholdChars: Math.min(baseFoldThresholdChars, 250),
+			};
+		}
+		return {
+			level,
+			keepRecentToolTurns: baseKeepRecentToolTurns,
+			keepRecentHistoryReads: baseKeepRecentHistoryReads,
+			foldThresholdChars: baseFoldThresholdChars,
+		};
+	};
 
 	return {
 		name: "read-only-fold-v1",
 		transform(input: ContextTransformInput): ContextTransformResult {
-			const stats: ContextTransformStats = {
-				foldedCount: 0,
-				protectedCount: 0,
-				missingRefCount: 0,
-				legacyTruncatedJsonCount: 0,
-				originalChars: 0,
-				transformedChars: 0,
-				originalUtf8Bytes: 0,
-				transformedUtf8Bytes: 0,
-			};
-
-			const src = input.messages;
-			if (!enabled || input.canRecall === false || src.length === 0) {
-				for (const msg of src) {
-					if (msg.role === "toolResult") {
-						const m = measureTextMetrics(extractToolResultText(msg));
-						stats.originalChars += m.chars;
-						stats.transformedChars += m.chars;
-						stats.originalUtf8Bytes += m.utf8Bytes;
-						stats.transformedUtf8Bytes += m.utf8Bytes;
-					}
+			if (input.pressureOverride === "tight") {
+				return runPass(input, tierFor("tight"));
+			}
+			if (input.pressureOverride === "pressure") {
+				const p = runPass(input, tierFor("pressure"));
+				if (p.budget?.overBudget) {
+					return runPass(input, tierFor("tight"));
 				}
-				return { messages: src.slice(), stats };
+				return p;
 			}
 
-			// Group consecutive toolResult messages into tool turns.
-			const turnGroups: number[][] = [];
-			const historyReadIndices: number[] = [];
-			let curGroup: number[] = [];
-			for (let i = 0; i < src.length; i++) {
-				const msg = src[i];
-				if (msg.role === "toolResult") {
-					curGroup.push(i);
-					if (msg.toolName === "history_read") {
-						historyReadIndices.push(i);
-					}
-				} else if (curGroup.length > 0) {
-					turnGroups.push(curGroup);
-					curGroup = [];
-				}
+			const normal = runPass(input, tierFor("normal"));
+			if (!normal.budget || !enabled || input.canRecall === false) {
+				return normal;
 			}
-			if (curGroup.length > 0) turnGroups.push(curGroup);
-
-			const protectedIndices = new Set<number>();
-			if (keepRecentToolTurns > 0) {
-				for (const group of turnGroups.slice(-keepRecentToolTurns)) {
-					for (const idx of group) protectedIndices.add(idx);
-				}
+			if (normal.budget.estimatedInputTokens <= Math.floor(normal.budget.maxInputTokens * PRESSURE_TRIGGER_RATIO)) {
+				return normal;
 			}
-			if (keepRecentHistoryReads > 0) {
-				for (const idx of historyReadIndices.slice(-keepRecentHistoryReads)) {
-					protectedIndices.add(idx);
-				}
+			const pressure = runPass(input, tierFor("pressure"));
+			if (!pressure.budget?.overBudget) {
+				return pressure;
 			}
-
-			const pairedIndices = collectPairedToolResultIndices(src);
-			const out: AgentMessage[] = src.slice();
-
-			for (let i = 0; i < src.length; i++) {
-				const msg = src[i];
-				if (msg.role !== "toolResult") continue;
-				const text = extractToolResultText(msg);
-				const origMetrics = measureTextMetrics(text);
-				stats.originalChars += origMetrics.chars;
-				stats.originalUtf8Bytes += origMetrics.utf8Bytes;
-
-				const keepOriginal = () => {
-					stats.protectedCount++;
-					stats.transformedChars += origMetrics.chars;
-					stats.transformedUtf8Bytes += origMetrics.utf8Bytes;
-				};
-
-				if (protectedIndices.has(i)) {
-					keepOriginal();
-					continue;
-				}
-				if (!eligibleSet.has(msg.toolName)) {
-					keepOriginal();
-					continue;
-				}
-				if (origMetrics.chars <= foldThresholdChars) {
-					keepOriginal();
-					continue;
-				}
-				if (!pairedIndices.has(i)) {
-					keepOriginal();
-					continue;
-				}
-				if (shouldProtectBySignal(msg, text)) {
-					keepOriginal();
-					continue;
-				}
-
-				const refInfo = input.resolveToolResultRef(msg);
-				if (!refInfo) {
-					stats.missingRefCount++;
-					keepOriginal();
-					continue;
-				}
-
-				const meta = extractToolResultMeta(msg.toolName, text, msg.details);
-				if (meta.legacyTruncatedJson) {
-					stats.legacyTruncatedJsonCount++;
-				}
-				const placeholder = buildFoldPlaceholder(msg, refInfo, origMetrics, meta, input.role);
-				const nextMetrics = measureTextMetrics(placeholder);
-				if (nextMetrics.chars >= origMetrics.chars) {
-					keepOriginal();
-					continue;
-				}
-
-				out[i] = {
-					...msg,
-					content: [{ type: "text", text: placeholder }],
-				};
-				stats.foldedCount++;
-				stats.transformedChars += nextMetrics.chars;
-				stats.transformedUtf8Bytes += nextMetrics.utf8Bytes;
-			}
-
-			return { messages: out, stats };
+			return runPass(input, tierFor("tight"));
 		},
 	};
 }

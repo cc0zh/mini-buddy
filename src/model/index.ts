@@ -316,6 +316,10 @@ function extractHttpStatus(message: string): number | undefined {
  */
 export function formatSafeProviderError(rawMessage: string | undefined, authSource?: string): string {
 	const message = rawMessage ?? "";
+	// Preserve our own non-secret locally-generated context overflow codes while suppressing all raw provider text.
+	if (message.startsWith("CONTEXT_OVERFLOW:")) {
+		return message.slice(0, 240);
+	}
 	const envHint = authSource && authSource !== "injected-stream" && authSource !== "local" ? ` (${authSource})` : "";
 	const status = extractHttpStatus(message);
 

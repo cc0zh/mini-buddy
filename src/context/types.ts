@@ -47,10 +47,41 @@ export interface ContextFoldPolicy {
 	eligibleTools?: readonly string[];
 }
 
+export type ContextPressureLevel = "normal" | "pressure" | "tight" | "over_budget_irreducible";
+
+export interface ContextBudgetBreakdown {
+	systemAndToolsChars: number;
+	userChars: number;
+	assistantChars: number;
+	toolResultChars: number;
+	nonFoldableToolResults: number;
+}
+
+export interface ContextBudgetReport {
+	level: ContextPressureLevel;
+	contextWindow: number;
+	windowSource: "model" | "fallback";
+	outputReserveTokens: number;
+	safetyMarginTokens: number;
+	maxInputTokens: number;
+	estimatedInputTokens: number;
+	estimateSource: "usage_anchored" | "local_estimate";
+	/** Real non-error assistant prefix usage (input + cacheRead + cacheWrite), ONLY when prefix is unmodified. */
+	anchoredUsageTokens?: number;
+	totalChars: number;
+	totalUtf8Bytes: number;
+	overBudget: boolean;
+	breakdown: ContextBudgetBreakdown;
+}
+
 export interface ContextTransformInput {
 	sessionId: string;
 	role?: string;
 	messages: readonly AgentMessage[];
+	/** Actual model sizing metadata for request-level budget calculation. */
+	model?: { contextWindow?: number; maxTokens?: number };
+	/** Force a tighter deterministic folding tier (used for one controlled overflow retry). */
+	pressureOverride?: "pressure" | "tight";
 	/**
 	 * Resolve a persisted canonical reference for a `toolResult` message.
 	 * Fail-safe: when `undefined` is returned, the result MUST NOT be folded.
@@ -79,6 +110,7 @@ export interface ContextTransformStats {
 export interface ContextTransformResult {
 	messages: AgentMessage[];
 	stats: ContextTransformStats;
+	budget?: ContextBudgetReport;
 }
 
 /**

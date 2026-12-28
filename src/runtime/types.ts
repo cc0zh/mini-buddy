@@ -51,7 +51,9 @@ export type RuntimeEventType =
 	| "tool.completed"
 	| "tool.reused"
 	| "tool.unknown"
-	| "tool.resolved";
+	| "tool.resolved"
+	| "context.overflow_retry"
+	| "context.overflow_unrecoverable";
 
 export type RunInputKind = "user" | "notice";
 

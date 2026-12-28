@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMessage } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	createAssistantMessageEventStream,
+	type FetchFunction,
+	isContextOverflow,
+	type Model,
+	type Models,
+	normalizeContext,
+	type ToolResultMessage,
+} from "@earendil-works/pi-ai";
 import {
 	type ContextStrategy,
 	createReadOnlyFoldStrategy,
@@ -1898,17 +1909,188 @@ export class Runtime {
 		const canRecall =
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
+		let lastRawMessages: AgentMessage[] = [];
+		let lastSentMessages: AgentMessage[] = [];
+		const modelBudgetInfo = {
+			contextWindow: binding.model.contextWindow,
+			maxTokens: binding.model.maxTokens,
+		};
 		if (contextStrategy) {
 			agent.transformContext = async (messages, signal) => {
 				if (signal?.aborted) return messages;
+				lastRawMessages = messages;
 				const transformed = contextStrategy.transform({
 					sessionId: ctx.sessionId,
 					role: session.role,
 					messages,
+					model: modelBudgetInfo,
 					canRecall,
 					resolveToolResultRef: (msg) => refByMessageObj.get(msg),
 				});
+				lastSentMessages = transformed.messages;
 				return transformed.messages;
+			};
+		}
+
+		// Wrap streamFunction for pre-redaction overflow detection + single controlled retry
+		// WITHOUT restarting the Run, re-consuming steers/approvals, or re-executing tools.
+		if (contextStrategy) {
+			const baseStreamFn = agent.streamFunction;
+			const safeOverflowMsg = (raw: AssistantMessage, reason: string): AssistantMessage => ({
+				role: "assistant",
+				content: [{ type: "text", text: "" }],
+				api: raw.api,
+				provider: raw.provider,
+				model: raw.model,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "error",
+				errorMessage: `CONTEXT_OVERFLOW: ${reason}`,
+				timestamp: this.now(),
+			});
+			const serializedSize = (msgs: readonly AgentMessage[]) => {
+				const raw = JSON.stringify(msgs);
+				return { chars: raw.length, utf8Bytes: Buffer.byteLength(raw, "utf8") };
+			};
+			agent.streamFunction = (model, llmContext, options) => {
+				const out = createAssistantMessageEventStream();
+				void (async () => {
+					const emitPump = async (
+						src: ReturnType<StreamFn>,
+						isRetryAttempt: boolean,
+					): Promise<{ retried: boolean }> => {
+						let bufferedStart: AssistantMessageEvent | undefined;
+						let hasEmittedContent = false;
+						const resolved = await src;
+						for await (const ev of resolved) {
+							if (ev.type === "start") {
+								if (!hasEmittedContent) {
+									bufferedStart = ev;
+									continue;
+								}
+								out.push(ev);
+								continue;
+							}
+							if (ev.type === "error") {
+								const rawErr = ev.error;
+								const aborted = options?.signal?.aborted || ctx.cancelled || rawErr.stopReason === "aborted";
+								const overflow =
+									!hasEmittedContent && !aborted && isContextOverflow(rawErr, model.contextWindow);
+								if (!overflow) {
+									if (bufferedStart) out.push(bufferedStart);
+									out.push(ev);
+									out.end(rawErr);
+									return { retried: false };
+								}
+								if (isRetryAttempt) {
+									this.emit(
+										ctx.sessionId,
+										"context.overflow_unrecoverable",
+										{ reason: "retry_overflowed" },
+										ctx.runId,
+									);
+									const safe = safeOverflowMsg(
+										rawErr,
+										"Input exceeded the model context window after one bounded read-only reduction retry.",
+									);
+									out.push({ type: "error", reason: "error", error: safe });
+									out.end(safe);
+									return { retried: false };
+								}
+								const prevSize = serializedSize(lastSentMessages);
+								const tighter = contextStrategy.transform({
+									sessionId: ctx.sessionId,
+									role: session.role,
+									messages: lastRawMessages,
+									model: modelBudgetInfo,
+									pressureOverride: "tight",
+									canRecall,
+									resolveToolResultRef: (msg) => refByMessageObj.get(msg),
+								});
+								const nextSize = serializedSize(tighter.messages);
+								const savedChars = prevSize.chars - nextSize.chars;
+								const savedBytes = prevSize.utf8Bytes - nextSize.utf8Bytes;
+								const minMeaningfulSaving = Math.max(400, Math.ceil(prevSize.chars * 0.05));
+								if (savedChars < minMeaningfulSaving || savedChars <= 0) {
+									this.emit(
+										ctx.sessionId,
+										"context.overflow_unrecoverable",
+										{ reason: "no_material_reduction", savedChars, savedUtf8Bytes: savedBytes },
+										ctx.runId,
+									);
+									const safe = safeOverflowMsg(
+										rawErr,
+										"Input exceeded the model context window and no further safe read-only reduction is available.",
+									);
+									out.push({ type: "error", reason: "error", error: safe });
+									out.end(safe);
+									return { retried: false };
+								}
+								this.emit(
+									ctx.sessionId,
+									"context.overflow_retry",
+									{
+										attempt: 1,
+										level: tighter.budget?.level ?? "tight",
+										savedChars,
+										savedUtf8Bytes: savedBytes,
+									},
+									ctx.runId,
+								);
+								const retryLlmMessages = await agent.convertToLlm(tighter.messages);
+								const retryContext = normalizeContext({ messages: retryLlmMessages });
+								await emitPump(baseStreamFn(model, retryContext, options), true);
+								return { retried: true };
+							}
+							if (bufferedStart) {
+								out.push(bufferedStart);
+								bufferedStart = undefined;
+							}
+							if (ev.type !== "done") {
+								hasEmittedContent = true;
+								out.push(ev);
+							} else {
+								out.push(ev);
+								out.end(ev.message);
+								return { retried: false };
+							}
+						}
+						const finalMsg = await resolved.result();
+						out.end(finalMsg);
+						return { retried: false };
+					};
+					try {
+						await emitPump(baseStreamFn(model, llmContext, options), false);
+					} catch (error) {
+						const safe: AssistantMessage = {
+							role: "assistant",
+							content: [{ type: "text", text: "" }],
+							api: model.api,
+							provider: model.provider,
+							model: model.id,
+							usage: {
+								input: 0,
+								output: 0,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 0,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							stopReason: options?.signal?.aborted ? "aborted" : "error",
+							errorMessage: error instanceof Error ? error.message : String(error),
+							timestamp: this.now(),
+						};
+						out.push({ type: "error", reason: safe.stopReason === "aborted" ? "aborted" : "error", error: safe });
+						out.end(safe);
+					}
+				})();
+				return out;
 			};
 		}
 
