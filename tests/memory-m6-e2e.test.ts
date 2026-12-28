@@ -1,8 +1,7 @@
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
 import { MEMORY_VIEW_HEADER, MemoryStore } from "../src/memory/index.ts";
@@ -11,7 +10,7 @@ import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { createCalculateTool, createFileWriteTool, describeFileWriteApproval } from "../src/tools/index.ts";
 import { responsesGateway } from "./helpers/gateway.ts";
 import { getToolNames } from "./helpers/requests.ts";
-import { makeTempDir } from "./helpers/resources.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
 import { responses, sendHttpError } from "./helpers/responses.ts";
 import { waitForSettled } from "./helpers/wait.ts";
 
@@ -45,39 +44,43 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			if (idx < calls.length) sendToolCalls(res, [calls[idx]], `r_${idx}`);
 			else sendText(res, "完成", "r_done");
 		});
-		const cli = async (...args: string[]) =>
-			(
-				await promisify(execFile)(process.execPath, [
-					"src/dev/secretary.ts",
-					"--db",
-					dbPath,
-					"--session-id",
-					"sec-answers",
-					"--no-api-key",
-					"--base-url",
-					gw.baseUrl,
-					"--model",
-					"mock-model",
-					...args,
-				])
-			).stdout;
+		const cli = async (...args: string[]) => {
+			const result = await runNodeAsync([
+				"src/dev/secretary.ts",
+				"--db",
+				dbPath,
+				"--session-id",
+				"sec-answers",
+				"--no-api-key",
+				"--base-url",
+				gw.baseUrl,
+				"--model",
+				"mock-model",
+				...args,
+			]);
+			expect(result.status, result.stderr).toBe(0);
+			return result.stdout;
+		};
 		await cli("--prompt", initial);
 		const schema = gw.requests[0].tools.find((t: any) => t.name === "memory_write").parameters;
 		expect(schema.required.sort()).toEqual(["key", "userQuote"]);
 		expect(Object.keys(schema.properties).sort()).toEqual(["expectedVersion", "key", "kind", "pinned", "userQuote"]);
+		// No database handle in this process should outlive an awaited CLI invocation.
+		const pending = (() => {
+			const db = new DatabaseSync(dbPath, { readOnly: true });
+			try {
+				return db
+					.prepare("SELECT id, run_id FROM pending_requests WHERE kind='question' AND status='pending'")
+					.get()!;
+			} finally {
+				db.close();
+			}
+		})();
+		expect(JSON.parse(await cli("--memory-delete", key))).toEqual({ ok: true, status: "deleted", key, version: 2 });
+		expect(gw.requests).toHaveLength(2);
+		await cli("--ask", String(pending.id), "--text", `${answer}。`);
 		const db = new DatabaseSync(dbPath, { readOnly: true });
 		try {
-			const pending = db
-				.prepare("SELECT id, run_id FROM pending_requests WHERE kind='question' AND status='pending'")
-				.get()!;
-			expect(JSON.parse(await cli("--memory-delete", key))).toEqual({
-				ok: true,
-				status: "deleted",
-				key,
-				version: 2,
-			});
-			expect(gw.requests).toHaveLength(2);
-			await cli("--ask", String(pending.id), "--text", `${answer}。`);
 			const row = db.prepare("SELECT * FROM memories WHERE key=?").get(key);
 			const evt = db.prepare("SELECT id FROM events WHERE run_id=? AND type='ask.answered'").get(pending.run_id)!;
 			const result = db.prepare("SELECT result_message_id FROM pending_requests WHERE id=?").get(pending.id)!;

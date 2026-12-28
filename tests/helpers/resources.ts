@@ -16,6 +16,13 @@ export function runNodeAsync(
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [...args], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
+		// A timed-out test can stop awaiting this promise while Node still owns a SQLite file.
+		// Register after the directory so Vitest closes the child first, including its stdio.
+		const closed = new Promise<void>((done) => child.once("close", () => done()));
+		onTestFinished(async () => {
+			if (child.exitCode === null && child.signalCode === null) child.kill();
+			await closed;
+		});
 		child.once("error", reject);
 		let stdout = "";
 		let stderr = "";

@@ -3,7 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startJsonGateway, startLoopback } from "./helpers/loopback.ts";
-import { makeTempDir } from "./helpers/resources.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
 import { responses } from "./helpers/responses.ts";
 
 it("skips a Fetch-blocked allocation and releases it before serving an empty request", async () => {
@@ -62,4 +62,39 @@ it("releases only the resources acquired by a failed setup", async () => {
 		throw new Error("synthetic setup failure");
 	}
 	await expect(setup()).rejects.toThrow("synthetic setup failure");
+});
+
+it("reaps an unfinished CLI child before removing its SQLite directory", async () => {
+	onTestFinished(() => expect(fs.existsSync(dir)).toBe(false));
+	const dir = makeTempDir("mini-buddy-child-");
+	const db = path.join(dir, "held.sqlite");
+	const waiting = Promise.withResolvers<http.ServerResponse>();
+	const gw = await startLoopback((_req, res) => waiting.resolve(res));
+	let exited = false;
+	onTestFinished(async () => {
+		const closedBeforeCleanup = exited;
+		// Release the child even if its owner failed to stop it. This fallback must not satisfy the assertion.
+		reply?.end();
+		await child;
+		expect(closedBeforeCleanup).toBe(true);
+		expect(fs.existsSync(db)).toBe(true);
+	});
+	const script = `
+		const {DatabaseSync} = require('node:sqlite');
+		const db = new DatabaseSync(process.argv[1]);
+		db.exec('CREATE TABLE synthetic(value INTEGER)');
+		fetch(process.argv[2]).finally(() => db.close());
+	`;
+	const child = runNodeAsync(["-e", script, db, gw.baseUrl]).then(() => {
+		exited = true;
+	});
+	let reply: http.ServerResponse | undefined;
+	reply = await Promise.race([
+		waiting.promise,
+		child.then(() => {
+			throw new Error("Child exited before opening SQLite");
+		}),
+	]);
+	expect(exited).toBe(false);
+	// Return with the request still open, as when a test stops awaiting the CLI.
 });
