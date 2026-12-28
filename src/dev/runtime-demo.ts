@@ -301,7 +301,7 @@ async function main(): Promise<void> {
 			console.log(`Recovery: ${JSON.stringify(recovery)}`);
 			printSummary(runtime, sessionId, 0);
 		} finally {
-			runtime.close();
+			await runtime.close();
 		}
 		return;
 	}
@@ -358,7 +358,7 @@ async function main(): Promise<void> {
 		);
 		process.exitCode = cmd ? 1 : 0;
 	} finally {
-		runtime.close();
+		await runtime.close();
 		await gw.close();
 	}
 }

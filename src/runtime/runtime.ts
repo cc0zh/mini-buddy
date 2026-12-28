@@ -69,6 +69,7 @@ interface ActiveRunContext {
 	agent: Agent;
 	authSource: string;
 	cancelled: boolean;
+	closing: boolean;
 	suspend?: { kind: "waiting_input" | "waiting_approval"; askId: string; toolCallId: string };
 	sawInitialPromptUser: boolean;
 	turnsUsed: number;
@@ -166,8 +167,11 @@ export class Runtime {
 	private readonly activatedSessions = new Set<string>();
 	private readonly activeBySession = new Map<string, ActiveRunContext>();
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
+	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
+	private closing = false;
 	private closed = false;
+	private closePromise?: Promise<void>;
 
 	constructor(options: RuntimeOptions) {
 		this.now = options.now ?? Date.now;
@@ -203,6 +207,9 @@ export class Runtime {
 
 	private assertWritable(): void {
 		this.assertOpen();
+		if (this.closing) {
+			throw new Error("Runtime is closing and no longer accepts new work.");
+		}
 		if (this.readOnly) {
 			throw new Error("Runtime is opened in readOnly inspection mode and cannot mutate state.");
 		}
@@ -653,6 +660,20 @@ export class Runtime {
 	 */
 	async resumeRun(sessionId: string, runId: string): Promise<ResumeRunResult> {
 		this.assertWritable();
+		let finishOp!: () => void;
+		const opPromise = new Promise<void>((r) => {
+			finishOp = r;
+		});
+		this.activeOperations.add(opPromise);
+		try {
+			return await this.resumeRunInternal(sessionId, runId);
+		} finally {
+			this.activeOperations.delete(opPromise);
+			finishOp();
+		}
+	}
+
+	private async resumeRunInternal(sessionId: string, runId: string): Promise<ResumeRunResult> {
 		this.expireDueRequests();
 		const run = this.store.getRun(sessionId, runId);
 		if (!run) return { sessionId, runId, status: "not_resumable", reason: "Run not found." };
@@ -681,35 +702,58 @@ export class Runtime {
 		const binding = this.getBinding(sessionId);
 		const toolSpecsByName = new Map(binding.tools.map((s) => [s.tool.name, s]));
 		const lastAssistant = this.getLastAssistant(sessionId);
-		let chargedDuringRecovery = 0;
+		const failLimitDuringRecovery = (used: number, max: number): ResumeRunResult => {
+			const summary = `Stopped: reached max_tool_calls limit (${used}/${max}).`;
+			this.fillMissingToolResults(sessionId, runId, summary);
+			this.store.transitionRunStatus(sessionId, runId, ["interrupted"], "failed", {
+				expectedEpoch: this.store.getRun(sessionId, runId)!.epoch,
+				errorSummary: summary,
+				limitKind: "max_tool_calls",
+				limitUsed: used,
+				limitMax: max,
+				setFinishedAt: true,
+			});
+			this.discardRemainingInputs(sessionId, runId);
+			this.emit(sessionId, "run.limit_reached", { kind: "max_tool_calls", used, limit: max }, runId);
+			this.pumpQueues();
+			return { sessionId, runId, status: "not_resumable", reason: summary };
+		};
 
-		const unknownToolCalls = await reconcileInterruptedTools(this.toolRunnerDeps(), {
+		const reconcile = await reconcileInterruptedTools(this.toolRunnerDeps(), {
 			sessionId,
 			runId,
 			epoch: run.epoch,
 			authSource: binding.authSource,
 			assistantMessage: lastAssistant,
 			toolSpecsByName,
+			isClosing: () => this.closing,
 			checkAndChargeBudget: () => {
-				if (run.toolCallsUsed + chargedDuringRecovery >= run.maxToolCalls) {
+				const liveRun = this.store.getRun(sessionId, runId)!;
+				if (liveRun.toolCallsUsed >= liveRun.maxToolCalls) {
 					return {
 						ok: false,
-						reason: `Execution limit reached: maximum tool calls (${run.maxToolCalls}) exceeded.`,
+						reason: `Execution limit reached: maximum tool calls (${liveRun.maxToolCalls}) exceeded.`,
 						code: "LIMIT_REACHED",
 					};
 				}
-				const ok = this.store.incrementRunBudget(sessionId, runId, run.epoch, "tool_calls_used");
-				if (ok) chargedDuringRecovery++;
+				this.store.incrementRunBudget(sessionId, runId, run.epoch, "tool_calls_used");
 				return { ok: true };
 			},
 		});
 
-		if (unknownToolCalls.length > 0) {
+		if (this.closing) {
+			return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
+		}
+		if (reconcile.limitReached) {
+			const rNow = this.store.getRun(sessionId, runId)!;
+			return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
+		}
+		if (reconcile.unknownToolCalls.length > 0) {
 			return {
 				sessionId,
 				runId,
 				status: "blocked_unknown",
-				unknownToolCalls,
+				unknownToolCalls: reconcile.unknownToolCalls,
 				reason: "One or more tool executions have UNKNOWN outcome and require explicit reconciliation.",
 			};
 		}
@@ -719,6 +763,9 @@ export class Runtime {
 			// Still missing a toolResult for a call that had no intent row (crashed before intent write).
 			const tcList = extractToolCalls(lastAssistant);
 			for (const tc of tcList) {
+				if (this.closing) {
+					return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
+				}
 				if (this.store.hasToolResultForRun(runId, tc.id)) continue;
 				const spec = toolSpecsByName.get(tc.name);
 				if (!spec) {
@@ -743,7 +790,7 @@ export class Runtime {
 					const tr = makeErrorToolResult(tc.id, tc.name, note, "INTERRUPTED_NO_INTENT", this.now());
 					this.store.appendMessage(sessionId, tr, runId, binding.authSource);
 				} else {
-					await executeTrackedTool(this.toolRunnerDeps(), {
+					const outcome = await executeTrackedTool(this.toolRunnerDeps(), {
 						sessionId,
 						runId,
 						epoch: freshRun.epoch,
@@ -752,8 +799,10 @@ export class Runtime {
 						spec,
 						args: tc.arguments,
 						assistantMessage: lastAssistant,
+						isClosing: () => this.closing,
 						checkAndChargeBudget: () => {
-							if (this.store.getRun(sessionId, runId)!.toolCallsUsed >= freshRun.maxToolCalls) {
+							const liveRun = this.store.getRun(sessionId, runId)!;
+							if (liveRun.toolCallsUsed >= freshRun.maxToolCalls) {
 								return {
 									ok: false,
 									reason: `Execution limit reached: maximum tool calls (${freshRun.maxToolCalls}) exceeded.`,
@@ -764,15 +813,24 @@ export class Runtime {
 							return { ok: true };
 						},
 					});
+					if (outcome.limitReached) {
+						const rNow = this.store.getRun(sessionId, runId)!;
+						return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
+					}
 				}
 			}
 		}
 
-		// Transition interrupted -> running and continue with exact paired history!
+		if (this.closing) {
+			return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
+		}
+
+		// Transition interrupted -> running (clearing stale interruption error_summary; event history remains!).
 		const latestRun = this.store.getRun(sessionId, runId)!;
 		const transitioned = this.store.transitionRunStatus(sessionId, runId, ["interrupted"], "running", {
 			expectedEpoch: latestRun.epoch,
 			bumpEpoch: true,
+			clearErrorSummary: true,
 			setStartedAt: true,
 		});
 		if (!transitioned) {
@@ -1235,14 +1293,44 @@ export class Runtime {
 		return { sessionId, runId, cancelled: true, previousStatus: "running" };
 	}
 
-	close(): void {
-		if (this.closed) return;
-		this.closed = true;
-		try {
-			this.store.close();
-		} finally {
-			this.ownerLock?.release();
+	/**
+	 * Stop accepting new work, abort & await any in-flight runs/reconciliations,
+	 * then close SQLite and release the single-owner lock.
+	 * When idle (no active work), closes synchronously and returns a resolved Promise.
+	 */
+	close(): Promise<void> {
+		if (this.closed) return Promise.resolve();
+		if (this.closePromise) return this.closePromise;
+		this.closing = true;
+
+		const inFlightRuns = Array.from(this.activeByRun.values());
+		for (const ctx of inFlightRuns) {
+			ctx.closing = true;
+			if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+			ctx.agent.abort();
 		}
+
+		const pending: Promise<unknown>[] = [...inFlightRuns.map((c) => c.promise), ...this.activeOperations];
+		if (pending.length === 0) {
+			this.closed = true;
+			try {
+				this.store.close();
+			} finally {
+				this.ownerLock?.release();
+			}
+			return Promise.resolve();
+		}
+
+		this.closePromise = Promise.allSettled(pending).then(() => {
+			if (this.closed) return;
+			this.closed = true;
+			try {
+				this.store.close();
+			} finally {
+				this.ownerLock?.release();
+			}
+		});
+		return this.closePromise;
 	}
 
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
@@ -1265,7 +1353,7 @@ export class Runtime {
 	}
 
 	private pumpQueues(): RunRecord[] {
-		if (this.closed) return [];
+		if (this.closed || this.closing) return [];
 		const started: RunRecord[] = [];
 		for (const sessionId of this.activatedSessions) {
 			if (this.activeByRun.size >= this.maxConcurrentRuns) break;
@@ -1472,6 +1560,7 @@ export class Runtime {
 						signal,
 						onUpdate,
 						isCancelled: () => ctx.cancelled,
+						isClosing: () => ctx.closing || this.closing,
 						// Budget was already checked & charged inside beforeToolCall for normal calls!
 						checkAndChargeBudget: () => ({ ok: true }),
 					})
@@ -1516,6 +1605,7 @@ export class Runtime {
 			assistantMessage: lastAssistant,
 			approval,
 			isCancelled: () => ctx.cancelled,
+			isClosing: () => ctx.closing || this.closing,
 			checkAndChargeBudget: () => {
 				if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
 					ctx.limitHit = {
@@ -1579,6 +1669,7 @@ export class Runtime {
 			agent: undefined as unknown as Agent,
 			authSource: binding.authSource,
 			cancelled: false,
+			closing: false,
 			sawInitialPromptUser: kind === "continue",
 			turnsUsed: run.turnsUsed,
 			toolCallsUsed: run.toolCallsUsed,
@@ -1643,7 +1734,7 @@ export class Runtime {
 		// Wrap beforeToolCall: batch-preflight SHORT-CIRCUITS before origBefore so blocked siblings never burn budget!
 		const origBeforeToolCall = agent.beforeToolCall;
 		agent.beforeToolCall = async (toolCtx, signal) => {
-			if (signal?.aborted || ctx.cancelled) {
+			if (signal?.aborted || ctx.cancelled || ctx.closing || this.closing) {
 				return { block: true, reason: "Operation cancelled by user.", terminate: true };
 			}
 			const batchToolCalls = extractToolCalls(toolCtx.assistantMessage);
@@ -1743,6 +1834,9 @@ export class Runtime {
 			}
 
 			if (msg.role === "assistant") {
+				if (ctx.closing && msg.stopReason === "aborted") {
+					return;
+				}
 				ctx.lastStopReason = msg.stopReason;
 				if (msg.errorMessage) ctx.lastErrorMessage = msg.errorMessage;
 				if (msg.stopReason !== "aborted" && msg.stopReason !== "error") {
@@ -1816,6 +1910,24 @@ export class Runtime {
 				return;
 			}
 
+			// Graceful shutdown while run was in flight: mark `interrupted` (NOT completed or user-cancelled)
+			// and preserve unconsumed steers and any unfinished `intent` rows for safe reopen/recovery.
+			if (ctx.closing || this.closing) {
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "interrupted", {
+					expectedEpoch: ctx.epoch,
+					errorSummary: "Runtime closed while run was active.",
+				});
+				if (updated) {
+					this.emit(
+						ctx.sessionId,
+						"run.interrupted",
+						{ runId: ctx.runId, epoch: ctx.epoch, cause: "close" },
+						ctx.runId,
+					);
+				}
+				return;
+			}
+
 			this.discardRemainingInputs(ctx.sessionId, ctx.runId, ctx.epoch);
 
 			if (ctx.cancelled || current.cancelRequested || ctx.lastStopReason === "aborted") {
@@ -1869,6 +1981,7 @@ export class Runtime {
 				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "completed", {
 					expectedEpoch: ctx.epoch,
 					resultText: ctx.lastAssistantText ?? "",
+					clearErrorSummary: true,
 					setFinishedAt: true,
 				});
 				if (updated) {
@@ -1888,7 +2001,7 @@ export class Runtime {
 			ctx.resolvePromise();
 		}
 
-		if (!this.closed) {
+		if (!this.closed && !this.closing) {
 			this.pumpQueues();
 		}
 	}

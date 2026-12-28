@@ -569,6 +569,8 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 			sendText(res, `OK:${outputs.map((o: any) => o.output).join(",")}`, `r_${idx}`);
 		});
 
+		const { canonicalJson, sha256Hex } = await import("../src/runtime/index.ts");
+		const realHash = sha256Hex(canonicalJson({ note: "x" }));
 		const seed = (sessionId: string, runId: string, callId: string, toolName: string, replay: "safe" | "query") => {
 			const db = new DatabaseSync(dbPath);
 			try {
@@ -606,8 +608,8 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 					"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES (?, ?, 3, 'assistant', NULL, ?, ?)",
 				).run(sessionId, runId, JSON.stringify(asst), now);
 				db.prepare(
-					"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, status, attempt, is_error, retry_allowed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'h', ?, 'intent', 1, 0, 0, ?, ?)",
-				).run(`tex_${callId}`, sessionId, runId, callId, toolName, replay, now, now);
+					"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, status, attempt, is_error, retry_allowed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'intent', 1, 0, 0, ?, ?)",
+				).run(`tex_${callId}`, sessionId, runId, callId, toolName, realHash, replay, now, now);
 			} finally {
 				db.close();
 			}
@@ -706,5 +708,365 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 
 		expect((await runtime.resumeRun("s-qu", "r-qu")).status).toBe("blocked_unknown");
 		expect(queryExecs).toBe(1);
+	});
+
+	it("regression (Bug 1 & 2): SAFE SIGKILL recovery at maxToolCalls=1 reuses admitted slot, increments attempt=2, clears stale error_summary, and still enforces limits on new calls", async () => {
+		const dir = makeTempDir();
+		const dbPath = path.join(dir, "bug12.sqlite");
+		const effectLog = path.join(dir, "eff.log");
+		const script = path.join(dir, "child-safe.ts");
+		const schemaUrl = import.meta.resolve("@earendil-works/pi-schema");
+		const modelUrl = new URL("../src/model/index.ts", import.meta.url).href;
+		const rtUrl = new URL("../src/runtime/index.ts", import.meta.url).href;
+
+		fs.writeFileSync(
+			script,
+			`
+import { obj, str } from "${schemaUrl}";
+import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "${modelUrl}";
+import { openRuntime } from "${rtUrl}";
+const [dbPath, baseUrl] = process.argv.slice(2);
+const models = createModelRegistry({ env: { K: "fake" }, providers: [createCustomOpenAIProvider({ id: "g", baseUrl, modelId: "m", api: "openai-responses", apiKeyEnv: "K" })] });
+const { model, authSource } = await selectConfiguredModel(models, { provider: "g", modelId: "m" });
+const { runtime } = openRuntime({ dbPath, models, defaultModel: model, defaultAuthSource: authSource, defaultLimits: { maxTurns: 4, maxToolCalls: 1 } });
+runtime.createSession({ id: "s1", tools: [{ replay: "safe", tool: { name: "safe_op", label: "s", description: "s", parameters: obj({ v: str() }), execute: async () => { process.stdout.write("READY\\n"); await new Promise(() => {}); } } }] });
+runtime.submit("s1", "run safe");
+await new Promise(() => {});
+`,
+			"utf8",
+		);
+
+		let tryExtraAfterRecovery = false;
+		const gw = await startGateway((body, res, idx) => {
+			const items = (body.input ?? []) as Array<Record<string, any>>;
+			const lastUserIdx = items.map((i) => i.role).lastIndexOf("user");
+			const turnOuts = items.slice(lastUserIdx + 1).filter((i) => i.type === "function_call_output");
+			if (turnOuts.length === 0) {
+				sendCalls(res, [{ callId: `c_safe_${idx}`, name: "safe_op", args: { v: "1" } }], `r_${idx}`);
+				return;
+			}
+			if (tryExtraAfterRecovery && turnOuts.length === 1) {
+				sendCalls(res, [{ callId: `c_extra_${idx}`, name: "safe_op", args: { v: "2" } }], `r_${idx}`);
+				return;
+			}
+			sendText(res, `RECOVERED:${turnOuts[turnOuts.length - 1].output}`, `r_${idx}`);
+		});
+
+		const child = spawn(process.execPath, [script, dbPath, gw.baseUrl], { stdio: ["ignore", "pipe", "pipe"] });
+		await waitForSignal(child, "READY");
+		child.kill("SIGKILL");
+		await new Promise((r) => child.on("close", r));
+
+		const { runtime, recovery } = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+		expect(recovery.interruptedRuns).toBe(1);
+		let safeRuns = 0;
+		runtime.configureSession("s1", {
+			tools: [
+				{
+					replay: "safe",
+					tool: {
+						name: "safe_op",
+						label: "s",
+						description: "s",
+						parameters: obj({ v: str() }),
+						execute: async (_id, args) => {
+							safeRuns++;
+							fs.appendFileSync(effectLog, `${args.v}\n`, "utf8");
+							return { content: [{ type: "text", text: `SAFE_OK_${args.v}` }], details: {} };
+						},
+					},
+				},
+			],
+		});
+		const r1 = runtime.listRuns("s1")[0];
+		expect((await runtime.resumeRun("s1", r1.id)).status).toBe("resumed");
+		const done1 = await runtime.waitForRun("s1", r1.id);
+		const exec1 = runtime.getToolExecutions("s1", r1.id)[0];
+
+		expect(done1?.status).toBe("completed");
+		expect(done1?.errorSummary).toBeUndefined(); // Stale interruption summary cleared!
+		expect(done1?.toolCallsUsed).toBe(1); // Reused original slot, NOT double-charged!
+		expect(done1?.maxToolCalls).toBe(1);
+		expect(exec1.status).toBe("completed");
+		expect(exec1.attempt).toBe(2); // Physical attempt incremented cleanly!
+		expect(safeRuns).toBe(1);
+		expect(countLines(effectLog)).toBe(1);
+		expect(done1?.resultText).toBe("RECOVERED:SAFE_OK_1");
+		// Historical interruption event is preserved!
+		expect(runtime.listEvents("s1", r1.id).some((e) => e.type === "run.interrupted")).toBe(true);
+
+		// A brand-new logical call beyond maxToolCalls=1 MUST fail honestly with limitKind!
+		tryExtraAfterRecovery = true;
+		const r2 = runtime.submit("s1", "try new extra", { limits: { maxTurns: 4, maxToolCalls: 1 } });
+		const d2 = await runtime.waitForRun("s1", r2.runId);
+		expect(d2?.status).toBe("failed");
+		expect(d2?.limitKind).toBe("max_tool_calls");
+		expect(safeRuns).toBe(2); // r2's first call consumed 1/1; c_extra was blocked!
+		assertPairingPerRun(runtime, "s1");
+	});
+
+	it("regression (Bug 1 parallel & QUERY): preserves exact toolCallsUsed=2 for parallel [done, intent] and retries QUERY not_applied at maxToolCalls=1", async () => {
+		const dir = makeTempDir();
+		const dbPath = path.join(dir, "bug1par.sqlite");
+		let qRuns = 0;
+		let sRuns = 0;
+
+		const gw = await startGateway((body, res, idx) => {
+			const outs = (body.input ?? []).filter((i: any) => i.type === "function_call_output");
+			sendText(res, `OK:${outs.map((o: any) => o.output).join("|")}`, `r_${idx}`);
+		});
+
+		const first = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+		first.runtime.createSession({ id: "s-par" });
+		first.runtime.createSession({ id: "s-q1" });
+		await first.runtime.close();
+
+		const { canonicalJson, sha256Hex } = await import("../src/runtime/index.ts");
+		const db = new DatabaseSync(dbPath);
+		try {
+			const now = Date.now();
+			const emptyUsage = {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			};
+			// Seed s-par: maxToolCalls=4, toolCallsUsed=2, 1 completed + 1 intent (proves used stays 2, NOT 3!)
+			db.prepare("UPDATE sessions SET next_seq = 20 WHERE id IN ('s-par','s-q1')").run();
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, created_at, started_at, updated_at) VALUES ('rp', 's-par', 2, 'running', 'go', 1, 2, 4, 4, 0, ?, ?, ?)",
+			).run(now, now, now);
+			db.prepare(
+				"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES ('s-par', 'rp', 2, 'user', NULL, ?, ?)",
+			).run(JSON.stringify({ role: "user", content: [{ type: "text", text: "go" }], timestamp: now }), now);
+			db.prepare(
+				"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES ('s-par', 'rp', 3, 'assistant', NULL, ?, ?)",
+			).run(
+				JSON.stringify({
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "pd", name: "safe_t", arguments: { note: "done" } },
+						{ type: "toolCall", id: "pi", name: "safe_t", arguments: { note: "retry" } },
+					],
+					api: "openai-responses",
+					provider: "local-m23",
+					model: "m23-model",
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: now,
+				}),
+				now,
+			);
+			const doneMsg = db
+				.prepare(
+					"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES ('s-par', 'rp', 4, 'toolResult', 'pd', ?, ?)",
+				)
+				.run(
+					JSON.stringify({
+						role: "toolResult",
+						toolCallId: "pd",
+						toolName: "safe_t",
+						content: [{ type: "text", text: "DONE_BEFORE" }],
+						isError: false,
+						timestamp: now,
+					}),
+					now,
+				);
+			db.prepare(
+				"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, status, attempt, is_error, result_message_id, retry_allowed, created_at, updated_at) VALUES ('t_pd', 's-par', 'rp', 'pd', 'safe_t', ?, 'safe', 'completed', 1, 0, ?, 0, ?, ?)",
+			).run(sha256Hex(canonicalJson({ note: "done" })), Number(doneMsg.lastInsertRowid), now, now);
+			db.prepare(
+				"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, status, attempt, is_error, retry_allowed, created_at, updated_at) VALUES ('t_pi', 's-par', 'rp', 'pi', 'safe_t', ?, 'safe', 'intent', 1, 0, 0, ?, ?)",
+			).run(sha256Hex(canonicalJson({ note: "retry" })), now, now);
+
+			// Seed s-q1: maxToolCalls=1, toolCallsUsed=1, 1 QUERY intent
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, created_at, started_at, updated_at) VALUES ('rq', 's-q1', 2, 'running', 'go', 1, 1, 4, 1, 0, ?, ?, ?)",
+			).run(now, now, now);
+			db.prepare(
+				"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES ('s-q1', 'rq', 2, 'user', NULL, ?, ?)",
+			).run(JSON.stringify({ role: "user", content: [{ type: "text", text: "go" }], timestamp: now }), now);
+			db.prepare(
+				"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES ('s-q1', 'rq', 3, 'assistant', NULL, ?, ?)",
+			).run(
+				JSON.stringify({
+					role: "assistant",
+					content: [{ type: "toolCall", id: "qc", name: "query_t", arguments: { note: "q" } }],
+					api: "openai-responses",
+					provider: "local-m23",
+					model: "m23-model",
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: now,
+				}),
+				now,
+			);
+			db.prepare(
+				"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, status, attempt, is_error, retry_allowed, created_at, updated_at) VALUES ('t_qc', 's-q1', 'rq', 'qc', 'query_t', ?, 'query', 'intent', 1, 0, 0, ?, ?)",
+			).run(sha256Hex(canonicalJson({ note: "q" })), now, now);
+		} finally {
+			db.close();
+		}
+
+		const { runtime } = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+		runtime.configureSession("s-par", {
+			tools: [
+				{
+					replay: "safe",
+					tool: {
+						name: "safe_t",
+						label: "s",
+						description: "s",
+						parameters: obj({ note: str() }),
+						execute: async (_id, a) => {
+							sRuns++;
+							return { content: [{ type: "text", text: `RETRIED:${a.note}` }], details: {} };
+						},
+					},
+				},
+			],
+		});
+		runtime.configureSession("s-q1", {
+			tools: [
+				{
+					replay: "query",
+					verify: async () => ({ state: "not_applied" }),
+					tool: {
+						name: "query_t",
+						label: "q",
+						description: "q",
+						parameters: obj({ note: str() }),
+						execute: async () => {
+							qRuns++;
+							return { content: [{ type: "text", text: "Q_DONE" }], details: {} };
+						},
+					},
+				},
+			],
+		});
+
+		expect((await runtime.resumeRun("s-par", "rp")).status).toBe("resumed");
+		const dPar = await runtime.waitForRun("s-par", "rp");
+		expect(dPar?.status).toBe("completed");
+		expect(dPar?.errorSummary).toBeUndefined();
+		expect(dPar?.toolCallsUsed).toBe(2); // Stayed 2, NOT inflated to 3!
+		expect(sRuns).toBe(1);
+		expect(runtime.getToolExecutions("s-par", "rp").find((e) => e.toolCallId === "pi")?.attempt).toBe(2);
+
+		expect((await runtime.resumeRun("s-q1", "rq")).status).toBe("resumed");
+		const dQ = await runtime.waitForRun("s-q1", "rq");
+		expect(dQ?.status).toBe("completed");
+		expect(dQ?.errorSummary).toBeUndefined();
+		expect(dQ?.toolCallsUsed).toBe(1); // Reused original slot!
+		expect(qRuns).toBe(1);
+		expect(runtime.getToolExecutions("s-q1", "rq")[0].attempt).toBe(2);
+	});
+
+	it("regression (Bug 3): await runtime.close() drains in-flight requests/tools cleanly with zero unhandledRejection and preserves recoverable interrupted state", async () => {
+		const dir = makeTempDir();
+		const dbPath = path.join(dir, "bug3.sqlite");
+		let reqArrivedResolve!: () => void;
+		const reqArrived = new Promise<void>((resolve) => {
+			reqArrivedResolve = resolve;
+		});
+		let releaseReq!: () => void;
+		const holdReq = new Promise<void>((r) => {
+			releaseReq = r;
+		});
+
+		const rejections: string[] = [];
+		const onRej = (err: unknown) => rejections.push(err instanceof Error ? err.message : String(err));
+		process.on("unhandledRejection", onRej);
+
+		try {
+			const gw = await startGateway((_body, res) => {
+				reqArrivedResolve();
+				void holdReq.then(() => {
+					if (!res.writableEnded) sendText(res, "late_after_close", "r_late");
+				});
+			});
+			const { runtime } = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+			runtime.createSession({ id: "s-close" });
+			const r = runtime.submit("s-close", "slow request");
+			await reqArrived;
+
+			// Start closing while request is in flight!
+			const closeP = runtime.close();
+			// Immediately rejects any new work!
+			expect(() => runtime.submit("s-close", "too late")).toThrow();
+			// Release gateway shortly after close initiated
+			releaseReq();
+			await closeP;
+			// Give microtasks a chance to surface any stray unhandledRejection
+			await new Promise((res) => setTimeout(res, 20));
+			expect(rejections).toEqual([]);
+
+			// Reopen cleanly: run is `interrupted` (NOT completed, NOT lost), lock was cleanly released!
+			const reopened = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+			const saved = reopened.runtime.getRun("s-close", r.runId);
+			expect(saved?.status).toBe("interrupted");
+			expect(saved?.errorSummary).toContain("Runtime closed");
+		} finally {
+			process.off("unhandledRejection", onRej);
+		}
+	});
+
+	it("regression (Bug 3 tool in flight): close() waits for active tool to settle, preserves unknown outcome on error, and rejects zero unhandledRejection", async () => {
+		const dir = makeTempDir();
+		const dbPath = path.join(dir, "bug3tool.sqlite");
+		let toolStarted!: () => void;
+		const startedP = new Promise<void>((r) => {
+			toolStarted = r;
+		});
+		let releaseTool!: () => void;
+		const holdTool = new Promise<void>((r) => {
+			releaseTool = r;
+		});
+		const rejections: string[] = [];
+		const onRej = (err: unknown) => rejections.push(err instanceof Error ? err.message : String(err));
+		process.on("unhandledRejection", onRej);
+
+		try {
+			const gw = await startGateway((_body, res, idx) => {
+				sendCalls(res, [{ callId: "ct", name: "slow_never", args: { v: "1" } }], `rt_${idx}`);
+			});
+			const { runtime } = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+			runtime.createSession({
+				id: "s-ct",
+				tools: [
+					{
+						replay: "never",
+						tool: {
+							name: "slow_never",
+							label: "slow_never",
+							description: "slow",
+							parameters: obj({ v: str() }),
+							execute: async () => {
+								toolStarted();
+								await holdTool;
+								throw new Error("aborted mid-effect");
+							},
+						},
+					},
+				],
+			});
+			const r = runtime.submit("s-ct", "run slow never");
+			await startedP;
+
+			const closeP = runtime.close();
+			expect(() => runtime.submit("s-ct", "blocked")).toThrow();
+			releaseTool();
+			await closeP;
+			await new Promise((res) => setTimeout(res, 20));
+			expect(rejections).toEqual([]);
+
+			const reopened = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
+			expect(reopened.runtime.getRun("s-ct", r.runId)?.status).toBe("interrupted");
+			expect(reopened.runtime.getToolExecutions("s-ct", r.runId)[0].status).toBe("unknown");
+		} finally {
+			process.off("unhandledRejection", onRej);
+		}
 	});
 });

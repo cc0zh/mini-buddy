@@ -90,9 +90,16 @@ export async function executeTrackedTool(
 		signal?: AbortSignal;
 		onUpdate?: AgentToolUpdateCallback<any>;
 		isCancelled?: () => boolean;
+		isClosing?: () => boolean;
 		checkAndChargeBudget: () => { ok: true } | { ok: false; reason: string; code: string };
 	},
-): Promise<{ result: AgentToolResult<unknown>; isError: boolean; durationMs?: number; reused?: boolean }> {
+): Promise<{
+	result: AgentToolResult<unknown>;
+	isError: boolean;
+	durationMs?: number;
+	reused?: boolean;
+	limitReached?: boolean;
+}> {
 	const { store, redactor, now, emit } = deps;
 	const { sessionId, runId, toolCallId, spec, args } = ctx;
 	const toolName = spec.tool.name;
@@ -160,12 +167,30 @@ export async function executeTrackedTool(
 		return { result: { content: tr.content, details: tr.details, isError: true }, isError: true };
 	};
 
-	// 2. Re-verify approval scope, resourceVersion, expiry, and current permissions right before execution.
+	// 2. Check identity when retrying a previously admitted durable `intent`.
+	const hasExistingIntent = existing !== undefined && existing.status === "intent";
+	const identityMatches =
+		hasExistingIntent &&
+		existing.sessionId === sessionId &&
+		existing.runId === runId &&
+		existing.toolCallId === toolCallId &&
+		existing.toolName === toolName &&
+		existing.argsHash === argsHash &&
+		existing.replayPolicy === replayPolicy;
+
+	if (hasExistingIntent && !identityMatches) {
+		return blockWithReceipt(
+			"blocked",
+			`Tool identity mismatch while retrying "${toolName}" (${toolCallId}).`,
+			"TOOL_IDENTITY_MISMATCH",
+			ctx.approval?.id,
+		);
+	}
+	const resumingExistingIntent = identityMatches;
+
+	// Re-verify approval scope, resourceVersion, expiry, and current permissions right before execution.
 	const resumingBoundApproval =
-		existing !== undefined &&
-		existing.status === "intent" &&
-		ctx.approval !== undefined &&
-		existing.approvalId === ctx.approval.id;
+		resumingExistingIntent && ctx.approval !== undefined && existing.approvalId === ctx.approval.id;
 	if (spec.requiresApproval) {
 		const approval = ctx.approval;
 		if (!approval) {
@@ -225,9 +250,14 @@ export async function executeTrackedTool(
 		}
 	}
 
-	const budget = ctx.checkAndChargeBudget();
-	if (!budget.ok) {
-		return blockWithReceipt("blocked", budget.reason, budget.code, ctx.approval?.id);
+	// Reuse the already-admitted budget slot when retrying the exact same persisted intent;
+	// only new logical tool calls consume `maxToolCalls`! (`attempt` tracks physical retries.)
+	if (!resumingExistingIntent) {
+		const budget = ctx.checkAndChargeBudget();
+		if (!budget.ok) {
+			const blocked = blockWithReceipt("blocked", budget.reason, budget.code, ctx.approval?.id);
+			return { ...blocked, limitReached: budget.code === "LIMIT_REACHED" };
+		}
 	}
 
 	// 3. Atomically consume approval (if any) + persist durable `intent` in ONE short transaction!
@@ -301,6 +331,15 @@ export async function executeTrackedTool(
 	}
 	const durationMs = Math.round(performance.now() - startedAt);
 
+	// If Runtime began shutting down while this tool was in flight and the tool ended in an error/abort,
+	// leave the execution as `unknown` (do NOT silently persist a fake completion or retry it!).
+	if (ctx.isClosing?.() && isError) {
+		const note = "Runtime closed while tool execution was in flight; outcome unknown.";
+		store.markToolUnknown(runId, toolCallId, note);
+		emit(sessionId, "tool.unknown", { toolCallId, toolName, replayPolicy }, runId);
+		return { result: execResult, isError: true, durationMs };
+	}
+
 	// 5. Immediately persist canonical `toolResult` message + durable receipt in ONE short transaction!
 	const tr = toResultMessage(toolCallId, toolName, execResult, isError, now(), durationMs);
 	store.recordToolOutcomeAtomic({
@@ -338,9 +377,13 @@ export async function reconcileInterruptedTools(
 		authSource: string;
 		assistantMessage: AssistantMessage | undefined;
 		toolSpecsByName: ReadonlyMap<string, RuntimeToolSpec>;
+		isClosing?: () => boolean;
 		checkAndChargeBudget: () => { ok: true } | { ok: false; reason: string; code: string };
 	},
-): Promise<Array<{ toolCallId: string; toolName: string; replayPolicy: ReplayPolicy; reason?: string }>> {
+): Promise<{
+	unknownToolCalls: Array<{ toolCallId: string; toolName: string; replayPolicy: ReplayPolicy; reason?: string }>;
+	limitReached?: boolean;
+}> {
 	const { store, redactor, now, emit } = deps;
 	const { sessionId, runId, assistantMessage, toolSpecsByName } = ctx;
 	const toolCalls = assistantMessage
@@ -360,6 +403,9 @@ export async function reconcileInterruptedTools(
 
 	const unfinished: ToolExecutionRecord[] = store.listUnfinishedToolExecutions(sessionId, runId);
 	for (const exec of unfinished) {
+		if (ctx.isClosing?.()) {
+			break;
+		}
 		if (exec.status === "unknown") {
 			blockedUnknown.push({
 				toolCallId: exec.toolCallId,
@@ -513,7 +559,7 @@ export async function reconcileInterruptedTools(
 			continue;
 		}
 		const approval = exec.approvalId ? store.getPendingRequest(exec.approvalId) : undefined;
-		await executeTrackedTool(deps, {
+		const outcome = await executeTrackedTool(deps, {
 			sessionId,
 			runId,
 			epoch: ctx.epoch,
@@ -523,9 +569,13 @@ export async function reconcileInterruptedTools(
 			args: tc.arguments,
 			assistantMessage,
 			approval,
+			isClosing: ctx.isClosing,
 			checkAndChargeBudget: ctx.checkAndChargeBudget,
 		});
+		if (outcome.limitReached) {
+			return { unknownToolCalls: blockedUnknown, limitReached: true };
+		}
 	}
 
-	return blockedUnknown;
+	return { unknownToolCalls: blockedUnknown };
 }

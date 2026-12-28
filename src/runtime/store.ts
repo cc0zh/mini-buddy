@@ -590,6 +590,7 @@ export class RuntimeStore {
 			bumpEpoch?: boolean;
 			resultText?: string;
 			errorSummary?: string;
+			clearErrorSummary?: boolean;
 			limitKind?: "max_turns" | "max_tool_calls";
 			limitUsed?: number;
 			limitMax?: number;
@@ -611,7 +612,9 @@ export class RuntimeStore {
 				sets.push("result_text = ?");
 				params.push(this.redactor.text(patch.resultText, 64_000));
 			}
-			if (patch?.errorSummary !== undefined) {
+			if (patch?.clearErrorSummary) {
+				sets.push("error_summary = NULL");
+			} else if (patch?.errorSummary !== undefined) {
 				sets.push("error_summary = ?");
 				params.push(this.redactor.text(patch.errorSummary, 1_024));
 			}
