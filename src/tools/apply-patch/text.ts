@@ -29,9 +29,16 @@ export interface ApplyUpdateMetadata {
 	trailingNewlinePreserved: boolean;
 }
 
+export interface AppliedReplacementSpan {
+	index: number;
+	count: number;
+	newCount: number;
+}
+
 export interface ApplyUpdateResult {
 	buffer: Buffer;
 	meta: ApplyUpdateMetadata;
+	replacements: AppliedReplacementSpan[];
 }
 
 interface Replacement {
@@ -279,6 +286,7 @@ export function applyUpdateChunks(
 				hasTrailingNewline: source.hadTrailingNewline,
 				trailingNewlinePreserved: true,
 			},
+			replacements: [],
 		};
 	}
 	const replacements = computeReplacements(source.lines, chunks, path, budget);
@@ -317,6 +325,7 @@ export function applyUpdateChunks(
 			hasTrailingNewline,
 			trailingNewlinePreserved: hasTrailingNewline === source.hadTrailingNewline,
 		},
+		replacements: replacements.map((r) => ({ index: r.index, count: r.count, newCount: r.lines.length })),
 	};
 }
 

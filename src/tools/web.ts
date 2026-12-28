@@ -771,13 +771,8 @@ export function resolveWebSearchProvider(
 	if (kind === "brave") return createBraveSearchProvider(opts.apiKeyEnv ?? "BRAVE_API_KEY", env);
 	if (kind === "tavily")
 		return createTavilySearchProvider(opts.apiKeyEnv ?? "TAVILY_API_KEY", env, opts.fetch, opts.timeoutMs);
-	// auto: prefer explicitly configured key provider, else verified keyless bing-rss
-	if (env[opts.apiKeyEnv ?? "BRAVE_API_KEY"]?.trim()) {
-		return createBraveSearchProvider(opts.apiKeyEnv ?? "BRAVE_API_KEY", env);
-	}
-	if (env[opts.apiKeyEnv ?? "TAVILY_API_KEY"]?.trim()) {
-		return createTavilySearchProvider(opts.apiKeyEnv ?? "TAVILY_API_KEY", env, opts.fetch, opts.timeoutMs);
-	}
+	// auto: always use the verified keyless public provider by default so `--enable-web`
+	// never silently consumes ambient paid search API keys belonging to other apps.
 	return createBingRssSearchProvider();
 }
 

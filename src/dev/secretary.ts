@@ -76,8 +76,8 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		noApiKey: false,
 		maxConcurrentRuns: 1,
 		maxAutoRounds: DEFAULT_MAX_AUTO_ROUNDS,
-		maxTurns: 8,
-		maxToolCalls: 16,
+		maxTurns: 12,
+		maxToolCalls: 24,
 		status: false,
 		resumePending: false,
 		help: false,
@@ -220,8 +220,8 @@ Options:
   --skill-dir <dir>        Register explicit host-trusted skill directory for skill_read (repeatable)
   --enable-web             Enable read-only public web_fetch and web_search for Workers
   --allow-domain <host>    Restrict web_fetch and web_search results to domain/subdomains (repeatable)
-  --search-provider <id>   auto (default) | bing-rss | brave | tavily | none
-  --search-api-key-env <n> Optional env var name for brave/tavily API key
+  --search-provider <id>   auto (default: keyless bing-rss; never auto-consumes BRAVE/TAVILY keys) | bing-rss | brave | tavily | none
+  --search-api-key-env <n> Optional env var name for explicit --search-provider brave|tavily
   --enable-calculate       Enable restricted calculate tool for Workers
   --approve <askId>        User approval for a pending Worker write/patch request
   --deny <askId>           User denial for a pending Worker write/patch request
@@ -235,8 +235,8 @@ Options:
   --no-api-key             Use a non-secret placeholder for keyless local gateways (e.g. 127.0.0.1)
   --max-concurrent <n>     Max concurrent runs across sessions (default: 1)
   --max-auto-rounds <n>    Max consecutive notice-triggered Secretary runs (default: 6)
-  --max-turns <n>          Max model turns per run (default: 8)
-  --max-tool-calls <n>     Max tool calls per run (default: 16)
+  --max-turns <n>          Max model turns per run (default: 12)
+  --max-tool-calls <n>     Max tool calls per run (default: 24)
   --prompt <text>          Run a single natural-language turn, wait for workers/review, and exit
   --status                 Read-only inspection of persisted Secretary/Worker state (0 model calls)
   --resume-pending         Explicitly resume pending runs and replay undelivered child events

@@ -311,6 +311,40 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 		expect(afterText).toBe("\uFEFF# 标题\r\n原分析：两年 27000\r\n结尾无换行\r\n## 三年成本\r\n三年 39000");
 		expect(fs.readdirSync(rw).some((n) => n.endsWith(".tmp"))).toBe(false);
 
+		// 1b. Multi-hunk patch diff MUST NOT mark untouched middle lines as removed/added!
+		const multiPath = path.join(rw, "multi.md");
+		const multiLines = Array.from({ length: 20 }, (_, i) => `section-${i + 1}: keep`);
+		multiLines[1] = "header-old";
+		multiLines[18] = "footer-old";
+		fs.writeFileSync(multiPath, `${multiLines.join("\n")}\n`, "utf8");
+		const multiVer = (await readTool.execute("rm", { path: "multi.md" })).details.version!;
+		const multiPatch = [
+			"*** Begin Patch",
+			"*** Update File: multi.md",
+			" section-1: keep",
+			"-header-old",
+			"+header-new",
+			" section-3: keep",
+			"@@ section-18: keep",
+			"-footer-old",
+			"+footer-new",
+			" section-20: keep",
+			"*** End Patch",
+		].join("\n");
+		const multiRes = await patchTool.execute("pm", {
+			path: "multi.md",
+			expectedVersion: multiVer,
+			patch: multiPatch,
+		});
+		expect(multiRes.isError).toBeFalsy();
+		const diffText = multiRes.details.diff ?? "";
+		expect(diffText).toContain("-header-old");
+		expect(diffText).toContain("+header-new");
+		expect(diffText).toContain("-footer-old");
+		expect(diffText).toContain("+footer-new");
+		expect(diffText).not.toContain("-section-10: keep");
+		expect(diffText).not.toContain("+section-10: keep");
+
 		// 2. Stale expectedVersion -> VERSION_CONFLICT (file untouched!)
 		const stale = await patchTool.execute("p2", { path: "中文报告.md", expectedVersion: v1, patch: patchOk });
 		expect(stale.isError).toBe(true);

@@ -6,7 +6,12 @@ import path from "node:path";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import { parseApplyPatch } from "./apply-patch/parser.ts";
-import { AmbiguousPatchMatchError, applyUpdateChunks, decodePatchText } from "./apply-patch/text.ts";
+import {
+	AmbiguousPatchMatchError,
+	type AppliedReplacementSpan,
+	applyUpdateChunks,
+	decodePatchText,
+} from "./apply-patch/text.ts";
 import {
 	compareKey,
 	DEFAULT_MAX_FILE_BYTES,
@@ -84,34 +89,33 @@ function countLines(text: string): number {
 	return text.endsWith("\n") || text.endsWith("\r") ? parts.length - 1 : parts.length;
 }
 
-function buildCompactDiff(relPath: string, beforeText: string, afterText: string): string {
+function buildCompactDiff(
+	relPath: string,
+	beforeText: string,
+	afterText: string,
+	replacements: readonly AppliedReplacementSpan[],
+): string {
 	const splitLines = (s: string) => s.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
 	const a = splitLines(beforeText);
 	const b = splitLines(afterText);
-	let prefix = 0;
-	while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
-	let suffix = 0;
-	while (
-		suffix < a.length - prefix &&
-		suffix < b.length - prefix &&
-		a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-	) {
-		suffix++;
-	}
-	const oldStart = Math.max(0, prefix - 2);
-	const oldEnd = Math.min(a.length, a.length - suffix + 2);
-	const newStart = Math.max(0, prefix - 2);
-	const newEnd = Math.min(b.length, b.length - suffix + 2);
+	if (beforeText.replace(/^\uFEFF/, "").endsWith("\n") && a.at(-1) === "") a.pop();
+	if (afterText.replace(/^\uFEFF/, "").endsWith("\n") && b.at(-1) === "") b.pop();
 
-	const out: string[] = [
-		`--- a/${relPath}`,
-		`+++ b/${relPath}`,
-		`@@ -${oldStart + 1},${oldEnd - oldStart} +${newStart + 1},${newEnd - newStart} @@`,
-	];
-	for (let i = oldStart; i < prefix; i++) out.push(` ${a[i]}`);
-	for (let i = prefix; i < a.length - suffix; i++) out.push(`-${a[i]}`);
-	for (let i = prefix; i < b.length - suffix; i++) out.push(`+${b[i]}`);
-	for (let i = a.length - suffix; i < oldEnd; i++) out.push(` ${a[i]}`);
+	const out: string[] = [`--- a/${relPath}`, `+++ b/${relPath}`];
+	const ctx = 2;
+	let delta = 0;
+	for (const rep of replacements) {
+		const oldStart = Math.max(0, rep.index - ctx);
+		const oldEnd = Math.min(a.length, rep.index + rep.count + ctx);
+		const newStart = Math.max(0, rep.index + delta - ctx);
+		const newEnd = Math.min(b.length, rep.index + delta + rep.newCount + ctx);
+		out.push(`@@ -${oldStart + 1},${oldEnd - oldStart} +${newStart + 1},${newEnd - newStart} @@`);
+		for (let i = oldStart; i < rep.index; i++) out.push(` ${a[i]}`);
+		for (let i = rep.index; i < rep.index + rep.count; i++) out.push(`-${a[i]}`);
+		for (let i = rep.index + delta; i < rep.index + delta + rep.newCount; i++) out.push(`+${b[i]}`);
+		for (let i = rep.index + rep.count; i < oldEnd; i++) out.push(` ${a[i]}`);
+		delta += rep.newCount - rep.count;
+	}
 
 	const joined = out.join("\n");
 	if (joined.length <= MAX_DIFF_PREVIEW_CHARS) return joined;
@@ -189,7 +193,7 @@ function prepareSingleUpdatePatch(rawPatch: string, targetDisplayPath: string, r
 			};
 		}
 		const afterText = decodePatchText(applied.buffer, targetDisplayPath);
-		const diff = buildCompactDiff(targetDisplayPath, beforeText, afterText);
+		const diff = buildCompactDiff(targetDisplayPath, beforeText, afterText, applied.replacements);
 		return {
 			ok: true as const,
 			buffer: applied.buffer,

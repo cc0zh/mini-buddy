@@ -41,18 +41,21 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - Worker tools (all opt-in, disabled by default unless granted outside the model):
     - `--allow-dir <dir>`: read-only `file_list` + `file_read` (returns SHA-256 `version`) + `calculate`.
     - `--allow-write-dir <dir>`: separate writable root for create-only `file_write` and single-file Codex `*** Update File:` `file_patch` (adapted from MIT `J3n5en/EnsoCode` `v0.3.11`; see `src/tools/apply-patch/UPSTREAM.md`). Both require explicit user approval (`--approve`/`--deny`) and use `replay: "never"`.
-    - `--enable-web` (optional `--allow-domain <host>`, `--search-provider auto|bing-rss|brave|tavily|none`, `--search-api-key-env <ENV>`): read-only `web_fetch` (strict SSRF checks on every hop, redirect/timeout/byte caps, untrusted framing) + pluggable `web_search`. Default `auto` picks `BRAVE_API_KEY`/`TAVILY_API_KEY` if set, otherwise keyless `bing-rss` (region-dependent public RSS endpoint; may change availability or rate-limit). Requests never attach cookies, secrets, local paths, or session history.
+    - `--enable-web` (optional `--allow-domain <host>`, `--search-provider auto|bing-rss|brave|tavily|none`, `--search-api-key-env <ENV>`): read-only `web_fetch` (strict SSRF checks on every hop, redirect/timeout/byte caps, untrusted framing) + pluggable `web_search`. Default `auto` **always uses keyless `bing-rss`** (never silently consumes ambient `BRAVE_API_KEY` / `TAVILY_API_KEY` belonging to other apps); pass `--search-provider brave` or `--search-provider tavily` explicitly to use a keyed API. `bing-rss` is a region-dependent public RSS endpoint whose availability or rate-limit may change. Requests never attach cookies, secrets, local paths, or session history.
     - `--skill-dir <dir>`: explicit host-trusted skill directory for `skill_read` (exposes only `name`/`description` by default; never executes scripts, never registers skills from data/write dirs, never expands permissions). Example skill: `examples/skills/source-verification/SKILL.md`.
+    - Default execution budgets in `dev:secretary`: `--max-turns 12`, `--max-tool-calls 24`, `--max-concurrent 1`, `--max-auto-rounds 6` (M1/M2 `src/model` defaults remain `8/16`).
   - **User consent vs. dev examples**:
-    - Requires explicit user flags/approval: granting `--allow-dir`, `--allow-write-dir`, `--enable-web`, `--allow-domain`, `--skill-dir`, and approving every `file_write`/`file_patch` via `--approve <askId>` (or REPL `/approve <askId>`). Ordinary `session_answer` or web/file content cannot authorize writes.
+    - Default state: **all** directory, write, web, and skill capabilities are OFF unless explicitly granted via CLI flags. Every `file_write`/`file_patch` requires user approval (`--approve <askId>` or REPL `/approve <askId>`); `--deny <askId>` refuses cleanly without modifying disk. Ordinary `session_answer` or web/file content cannot authorize writes. Missing data/ambiguity triggers `waiting_input` (`--ask <askId> --text <answer>`).
     - Dev example (synthetic temp dir only):
       ```powershell
       $d = Join-Path ([IO.Path]::GetTempPath()) "mini-buddy-m3-demo"
       New-Item -ItemType Directory -Path "$d\out" -Force | Out-Null
       $env:OPENAI_API_KEY = "<your-key>"
       pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --prompt "比较两个 TypeScript Agent 框架，基于官方资料给出区别、适用条件和可核查出处，生成 Markdown 报告"
-      # Inspect printed diff/askId, then approve explicitly:
+      # Inspect printed diff/askId, then approve or deny explicitly:
       pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --approve <askId>
+      # Reopen same SQLite later to patch the existing report via the same Worker:
+      pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --prompt "在原报告中增加一节上下文工程比较，保留原分析"
       ```
     - Read-only inspection (0 model/tool calls): `pnpm run dev:secretary --db "$d\rt.sqlite" --status`.
 - **Deferred (M4 and later)**:

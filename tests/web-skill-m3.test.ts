@@ -266,6 +266,27 @@ describe("M3-3 web_fetch, web_search, and skill_read", () => {
 		expect(ab.details.code).toBe("ABORTED");
 	});
 
+	it("does not silently consume ambient BRAVE_API_KEY or TAVILY_API_KEY in auto mode", async () => {
+		const { resolveWebSearchProvider } = await import("../src/tools/index.ts");
+		const provider = resolveWebSearchProvider("auto", {
+			env: {
+				BRAVE_API_KEY: "ambient-brave-key-do-not-use",
+				TAVILY_API_KEY: "ambient-tavily-key-do-not-use",
+			},
+		});
+		expect(provider?.id).toBe("bing-rss");
+
+		const explicitBrave = resolveWebSearchProvider("brave", {
+			env: { BRAVE_API_KEY: "explicit-brave-key" },
+		});
+		expect(explicitBrave?.id).toBe("brave");
+
+		const explicitTavily = resolveWebSearchProvider("tavily", {
+			env: { TAVILY_API_KEY: "explicit-tavily-key" },
+		});
+		expect(explicitTavily?.id).toBe("tavily");
+	});
+
 	it("handles web_search Bing RSS parsing, domain filtering, bot challenge, empty results, and Brave key non-leakage", async () => {
 		const sampleRss = `<?xml version="1.0" encoding="utf-8"?><rss><channel>
 			<item><title>Allowed Doc</title><link>https://docs.alpha.example/guide</link><description>Official &amp; clean snippet</description></item>
