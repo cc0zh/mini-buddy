@@ -231,11 +231,26 @@ async function main(): Promise<void> {
 	});
 	trayNotifier.initTray();
 	if (captureOnly) {
+		const originalShowOpen = dialog.showOpenDialog.bind(dialog);
+		let nextOpenDialogResult: { canceled: boolean; filePaths: string[] } | null = null;
+		(dialog as { showOpenDialog: typeof dialog.showOpenDialog }).showOpenDialog = (async (
+			...args: Parameters<typeof dialog.showOpenDialog>
+		) => {
+			if (nextOpenDialogResult) {
+				const r = nextOpenDialogResult;
+				nextOpenDialogResult = null;
+				return r;
+			}
+			return originalShowOpen(...args);
+		}) as typeof dialog.showOpenDialog;
 		(globalThis as Record<string, unknown>).__mbE2E = {
 			getNotifications: () => trayNotifier?.getCaptured() ?? [],
 			clickNotification: (id: string) => trayNotifier?.simulateNotificationClick(id) ?? false,
 			isTrayAvailable: () => trayNotifier?.isTrayAvailable() ?? false,
 			isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+			setNextOpenDialogResult: (res: { canceled: boolean; filePaths: string[] } | null) => {
+				nextOpenDialogResult = res;
+			},
 			closeWindow: () => {
 				if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 			},

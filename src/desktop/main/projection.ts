@@ -39,6 +39,15 @@ function redact(runtime: Runtime, text: string, maxChars = MAX_MESSAGE_CHARS): s
 	return runtime.getRedactor().text(text, maxChars);
 }
 
+/** Redact secrets first, then truncate display titles naturally with `…` (never literal `[truncated]`). */
+function redactTitle(runtime: Runtime, text: string, maxChars: number): string {
+	const cleaned = runtime.getRedactor().text(text, 400).replace(/\s+/g, " ").trim();
+	const chars = Array.from(cleaned);
+	if (chars.length <= maxChars) return cleaned;
+	if (maxChars <= 1) return "…";
+	return `${chars.slice(0, maxChars - 1).join("")}…`;
+}
+
 function extractTargetPath(req: PendingRequestRecord): string | undefined {
 	if (req.kind !== "approval") return undefined;
 	const argsObj =
@@ -190,7 +199,7 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
 		);
 		const rawTitle = firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
-		const title = redact(runtime, rawTitle, 32);
+		const title = redactTitle(runtime, rawTitle, 32);
 
 		const secPending = runtime.getPendingRequests(sec.id, false);
 		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
@@ -269,7 +278,7 @@ export function buildDesktopSnapshot(opts: {
 		const hasFailure = runs.some((r) => r.status === "failed");
 		if (isScheduledOnly && !hasFailure) continue;
 
-		const safeTitle = redact(runtime, w.title || "后台任务", 120);
+		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
 		const status = computeWorkerBadgeStatus(runs, pending);
 		const artifacts = extractWorkerArtifacts(runtime, w.id);
 		const toolExecs = runtime.getToolExecutions(w.id);
@@ -497,7 +506,7 @@ export function buildWorkerDetail(
 
 	return {
 		sessionId: w.id,
-		title: redact(runtime, w.title || "后台任务", 120),
+		title: redactTitle(runtime, w.title || "后台任务", 80),
 		status,
 		runs: runs.map((r) => ({
 			runId: r.id,
@@ -512,7 +521,7 @@ export function buildWorkerDetail(
 		})),
 		tools: toolViews,
 		pendingDecisions: pending.map((p) =>
-			buildDecisionCard(runtime, p, "worker", redact(runtime, w.title || "后台任务", 80)),
+			buildDecisionCard(runtime, p, "worker", redactTitle(runtime, w.title || "后台任务", 60)),
 		),
 		resolvedDecisions: resolvedViews,
 		artifacts,

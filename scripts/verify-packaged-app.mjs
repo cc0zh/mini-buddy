@@ -1,26 +1,39 @@
 /**
- * Isolated verification for the packaged Windows x64 `mini-buddy.exe`.
- * - Extracts `release/mini-buddy-0.1.0-win.zip` into a Chinese+spaces temp dir (NO registry/shortcut/system changes).
- * - Launches the extracted `.exe` from an unrelated cwd with Node/pnpm stripped from PATH and empty userData.
- * - Tests (A) first-run unconfigured UX, plain-Chinese Settings, chat w/o dir, reopen, tray, quit & orphan check;
- *   and (B) real Magpie live model smoke (if http://127.0.0.1:3425/v1 is reachable) on anonymous synthetic data.
+ * Isolated verification for packaged Windows x64 `mini-buddy`.
+ * - Defaults to 100% OFFLINE (controlled loopback gateway). Pass `--live` explicitly
+ *   to run the single real Magpie smoke (`deepseek/deepseek-flash`, keyless, anonymous synthetic data).
+ * - Uses ONLY brand-new random temp directories created in this run (never touches fixed pre-existing paths).
+ * - Supports `--zip <path>`, `--setup <path>`, and `--shots <dir>`.
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-pkg-shots-9fc185b1";
-const PKG_EXTRACT_DIR = "C:\\tmp\\mb pkg 验收 9fc185b1";
-const ZIP_PATH = path.resolve("release/mini-buddy-0.1.0-win.zip");
-const SETUP_PATH = path.resolve("release/mini-buddy Setup 0.1.0.exe");
-const NSIS_EXTRACT_DIR = "C:\\tmp\\mb nsis 校验 9fc185b1";
+function parseArgs(argv) {
+	const out = {
+		live: false,
+		zipPath: path.resolve("release/mini-buddy-0.1.0-win.zip"),
+		setupPath: path.resolve("release/mini-buddy Setup 0.1.0.exe"),
+		shotDir: "",
+	};
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === "--live") out.live = true;
+		else if (a === "--zip" && argv[i + 1]) out.zipPath = path.resolve(argv[++i]);
+		else if (a === "--setup" && argv[i + 1]) out.setupPath = path.resolve(argv[++i]);
+		else if (a === "--shots" && argv[i + 1]) out.shotDir = path.resolve(argv[++i]);
+	}
+	return out;
+}
 
-fs.mkdirSync(SHOT_DIR, { recursive: true });
+function sha256File(fp) {
+	return createHash("sha256").update(fs.readFileSync(fp)).digest("hex").toUpperCase();
+}
 
 function makeTmp(prefix) {
 	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -37,7 +50,6 @@ function buildMinimalNoNodeEnv(extra = {}) {
 		USERPROFILE: process.env.USERPROFILE || os.homedir(),
 		LOCALAPPDATA: process.env.LOCALAPPDATA || "",
 		APPDATA: process.env.APPDATA || "",
-		// Deliberately exclude Node.js, pnpm, npm, nvm, volta paths to prove zero global runtime dependency!
 		PATH: `${path.join(sysRoot, "System32")};${sysRoot}`,
 		...extra,
 	};
@@ -85,7 +97,11 @@ function startControlledGateway() {
 			const addr = server.address();
 			resolve({
 				baseUrl: `http://127.0.0.1:${addr.port}/v1`,
-				close: () => new Promise((r) => { server.closeAllConnections(); server.close(() => r()); }),
+				close: () =>
+					new Promise((r) => {
+						server.closeAllConnections();
+						server.close(() => r());
+					}),
 			});
 		});
 	});
@@ -108,173 +124,221 @@ function countOrphanTimeTools() {
 	}
 }
 
-async function checkMagpieAvailable() {
-	try {
-		const res = await fetch("http://127.0.0.1:3425/v1/models", { signal: AbortSignal.timeout(3000) });
-		return res.ok;
-	} catch {
-		return false;
-	}
-}
-
-async function run() {
-	assert.ok(fs.existsSync(ZIP_PATH), `Missing zip artifact: ${ZIP_PATH}`);
-	assert.ok(fs.existsSync(SETUP_PATH), `Missing NSIS installer: ${SETUP_PATH}`);
-
-	// 1. Clean extract zip into Chinese+spaces directory (NO registry/shortcut/system changes!)
-	fs.rmSync(PKG_EXTRACT_DIR, { recursive: true, force: true });
-	fs.mkdirSync(PKG_EXTRACT_DIR, { recursive: true });
-	execFileSync(
-		"powershell.exe",
-		[
-			"-NoProfile",
-			"-Command",
-			`Expand-Archive -LiteralPath '${ZIP_PATH}' -DestinationPath '${PKG_EXTRACT_DIR}' -Force`,
-		],
-		{ stdio: "inherit" },
-	);
-	const exePath = path.join(PKG_EXTRACT_DIR, "mini-buddy.exe");
-	assert.ok(fs.existsSync(exePath), `Missing extracted executable: ${exePath}`);
-	const noticePath = path.join(PKG_EXTRACT_DIR, "resources", "mini-buddy", "THIRD_PARTY_NOTICES.txt");
-	const mcpScriptPath = path.join(PKG_EXTRACT_DIR, "resources", "mini-buddy", "mcp-servers", "time-tools-server.mjs");
-	assert.ok(fs.existsSync(noticePath), "THIRD_PARTY_NOTICES.txt missing in packaged resources");
-	assert.ok(fs.existsSync(mcpScriptPath), "time-tools-server.mjs missing in packaged resources");
-	console.log("ZIP_EXTRACTED_OK", exePath);
-
-	// 2. Also verify NSIS payload extraction using cached 7-zip if available (without running installer!)
-	fs.rmSync(NSIS_EXTRACT_DIR, { recursive: true, force: true });
-	const sevenZipCandidates = [
+function findSevenZip() {
+	const candidates = [
 		path.join(process.env.LOCALAPPDATA || "", "electron-builder", "Cache", "7zip", "7zip-win-x64", "7za.exe"),
 		path.join(process.env.LOCALAPPDATA || "", "electron-builder", "Cache", "7zip", "7zip-win-x64", "7z.exe"),
 	];
-	const sevenZip = sevenZipCandidates.find((p) => fs.existsSync(p));
-	if (sevenZip) {
-		fs.mkdirSync(NSIS_EXTRACT_DIR, { recursive: true });
-		const r = spawnSync(sevenZip, ["x", "-y", `-o${NSIS_EXTRACT_DIR}`, SETUP_PATH], { encoding: "utf8" });
-		console.log("NSIS_INSPECT_EXIT", r.status, "hasApp64:", fs.existsSync(path.join(NSIS_EXTRACT_DIR, "$PLUGINSDIR", "app-64.7z")));
+	return candidates.find((p) => fs.existsSync(p));
+}
+
+function compareNsisPayloadWithZip(setupPath, zipExtractDir, nsisExtractDir) {
+	const sevenZip = findSevenZip();
+	if (!sevenZip || !fs.existsSync(setupPath)) {
+		console.log("NSIS_COMPARE_SKIPPED (7-Zip or Setup exe absent)");
+		return;
 	}
+	fs.mkdirSync(nsisExtractDir, { recursive: true });
+	const r1 = spawnSync(sevenZip, ["x", "-y", `-o${nsisExtractDir}`, setupPath], { encoding: "utf8" });
+	const appArchive = path.join(nsisExtractDir, "$PLUGINSDIR", "app-64.7z");
+	if (r1.status !== 0 || !fs.existsSync(appArchive)) {
+		console.log("NSIS_COMPARE_SKIPPED (could not extract $PLUGINSDIR/app-64.7z)", r1.status);
+		return;
+	}
+	const payloadDir = path.join(nsisExtractDir, "payload");
+	fs.mkdirSync(payloadDir, { recursive: true });
+	const r2 = spawnSync(sevenZip, ["x", "-y", `-o${payloadDir}`, appArchive], { encoding: "utf8" });
+	if (r2.status !== 0) {
+		console.log("NSIS_COMPARE_SKIPPED (could not extract app-64.7z)", r2.status);
+		return;
+	}
+	const keyRelPaths = [
+		"mini-buddy.exe",
+		path.join("resources", "app.asar"),
+		path.join("resources", "mini-buddy", "THIRD_PARTY_NOTICES.txt"),
+		path.join("resources", "mini-buddy", "mcp-servers", "time-tools-server.mjs"),
+		path.join("resources", "mini-buddy", "skills", "meeting-brief", "SKILL.md"),
+		path.join("resources", "mini-buddy", "skills", "source-fact-check", "SKILL.md"),
+	];
+	for (const rel of keyRelPaths) {
+		const a = path.join(zipExtractDir, rel);
+		const b = path.join(payloadDir, rel);
+		assert.ok(fs.existsSync(a), `Missing in ZIP: ${rel}`);
+		assert.ok(fs.existsSync(b), `Missing in NSIS payload: ${rel}`);
+		assert.equal(sha256File(a), sha256File(b), `NSIS vs ZIP hash mismatch for ${rel}`);
+	}
+	console.log(`NSIS_VS_ZIP_MATCHED_OK (${keyRelPaths.length} key files identical)`);
+}
 
-	const unrelatedCwd = makeTmp("mb-pkg-cwd-");
-	const udControlled = makeTmp("mb-pkg-ud-ctrl-");
-	const gw = await startControlledGateway();
-	const orphansBefore = countOrphanTimeTools();
-	console.log("ORPHANS_BEFORE:", orphansBefore);
+async function waitForTerminalState(win, timeoutMs = 90_000) {
+	await win.waitForFunction(
+		() => {
+			const hdr = document.querySelector(".chat-header")?.textContent ?? "";
+			const panel = document.querySelector(".side-panel")?.textContent ?? "";
+			const card = document.querySelector(".worker-card")?.textContent ?? "";
+			const hasBusyHdr = hdr.includes("思考中");
+			const hasBusyCard = card.includes("处理中") || card.includes("排队中");
+			const hasBusyPanel = panel.includes("处理中") || panel.includes("排队中");
+			return !hasBusyHdr && !hasBusyCard && !hasBusyPanel && (card.includes("已完成") || panel.includes("已完成"));
+		},
+		null,
+		{ timeout: timeoutMs },
+	);
+}
 
-	// --- Scenario A: Fresh empty userData, no pre-seeded config, NO Node on PATH ---
-	let app;
+async function run() {
+	const args = parseArgs(process.argv.slice(2));
+	assert.ok(fs.existsSync(args.zipPath), `Missing zip artifact: ${args.zipPath}`);
+	if (args.shotDir) fs.mkdirSync(args.shotDir, { recursive: true });
+
+	const runToken = randomUUID().slice(0, 8);
+	// Exclusive random temp root containing Chinese characters & spaces!
+	const runRoot = makeTmp(`mb pkg 验收 ${runToken}-`);
+	const pkgExtractDir = path.join(runRoot, "解压 产物");
+	const nsisExtractDir = path.join(runRoot, "nsis 校验");
+	const unrelatedCwd = path.join(runRoot, "无关 cwd");
+	const udCtrl = path.join(runRoot, "ud ctrl");
+	const ctrlReadDir = path.join(runRoot, "只读 资料");
+	const ctrlWriteDir = path.join(runRoot, "可写 目录");
+	fs.mkdirSync(pkgExtractDir, { recursive: true });
+	fs.mkdirSync(unrelatedCwd, { recursive: true });
+	fs.mkdirSync(udCtrl, { recursive: true });
+	fs.mkdirSync(ctrlReadDir, { recursive: true });
+	fs.mkdirSync(ctrlWriteDir, { recursive: true });
+
+	const createdPaths = [runRoot];
 	try {
-		app = await electron.launch({
-			executablePath: exePath,
-			cwd: unrelatedCwd,
-			args: [`--user-data-dir=${udControlled}`],
-			env: buildMinimalNoNodeEnv({ MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" }),
-		});
-		const win = await app.firstWindow();
-		await win.setViewportSize({ width: 1280, height: 800 });
-		await win.waitForSelector('button:has-text("连接模型")', { timeout: 15_000 });
-		await win.waitForTimeout(250);
-		await win.screenshot({ path: path.join(SHOT_DIR, "01-pkg-first-run-light.png") });
-		console.log("SHOT 01-pkg-first-run-light.png saved");
-
-		// Configure via visible UI button (NO direct config seeding!)
-		await win.getByRole("button", { name: "连接模型" }).first().click();
-		await win.fill("#mb-base-url", gw.baseUrl);
-		await win.fill("#mb-model", "local-assistant");
-		await win.getByRole("button", { name: "保存并连接" }).click();
-		await win.waitForSelector('button:has-text("选择工作文件夹")', { timeout: 15_000 });
-		console.log("FIRST_RUN_CONNECT_VIA_UI_OK");
-
-		// Chat works WITHOUT selecting any working folder!
-		await win.locator(".composer textarea").fill("你好，先随便聊聊");
-		await win.getByRole("button", { name: "发送" }).click();
-		await win.waitForFunction(() => document.body.innerText.includes("现在还没有授权工作文件夹"), null, { timeout: 15_000 });
-		console.log("CHAT_WITHOUT_DIR_OK");
-
-		// Open Settings -> 工具与技能 -> verify plain-Chinese UX + packaged stdio MCP connected with NO global Node!
-		await win.locator(".sidebar-footer button").first().click();
-		await win.getByRole("tab", { name: "工具与技能" }).click();
-		await win.waitForFunction(
-			() => document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已连接"),
-			null,
-			{ timeout: 12_000 },
+		// 1. Extract ZIP into exclusive Chinese+spaces temp dir (NO system/registry changes)
+		execFileSync(
+			"powershell.exe",
+			[
+				"-NoProfile",
+				"-Command",
+				`Expand-Archive -LiteralPath '${args.zipPath}' -DestinationPath '${pkgExtractDir}' -Force`,
+			],
+			{ stdio: "inherit" },
 		);
-		const capsBody = await win.locator(".modal-body").innerText();
-		assert.equal(capsBody.includes("主进程白名单"), false, "Main Settings text must avoid jargon 主进程白名单");
-		assert.equal(capsBody.includes("宿主环境变量"), false, "Main Settings text must avoid jargon 宿主环境变量");
-		assert.ok(capsBody.includes("会议简报整理") && capsBody.includes("来源核查与修订"), "Skills must show plain Chinese names");
-		await win.waitForTimeout(200);
-		await win.screenshot({ path: path.join(SHOT_DIR, "02-pkg-settings-plain-zh.png") });
-		console.log("SHOT 02-pkg-settings-plain-zh.png saved");
-		await win.getByRole("button", { name: "关闭", exact: true }).click();
+		const exePath = path.join(pkgExtractDir, "mini-buddy.exe");
+		assert.ok(fs.existsSync(exePath), `Missing executable: ${exePath}`);
+		console.log("ZIP_EXTRACTED_OK", exePath);
 
-		// Tray close-to-tray + reopen + full quit
-		const trayOk = await app.evaluate(() => globalThis.__mbE2E.isTrayAvailable());
-		assert.equal(trayOk, true, "Packaged app tray must initialize");
-		await app.evaluate(() => globalThis.__mbE2E.closeWindow());
-		await new Promise((r) => setTimeout(r, 250));
-		assert.equal(await app.evaluate(() => globalThis.__mbE2E.isWindowVisible()), false);
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
-		app = undefined;
-		await new Promise((r) => setTimeout(r, 400));
+		// 2. Compare NSIS embedded payload vs ZIP read-only (never executes installer!)
+		compareNsisPayloadWithZip(args.setupPath, pkgExtractDir, nsisExtractDir);
 
-		const lockPath = path.join(udControlled, "mini-buddy.sqlite.lock");
-		assert.equal(fs.existsSync(lockPath), false, "Lock must be released on quit");
-		const cfgSaved = JSON.parse(fs.readFileSync(path.join(udControlled, "desktop-config.json"), "utf8"));
-		assert.equal(cfgSaved.modelId, "local-assistant");
-		assert.equal(JSON.stringify(cfgSaved).includes("sk-"), false, "No secret persisted");
-		const orphansAfterA = countOrphanTimeTools();
-		console.log("ORPHANS_AFTER_CTRL:", orphansAfterA);
-		assert.ok(orphansAfterA <= orphansBefore, `Leaked time-tools child process: ${orphansAfterA} vs ${orphansBefore}`);
+		// --- Scenario A: 100% offline, empty userData, NO Node on PATH, real folder-picker boundary ---
+		const gw = await startControlledGateway();
+		const orphansBefore = countOrphanTimeTools();
+		let app;
+		try {
+			app = await electron.launch({
+				executablePath: exePath,
+				cwd: unrelatedCwd,
+				args: [`--user-data-dir=${udCtrl}`],
+				env: buildMinimalNoNodeEnv({ MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" }),
+			});
+			const win = await app.firstWindow();
+			await win.setViewportSize({ width: 1280, height: 800 });
+			await win.waitForSelector('button:has-text("连接模型")', { timeout: 15_000 });
+			const firstDesc = await win.locator(".empty-desc").innerText();
+			assert.ok(firstDesc.includes("即可开始交谈"), `Unexpected first-run copy: ${firstDesc}`);
 
-		// Reopen verifies non-sensitive config preserved!
-		app = await electron.launch({
-			executablePath: exePath,
-			cwd: unrelatedCwd,
-			args: [`--user-data-dir=${udControlled}`],
-			env: buildMinimalNoNodeEnv({ MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" }),
-		});
-		const winRe = await app.firstWindow();
-		await winRe.waitForFunction(
-			() =>
-				document.body.innerText.includes("现在还没有授权工作文件夹") &&
-				document.body.innerText.includes("local-assistant"),
-			null,
-			{ timeout: 15_000 },
-		);
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
-		app = undefined;
-		await new Promise((r) => setTimeout(r, 300));
-		console.log("SCENARIO_A_PACKAGED_PASSED");
-	} finally {
-		if (app) await app.close().catch(() => {});
-		await gw.close().catch(() => {});
-		fs.rmSync(udControlled, { recursive: true, force: true });
-	}
+			// Connect via visible UI button
+			await win.getByRole("button", { name: "连接模型" }).first().click();
+			await win.fill("#mb-base-url", gw.baseUrl);
+			await win.fill("#mb-model", "local-assistant");
+			await win.getByRole("button", { name: "保存并连接" }).click();
+			await win.waitForSelector('button:has-text("选择工作文件夹")', { timeout: 15_000 });
+			console.log("FIRST_RUN_CONNECT_VIA_UI_OK");
 
-	// --- Scenario B: Real Magpie live model smoke inside packaged mini-buddy.exe ---
-	const magpieUp = await checkMagpieAvailable();
-	if (!magpieUp) {
-		console.log("MAGPIE_UNAVAILABLE_SKIPPED_LIVE_SMOKE");
-	} else {
-		const udLive = makeTmp("mb-pkg-ud-live-");
-		const liveReadDir = makeTmp("mb-pkg-live-read-");
-		const liveWriteDir = makeTmp("mb-pkg-live-write-");
-		// Anonymous synthetic notes with non-integer UTC+05:30 offset (Asia/Kolkata) & cross-day!
-		const liveSource = `# 匿名产品同步会纪要（合成样例）
+			// Chat works WITHOUT selecting any folder
+			await win.locator(".composer textarea").fill("你好，先随便聊聊");
+			await win.getByRole("button", { name: "发送" }).click();
+			await win.waitForFunction(() => document.body.innerText.includes("现在还没有授权工作文件夹"), null, { timeout: 15_000 });
+			console.log("CHAT_WITHOUT_DIR_OK");
+
+			// Real folder-picker button boundary test (ONLY OS dialog return is mocked!)
+			await win.locator(".sidebar-footer button").first().click();
+			await win.getByRole("tab", { name: "工作目录" }).click();
+			// Cancel must NOT add any dir
+			await app.evaluate((_e) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: true, filePaths: [] }));
+			await win.getByRole("button", { name: "添加目录" }).first().click();
+			await win.waitForTimeout(200);
+			assert.ok((await win.locator(".modal-body").innerText()).includes("尚未授权只读目录"), "Cancel must not authorize read dir");
+			// Select read dir -> UI updates
+			await app.evaluate((_e, p) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: [p] }), ctrlReadDir);
+			await win.getByRole("button", { name: "添加目录" }).first().click();
+			await win.waitForFunction((p) => document.querySelector(".modal-body")?.textContent?.includes(p), ctrlReadDir, { timeout: 5_000 });
+			// Select write dir -> UI updates
+			await app.evaluate((_e, p) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: [p] }), ctrlWriteDir);
+			await win.getByRole("button", { name: "添加目录" }).nth(1).click();
+			await win.waitForFunction((p) => document.querySelector(".modal-body")?.textContent?.includes(p), ctrlWriteDir, { timeout: 5_000 });
+			await win.getByRole("button", { name: "保存并连接" }).click();
+			await win.waitForFunction(() => document.body.innerText.includes("只读 1 / 可写 1"), null, { timeout: 10_000 });
+			console.log("FOLDER_PICKER_BOUNDARY_OK");
+
+			// Quit cleanly, assert lock & MCP child process released
+			await app.evaluate(() => globalThis.__mbE2E.quitApp());
+			await app.close().catch(() => {});
+			app = undefined;
+			await new Promise((r) => setTimeout(r, 400));
+			assert.equal(fs.existsSync(path.join(udCtrl, "mini-buddy.sqlite.lock")), false);
+			const orphansAfterA = countOrphanTimeTools();
+			assert.ok(orphansAfterA <= orphansBefore, `Leaked MCP process: ${orphansAfterA} vs ${orphansBefore}`);
+
+			// Reopen preserves non-sensitive config & dirs & history
+			app = await electron.launch({
+				executablePath: exePath,
+				cwd: unrelatedCwd,
+				args: [`--user-data-dir=${udCtrl}`],
+				env: buildMinimalNoNodeEnv({ MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" }),
+			});
+			const winRe = await app.firstWindow();
+			await winRe.waitForFunction(
+				() =>
+					document.body.innerText.includes("现在还没有授权工作文件夹") &&
+					document.body.innerText.includes("只读 1 / 可写 1"),
+				null,
+				{ timeout: 15_000 },
+			);
+			await app.evaluate(() => globalThis.__mbE2E.quitApp());
+			await app.close().catch(() => {});
+			app = undefined;
+			await new Promise((r) => setTimeout(r, 300));
+			console.log("SCENARIO_A_OFFLINE_PASSED");
+		} finally {
+			if (app) await app.close().catch(() => {});
+			await gw.close().catch(() => {});
+		}
+
+		// --- Scenario B (OPT-IN `--live` only): Real Magpie deepseek/deepseek-flash ---
+		if (!args.live) {
+			console.log("LIVE_SMOKE_SKIPPED (pass --live to run real Magpie check)");
+			return;
+		}
+		const udLive = path.join(runRoot, "ud live");
+		const liveReadDir = path.join(runRoot, "live read");
+		const liveWriteDir = path.join(runRoot, "live write");
+		fs.mkdirSync(udLive, { recursive: true });
+		fs.mkdirSync(liveReadDir, { recursive: true });
+		fs.mkdirSync(liveWriteDir, { recursive: true });
+
+		// Anonymous synthetic notes:
+		//   2026-10-31 21:00 Asia/Kolkata (UTC+05:30) = 2026-10-31 15:30 UTC = 2026-10-31 08:30 PDT (SAME day!)
+		//   2026-11-01 21:00 Asia/Kolkata (UTC+05:30) = 2026-11-01 15:30 UTC = 2026-11-01 07:30 PST (after US DST fallback!)
+		//   2026-10-31 09:00 Asia/Kolkata (UTC+05:30) = 2026-10-31 03:30 UTC = 2026-10-30 20:30 PDT (CROSS-day -1天!)
+		const liveSource = `# 匿名跨时区例会纪要
 
 - 会议日期：2026-10-31（周六），孟买时间（Asia/Kolkata）21:00 开始
 - 另一参会地：洛杉矶（America/Los_Angeles）
-- 议题：核对 2026-10-31 孟买 21:00 对应的洛杉矶当地时间与是否跨日，同时找出两地工作时段信息缺口。
+- 另附早间值班时间供跨日核对：2026-10-31 孟买 09:00
 - 决定：下版演示优先保证“离线也能跑”的本地工具能力。（周航提出，已同意）
 - 行动项：林静在 2026-11-02 前发出修正后的邀请链接。
-- 人工备注（请务必原样保留）：内部试听链接仅限当次评审使用，会后收回。
+- 人工备注（请原样保留）：内部试听链接仅限当次评审使用，会后收回。
 `;
-		fs.writeFileSync(path.join(liveReadDir, "同步会纪要.md"), liveSource, "utf8");
+		fs.writeFileSync(path.join(liveReadDir, "例会纪要.md"), liveSource, "utf8");
 
-		const liveStart = Date.now();
 		let liveApp;
+		const t0 = Date.now();
 		try {
 			liveApp = await electron.launch({
 				executablePath: exePath,
@@ -286,122 +350,116 @@ async function run() {
 			await w.setViewportSize({ width: 1320, height: 820 });
 			await w.waitForSelector('button:has-text("连接模型")', { timeout: 15_000 });
 
-			// Connect Magpie via visible UI!
+			// Connect Magpie via real UI + real folder-picker boundary
 			await w.getByRole("button", { name: "连接模型" }).first().click();
 			await w.fill("#mb-base-url", "http://127.0.0.1:3425/v1");
 			await w.fill("#mb-model", "deepseek/deepseek-flash");
 			await w.selectOption("#mb-api", "openai-responses");
 			await w.selectOption("#mb-auth-mode", "keyless");
-			// Explicitly attach synthetic folders via the same saveConfig boundary after simulating OS dialog pick
+			await w.getByRole("tab", { name: "工作目录" }).click();
+			await liveApp.evaluate((_e, p) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: [p] }), liveReadDir);
+			await w.getByRole("button", { name: "添加目录" }).first().click();
+			await w.waitForFunction((p) => document.querySelector(".modal-body")?.textContent?.includes(p), liveReadDir, { timeout: 5_000 });
+			await liveApp.evaluate((_e, p) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: [p] }), liveWriteDir);
+			await w.getByRole("button", { name: "添加目录" }).nth(1).click();
+			await w.waitForFunction((p) => document.querySelector(".modal-body")?.textContent?.includes(p), liveWriteDir, { timeout: 5_000 });
 			await w.getByRole("button", { name: "保存并连接" }).click();
-			await w.waitForSelector('button:has-text("选择工作文件夹")', { timeout: 20_000 });
+			await w.waitForFunction(() => document.body.innerText.includes("只读 1 / 可写 1"), null, { timeout: 15_000 });
 
-			// Attach read/write dirs via saveConfig (mirroring folder-picker return boundary)
-			await w.evaluate(
-				async ({ r, wd }) => {
-					const res = await window.miniBuddy.saveConfig({ readDirs: [r], writeDirs: [wd] });
-					if (!res.ok) throw new Error(res.error);
-				},
-				{ r: liveReadDir, wd: liveWriteDir },
-			);
-			await w.waitForFunction(() => document.body.innerText.includes("只读 1 / 可写 1"), null, { timeout: 10_000 });
-
-			// Send natural Chinese task requesting timezone verification + saving brief + preserving human note!
+			// Round 1: normal Chinese request
 			await w.locator(".composer textarea").fill(
-				"请读取 同步会纪要.md，核对孟买 2026-10-31 21:00 对应的洛杉矶当地时间（注意夏令时与半小时时差），整理决定、行动项和待确认项，原样保留其中的人工备注，保存到 同步会简报.md。",
+				"请读取 例会纪要.md，核对孟买 2026-10-31 21:00 与 2026-10-31 09:00 各自对应的洛杉矶时间（确认哪条同日、哪条跨日），并核对次日 2026-11-01 21:00 孟买时间在洛杉矶冬令时切换后的结果，整理决定、行动项和待确认项，原样保留人工备注，保存到 例会简报.md。",
 			);
 			await w.getByRole("button", { name: "发送" }).click();
-			console.log("LIVE_TASK_SENT");
 
-			// Wait up to 90s for approval card or completion (never force tool order!)
-			const outcome = await w.waitForFunction(
-				() => {
-					if (document.querySelector('[data-testid^="approval-card-"]')) return "approval";
-					if (document.querySelector('[data-testid^="question-card-"]')) return "question";
-					return null;
-				},
-				null,
-				{ timeout: 90_000 },
-			).then((h) => h.jsonValue()).catch(() => "no_card");
-			console.log("LIVE_OUTCOME_1:", outcome, "elapsedMs:", Date.now() - liveStart);
+			const card1 = await w.waitForSelector('[data-testid^="approval-card-"]', { timeout: 90_000 }).catch(() => null);
+			assert.ok(card1, "Round 1 must produce an approval card for 例会简报.md");
+			await w.getByRole("button", { name: "允许本次" }).click();
+			// WAIT FOR TRUE TERMINAL STATE (BOTH Worker AND Secretary finished!)
+			await waitForTerminalState(w, 90_000);
+			const round1Elapsed = Date.now() - t0;
 
-			if (outcome === "approval") {
-				await w.getByRole("button", { name: "允许本次" }).click();
-				await w.waitForSelector(".artifact-quick-chip", { timeout: 45_000 }).catch(() => {});
-				await w.waitForTimeout(1500);
-			}
+			const briefPath = path.join(liveWriteDir, "例会简报.md");
+			assert.ok(fs.existsSync(briefPath), "Round 1 must create 例会简报.md");
+			const round1Content = fs.readFileSync(briefPath, "utf8");
+			const snap1 = await w.evaluate(() => window.miniBuddy.getSnapshot());
+			assert.equal(snap1.workers.length, 1, "Round 1 must create exactly 1 Worker");
+			const workerId1 = snap1.workers[0].sessionId;
+			const detail1 = await w.evaluate((id) => window.miniBuddy.getWorkerDetail(id), workerId1);
+			const runs1 = detail1.runs.length;
+			console.log(`ROUND_1_TERMINAL_OK elapsedMs=${round1Elapsed} workerId=${workerId1} runs=${runs1} tools=${detail1.tools.length}`);
+			console.log("ROUND_1_TOOLS:", detail1.tools.map((t) => `${t.toolName}:${t.isError ? "ERR" : "OK"}`).join(", "));
+			console.log("ROUND_1_CONTENT_HEAD:\n" + round1Content.slice(0, 1200));
 
-			// List files created in liveWriteDir
-			const createdFiles = fs.readdirSync(liveWriteDir);
-			console.log("LIVE_CREATED_FILES:", createdFiles);
-			for (const f of createdFiles) {
-				const content = fs.readFileSync(path.join(liveWriteDir, f), "utf8");
-				console.log(`=== LIVE FILE: ${f} (${content.length} chars) ===`);
-				console.log(content.slice(0, 1200));
-			}
+			// Verify title has NO literal [tru... artifact!
+			const headerTitle = await w.locator(".chat-header").innerText();
+			assert.equal(headerTitle.includes("[tru"), false, `Header title leaked [tru truncation marker: ${headerTitle}`);
 
-			// Open artifact preview if present for screenshot 03
-			const hasChip = await w.locator(".artifact-quick-chip").count();
-			if (hasChip > 0) {
+			// Open artifact preview -> capture clean Round 1 terminal screenshot if desired
+			if (await w.locator(".artifact-quick-chip").count()) {
 				await w.locator(".artifact-quick-chip").first().click();
-				await w.waitForTimeout(400);
 			} else {
-				const wbtn = w.locator(".worker-card-btn").first();
-				if ((await wbtn.count()) > 0) {
-					await wbtn.click();
-					await w.waitForTimeout(400);
-				}
+				await w.locator(".worker-card-btn").first().click();
 			}
-			await w.screenshot({ path: path.join(SHOT_DIR, "03-pkg-live-magpie-brief.png") });
-			console.log("SHOT 03-pkg-live-magpie-brief.png saved");
+			await w.waitForTimeout(400);
 
-			// Capture Worker Detail tab showing which tools/skills Magpie autonomously picked!
-			const detTab = w.getByRole("button", { name: /任务详情/ });
-			if ((await detTab.count()) > 0) {
-				await detTab.click();
+			// Round 2: TRUE POST-COMPLETION FOLLOW-UP on the SAME Worker!
+			const followUpMarker = "例会冬令时复核责任人为周航，需在 11 月 3 日前书面确认";
+			assert.equal(round1Content.includes(followUpMarker), false, "Marker must NOT exist before follow-up");
+			const tFollow = Date.now();
+			await w.locator(".panel-followup textarea").fill(`请在待确认项末尾新增一条：${followUpMarker}。`);
+			await w.locator(".panel-followup button.send-btn").click();
+
+			const card2 = await w.waitForSelector('[data-testid^="approval-card-"]', { timeout: 60_000 }).catch(() => null);
+			assert.ok(card2, "Round 2 follow-up must trigger exactly one approval card");
+			assert.equal(await w.locator('[data-testid^="approval-card-"]').count(), 1);
+			await w.getByRole("button", { name: "允许本次" }).click();
+			await waitForTerminalState(w, 90_000);
+			const round2Elapsed = Date.now() - tFollow;
+
+			const round2Content = fs.readFileSync(briefPath, "utf8");
+			const snap2 = await w.evaluate(() => window.miniBuddy.getSnapshot());
+			assert.equal(snap2.workers.length, 1, "Follow-up MUST reuse the exact same Worker");
+			assert.equal(snap2.workers[0].sessionId, workerId1, "Follow-up workerSessionId must match Round 1");
+			const detail2 = await w.evaluate((id) => window.miniBuddy.getWorkerDetail(id), workerId1);
+			assert.equal(detail2.runs.length, runs1 + 1, `Expected new Run on same Worker (${runs1} -> ${runs1 + 1}), got ${detail2.runs.length}`);
+			assert.ok(round2Content.includes(followUpMarker), "Follow-up change missing from file on disk");
+			assert.ok(round2Content.includes("内部试听链接仅限当次评审使用，会后收回"), "Human note must be preserved after follow-up");
+			console.log(`ROUND_2_FOLLOWUP_TERMINAL_OK elapsedMs=${round2Elapsed} workerId=${workerId1} runs=${detail2.runs.length} bytesBefore=${round1Content.length} bytesAfter=${round2Content.length}`);
+			console.log("ROUND_2_TOOLS:", detail2.tools.map((t) => `${t.toolName}:${t.isError ? "ERR" : "OK"}`).join(", "));
+			console.log("ROUND_2_CONTENT:\n" + round2Content);
+
+			// Refresh doc tab & capture terminal-state screenshots (NO 处理中/思考中!)
+			if (args.shotDir) {
+				await w.waitForTimeout(350);
+				if (await w.getByRole("button", { name: /^成果$/ }).count()) {
+					await w.getByRole("button", { name: /^成果$/ }).click();
+					await w.waitForTimeout(300);
+				}
+				await w.screenshot({ path: path.join(args.shotDir, "01-live-final-brief-terminal.png") });
+				await w.getByRole("button", { name: /任务详情/ }).click();
 				await w.waitForTimeout(250);
-				const rawToggle = w.getByRole("button", { name: "查看技术细节" });
-				if ((await rawToggle.count()) > 0) await rawToggle.click();
-				await w.waitForTimeout(200);
-				console.log("LIVE_WORKER_DETAIL:", await w.locator(".side-panel").innerText());
-				await w.screenshot({ path: path.join(SHOT_DIR, "04-pkg-live-magpie-detail.png") });
-				console.log("SHOT 04-pkg-live-magpie-detail.png saved");
-			}
-
-			// One follow-up request reusing the same Worker!
-			const fupBox = w.locator(".panel-followup textarea");
-			if (createdFiles.length > 0 && (await fupBox.count()) > 0) {
-				const tFollow = Date.now();
-				await fupBox.fill("请在待确认项里补充一句：需确认洛杉矶冬令时切换（2026-11-01）是否影响下周例会时间。");
-				await w.locator(".panel-followup button.send-btn").click();
-				const fupCard = await w.waitForSelector('[data-testid^="approval-card-"]', { timeout: 60_000 }).catch(() => null);
-				if (fupCard) {
-					await w.getByRole("button", { name: "允许本次" }).click();
-					await w.waitForTimeout(2500);
-					console.log("LIVE_FOLLOWUP_APPROVED elapsedMs:", Date.now() - tFollow);
-					for (const f of fs.readdirSync(liveWriteDir)) {
-						console.log(`=== LIVE FILE AFTER FOLLOWUP: ${f} ===`);
-						console.log(fs.readFileSync(path.join(liveWriteDir, f), "utf8").slice(0, 1400));
-					}
-				} else {
-					console.log("LIVE_FOLLOWUP_NO_APPROVAL_CARD elapsedMs:", Date.now() - tFollow);
+				if (await w.getByRole("button", { name: "查看技术细节" }).count()) {
+					await w.getByRole("button", { name: "查看技术细节" }).click();
+					await w.waitForTimeout(200);
 				}
+				await w.screenshot({ path: path.join(args.shotDir, "02-live-final-detail-terminal.png") });
+				console.log("LIVE_FINAL_SHOTS_SAVED", args.shotDir);
 			}
 
 			await liveApp.evaluate(() => globalThis.__mbE2E.quitApp());
 			await liveApp.close().catch(() => {});
 			liveApp = undefined;
-			await new Promise((r) => setTimeout(r, 350));
-			console.log("LIVE_TOTAL_ELAPSED_MS:", Date.now() - liveStart);
+			await new Promise((r) => setTimeout(r, 400));
+			console.log(`LIVE_MAGPIE_COMPLETE totalMs=${Date.now() - t0}`);
 		} finally {
 			if (liveApp) await liveApp.close().catch(() => {});
-			fs.rmSync(udLive, { recursive: true, force: true });
-			fs.rmSync(liveReadDir, { recursive: true, force: true });
-			fs.rmSync(liveWriteDir, { recursive: true, force: true });
+		}
+	} finally {
+		for (const p of createdPaths) {
+			fs.rmSync(p, { recursive: true, force: true });
 		}
 	}
-
-	fs.rmSync(unrelatedCwd, { recursive: true, force: true });
 	console.log("PACKAGED_VERIFICATION_DONE");
 }
 

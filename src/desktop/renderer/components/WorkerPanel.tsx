@@ -58,7 +58,31 @@ const TOOL_LABEL: Record<string, string> = {
 	mcp__time_tools__resolve_relative_date: "相对日期推算",
 };
 
-function resolveToolLabel(toolName: string): string {
+const TOOL_ERROR_LABEL: Record<string, string> = {
+	file_read: "读取文件失败",
+	file_list: "查看目录失败",
+	file_write: "新建文件失败",
+	file_patch: "修改文件失败",
+	calculate: "计算核对失败",
+	web_search: "检索网页失败",
+	web_fetch: "读取网页失败",
+	skill_read: "读取参考方法失败",
+	mcp__time_tools__convert_time: "时区换算失败",
+	mcp__time_tools__compare_timezones: "工作时段计算失败",
+	mcp__time_tools__resolve_relative_date: "相对日期推算失败",
+};
+
+function resolveToolLabel(toolName: string, isError = false): string {
+	if (isError) {
+		if (TOOL_ERROR_LABEL[toolName]) return TOOL_ERROR_LABEL[toolName];
+		const base = TOOL_LABEL[toolName];
+		if (base) return `${base.replace(/^已/, "")}失败`;
+		if (toolName.startsWith("mcp__")) {
+			const parts = toolName.split("__");
+			return `外部工具失败 · ${parts[parts.length - 1] ?? toolName}`;
+		}
+		return `${toolName} 失败`;
+	}
 	if (TOOL_LABEL[toolName]) return TOOL_LABEL[toolName];
 	if (toolName.startsWith("mcp__")) {
 		const parts = toolName.split("__");
@@ -314,7 +338,7 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 							</div>
 							<div className="tool-list">
 								{detail.tools.map((t) => {
-									const label = resolveToolLabel(t.toolName);
+									const label = resolveToolLabel(t.toolName, t.isError);
 									return (
 										<div key={`${t.runId}-${t.toolCallId}`} className="tool-item">
 											{t.isError ? (

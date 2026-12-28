@@ -532,7 +532,7 @@ export function App() {
 											<>
 												<h1 className="empty-title">把一件真实的事情交给我</h1>
 												<p className="empty-desc">
-													先连接你的模型并选择需要协作的文件夹，之后就能边聊边委派任务、审阅改动和查看成果。
+													先连接你的模型即可开始交谈；需要整理或保存文件时，再按需授权工作文件夹。
 												</p>
 												<div className="empty-actions">
 													<button
