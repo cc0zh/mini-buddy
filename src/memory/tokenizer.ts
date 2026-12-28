@@ -98,19 +98,95 @@ export function isValidEvidenceQuoteLength(normalized: string): boolean {
 }
 
 export function hasDirectUserEvidence(userQuote: string, genuineUserTexts: readonly string[]): boolean {
+	return extractVerbatimUserSlice(userQuote, genuineUserTexts) !== undefined;
+}
+
+function buildNormalizedIndexMap(src: string): { norm: string; origStarts: number[]; origEnds: number[] } {
+	let norm = "";
+	const origStarts: number[] = [];
+	const origEnds: number[] = [];
+	let pendingSpaceStart = -1;
+	let pendingSpaceEnd = -1;
+	let i = 0;
+	while (i < src.length) {
+		const cp = src.codePointAt(i)!;
+		const charLen = cp > 0xffff ? 2 : 1;
+		const ch = src.slice(i, i + charLen);
+		i += charLen;
+		if (ZERO_WIDTH_RE.test(ch)) continue;
+		if (/\s/.test(ch)) {
+			if (norm.length > 0) {
+				if (pendingSpaceStart < 0) pendingSpaceStart = i - charLen;
+				pendingSpaceEnd = i;
+			}
+			continue;
+		}
+		if (pendingSpaceStart >= 0) {
+			norm += " ";
+			origStarts.push(pendingSpaceStart);
+			origEnds.push(pendingSpaceEnd);
+			pendingSpaceStart = -1;
+			pendingSpaceEnd = -1;
+		}
+		norm += ch.toLowerCase();
+		origStarts.push(i - charLen);
+		origEnds.push(i);
+	}
+	return { norm, origStarts, origEnds };
+}
+
+function collapseCjkSpacesWithMap(norm: string): { collapsed: string; normIdx: number[] } {
+	let collapsed = "";
+	const normIdx: number[] = [];
+	for (let i = 0; i < norm.length; i++) {
+		const ch = norm[i];
+		if (
+			ch === " " &&
+			i > 0 &&
+			i + 1 < norm.length &&
+			/[\u4e00-\u9fff]/.test(norm[i - 1]) &&
+			/[\u4e00-\u9fff]/.test(norm[i + 1])
+		) {
+			continue;
+		}
+		collapsed += ch;
+		normIdx.push(i);
+	}
+	return { collapsed, normIdx };
+}
+
+/**
+ * Extract the exact verbatim substring from the genuine user message(s) matching `userQuote`
+ * (tolerating whitespace/case/surrounding quote wrappers during lookup, while ALWAYS returning
+ * the original characters from `genuineUserTexts`, never the model-supplied string).
+ */
+export function extractVerbatimUserSlice(userQuote: string, genuineUserTexts: readonly string[]): string | undefined {
 	const needle = normalizeEvidenceText(userQuote);
-	if (!isValidEvidenceQuoteLength(needle)) return false;
+	if (!isValidEvidenceQuoteLength(needle)) return undefined;
 	const needleNoCjkSpace = needle.replace(/([\u4e00-\u9fff])\s+([\u4e00-\u9fff])/g, "$1$2");
+
 	for (const src of genuineUserTexts) {
 		if (!src) continue;
-		const haystack = normalizeEvidenceText(src);
-		if (haystack.includes(needle)) return true;
-		if (needleNoCjkSpace !== needle) {
-			const hayNoCjkSpace = haystack.replace(/([\u4e00-\u9fff])\s+([\u4e00-\u9fff])/g, "$1$2");
-			if (hayNoCjkSpace.includes(needleNoCjkSpace)) return true;
+		const { norm, origStarts, origEnds } = buildNormalizedIndexMap(src);
+		const pos = norm.indexOf(needle);
+		if (pos >= 0) {
+			const start = origStarts[pos];
+			const end = origEnds[pos + needle.length - 1];
+			const sliced = src.slice(start, end).trim();
+			if (sliced) return sliced;
+		}
+		if (needleNoCjkSpace !== needle || /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(norm)) {
+			const { collapsed, normIdx } = collapseCjkSpacesWithMap(norm);
+			const pos2 = collapsed.indexOf(needleNoCjkSpace);
+			if (pos2 >= 0) {
+				const nStart = normIdx[pos2];
+				const nEnd = normIdx[pos2 + needleNoCjkSpace.length - 1];
+				const sliced = src.slice(origStarts[nStart], origEnds[nEnd]).trim();
+				if (sliced) return sliced;
+			}
 		}
 	}
-	return false;
+	return undefined;
 }
 
 const NEGATION_WRITE_RE =

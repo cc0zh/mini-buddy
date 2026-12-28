@@ -57,6 +57,11 @@ export interface MemoryWriteInput {
 	title: string;
 	content: string;
 	keywords?: string | readonly string[];
+	/**
+	 * Optional search-only hint (e.g. model-organized short label) indexed into FTS5
+	 * for localization without ever being persisted in `memories` or returned as an effective rule.
+	 */
+	indexHint?: string;
 	userQuote?: string;
 	pinned?: boolean;
 	expectedVersion?: number;

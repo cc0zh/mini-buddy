@@ -1,6 +1,7 @@
 export { MemoryStore, normalizeMemoryKey } from "./store.ts";
 export {
 	buildSafeFtsQuery,
+	extractVerbatimUserSlice,
 	hasDirectUserEvidence,
 	hasSubstantiveEvidenceOverlap,
 	isNegatedMemoryIntent,

@@ -238,6 +238,16 @@ export class MemoryStore {
 		return { status: row.status, version: Number(row.version) };
 	}
 
+	/** Internal localization index tokens (used by `memory_delete` relevance checks, never surfaced as rules). */
+	getIndexedText(rawKey: string): string {
+		const key = normalizeMemoryKey(rawKey);
+		if (!key || !this.hasTable()) return "";
+		const row = this.db.prepare("SELECT indexed_text FROM memories_fts WHERE key = ? LIMIT 1").get(key) as
+			| { indexed_text: string }
+			| undefined;
+		return row?.indexed_text ?? "";
+	}
+
 	listActive(options?: { kind?: MemoryKind; limit?: number }): MemoryRecord[] {
 		if (!this.hasTable()) return [];
 		const clauses = ["status = 'active'"];
@@ -255,9 +265,10 @@ export class MemoryStore {
 		return rows.map(mapActiveRecord);
 	}
 
-	private syncFtsIndex(key: string, title: string, content: string, keywords: string): void {
+	private syncFtsIndex(key: string, title: string, content: string, keywords: string, indexHint = ""): void {
 		this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
-		const indexed = tokenizeForIndex(`${key.replace(/[_./-]+/g, " ")} ${title} ${content} ${keywords}`);
+		const safeHint = indexHint ? this.redactText(indexHint, 200).replace(/\[REDACTED\]/g, "") : "";
+		const indexed = tokenizeForIndex(`${key.replace(/[_./-]+/g, " ")} ${title} ${content} ${keywords} ${safeHint}`);
 		if (indexed) {
 			this.db.prepare("INSERT INTO memories_fts (key, indexed_text) VALUES (?, ?)").run(key, indexed);
 		}
@@ -468,7 +479,7 @@ export class MemoryStore {
 					ts,
 				);
 
-			this.syncFtsIndex(key, safeTitle, safeContent, safeKeywords);
+			this.syncFtsIndex(key, safeTitle, safeContent, safeKeywords, input.indexHint);
 
 			const saved = this.getRawRow(key)!;
 			return {
@@ -649,13 +660,16 @@ export class MemoryStore {
 }
 
 function toSearchHit(row: RawMemoryRow, matchMode: "all" | "partial"): MemorySearchHit {
-	const sliced = truncateCodePoints(row.content, MAX_SEARCH_CONTENT_CHARS);
+	// Prefer verbatim user_quote on legacy rows so ungrounded model prose is never returned as an effective rule.
+	const authoritativeContent = row.user_quote ? row.user_quote : row.content;
+	const authoritativeTitle = row.user_quote ? truncateCodePoints(row.user_quote, 40).text : row.title;
+	const sliced = truncateCodePoints(authoritativeContent, MAX_SEARCH_CONTENT_CHARS);
 	return {
 		key: row.key,
 		kind: row.kind,
-		title: row.title,
+		title: authoritativeTitle,
 		content: sliced.text,
-		keywords: row.keywords,
+		keywords: row.user_quote ? "" : row.keywords,
 		...(row.user_quote ? { userQuote: row.user_quote } : {}),
 		pinned: Boolean(row.pinned),
 		version: Number(row.version),

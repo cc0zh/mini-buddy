@@ -340,9 +340,10 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 				return;
 			}
 
-			// Normal Session B turn: must see PERSONAL_MEMORY_VIEW with 含税总价
+			// Normal Session B turn: must see PERSONAL_MEMORY_VIEW with verbatim user text ("先给含税总价"), NOT ungrounded paraphrase
 			expect(inputJson).toContain(MEMORY_VIEW_HEADER);
-			expect(inputJson).toContain("比较报价时先列含税总价");
+			expect(inputJson).toContain("先给含税总价");
+			expect(inputJson).not.toContain("比较报价时先列含税总价");
 			if (!inputJson.includes("call_sb_create")) {
 				sendToolCalls(
 					res,
@@ -391,7 +392,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			appB.coordinator.sendUserMessage(secB.id, "这次只列未税金额。");
 			await waitForSettled(appB.runtime, appB.coordinator, secB.id);
 			expect(appB.runtime.getLatestRun(secB.id)?.resultText).toContain("仅列未税金额");
-			expect(appB.memoryStore.getByKey("pref/quote_display")?.content).toContain("先列含税总价");
+			expect(appB.memoryStore.getByKey("pref/quote_display")?.content).toBe("先给含税总价");
 			expect(appB.memoryStore.getByKey("pref/quote_display")?.version).toBe(1);
 		} finally {
 			await appB.close();
@@ -426,7 +427,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 				sendText(res, "已更新长期偏好为未税小计优先。", "resp_sc_u2");
 				return;
 			}
-			expect(inputJson).toContain("先列含税总价");
+			expect(inputJson).toContain("先给含税总价");
 			sendText(res, "确认当前默认仍为含税总价优先。", "resp_sc_check");
 		});
 		const appC = await openApp(gwC);
@@ -450,7 +451,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			const inputJson = JSON.stringify(body.input ?? []);
 			if (!inputJson.includes("call_sd_del")) {
 				expect(inputJson).toContain("未税小计");
-				expect(inputJson).not.toContain("先列含税总价");
+				expect(inputJson).not.toContain("先给含税总价");
 				sendToolCalls(
 					res,
 					[
@@ -535,8 +536,8 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			expect(toolsOff).not.toContain("memory_write");
 			expect(toolsOff).not.toContain("memory_delete");
 			expect(JSON.stringify(gwE.requests[0].input)).not.toContain(MEMORY_VIEW_HEADER);
-			// Stored data preserved!
-			expect(appE2.memoryStore.getByKey("pref/lang")?.content).toBe("默认用简洁中文回复。");
+			// Stored data preserved (exact verbatim user slice "默认中文回复", NOT model-invented "简洁")!
+			expect(appE2.memoryStore.getByKey("pref/lang")?.content).toBe("默认中文回复");
 		} finally {
 			await appE2.close();
 		}
@@ -548,8 +549,10 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 			const secE = appE3.coordinator.ensureSecretarySession({ id: "sec-E" });
 			appE3.coordinator.sendUserMessage(secE.id, "关闭折叠后仍应注入记忆。");
 			await waitForSettled(appE3.runtime, appE3.coordinator, secE.id);
-			expect(JSON.stringify(gwE.requests[0].input)).toContain(MEMORY_VIEW_HEADER);
-			expect(JSON.stringify(gwE.requests[0].input)).toContain("默认用简洁中文回复");
+			const memViewMsg = JSON.stringify(gwE.requests[0].input[1]);
+			expect(memViewMsg).toContain(MEMORY_VIEW_HEADER);
+			expect(memViewMsg).toContain("默认中文回复");
+			expect(memViewMsg).not.toContain("简洁");
 		} finally {
 			await appE3.close();
 		}

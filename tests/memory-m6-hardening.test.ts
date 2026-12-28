@@ -875,96 +875,208 @@ describe("M6 hardening regressions", () => {
 		expect(isNegatedMemoryIntent("write", "用中文", ["以后用中文"])).toBe(false);
 	});
 
-	it("persists redacted userQuote separately from model summary, surfaces provenance downstream, clears it on delete, and upgrades legacy v1 DBs", async () => {
-		const tmp = makeTempDir("mini-buddy-m6-quote-");
-		const dbPath = path.join(tmp, "quote.sqlite");
+	it("grounds effective memory strictly in verbatim user slice, drops invented qualifiers end-to-end, isolates multi-item sentences, preserves real numbers/dates, and handles legacy rows", async () => {
+		const tmp = makeTempDir("mini-buddy-m6-ground-");
+		const dbPath = path.join(tmp, "ground.sqlite");
 		let nextSessionInput = "";
+		let workerInput = "";
+		let writeReceipt = "";
+		let searchReceipt = "";
 
 		const gw = await startGateway((body, res, idx) => {
-			const inputJson = JSON.stringify(body.input ?? []);
-			if (inputJson.includes("sec-prov-2")) {
-				nextSessionInput = inputJson;
-				sendText(res, "ok prov 2", `r_p2_${idx}`);
+			const tools = Array.isArray(body.tools) ? body.tools.map((t: any) => String(t.name)) : [];
+			const input = Array.isArray(body.input) ? body.input : [];
+			const inputJson = JSON.stringify(input);
+			for (const it of input) {
+				if (it.type === "function_call_output") {
+					if (it.call_id === "call_ground_w") writeReceipt = String(it.output ?? "");
+					if (it.call_id === "call_ground_s") searchReceipt = String(it.output ?? "");
+				}
+			}
+			if (!tools.includes("session_create")) {
+				workerInput = inputJson;
+				sendText(res, "Worker done", `r_gw_${idx}`);
 				return;
 			}
-			if (!inputJson.includes("call_prov_w")) {
+			if (inputJson.includes("sec-ground-2")) {
+				nextSessionInput = inputJson;
+				if (!inputJson.includes("call_ground_s")) {
+					sendToolCalls(
+						res,
+						[{ id: "call_ground_s", name: "memory_search", args: { query: "未税" } }],
+						`r_gs_${idx}`,
+					);
+					return;
+				}
+				if (!inputJson.includes("call_ground_wk")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_ground_wk",
+								name: "session_create",
+								args: {
+									title: "compare",
+									task: "比较两家采购方案",
+									background: "用户偏好：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
+								},
+							},
+						],
+						`r_gwk_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "ok ground 2", `r_g2_${idx}`);
+				return;
+			}
+			if (inputJson.includes("sec-multi-1")) {
+				if (!inputJson.includes("call_m_budget")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_m_budget",
+								name: "memory_write",
+								args: {
+									key: "pref/budget",
+									title: "采购预算",
+									content: "50000 元以内（2025起）",
+									userQuote: "预算 5 万以内，2026 年 3 月起生效",
+								},
+							},
+							{
+								id: "call_m_private",
+								name: "memory_write",
+								args: {
+									key: "fact/checkup",
+									kind: "fact",
+									pinned: false,
+									title: "体检安排",
+									content: "下周二去医院体检",
+									userQuote: "我下周二去体检",
+								},
+							},
+						],
+						`r_m1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "multi saved", `r_m1_done_${idx}`);
+				return;
+			}
+			if (!inputJson.includes("call_ground_w")) {
 				sendToolCalls(
 					res,
 					[
 						{
-							id: "call_prov_w",
+							id: "call_ground_w",
 							name: "memory_write",
 							args: {
 								key: "pref/quote_sort",
-								title: "采购排序偏好",
+								title: "2024起仅限5000元采购排序",
 								content: "2024 起仅限 5000 元以内办公采购：一律优先未税小计。",
-								userQuote: "我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
+								keywords: "2024 5000 办公采购 未税",
+								userQuote: "往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
 							},
 						},
 					],
-					`r_p1_${idx}`,
+					`r_g1_${idx}`,
 				);
 				return;
 			}
-			sendText(res, "已更新为未税小计优先。", `r_p1_done_${idx}`);
+			sendText(res, "已更新为未税小计优先。", `r_g1_done_${idx}`);
 		});
 
-		const { runtime } = openRuntime({
-			dbPath,
-			models: gw.models,
-			defaultModel: gw.model,
-			defaultAuthSource: gw.authSource,
+		const openOne = () =>
+			openRuntime({
+				dbPath,
+				models: gw.models,
+				defaultModel: gw.model,
+				defaultAuthSource: gw.authSource,
+			});
+
+		// Process 1: write embellished preference
+		const rt1 = openOne();
+		const store1 = new MemoryStore(rt1.runtime.getDatabase(), {
+			redactText: (t, m) => rt1.runtime.getRedactor().text(t, m),
 		});
-		const store = new MemoryStore(runtime.getDatabase(), {
-			redactText: (t, m) => runtime.getRedactor().text(t, m),
-		});
-		const coordinator = new SecretaryCoordinator({
-			runtime,
+		const coord1 = new SecretaryCoordinator({
+			runtime: rt1.runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
 			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
 			secretaryBinding: { model: gw.model, authSource: gw.authSource },
-			memory: { store, enabled: true },
+			memory: { store: store1, enabled: true },
 		});
-		coordinator.start();
-
+		coord1.start();
 		try {
-			const s1 = coordinator.ensureSecretarySession({ id: "sec-prov-1" });
-			coordinator.sendUserMessage(s1.id, "我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
-			await waitForSettled(runtime, coordinator, s1.id);
+			const s1 = coord1.ensureSecretarySession({ id: "sec-ground-1" });
+			coord1.sendUserMessage(s1.id, "我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			await waitForSettled(rt1.runtime, coord1, s1.id);
 
-			const saved = store.getByKey("pref/quote_sort");
-			expect(saved?.userQuote).toBe("我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
-			expect(store.search("未税")[0]?.userQuote).toBe(
-				"我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
-			);
+			// Effective record & write receipt MUST drop invented 2024 / 5000 / 办公采购!
+			const saved = store1.getByKey("pref/quote_sort");
+			expect(saved?.content).toBe("往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			expect(saved?.userQuote).toBeUndefined(); // No duplicate column write!
+			expect(JSON.stringify(saved)).not.toContain("2024");
+			expect(JSON.stringify(saved)).not.toContain("5000");
+			expect(JSON.stringify(saved)).not.toContain("办公采购");
+			expect(writeReceipt).toContain('"storedFromUserInput":true');
+			expect(writeReceipt).not.toContain("2024");
+			expect(writeReceipt).not.toContain("5000");
+			expect(writeReceipt).not.toContain("办公采购");
 
-			// Unrelated downstream session sees BOTH model summary AND verbatim userQuote clearly separated
-			const s2 = coordinator.ensureSecretarySession({ id: "sec-prov-2" });
-			coordinator.sendUserMessage(s2.id, "sec-prov-2 你好，聊个无关话题。");
-			await waitForSettled(runtime, coordinator, s2.id);
-			expect(nextSessionInput).toContain("整理：");
-			expect(nextSessionInput).toContain(
-				"用户原话依据：「我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。」",
+			// Multi-item same sentence: preserves real "5 万" & "2026 年 3 月" without rewriting to "50000",
+			// and does NOT leak private checkup note into pinned budget memory!
+			const sm = coord1.ensureSecretarySession({ id: "sec-multi-1" });
+			coord1.sendUserMessage(
+				sm.id,
+				"sec-multi-1 记住两件事：第一，预算 5 万以内，2026 年 3 月起生效；第二，我下周二去体检。",
 			);
-			expect(nextSessionInput).toContain("不能冒充用户明确说过未提及的年份、日期、金额、数量或限定条件");
-
-			// Delete clears user_quote column alongside title/content/keywords
-			const del = store.delete(
-				{ key: "pref/quote_sort" },
-				{ sourceSessionId: s2.id, sourceRunId: "del-1", originMessageId: 99 },
-			);
-			expect(del.ok).toBe(true);
-			const raw = runtime
-				.getDatabase()
-				.prepare("SELECT title, content, keywords, user_quote FROM memories WHERE key = ?")
-				.get("pref/quote_sort") as Record<string, string>;
-			expect(raw).toEqual({ title: "", content: "", keywords: "", user_quote: "" });
+			await waitForSettled(rt1.runtime, coord1, sm.id);
+			const budgetMem = store1.getByKey("pref/budget");
+			const checkupMem = store1.getByKey("fact/checkup");
+			expect(budgetMem?.content).toBe("预算 5 万以内，2026 年 3 月起生效");
+			expect(budgetMem?.content).not.toContain("50000");
+			expect(budgetMem?.content).not.toContain("2025");
+			expect(budgetMem?.content).not.toContain("体检");
+			expect(checkupMem?.content).toBe("我下周二去体检");
+			expect(checkupMem?.pinned).toBe(false);
 		} finally {
-			coordinator.stop();
-			await runtime.close();
+			coord1.stop();
+			await rt1.runtime.close();
 		}
 
-		// Legacy v1 DB without `user_quote` column upgrades in place & secret inside userQuote is redacted
+		// Process 2 (fresh reopen): verify outbound PERSONAL_MEMORY_VIEW, memory_search, and Worker brief
+		const rt2 = openOne();
+		const store2 = new MemoryStore(rt2.runtime.getDatabase(), {
+			redactText: (t, m) => rt2.runtime.getRedactor().text(t, m),
+		});
+		const coord2 = new SecretaryCoordinator({
+			runtime: rt2.runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+			secretaryBinding: { model: gw.model, authSource: gw.authSource },
+			memory: { store: store2, enabled: true },
+		});
+		coord2.start();
+		try {
+			const s2 = coord2.ensureSecretarySession({ id: "sec-ground-2" });
+			coord2.sendUserMessage(s2.id, "sec-ground-2 请比较两家采购方案。");
+			await waitForSettled(rt2.runtime, coord2, s2.id);
+			for (const surface of [nextSessionInput, searchReceipt, workerInput]) {
+				expect(surface).not.toContain("2024");
+				expect(surface).not.toContain("5000");
+				expect(surface).not.toContain("办公采购");
+			}
+			expect(nextSessionInput).toContain("往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			expect(searchReceipt).toContain("往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			expect(workerInput).toContain("未税小计");
+		} finally {
+			coord2.stop();
+			await rt2.runtime.close();
+		}
+
+		// Legacy 0864de2 row (content has invented text, user_quote has real text) -> view & search prefer user_quote!
 		const legDb = new DatabaseSync(":memory:");
 		try {
 			legDb.exec(`
@@ -972,32 +1084,20 @@ describe("M6 hardening regressions", () => {
 				INSERT INTO memory_schema_meta VALUES ('schema_version', '1');
 				CREATE TABLE memories (
 					key TEXT PRIMARY KEY, status TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
-					content TEXT NOT NULL, keywords TEXT NOT NULL, pinned INTEGER NOT NULL, version INTEGER NOT NULL,
+					content TEXT NOT NULL, keywords TEXT NOT NULL, user_quote TEXT NOT NULL DEFAULT '',
+					pinned INTEGER NOT NULL, version INTEGER NOT NULL,
 					last_origin_message_id INTEGER, source_session_id TEXT, source_run_id TEXT, origin_message_id INTEGER,
 					created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
 				);
 				CREATE VIRTUAL TABLE memories_fts USING fts5(key UNINDEXED, indexed_text, tokenize='unicode61');
-				INSERT INTO memories VALUES ('pref/old','active','preference','旧偏好','旧正文','',1,1,1,'s','r',1,1,1,NULL);
+				INSERT INTO memories VALUES ('pref/leg','active','preference','2024起旧标题','2024 起仅限办公：未税优先','', '往后优先看未税小计',1,1,1,'s','r',1,1,1,NULL);
+				INSERT INTO memories_fts VALUES ('pref/leg', '未税 小计');
 			`);
-			const redactor = createRedactor(["my-secret-quote-token"]);
-			const upStore = new MemoryStore(legDb, { redactText: (t, m) => redactor.text(t, m) });
-			expect(upStore.getByKey("pref/old")?.title).toBe("旧偏好");
-			expect(upStore.getByKey("pref/old")?.userQuote).toBeUndefined();
-			const wr = upStore.upsert(
-				{
-					key: "pref/leg_sec",
-					title: "合法单位偏好",
-					content: "预算 50000 元以内",
-					userQuote: "预算 5 万以内，别存 my-secret-quote-token",
-				},
-				{ sourceSessionId: "s", sourceRunId: "r", originMessageId: 2 },
-			);
-			expect(wr.ok).toBe(true);
-			if (wr.ok) {
-				expect(wr.redacted).toBe(true);
-				expect(wr.record.userQuote).not.toContain("my-secret-quote-token");
-				expect(wr.record.userQuote).toContain("[REDACTED]");
-			}
+			const upStore = new MemoryStore(legDb);
+			const hit = upStore.search("未税")[0];
+			expect(hit?.content).toBe("往后优先看未税小计");
+			expect(hit?.content).not.toContain("2024");
+			expect(hit?.title).not.toContain("2024");
 		} finally {
 			legDb.close();
 		}
