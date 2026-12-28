@@ -19,6 +19,7 @@ const MAX_KEY_LENGTH = 80;
 const MAX_TITLE_CHARS = 120;
 const MAX_CONTENT_CHARS = 4_000;
 const MAX_KEYWORDS_CHARS = 400;
+const MAX_USER_QUOTE_CHARS = 240;
 const MAX_SEARCH_CONTENT_CHARS = 600;
 const MAX_SEARCH_LIMIT = 20;
 const DEFAULT_SEARCH_LIMIT = 8;
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS memories (
 	title TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
 	keywords TEXT NOT NULL DEFAULT '',
+	user_quote TEXT NOT NULL DEFAULT '',
 	pinned INTEGER NOT NULL DEFAULT 0,
 	version INTEGER NOT NULL DEFAULT 1,
 	last_origin_message_id INTEGER,
@@ -66,6 +68,7 @@ interface RawMemoryRow {
 	title: string;
 	content: string;
 	keywords: string;
+	user_quote?: string;
 	pinned: number;
 	version: number;
 	last_origin_message_id: number | null;
@@ -105,6 +108,7 @@ function mapActiveRecord(row: RawMemoryRow): MemoryRecord {
 		title: row.title,
 		content: row.content,
 		keywords: row.keywords,
+		...(row.user_quote ? { userQuote: row.user_quote } : {}),
 		pinned: Boolean(row.pinned),
 		version: Number(row.version),
 		...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
@@ -191,6 +195,11 @@ export class MemoryStore {
 	private migrate(): void {
 		this.transaction(() => {
 			this.db.exec(MEMORY_SCHEMA_SQL);
+			// Safe idempotent in-place column addition for pre-existing v1 DBs.
+			const cols = this.db.prepare("PRAGMA table_info(memories)").all() as Array<{ name: string }>;
+			if (!cols.some((c) => c.name === "user_quote")) {
+				this.db.exec("ALTER TABLE memories ADD COLUMN user_quote TEXT NOT NULL DEFAULT ''");
+			}
 			const row = this.db.prepare("SELECT value FROM memory_schema_meta WHERE key = 'schema_version'").get() as
 				| { value: string }
 				| undefined;
@@ -340,6 +349,7 @@ export class MemoryStore {
 		}
 
 		const rawKeywords = normalizeKeywords(input.keywords);
+		const rawUserQuote = (input.userQuote ?? "").replace(/\s+/g, " ").trim();
 		const safeTitle = this.redactText(rawTitle, MAX_TITLE_CHARS).trim();
 		const safeContent = this.redactText(rawContent, MAX_CONTENT_CHARS).trim();
 		const rawRedactedKeywords = this.redactText(rawKeywords, MAX_KEYWORDS_CHARS).trim();
@@ -350,7 +360,12 @@ export class MemoryStore {
 						.replace(/\s+/g, " ")
 						.trim()
 				: rawRedactedKeywords;
-		const redacted = safeTitle !== rawTitle || safeContent !== rawContent || rawRedactedKeywords !== rawKeywords;
+		const safeUserQuote = this.redactText(rawUserQuote, MAX_USER_QUOTE_CHARS).trim();
+		const redacted =
+			safeTitle !== rawTitle ||
+			safeContent !== rawContent ||
+			rawRedactedKeywords !== rawKeywords ||
+			safeUserQuote !== rawUserQuote;
 		if (
 			(safeContent !== rawContent && isRedactedEmpty(safeContent)) ||
 			(safeTitle !== rawTitle && isRedactedEmpty(safeTitle))
@@ -416,16 +431,17 @@ export class MemoryStore {
 			this.db
 				.prepare(
 					`INSERT INTO memories (
-						key, status, kind, title, content, keywords, pinned, version,
+						key, status, kind, title, content, keywords, user_quote, pinned, version,
 						last_origin_message_id, source_session_id, source_run_id, origin_message_id,
 						created_at, updated_at, deleted_at
-					) VALUES (?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+					) VALUES (?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
 					ON CONFLICT(key) DO UPDATE SET
 						status = 'active',
 						kind = excluded.kind,
 						title = excluded.title,
 						content = excluded.content,
 						keywords = excluded.keywords,
+						user_quote = excluded.user_quote,
 						pinned = excluded.pinned,
 						version = excluded.version,
 						last_origin_message_id = excluded.last_origin_message_id,
@@ -441,6 +457,7 @@ export class MemoryStore {
 					safeTitle,
 					safeContent,
 					safeKeywords,
+					safeUserQuote,
 					pinned ? 1 : 0,
 					nextVersion,
 					nextLastOrigin,
@@ -543,6 +560,7 @@ export class MemoryStore {
 					     title = '',
 					     content = '',
 					     keywords = '',
+					     user_quote = '',
 					     pinned = 0,
 					     version = ?,
 					     last_origin_message_id = ?,
@@ -638,6 +656,7 @@ function toSearchHit(row: RawMemoryRow, matchMode: "all" | "partial"): MemorySea
 		title: row.title,
 		content: sliced.text,
 		keywords: row.keywords,
+		...(row.user_quote ? { userQuote: row.user_quote } : {}),
 		pinned: Boolean(row.pinned),
 		version: Number(row.version),
 		truncated: sliced.truncated,

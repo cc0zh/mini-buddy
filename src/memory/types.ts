@@ -7,6 +7,7 @@ export interface MemoryRecord {
 	title: string;
 	content: string;
 	keywords: string;
+	userQuote?: string;
 	pinned: boolean;
 	version: number;
 	sourceSessionId?: string;
@@ -32,6 +33,7 @@ export interface MemorySearchHit {
 	title: string;
 	content: string;
 	keywords: string;
+	userQuote?: string;
 	pinned: boolean;
 	version: number;
 	truncated: boolean;
@@ -55,6 +57,7 @@ export interface MemoryWriteInput {
 	title: string;
 	content: string;
 	keywords?: string | readonly string[];
+	userQuote?: string;
 	pinned?: boolean;
 	expectedVersion?: number;
 }

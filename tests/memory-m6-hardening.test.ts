@@ -874,4 +874,132 @@ describe("M6 hardening regressions", () => {
 		);
 		expect(isNegatedMemoryIntent("write", "用中文", ["以后用中文"])).toBe(false);
 	});
+
+	it("persists redacted userQuote separately from model summary, surfaces provenance downstream, clears it on delete, and upgrades legacy v1 DBs", async () => {
+		const tmp = makeTempDir("mini-buddy-m6-quote-");
+		const dbPath = path.join(tmp, "quote.sqlite");
+		let nextSessionInput = "";
+
+		const gw = await startGateway((body, res, idx) => {
+			const inputJson = JSON.stringify(body.input ?? []);
+			if (inputJson.includes("sec-prov-2")) {
+				nextSessionInput = inputJson;
+				sendText(res, "ok prov 2", `r_p2_${idx}`);
+				return;
+			}
+			if (!inputJson.includes("call_prov_w")) {
+				sendToolCalls(
+					res,
+					[
+						{
+							id: "call_prov_w",
+							name: "memory_write",
+							args: {
+								key: "pref/quote_sort",
+								title: "采购排序偏好",
+								content: "2024 起仅限 5000 元以内办公采购：一律优先未税小计。",
+								userQuote: "我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
+							},
+						},
+					],
+					`r_p1_${idx}`,
+				);
+				return;
+			}
+			sendText(res, "已更新为未税小计优先。", `r_p1_done_${idx}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+		});
+		const store = new MemoryStore(runtime.getDatabase(), {
+			redactText: (t, m) => runtime.getRedactor().text(t, m),
+		});
+		const coordinator = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+			secretaryBinding: { model: gw.model, authSource: gw.authSource },
+			memory: { store, enabled: true },
+		});
+		coordinator.start();
+
+		try {
+			const s1 = coordinator.ensureSecretarySession({ id: "sec-prov-1" });
+			coordinator.sendUserMessage(s1.id, "我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			await waitForSettled(runtime, coordinator, s1.id);
+
+			const saved = store.getByKey("pref/quote_sort");
+			expect(saved?.userQuote).toBe("我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。");
+			expect(store.search("未税")[0]?.userQuote).toBe(
+				"我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。",
+			);
+
+			// Unrelated downstream session sees BOTH model summary AND verbatim userQuote clearly separated
+			const s2 = coordinator.ensureSecretarySession({ id: "sec-prov-2" });
+			coordinator.sendUserMessage(s2.id, "sec-prov-2 你好，聊个无关话题。");
+			await waitForSettled(runtime, coordinator, s2.id);
+			expect(nextSessionInput).toContain("整理：");
+			expect(nextSessionInput).toContain(
+				"用户原话依据：「我改主意了：往后对比采购方案，一律改成优先看未税小计，从低到高排就行。」",
+			);
+			expect(nextSessionInput).toContain("不能冒充用户明确说过未提及的年份、日期、金额、数量或限定条件");
+
+			// Delete clears user_quote column alongside title/content/keywords
+			const del = store.delete(
+				{ key: "pref/quote_sort" },
+				{ sourceSessionId: s2.id, sourceRunId: "del-1", originMessageId: 99 },
+			);
+			expect(del.ok).toBe(true);
+			const raw = runtime
+				.getDatabase()
+				.prepare("SELECT title, content, keywords, user_quote FROM memories WHERE key = ?")
+				.get("pref/quote_sort") as Record<string, string>;
+			expect(raw).toEqual({ title: "", content: "", keywords: "", user_quote: "" });
+		} finally {
+			coordinator.stop();
+			await runtime.close();
+		}
+
+		// Legacy v1 DB without `user_quote` column upgrades in place & secret inside userQuote is redacted
+		const legDb = new DatabaseSync(":memory:");
+		try {
+			legDb.exec(`
+				CREATE TABLE memory_schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+				INSERT INTO memory_schema_meta VALUES ('schema_version', '1');
+				CREATE TABLE memories (
+					key TEXT PRIMARY KEY, status TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+					content TEXT NOT NULL, keywords TEXT NOT NULL, pinned INTEGER NOT NULL, version INTEGER NOT NULL,
+					last_origin_message_id INTEGER, source_session_id TEXT, source_run_id TEXT, origin_message_id INTEGER,
+					created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+				);
+				CREATE VIRTUAL TABLE memories_fts USING fts5(key UNINDEXED, indexed_text, tokenize='unicode61');
+				INSERT INTO memories VALUES ('pref/old','active','preference','旧偏好','旧正文','',1,1,1,'s','r',1,1,1,NULL);
+			`);
+			const redactor = createRedactor(["my-secret-quote-token"]);
+			const upStore = new MemoryStore(legDb, { redactText: (t, m) => redactor.text(t, m) });
+			expect(upStore.getByKey("pref/old")?.title).toBe("旧偏好");
+			expect(upStore.getByKey("pref/old")?.userQuote).toBeUndefined();
+			const wr = upStore.upsert(
+				{
+					key: "pref/leg_sec",
+					title: "合法单位偏好",
+					content: "预算 50000 元以内",
+					userQuote: "预算 5 万以内，别存 my-secret-quote-token",
+				},
+				{ sourceSessionId: "s", sourceRunId: "r", originMessageId: 2 },
+			);
+			expect(wr.ok).toBe(true);
+			if (wr.ok) {
+				expect(wr.redacted).toBe(true);
+				expect(wr.record.userQuote).not.toContain("my-secret-quote-token");
+				expect(wr.record.userQuote).toContain("[REDACTED]");
+			}
+		} finally {
+			legDb.close();
+		}
+	});
 });
