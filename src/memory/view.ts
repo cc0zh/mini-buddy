@@ -88,13 +88,26 @@ export function renderMemoryViewText(store: MemoryStore, budget: MemoryViewBudge
 	return sections.join("\n");
 }
 
+export interface ProjectMemorySearchOptions {
+	/**
+	 * - `"active"` (default): mask deleted/superseded hits, keep still-valid hits readable.
+	 * - `"disabled"` (`--no-memory`): withhold ALL `memory_search` hit bodies conservatively.
+	 * - `"compaction"`: replace deleted/superseded hits with stale stubs AND keep active hits
+	 *   metadata-only so mutable memory text is never copied into persistent summaries.
+	 */
+	mode?: "active" | "disabled" | "compaction";
+}
+
 /**
  * Project a persisted `memory_search` toolResult message against the current MemoryStore state
- * for outbound request views and newly generated M4 summaries.
- * Replaces ONLY stale (deleted, missing, or superseded) hits with minimal non-leaking stubs,
- * preserving toolCallId pairing, still-valid hits, and raw SQLite history untouched.
+ * for outbound request views, `--no-memory` mode, and newly generated M4 summaries.
+ * Preserves toolCallId pairing and raw SQLite history untouched.
  */
-export function projectMemorySearchToolResult(store: MemoryStore, message: AgentMessage): AgentMessage {
+export function projectMemorySearchToolResult(
+	store: MemoryStore,
+	message: AgentMessage,
+	options: ProjectMemorySearchOptions = {},
+): AgentMessage {
 	if (message.role !== "toolResult" || message.toolName !== "memory_search") {
 		return message;
 	}
@@ -110,6 +123,7 @@ export function projectMemorySearchToolResult(store: MemoryStore, message: Agent
 		return message;
 	}
 
+	const mode = options.mode ?? "active";
 	let changed = false;
 	const projectedHits = parsed.hits.map((rawHit) => {
 		if (!rawHit || typeof rawHit !== "object") return rawHit;
@@ -117,6 +131,10 @@ export function projectMemorySearchToolResult(store: MemoryStore, message: Agent
 		const key = typeof hit.key === "string" ? hit.key : undefined;
 		const version = typeof hit.version === "number" ? hit.version : undefined;
 		if (!key || version === undefined) return rawHit;
+		if (mode === "disabled") {
+			changed = true;
+			return { key, version, withheld: true, reason: "memory_disabled" };
+		}
 		const current = store.getKeyState(key);
 		if (!current || current.status === "deleted") {
 			changed = true;
@@ -125,6 +143,16 @@ export function projectMemorySearchToolResult(store: MemoryStore, message: Agent
 		if (current.version > version) {
 			changed = true;
 			return { key, version, stale: true, reason: "superseded", currentVersion: current.version };
+		}
+		if (mode === "compaction") {
+			changed = true;
+			return {
+				key,
+				version,
+				...(typeof hit.kind === "string" ? { kind: hit.kind } : {}),
+				ephemeral: true,
+				note: "历史记忆检索（可变正文未写入摘要；如需现行值请查 memory_search）",
+			};
 		}
 		return rawHit;
 	});

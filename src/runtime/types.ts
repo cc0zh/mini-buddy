@@ -257,7 +257,7 @@ export interface SessionExecutionBinding {
 	 * (e.g. replacing stale `memory_search` hits with non-leaking stubs without mutating SQLite history).
 	 * Pass `false` to clear any previous projector.
 	 */
-	projectMessageForView?: ((message: AgentMessage) => AgentMessage) | false;
+	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {

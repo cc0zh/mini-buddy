@@ -113,6 +113,49 @@ export function hasDirectUserEvidence(userQuote: string, genuineUserTexts: reado
 	return false;
 }
 
+const NEGATION_WRITE_RE =
+	/(?:别|不要|不用|勿|暂不|先不)(?:再)?(?:把[^，,。！!；;]{0,16})?(?:记住?|保存|写进记忆|存入记忆|写入记忆|修改?|更改?|改掉?|覆盖|更新)/i;
+const NEGATION_DELETE_RE = /(?:别|不要|不用|勿|暂不|先不)(?:再)?(?:把[^，,。！!；;]{0,16})?(?:删(?:除)?|忘掉|清空)/i;
+
+/**
+ * Lightweight clause-level negation guard for clear-cut "don't remember/change/delete" phrasing
+ * (e.g. "这次别记住，只查一下报价", "别改原来的报价排序", "别删蓝鲸计划").
+ * Avoids blocking positive clauses in the same message (e.g. "别改报价排序，但帮我记住蓝鲸规则")
+ * or unrelated negations (e.g. "不用每次都提", "不要算税").
+ */
+const POSITIVE_WRITE_CUE_RE = /记住?|保存|写进|存入|写入|改为|改成|永久|默认|以后|今后/;
+
+export function isNegatedMemoryIntent(
+	action: "write" | "delete",
+	userQuote: string,
+	genuineUserTexts: readonly string[],
+): boolean {
+	const re = action === "write" ? NEGATION_WRITE_RE : NEGATION_DELETE_RE;
+	const needle = normalizeEvidenceText(userQuote);
+	let sawPositiveMatchClause = false;
+	let sawNegatedMatchClause = false;
+	for (const src of genuineUserTexts) {
+		const clauses = src
+			.split(/[。！!；;？?\n，,]+/)
+			.map((c) => c.trim())
+			.filter(Boolean);
+		const otherClauses = clauses.filter((c) => !re.test(c));
+		const hasOtherPositiveWrite = action === "write" && POSITIVE_WRITE_CUE_RE.test(otherClauses.join(" "));
+		for (const clause of clauses) {
+			const normClause = normalizeEvidenceText(clause);
+			const negated = re.test(clause);
+			if (needle && normClause.includes(needle)) {
+				if (negated) sawNegatedMatchClause = true;
+				else if (action === "delete" || hasOtherPositiveWrite) sawPositiveMatchClause = true;
+			} else if (action === "write" && negated && clauses.length <= 2 && !hasOtherPositiveWrite) {
+				// Catch short two-clause commands like "这次别记住，只查一下报价" where model quoted "报价".
+				sawNegatedMatchClause = true;
+			}
+		}
+	}
+	return sawNegatedMatchClause && !sawPositiveMatchClause;
+}
+
 /**
  * Lightweight substantive relevance guard: requires at least one meaningful shared
  * bilingual token between the genuine user turn text and the memory target being written/deleted.

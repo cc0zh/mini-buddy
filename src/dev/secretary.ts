@@ -591,6 +591,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	};
 
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
+		readOnly: opts.disableMemory,
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 	});
 

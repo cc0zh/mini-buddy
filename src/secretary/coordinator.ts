@@ -249,10 +249,12 @@ export class SecretaryCoordinator {
 						return msg ? [msg] : [];
 					}
 				: false;
-		const memViewProjector =
-			memoryEnabled && this.memory
-				? (msg: import("../engine/index.ts").AgentMessage) => projectMemorySearchToolResult(this.memory!.store, msg)
-				: false;
+		const memViewProjector = this.memory
+			? (msg: import("../engine/index.ts").AgentMessage, purpose?: "view" | "compaction") =>
+					projectMemorySearchToolResult(this.memory!.store, msg, {
+						mode: !memoryEnabled ? "disabled" : purpose === "compaction" ? "compaction" : "active",
+					})
+			: false;
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,

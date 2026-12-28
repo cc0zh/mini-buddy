@@ -79,7 +79,7 @@ interface ResolvedBinding {
 	enableHistoryRead?: boolean;
 	contextStrategy?: ContextStrategy | false;
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
-	projectMessageForView?: ((message: AgentMessage) => AgentMessage) | false;
+	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
 }
 
 interface PendingSteer {

@@ -3,6 +3,7 @@ export {
 	buildSafeFtsQuery,
 	hasDirectUserEvidence,
 	hasSubstantiveEvidenceOverlap,
+	isNegatedMemoryIntent,
 	normalizeEvidenceText,
 	type SafeFtsQuery,
 	tokenizeBilingual,
@@ -31,6 +32,7 @@ export {
 	DEFAULT_MEMORY_CATALOG_BUDGET_CHARS,
 	DEFAULT_MEMORY_PINNED_BUDGET_CHARS,
 	MEMORY_VIEW_HEADER,
+	type ProjectMemorySearchOptions,
 	projectMemorySearchToolResult,
 	renderMemoryViewText,
 } from "./view.ts";

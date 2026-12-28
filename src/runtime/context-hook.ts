@@ -34,7 +34,7 @@ export interface ContextHookDeps {
 	canRecall: boolean;
 	resolveRef: (message: AgentMessage) => import("../context/index.ts").ToolResultRefInfo | undefined;
 	getInjectedViewMessages?: () => readonly AgentMessage[];
-	projectMessageForView?: (message: AgentMessage) => AgentMessage;
+	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage;
 	getSummary: () => SessionSummaryState | undefined;
 	saveSummary: (summary: SessionSummaryState) => boolean;
 	redactor: Redactor;
@@ -98,11 +98,11 @@ export function insertAfterSystem(
 export function attachViewOnlyContextHook(
 	agent: Agent,
 	getInjectedViewMessages?: () => readonly AgentMessage[],
-	projectMessageForView?: (message: AgentMessage) => AgentMessage,
+	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage,
 ): void {
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
-		const base = projectMessageForView ? messages.map((m) => projectMessageForView(m)) : messages;
+		const base = projectMessageForView ? messages.map((m) => projectMessageForView(m, "view")) : messages;
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
 		return viewMsgs.length > 0 ? insertAfterSystem(base, viewMsgs) : base;
 	};
@@ -138,13 +138,13 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
 
-	const projectSlice = (msgs: readonly AgentMessage[]) => {
+	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
 		if (!projectMessageForView) {
 			return { messages: msgs, refFn: resolveRef };
 		}
 		const projectedRefMap = new WeakMap<AgentMessage, import("../context/index.ts").ToolResultRefInfo>();
 		const projected = msgs.map((m) => {
-			const next = projectMessageForView(m);
+			const next = projectMessageForView(m, purpose);
 			const ref = resolveRef(m);
 			if (ref) projectedRefMap.set(next, ref);
 			return next;
@@ -155,7 +155,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
 		const summary = getSummary();
 		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary);
-		const { messages: projected, refFn } = projectSlice(withSummary);
+		const { messages: projected, refFn } = projectSlice(withSummary, "view");
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
 		const withView = viewMsgs.length > 0 ? insertAfterSystem(projected, viewMsgs) : projected;
 		return contextStrategy.transform({
@@ -195,7 +195,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
-		const { messages: compactMsgs, refFn: compactRefFn } = projectSlice(rawMessages);
+		const { messages: compactMsgs, refFn: compactRefFn } = projectSlice(rawMessages, "compaction");
 		let plan = planIncrementalCompaction({
 			messages: compactMsgs,
 			resolveRef: compactRefFn,

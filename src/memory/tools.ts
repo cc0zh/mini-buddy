@@ -1,7 +1,7 @@
 import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { AgentToolResult } from "../engine/index.ts";
 import { getToolExecutionContext, type RuntimeToolSpec } from "../runtime/index.ts";
-import { hasDirectUserEvidence, hasSubstantiveEvidenceOverlap } from "./tokenizer.ts";
+import { hasDirectUserEvidence, hasSubstantiveEvidenceOverlap, isNegatedMemoryIntent } from "./tokenizer.ts";
 import type { MemoryToolOptions, MemoryWriteAuthority } from "./types.ts";
 
 function jsonResult<T>(data: T, isError = false): AgentToolResult<T> {
@@ -131,6 +131,18 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 			execute: async (_toolCallId, params) => {
 				const check = checkWriteEvidence(options, params.userQuote);
 				if (!check.ok) return check.result;
+				if (isNegatedMemoryIntent("write", params.userQuote, check.authority.userTexts)) {
+					return jsonResult(
+						{
+							ok: false,
+							code: "USER_NEGATION_DETECTED",
+							error:
+								"Current user message appears to explicitly prohibit remembering or changing this preference. " +
+								"Preserve existing memory and clarify with ask_user if uncertain.",
+						},
+						true,
+					);
+				}
 				const targetText = `${params.title} ${params.content} ${params.keywords ?? ""}`;
 				if (!hasSubstantiveEvidenceOverlap(targetText, check.authority.userTexts)) {
 					return jsonResult(
@@ -181,6 +193,18 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 			execute: async (_toolCallId, params) => {
 				const check = checkWriteEvidence(options, params.userQuote);
 				if (!check.ok) return check.result;
+				if (isNegatedMemoryIntent("delete", params.userQuote, check.authority.userTexts)) {
+					return jsonResult(
+						{
+							ok: false,
+							code: "USER_NEGATION_DETECTED",
+							error:
+								"Current user message appears to explicitly prohibit deleting this memory. " +
+								"Preserve existing memory and clarify with ask_user if uncertain.",
+						},
+						true,
+					);
+				}
 				const existing = options.store.getByKey(params.key);
 				if (existing) {
 					const targetText = `${existing.key.replace(/[_./-]+/g, " ")} ${existing.title} ${existing.content} ${existing.keywords}`;

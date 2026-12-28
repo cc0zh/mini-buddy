@@ -7,7 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
 import { parseSecretaryArgs } from "../src/dev/secretary.ts";
-import { MEMORY_VIEW_HEADER, MemoryStore, projectMemorySearchToolResult } from "../src/memory/index.ts";
+import {
+	isNegatedMemoryIntent,
+	MEMORY_VIEW_HEADER,
+	MemoryStore,
+	projectMemorySearchToolResult,
+} from "../src/memory/index.ts";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { createRedactor, openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
@@ -278,11 +283,12 @@ describe("M6 hardening regressions", () => {
 			expect(outboundNormal[0]).toContain("deleted");
 			expect(outboundNormal[0]).toContain("VALID_KEEP_FACT_8821");
 
-			// Newly triggered M4 compaction prompt ALSO received the masked stub (NOT deleted plaintext)!
+			// Newly triggered M4 compaction prompt MUST mask deleted hits AND keep active hits metadata-only (no mutable body copied into summary!)
 			if (summaryPrompts.length > 0) {
 				expect(summaryPrompts[0]).not.toContain("UNIQUE_TOOL_ONLY_FACT_7419");
+				expect(summaryPrompts[0]).not.toContain("VALID_KEEP_FACT_8821");
 				expect(summaryPrompts[0]).toContain("deleted");
-				expect(summaryPrompts[0]).toContain("VALID_KEEP_FACT_8821");
+				expect(summaryPrompts[0]).toContain("ephemeral");
 			}
 
 			// Raw SQLite messages remain unmutated (honest boundary)
@@ -293,6 +299,7 @@ describe("M6 hardening regressions", () => {
 		}
 
 		// Phase 3: --no-memory equivalent (`enabled: false`) + M4 closed (`contextStrategy: false`)
+		// MUST NOT resurrect forgotten `UNIQUE_TOOL_ONLY_FACT_7419` or expose active `VALID_KEEP_FACT_8821`!
 		const gw3 = await startGateway((_body, res) => sendText(res, "ok", "r3"));
 		const rt3 = openRuntime({
 			dbPath,
@@ -301,7 +308,7 @@ describe("M6 hardening regressions", () => {
 			defaultAuthSource: gw3.authSource,
 			contextStrategy: false,
 		});
-		const store3 = new MemoryStore(rt3.runtime.getDatabase());
+		const store3 = new MemoryStore(rt3.runtime.getDatabase(), { readOnly: true });
 		const coord3 = new SecretaryCoordinator({
 			runtime: rt3.runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
@@ -318,10 +325,73 @@ describe("M6 hardening regressions", () => {
 			expect(req.tools.map((t: any) => t.name)).not.toContain("memory_write");
 			expect(req.tools.map((t: any) => t.name)).not.toContain("memory_search");
 			expect(req.tools.map((t: any) => t.name)).not.toContain("memory_delete");
-			expect(JSON.stringify(req.input)).not.toContain(MEMORY_VIEW_HEADER);
+			const reqJson = JSON.stringify(req.input);
+			expect(reqJson).not.toContain(MEMORY_VIEW_HEADER);
+			expect(reqJson).not.toContain("UNIQUE_TOOL_ONLY_FACT_7419");
+			expect(reqJson).not.toContain("VALID_KEEP_FACT_8821");
+			expect(reqJson).toContain("memory_disabled");
+			// Basic delegation tools remain intact when memory is off
+			expect(req.tools.map((t: any) => t.name)).toContain("session_create");
 		} finally {
 			coord3.stop();
 			await rt3.runtime.close();
+		}
+
+		// Phase 3b: --no-memory with M4 enabled & compaction triggered also MUST NOT resend deleted/active bodies!
+		const summaryOffPrompts: string[] = [];
+		const gw3b = await startGateway(
+			(body, res, idx) => {
+				const raw = JSON.stringify(body.input ?? []);
+				const isSummary = !Array.isArray(body.tools) || body.tools.length === 0;
+				if (isSummary) {
+					summaryOffPrompts.push(raw);
+					sendText(res, "摘要：历史记忆检索已停用隐去。", `rsum_off_${idx}`);
+					return;
+				}
+				if (idx === 0) {
+					res.writeHead(400, { "content-type": "application/json" });
+					res.end(
+						JSON.stringify({
+							error: { message: "Your input exceeds the context window.", type: "invalid_request_error" },
+						}),
+					);
+					return;
+				}
+				sendText(res, "ok_off", `r_off_${idx}`);
+			},
+			{ contextWindow: 8_000, maxTokens: 1_024 },
+		);
+		const rt3b = openRuntime({
+			dbPath,
+			models: gw3b.models,
+			defaultModel: gw3b.model,
+			defaultAuthSource: gw3b.authSource,
+			contextStrategy: createReadOnlyFoldStrategy(),
+		});
+		const store3b = new MemoryStore(rt3b.runtime.getDatabase(), { readOnly: true });
+		const coord3b = new SecretaryCoordinator({
+			runtime: rt3b.runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw3b.model, authSource: gw3b.authSource }),
+			secretaryBinding: { model: gw3b.model, authSource: gw3b.authSource },
+			memory: { store: store3b, enabled: false },
+		});
+		coord3b.start();
+		try {
+			const secA = coord3b.ensureSecretarySession({ id: "sec-A" });
+			coord3b.sendUserMessage(secA.id, `关闭记忆后触发摘要：${"背景".repeat(120)}`);
+			await waitForSettled(rt3b.runtime, coord3b, secA.id);
+			const reqJson = JSON.stringify(gw3b.requests[0].input);
+			expect(reqJson).not.toContain("UNIQUE_TOOL_ONLY_FACT_7419");
+			expect(reqJson).not.toContain("VALID_KEEP_FACT_8821");
+			expect(reqJson).toContain("memory_disabled");
+			for (const sp of summaryOffPrompts) {
+				expect(sp).not.toContain("UNIQUE_TOOL_ONLY_FACT_7419");
+				expect(sp).not.toContain("VALID_KEEP_FACT_8821");
+			}
+		} finally {
+			coord3b.stop();
+			await rt3b.runtime.close();
 		}
 
 		// Direct unit check for `superseded` projection
@@ -527,5 +597,281 @@ describe("M6 hardening regressions", () => {
 		} finally {
 			db.close();
 		}
+	});
+
+	it("blocks stale in-flight writes across two real concurrent secretary sessions using barrier ordering (no synthetic originMessageId=0)", async () => {
+		const tmp = makeTempDir("mini-buddy-m6-race-");
+		const dbPath = path.join(tmp, "race.sqlite");
+
+		let markAHoldEntered = () => {};
+		const aHoldEntered = new Promise<void>((r) => {
+			markAHoldEntered = r;
+		});
+		let releaseA = () => {};
+		const aReleased = new Promise<void>((r) => {
+			releaseA = r;
+		});
+		let heldAOnce = false;
+		let markDHoldEntered = () => {};
+		const dHoldEntered = new Promise<void>((r) => {
+			markDHoldEntered = r;
+		});
+		let releaseD = () => {};
+		const dReleased = new Promise<void>((r) => {
+			releaseD = r;
+		});
+		let heldDOnce = false;
+		const toolOutputs: Record<string, string> = {};
+
+		const gw = await startGateway(async (body, res, idx) => {
+			const input = Array.isArray(body.input) ? body.input : [];
+			for (const item of input) {
+				if (item.type === "function_call_output") {
+					toolOutputs[String(item.call_id)] = String(item.output ?? "");
+				}
+			}
+			const inputJson = JSON.stringify(input);
+			if (inputJson.includes("SESSION_A_DELAYED_FIRST")) {
+				if (!inputJson.includes("call_race_a")) {
+					if (!heldAOnce) {
+						heldAOnce = true;
+						markAHoldEntered();
+						await aReleased;
+					}
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_a",
+								name: "memory_write",
+								args: {
+									key: "pref/concurrent_quote",
+									title: "报价含税优先",
+									content: "旧会话迟到首写：先给含税。",
+									userQuote: "报价含税优先",
+								},
+							},
+						],
+						`r_a1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "sec-A done", `r_a2_${idx}`);
+				return;
+			}
+			if (inputJson.includes("SESSION_B_CREATE_AND_DELETE")) {
+				if (!inputJson.includes("call_race_b_w")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_b_w",
+								name: "memory_write",
+								args: {
+									key: "pref/concurrent_quote",
+									title: "报价未税优先",
+									content: "新会话先改为未税。",
+									userQuote: "报价未税优先",
+								},
+							},
+						],
+						`r_b1_${idx}`,
+					);
+					return;
+				}
+				if (!inputJson.includes("call_race_b_d")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_b_d",
+								name: "memory_delete",
+								args: {
+									key: "pref/concurrent_quote",
+									userQuote: "忘记报价",
+								},
+							},
+						],
+						`r_b2_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "sec-B done", `r_b3_${idx}`);
+				return;
+			}
+			if (inputJson.includes("SESSION_C_RESTORE")) {
+				if (!inputJson.includes("call_race_c")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_c",
+								name: "memory_write",
+								args: {
+									key: "pref/concurrent_quote",
+									title: "重新记住报价含税",
+									content: "再次明确报价默认含税。",
+									userQuote: "重新记住报价含税",
+								},
+							},
+						],
+						`r_c1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "sec-C done", `r_c2_${idx}`);
+				return;
+			}
+			if (inputJson.includes("SESSION_D_STARTED_AFTER_V1")) {
+				if (!inputJson.includes("call_race_d")) {
+					if (!heldDOnce) {
+						heldDOnce = true;
+						markDHoldEntered();
+						await dReleased;
+					}
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_d",
+								name: "memory_write",
+								args: {
+									key: "pref/after_v1",
+									title: "旧改报价",
+									content: "基于 v1 滞后写入。",
+									userQuote: "旧改报价",
+								},
+							},
+						],
+						`r_d1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "sec-D done", `r_d2_${idx}`);
+				return;
+			}
+			if (inputJson.includes("SESSION_E_DELETE_AFTER_V1")) {
+				if (!inputJson.includes("call_race_e")) {
+					sendToolCalls(
+						res,
+						[
+							{
+								id: "call_race_e",
+								name: "memory_delete",
+								args: {
+									key: "pref/after_v1",
+									userQuote: "删除报价规则",
+								},
+							},
+						],
+						`r_e1_${idx}`,
+					);
+					return;
+				}
+				sendText(res, "sec-E done", `r_e2_${idx}`);
+				return;
+			}
+			sendText(res, "ok", `r_misc_${idx}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 4,
+			maxChildConcurrentRuns: 2,
+		});
+		const store = new MemoryStore(runtime.getDatabase(), {
+			redactText: (t, m) => runtime.getRedactor().text(t, m),
+		});
+		const coordinator = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [], model: gw.model, authSource: gw.authSource }),
+			secretaryBinding: { model: gw.model, authSource: gw.authSource },
+			memory: { store, enabled: true },
+		});
+		coordinator.start();
+
+		try {
+			const secA = coordinator.ensureSecretarySession({ id: "sec-race-A" });
+			const secB = coordinator.ensureSecretarySession({ id: "sec-race-B" });
+			const secC = coordinator.ensureSecretarySession({ id: "sec-race-C" });
+			const secD = coordinator.ensureSecretarySession({ id: "sec-race-D" });
+			const secE = coordinator.ensureSecretarySession({ id: "sec-race-E" });
+
+			// Case A: Delayed FIRST write from sec-A (started before sec-B created & deleted!)
+			coordinator.sendUserMessage(secA.id, "SESSION_A_DELAYED_FIRST 记住报价含税优先。");
+			await aHoldEntered;
+
+			coordinator.sendUserMessage(secB.id, "SESSION_B_CREATE_AND_DELETE 改成报价未税优先然后忘记报价。");
+			await waitForSettled(runtime, coordinator, secB.id);
+			expect(store.getKeyState("pref/concurrent_quote")).toEqual({ status: "deleted", version: 2 });
+
+			releaseA();
+			await waitForSettled(runtime, coordinator, secA.id);
+			expect(toolOutputs.call_race_a).toContain("STALE_SOURCE_ORDER");
+			expect(store.getKeyState("pref/concurrent_quote")).toEqual({ status: "deleted", version: 2 });
+			expect(store.getByKey("pref/concurrent_quote")).toBeUndefined();
+
+			// Case B: Explicit newer sec-C re-remembers -> succeeds cleanly as `restored` v3!
+			coordinator.sendUserMessage(secC.id, "SESSION_C_RESTORE 请重新记住报价含税。");
+			await waitForSettled(runtime, coordinator, secC.id);
+			expect(toolOutputs.call_race_c).toContain('"action":"restored"');
+			expect(store.getByKey("pref/concurrent_quote")?.version).toBe(3);
+
+			// Case C: Old command genuinely started AFTER v1 exists, BEFORE sec-E deletes it (real barrier, no expectedVersion!)
+			const seeded = store.upsert(
+				{ key: "pref/after_v1", title: "初始报价规则", content: "初始值 v1" },
+				{ sourceSessionId: secC.id, sourceRunId: "seed-v1", originMessageId: 1 },
+			);
+			expect(seeded.ok).toBe(true);
+			coordinator.sendUserMessage(secD.id, "SESSION_D_STARTED_AFTER_V1 旧改报价。");
+			await dHoldEntered;
+			coordinator.sendUserMessage(secE.id, "SESSION_E_DELETE_AFTER_V1 删除报价规则。");
+			await waitForSettled(runtime, coordinator, secE.id);
+			expect(store.getKeyState("pref/after_v1")).toEqual({ status: "deleted", version: 2 });
+			releaseD();
+			await waitForSettled(runtime, coordinator, secD.id);
+			expect(toolOutputs.call_race_d).toContain("STALE_SOURCE_ORDER");
+			expect(store.getKeyState("pref/after_v1")).toEqual({ status: "deleted", version: 2 });
+			expect(store.getByKey("pref/after_v1")).toBeUndefined();
+
+			// Verify readOnly inspection leaves memory state completely unchanged
+			const roDb = new DatabaseSync(dbPath, { readOnly: true });
+			try {
+				const roStore = new MemoryStore(roDb, { readOnly: true });
+				expect(roStore.listActive().map((m) => m.key)).toEqual(["pref/concurrent_quote"]);
+			} finally {
+				roDb.close();
+			}
+		} finally {
+			coordinator.stop();
+			await runtime.close();
+		}
+	});
+
+	it("blocks explicit negation clauses without blocking positive clauses or unrelated negations", () => {
+		expect(isNegatedMemoryIntent("write", "报价", ["这次别记住，只查一下报价"])).toBe(true);
+		expect(isNegatedMemoryIntent("write", "报价排序", ["别改原来的报价排序"])).toBe(true);
+		expect(isNegatedMemoryIntent("delete", "蓝鲸计划", ["别删蓝鲸计划"])).toBe(true);
+		expect(isNegatedMemoryIntent("delete", "报价偏好", ["不要忘掉报价偏好"])).toBe(true);
+
+		// Mixed clause: positive clause allowed, negated clause blocked
+		expect(isNegatedMemoryIntent("write", "蓝鲸规则", ["别改原来的报价排序，但帮我记住蓝鲸规则"])).toBe(false);
+		expect(isNegatedMemoryIntent("write", "报价排序", ["别改原来的报价排序，但帮我记住蓝鲸规则"])).toBe(true);
+
+		// Legitimate natural Chinese phrases stay allowed
+		expect(
+			isNegatedMemoryIntent("write", "含税总价", ["请记住两件事：比较报价先给含税总价；平时不用每次都提。"]),
+		).toBe(false);
+		expect(isNegatedMemoryIntent("write", "未税小计", ["改一下之前的习惯：以后比较报价都先看未税小计。"])).toBe(
+			false,
+		);
+		expect(isNegatedMemoryIntent("delete", "报价排序", ["把刚才关于报价排序的默认偏好忘掉吧，蓝鲸计划保留。"])).toBe(
+			false,
+		);
+		expect(isNegatedMemoryIntent("write", "用中文", ["以后用中文"])).toBe(false);
 	});
 });
