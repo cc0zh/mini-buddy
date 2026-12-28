@@ -9,11 +9,15 @@ import {
 	createModelRegistry,
 	DEFAULT_MAX_TOOL_CALLS,
 	DEFAULT_MAX_TURNS,
+	formatSafeProviderError,
 	listProvidersWithAuth,
 	listToolCapableModels,
 	type SupportedCustomApi,
 	selectConfiguredModel,
 } from "../model/index.ts";
+
+export { formatSafeProviderError };
+
 import { createCalculateTool, createFileReadTool } from "../tools/index.ts";
 
 export interface DevChatArgs {
@@ -195,69 +199,6 @@ function parseCustomApi(raw: string | undefined): SupportedCustomApi | undefined
 
 function writeLine(stream: NodeJS.WritableStream, text: string): void {
 	stream.write(`${text}\n`);
-}
-
-function extractHttpStatus(message: string): number | undefined {
-	const match =
-		message.match(/^\s*(\d{3})\b/) ??
-		message.match(/\bHTTP\s+(\d{3})\b/i) ??
-		message.match(/\bstatus(?:\s+code)?\s*[:=]\s*(\d{3})\b/i);
-	if (!match) return undefined;
-	const code = Number(match[1]);
-	return Number.isInteger(code) && code >= 400 && code <= 599 ? code : undefined;
-}
-
-/**
- * Format an external provider or stream failure for terminal display without
- * printing raw response bodies or potentially sensitive error details.
- */
-export function formatSafeProviderError(rawMessage: string | undefined, authSource?: string): string {
-	const message = rawMessage ?? "";
-	const envHint = authSource && authSource !== "injected-stream" && authSource !== "local" ? ` (${authSource})` : "";
-	const status = extractHttpStatus(message);
-
-	if (status !== undefined) {
-		switch (status) {
-			case 401:
-				return `HTTP 401 authentication failed. Check the configured credential${envHint}. (Raw provider error details suppressed.)`;
-			case 403:
-				return `HTTP 403 permission denied. Check credential scope and model access${envHint}. (Raw provider error details suppressed.)`;
-			case 404:
-				return "HTTP 404 endpoint or model not found. Check --base-url, --api, and --model. (Raw provider error details suppressed.)";
-			case 408:
-				return "HTTP 408 request timeout. Try again or check gateway latency.";
-			case 429:
-				return "HTTP 429 rate limit or quota exceeded. Wait and retry or check provider quota.";
-			case 400:
-			case 422:
-				return `HTTP ${status} invalid request. Check model parameters and --api mode. (Raw provider error details suppressed.)`;
-			default:
-				if (status >= 500) {
-					return `HTTP ${status} provider or gateway server error. Try again later. (Raw provider error details suppressed.)`;
-				}
-				return `HTTP ${status} request rejected by provider. (Raw provider error details suppressed.)`;
-		}
-	}
-
-	if (/no api key|provider is not configured/i.test(message)) {
-		return `Missing provider credentials${envHint}. Set the required API key environment variable.`;
-	}
-	if (/timeout|timed out|etimedout/i.test(message)) {
-		return "Request timed out. Check gateway latency and try again.";
-	}
-	if (/econnrefused|connection refused/i.test(message)) {
-		return "Connection refused. Check --base-url and whether the gateway is running.";
-	}
-	if (/enotfound|getaddrinfo/i.test(message)) {
-		return "Host lookup failed. Check --base-url.";
-	}
-	if (/econnreset|socket hang up|terminated|fetch failed|network/i.test(message)) {
-		return "Network connection failed while calling the provider. Check connectivity and --base-url.";
-	}
-	if (/json|parse|unexpected end|stream/i.test(message)) {
-		return "Provider returned a malformed or interrupted stream. (Raw provider error details suppressed.)";
-	}
-	return "Provider request failed. (Raw provider error details suppressed.)";
 }
 
 function summarizeRoles(messages: readonly AgentMessage[]): string {
