@@ -36,6 +36,7 @@ const MAX_MESSAGE_CHARS = 2_000;
 const MAX_STATE_CHARS = 2_000;
 
 const ACTIVE_RUNTIME_STATUSES = new Set(["queued", "running", "waiting_input", "waiting_approval", "ready"]);
+const HARD_FAILED_RUNTIME_STATUSES = new Set(["failed", "interrupted"]);
 const FAILED_RUNTIME_STATUSES = new Set(["failed", "interrupted", "cancelled"]);
 const WAITING_RUNTIME_STATUSES = new Set(["waiting_input", "waiting_approval"]);
 
@@ -44,9 +45,17 @@ const ANSI_ESC_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@
 const CTRL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 
 export function sanitizeNotificationText(raw: string, maxChars = MAX_MESSAGE_CHARS): string {
-	const cleaned = raw.replace(ANSI_ESC_RE, "").replace(CTRL_CHAR_RE, "").trim();
-	if (cleaned.length <= maxChars) return cleaned;
-	return `${cleaned.slice(0, Math.max(0, maxChars - 1))}…`;
+	const cleaned = raw
+		.replace(/\r\n/g, "\n")
+		.replace(/\r/g, "\n")
+		.replace(ANSI_ESC_RE, "")
+		.replace(CTRL_CHAR_RE, "")
+		.trim();
+	const points = Array.from(cleaned);
+	if (points.length <= maxChars) return cleaned;
+	if (maxChars <= 0) return "";
+	if (maxChars === 1) return "…";
+	return `${points.slice(0, maxChars - 1).join("")}…`;
 }
 
 export function formatNotificationLine(event: ScheduleNotificationEvent): string {
@@ -174,7 +183,7 @@ export class Scheduler {
 	private readonly onNotify?: (event: ScheduleNotificationEvent) => boolean | undefined;
 	private readonly onDispatchRun?: (ctx: ScheduleDispatchContext) => { ok: boolean; status?: string; error?: string };
 	private readonly inspectChainRuns?: (triggerChainId: string) => ReadonlyArray<ChainRunInfo>;
-	private readonly stopQueuedRun?: (ownerSessionId: string, runtimeRunId: string) => void;
+	private readonly stopQueuedRun?: (ownerSessionId: string, runtimeRunId: string) => boolean | undefined;
 	private readonly onTick?: (summary: SchedulerTickSummary) => void;
 	private readonly readOnly: boolean;
 	private timer?: ReturnType<typeof setTimeout>;
@@ -233,6 +242,42 @@ export class Scheduler {
 		}
 	}
 
+	/** Single validity predicate shared by delegation, reporting, and reconciliation. */
+	private checkOccurrenceValidity(
+		occ: ScheduleRunRecord,
+		sched: ScheduleRecord | undefined,
+	): { valid: true } | { valid: false; reason: string } {
+		if (!sched || sched.cancelledAt !== undefined) {
+			return { valid: false, reason: "Schedule was cancelled while run was in flight." };
+		}
+		// Once schedules auto-disable on claim (enabled=0 AND completedAt!=undefined);
+		// only an explicit user pause leaves enabled=0 with completedAt===undefined.
+		if (!sched.enabled && sched.completedAt === undefined) {
+			return { valid: false, reason: "Schedule was paused while run was in flight." };
+		}
+		if (sched.stateEpoch !== occ.stateEpoch || sched.action !== occ.action) {
+			return {
+				valid: false,
+				reason: "Schedule was paused or its task/action was replaced while run was in flight.",
+			};
+		}
+		return { valid: true };
+	}
+
+	private stopAndSettleQueuedOccurrences(
+		ownerSessionId: string,
+		occurrences: ReadonlyArray<{ id: string; runtimeRunId: string }>,
+		reason: string,
+	): void {
+		if (!this.stopQueuedRun) return;
+		for (const occ of occurrences) {
+			const stopped = this.stopQueuedRun(ownerSessionId, occ.runtimeRunId);
+			if (stopped === true) {
+				this.store.settleOccurrence(occ.id, "cancelled", reason, ["pending", "dispatched"]);
+			}
+		}
+	}
+
 	/** Reconcile active `action: "run"` occurrences against Runtime facts (never runs in readOnly mode). */
 	reconcileActiveRuns(summary?: SchedulerTickSummary): void {
 		if (this.readOnly || !this.inspectChainRuns) return;
@@ -259,9 +304,14 @@ export class Scheduler {
 			const stillActive = chainRuns.some((r) => ACTIVE_RUNTIME_STATUSES.has(r.status));
 			if (stillActive) continue;
 
-			const failed = chainRuns.find((r) => FAILED_RUNTIME_STATUSES.has(r.status));
-			if (failed) {
-				const reason = failed.errorSummary?.trim() || `Scheduled run chain ended with status "${failed.status}".`;
+			const sched = this.store.getSchedule(occ.scheduleId, occ.ownerSessionId);
+			const validity = this.checkOccurrenceValidity(occ, sched);
+
+			// Real failures/crashes/interrupted runs are NEVER hidden even if schedule was cancelled/paused.
+			const hardFailed = chainRuns.find((r) => HARD_FAILED_RUNTIME_STATUSES.has(r.status));
+			if (hardFailed) {
+				const reason =
+					hardFailed.errorSummary?.trim() || `Scheduled run chain ended with status "${hardFailed.status}".`;
 				const settled = this.store.settleOccurrence(occ.id, "failed", reason, ["dispatched"]);
 				if (settled) {
 					summary?.failed.push(occ.id);
@@ -269,7 +319,34 @@ export class Scheduler {
 				}
 				continue;
 			}
-			// All runs completed, yet `schedule_report` was NEVER called -> never silently pretend quiet!
+
+			const cancelledRun = chainRuns.find((r) => r.status === "cancelled");
+			if (cancelledRun) {
+				if (!validity.valid) {
+					this.store.settleOccurrence(occ.id, "cancelled", validity.reason, ["dispatched"]);
+					continue;
+				}
+				const reason =
+					cancelledRun.errorSummary?.trim() ||
+					"Scheduled run was unexpectedly cancelled while its schedule was still active.";
+				const settled = this.store.settleOccurrence(occ.id, "failed", reason, ["dispatched"]);
+				if (settled) {
+					summary?.failed.push(occ.id);
+					this.emitAlertForRun(occ, reason, "error");
+				}
+				continue;
+			}
+
+			// All runs completed, yet `schedule_report` was NEVER called.
+			if (!validity.valid) {
+				this.store.settleOccurrence(
+					occ.id,
+					"cancelled",
+					`${validity.reason} Run finished without schedule_report; late outcome suppressed.`,
+					["dispatched"],
+				);
+				continue;
+			}
 			const msg = "Scheduled run finished without calling schedule_report; marked uncertain instead of quiet.";
 			const settled = this.store.settleOccurrence(occ.id, "uncertain", msg, ["dispatched"]);
 			if (settled) {
@@ -657,20 +734,9 @@ export class Scheduler {
 			return { allowed: false, reason: `Scheduled run "${triggerChainId}" is already settled (${occ.status}).` };
 		}
 		const sched = this.store.getSchedule(occ.scheduleId, ownerSessionId);
-		if (!sched || sched.cancelledAt !== undefined) {
-			return { allowed: false, reason: "Schedule was cancelled; refusing to start new Worker work." };
-		}
-		// For a `once` run, claiming the slot sets enabled=0 AND completed_at!=null immediately.
-		// Only block when the user explicitly paused it (enabled=0 with completed_at still undefined).
-		if (!sched.enabled && sched.completedAt === undefined) {
-			return { allowed: false, reason: "Schedule is paused; refusing to start new Worker work." };
-		}
-		if (sched.revision !== occ.revision || sched.stateEpoch !== occ.stateEpoch) {
-			return {
-				allowed: false,
-				reason:
-					"Schedule was modified after this run started; refusing to start new Worker work for the stale plan.",
-			};
+		const validity = this.checkOccurrenceValidity(occ, sched);
+		if (!validity.valid) {
+			return { allowed: false, reason: `${validity.reason} Refusing to start new Worker work.` };
 		}
 		return { allowed: true };
 	}
@@ -723,10 +789,12 @@ export class Scheduler {
 		const cleanSummary = normalizeMessage(input.summary);
 		const cleanState = normalizeObservationState(input.observationState);
 		const sched = this.store.getSchedule(occ.scheduleId, ownerSessionId);
+		const validity = this.checkOccurrenceValidity(occ, sched);
 
-		// Late report after schedule cancellation: suppress notification & state mutation, preserve audit detail.
-		if (!sched || sched.cancelledAt !== undefined) {
-			const detail = `Schedule cancelled while run was in flight; late report suppressed. Summary: ${cleanSummary}`;
+		// Invalidated occurrence (cancelled, paused, paused-then-resumed, or task/action replaced):
+		// suppress user delivery and benchmark mutation while preserving audit summary.
+		if (!validity.valid) {
+			const detail = `${validity.reason} Late report suppressed. Summary: ${cleanSummary}`;
 			this.store.settleOccurrence(occ.id, "cancelled", detail, ["pending", "dispatched"]);
 			const payload = { scheduleRunId: occ.id, status: "cancelled", observationSaved: false };
 			if (mutationId) {
@@ -917,7 +985,8 @@ export class Scheduler {
 		if (this.readOnly) {
 			return { ok: false, code: "READ_ONLY", error: "Scheduler is opened in read-only mode." };
 		}
-		let queuedToStop: string[] = [];
+		let queuedToStop: Array<{ id: string; runtimeRunId: string }> = [];
+		let stopReason = "";
 		try {
 			const res = this.store.transaction((): ScheduleMutationResult<ScheduleView> => {
 				if (mutationId) {
@@ -961,6 +1030,7 @@ export class Scheduler {
 					input.cron !== undefined ||
 					input.timezone !== undefined;
 				const changingPurpose = nextMessage !== existing.message || nextAction !== existing.action;
+				const pausing = existing.enabled && !nextEnabled;
 				const resuming = !existing.enabled && nextEnabled;
 
 				if (existing.completedAt !== undefined && !changingTime) {
@@ -1021,6 +1091,7 @@ export class Scheduler {
 					message: nextMessage,
 					enabled: nextEnabled,
 					nextRunAtMs,
+					bumpStateEpoch: pausing,
 					resetObservationState: changingPurpose,
 					...(nextCompletedAt !== undefined ? { completedAt: nextCompletedAt } : {}),
 				});
@@ -1031,8 +1102,11 @@ export class Scheduler {
 						error: `Schedule "${input.id}" was modified concurrently.`,
 					};
 				}
-				if (!nextEnabled) {
-					queuedToStop = this.store.listDispatchedRuntimeRunIds(existing.id, ownerSessionId);
+				if (pausing || changingPurpose) {
+					queuedToStop = this.store.listDispatchedOccurrencesForSchedule(existing.id, ownerSessionId);
+					stopReason = pausing
+						? "Cancelled before start because schedule was paused."
+						: "Cancelled before start because schedule task/action was replaced.";
 				}
 				const view = toView(updated, this.store, false, 0);
 				if (mutationId) {
@@ -1040,11 +1114,9 @@ export class Scheduler {
 				}
 				return { ok: true, value: view };
 			});
-			// Outside transaction: best-effort stop any unstarted queued Runtime runs when pausing.
-			if (res.ok && !res.replayed && this.stopQueuedRun) {
-				for (const runtimeRunId of queuedToStop) {
-					this.stopQueuedRun(ownerSessionId, runtimeRunId);
-				}
+			// Outside transaction: stop unstarted queued Runtime runs and settle them cancelled (no alert).
+			if (res.ok && !res.replayed && queuedToStop.length > 0) {
+				this.stopAndSettleQueuedOccurrences(ownerSessionId, queuedToStop, stopReason);
 			}
 			if (res.ok && !res.replayed && this.started) {
 				this.arm();
@@ -1067,7 +1139,7 @@ export class Scheduler {
 		if (this.readOnly) {
 			return { ok: false, code: "READ_ONLY", error: "Scheduler is opened in read-only mode." };
 		}
-		let queuedToStop: string[] = [];
+		let queuedToStop: Array<{ id: string; runtimeRunId: string }> = [];
 		const res = this.store.transaction((): ScheduleMutationResult<ScheduleView> => {
 			if (mutationId) {
 				const prev = this.store.getMutation<ScheduleView>(mutationId, ownerSessionId);
@@ -1094,17 +1166,19 @@ export class Scheduler {
 					error: `Schedule "${scheduleId}" was modified concurrently.`,
 				};
 			}
-			queuedToStop = this.store.listDispatchedRuntimeRunIds(existing.id, ownerSessionId);
+			queuedToStop = this.store.listDispatchedOccurrencesForSchedule(existing.id, ownerSessionId);
 			const view = toView(cancelled, this.store, false, 0);
 			if (mutationId) {
 				this.store.saveMutation(mutationId, ownerSessionId, "cancel", cancelled.id, view);
 			}
 			return { ok: true, value: view };
 		});
-		if (res.ok && !res.replayed && this.stopQueuedRun) {
-			for (const runtimeRunId of queuedToStop) {
-				this.stopQueuedRun(ownerSessionId, runtimeRunId);
-			}
+		if (res.ok && !res.replayed && queuedToStop.length > 0) {
+			this.stopAndSettleQueuedOccurrences(
+				ownerSessionId,
+				queuedToStop,
+				"Cancelled before start because schedule was cancelled.",
+			);
 		}
 		if (res.ok && !res.replayed && this.started) {
 			this.arm();

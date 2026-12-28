@@ -210,7 +210,7 @@ export interface SchedulerOptions {
 	onDispatchRun?: (ctx: ScheduleDispatchContext) => { ok: boolean; status?: string; error?: string };
 	/** Inspect all Runtime runs belonging to one structured `triggerChainId`. */
 	inspectChainRuns?: (triggerChainId: string) => ReadonlyArray<ChainRunInfo>;
-	/** Best-effort cancel of an unstarted `queued` Runtime run when its schedule is paused/cancelled. */
-	stopQueuedRun?: (ownerSessionId: string, runtimeRunId: string) => void;
+	/** Best-effort cancel of an unstarted `queued` Runtime run when its schedule is paused/cancelled/replaced. Returns true when a queued run was actually stopped. */
+	stopQueuedRun?: (ownerSessionId: string, runtimeRunId: string) => boolean | undefined;
 	onTick?: (summary: SchedulerTickSummary) => void;
 }

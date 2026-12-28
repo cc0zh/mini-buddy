@@ -75,14 +75,14 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     New-Item -ItemType Directory -Path "$d\data" -Force | Out-Null
     Set-Content -Path "$d\data\status.txt" -Value "v1" -Encoding utf8
 
-    # Read-only inspection (0 model calls, no .lock)
-    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedules
-
-    # Direct reminder (Once, zero model calls on delivery)
+    # 1) Create a direct reminder first (initializes DB; zero model calls on delivery)
     node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-add `
       --schedule-name "break" --schedule-message "stand up and stretch" --schedule-after-ms 10000
 
-    # Periodic Worker check (Cron x Run, notifies only via schedule_report)
+    # 2) Read-only inspection (0 model calls, no .lock; never creates a DB file — fails if DB does not exist yet)
+    node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedules
+
+    # 3) Periodic Worker check (Cron x Run, notifies only via schedule_report)
     node src/dev/secretary.ts --db "$d\rt.sqlite" --session-id secretary-main --schedule-add `
       --schedule-action run --schedule-name "watch-status" `
       --schedule-cron "*/15 * * * *" --schedule-tz "Asia/Shanghai" `

@@ -480,6 +480,7 @@ export class SchedulerStore {
 			enabled?: boolean;
 			nextRunAtMs?: number | null;
 			completedAt?: number | null;
+			bumpStateEpoch?: boolean;
 			resetObservationState?: boolean;
 		},
 	): ScheduleRecord | undefined {
@@ -529,6 +530,8 @@ export class SchedulerStore {
 		if (patch.resetObservationState) {
 			sets.push("state_epoch = state_epoch + 1");
 			sets.push("last_state_json = NULL");
+		} else if (patch.bumpStateEpoch) {
+			sets.push("state_epoch = state_epoch + 1");
 		}
 		params.push(id, ownerSessionId, expectedRevision);
 		const info = this.db
@@ -551,7 +554,8 @@ export class SchedulerStore {
 		const info = this.db
 			.prepare(
 				`UPDATE schedules SET last_state_json = ?, updated_at = ?
-				 WHERE id = ? AND owner_session_id = ? AND state_epoch = ? AND enabled = 1 AND cancelled_at IS NULL`,
+				 WHERE id = ? AND owner_session_id = ? AND state_epoch = ? AND cancelled_at IS NULL
+				   AND (enabled = 1 OR completed_at IS NOT NULL)`,
 			)
 			.run(stateText, this.now(), scheduleId, ownerSessionId, expectedStateEpoch);
 		return Number(info.changes) === 1;
@@ -624,16 +628,19 @@ export class SchedulerStore {
 		return rows.map(mapScheduleRun);
 	}
 
-	listDispatchedRuntimeRunIds(scheduleId: string, ownerSessionId: string): string[] {
+	listDispatchedOccurrencesForSchedule(
+		scheduleId: string,
+		ownerSessionId: string,
+	): Array<{ id: string; runtimeRunId: string }> {
 		if (!this.hasTables()) return [];
 		const rows = this.db
 			.prepare(
-				`SELECT runtime_run_id FROM schedule_runs
+				`SELECT id, runtime_run_id FROM schedule_runs
 				 WHERE schedule_id = ? AND owner_session_id = ? AND action = 'run'
 				   AND status = 'dispatched' AND runtime_run_id IS NOT NULL`,
 			)
-			.all(scheduleId, ownerSessionId) as Array<{ runtime_run_id: string }>;
-		return rows.map((r) => r.runtime_run_id);
+			.all(scheduleId, ownerSessionId) as Array<{ id: string; runtime_run_id: string }>;
+		return rows.map((r) => ({ id: r.id, runtimeRunId: r.runtime_run_id }));
 	}
 
 	claimOccurrence(input: {

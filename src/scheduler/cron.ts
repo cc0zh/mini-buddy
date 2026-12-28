@@ -1,6 +1,7 @@
 import { Cron, CronPattern } from "croner";
 
 const MINUTE_MS = 60_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/;
 const EXPLICIT_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 const MAX_DST_SKIP_ATTEMPTS = 120;
@@ -230,9 +231,15 @@ export function parseOnceTargetMs(
 		}
 	}
 
-	if (!Number.isSafeInteger(targetMs)) {
-		throw new Error("Resolved 'at' timestamp is out of safe integer range.");
+	if (
+		!Number.isSafeInteger(targetMs) ||
+		Math.abs(targetMs) > MAX_DATE_MS ||
+		Number.isNaN(new Date(targetMs).getTime())
+	) {
+		throw new Error("Resolved 'at' timestamp is out of valid Date range.");
 	}
+	// Verify timezone formatter accepts the resolved timestamp before persisting.
+	formatZonedDateTime(targetMs, input.timezone);
 	if (targetMs <= nowMs) {
 		throw new Error("Once schedule target time must be strictly in the future.");
 	}

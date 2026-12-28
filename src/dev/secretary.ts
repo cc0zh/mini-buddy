@@ -759,8 +759,9 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		stopQueuedRun: (ownerSessionId, runtimeRunId) => {
 			const existing = runtime.getRun(ownerSessionId, runtimeRunId);
 			if (existing && existing.status === "queued") {
-				runtime.stopRun(ownerSessionId, runtimeRunId);
+				return runtime.stopRun(ownerSessionId, runtimeRunId).cancelled;
 			}
+			return false;
 		},
 	});
 
