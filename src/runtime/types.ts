@@ -246,6 +246,12 @@ export interface SessionExecutionBinding {
 	enableHistoryRead?: boolean;
 	/** Optional per-session Context strategy override (`false` disables folding). */
 	contextStrategy?: ContextStrategy | false;
+	/**
+	 * Optional provider returning ephemeral, non-persisted view messages inserted right after
+	 * the leading `system` message on every outbound request (`false` clears any previous provider).
+	 * Keeps generic Runtime/Context independent from business modules (e.g. Memory).
+	 */
+	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {

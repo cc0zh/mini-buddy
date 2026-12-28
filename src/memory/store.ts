@@ -1,0 +1,620 @@
+import type { DatabaseSync } from "node:sqlite";
+import { buildSafeFtsQuery, tokenizeForIndex } from "./tokenizer.ts";
+import type {
+	MemoryConflictInfo,
+	MemoryDeleteInput,
+	MemoryDeleteResult,
+	MemoryKind,
+	MemoryRecord,
+	MemorySearchHit,
+	MemoryStoreOptions,
+	MemorySummaryItem,
+	MemoryWriteAuthority,
+	MemoryWriteInput,
+	MemoryWriteResult,
+} from "./types.ts";
+
+const MEMORY_SCHEMA_VERSION = 1;
+const MAX_KEY_LENGTH = 80;
+const MAX_TITLE_CHARS = 120;
+const MAX_CONTENT_CHARS = 4_000;
+const MAX_KEYWORDS_CHARS = 400;
+const MAX_SEARCH_CONTENT_CHARS = 600;
+const MAX_SEARCH_LIMIT = 20;
+const DEFAULT_SEARCH_LIMIT = 8;
+const PARTIAL_COVERAGE_RATIO = 0.6;
+const MIN_SIMILAR_OVERLAP = 2;
+
+const KEY_RE = /^[a-z0-9][a-z0-9_./-]{0,79}$/;
+
+const MEMORY_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS memory_schema_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories (
+	key TEXT PRIMARY KEY,
+	status TEXT NOT NULL CHECK (status IN ('active', 'deleted')),
+	kind TEXT NOT NULL DEFAULT 'preference' CHECK (kind IN ('preference', 'fact')),
+	title TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	keywords TEXT NOT NULL DEFAULT '',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	version INTEGER NOT NULL DEFAULT 1,
+	last_origin_message_id INTEGER,
+	source_session_id TEXT,
+	source_run_id TEXT,
+	origin_message_id INTEGER,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(status, pinned DESC, updated_at DESC, key ASC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+	key UNINDEXED,
+	indexed_text,
+	tokenize='unicode61'
+);
+`;
+
+interface RawMemoryRow {
+	key: string;
+	status: "active" | "deleted";
+	kind: MemoryKind;
+	title: string;
+	content: string;
+	keywords: string;
+	pinned: number;
+	version: number;
+	last_origin_message_id: number | null;
+	source_session_id: string | null;
+	source_run_id: string | null;
+	origin_message_id: number | null;
+	created_at: number;
+	updated_at: number;
+	deleted_at: number | null;
+}
+
+function truncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
+	const chars = Array.from(text);
+	if (chars.length <= maxChars) return { text, truncated: false };
+	return { text: `${chars.slice(0, Math.max(0, maxChars)).join("")}…`, truncated: true };
+}
+
+export function normalizeMemoryKey(raw: string): string | undefined {
+	const key = raw.trim().toLowerCase().replace(/\\/g, "/");
+	if (!key || key.length > MAX_KEY_LENGTH || key.includes("..") || !KEY_RE.test(key)) {
+		return undefined;
+	}
+	return key;
+}
+
+function normalizeKeywords(raw: string | readonly string[] | undefined): string {
+	if (!raw) return "";
+	const list = Array.isArray(raw) ? raw : String(raw).split(/[,，\s]+/);
+	const cleaned = Array.from(new Set(list.map((s) => String(s).trim()).filter(Boolean)));
+	return cleaned.join(" ").slice(0, MAX_KEYWORDS_CHARS);
+}
+
+function mapActiveRecord(row: RawMemoryRow): MemoryRecord {
+	return {
+		key: row.key,
+		kind: row.kind,
+		title: row.title,
+		content: row.content,
+		keywords: row.keywords,
+		pinned: Boolean(row.pinned),
+		version: Number(row.version),
+		...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+		...(row.source_run_id ? { sourceRunId: row.source_run_id } : {}),
+		...(row.origin_message_id !== null ? { originMessageId: Number(row.origin_message_id) } : {}),
+		createdAt: Number(row.created_at),
+		updatedAt: Number(row.updated_at),
+	};
+}
+
+function toConflictInfo(row: RawMemoryRow): MemoryConflictInfo {
+	return {
+		key: row.key,
+		status: row.status,
+		version: Number(row.version),
+		...(row.status === "active" && row.title ? { title: row.title } : {}),
+		...(row.last_origin_message_id !== null ? { lastOriginMessageId: Number(row.last_origin_message_id) } : {}),
+	};
+}
+
+function isRedactedEmpty(text: string): boolean {
+	const stripped = text.replace(/\[REDACTED\]/g, "").replace(/[:=\s"'`,;()_-]/g, "");
+	return stripped.length === 0;
+}
+
+export class MemoryStore {
+	private readonly db: DatabaseSync;
+	private readonly readOnly: boolean;
+	private readonly now: () => number;
+	private readonly redactText: (text: string, maxChars?: number) => string;
+	private txDepth = 0;
+
+	constructor(db: DatabaseSync, options: MemoryStoreOptions = {}) {
+		this.db = db;
+		this.readOnly = options.readOnly === true;
+		this.now = options.now ?? Date.now;
+		this.redactText =
+			options.redactText ??
+			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		if (!this.readOnly) {
+			this.migrate();
+		}
+	}
+
+	private hasTable(): boolean {
+		const row = this.db
+			.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'memories' LIMIT 1")
+			.get() as { ok: number } | undefined;
+		return Boolean(row);
+	}
+
+	private transaction<T>(fn: () => T): T {
+		if (this.readOnly) throw new Error("MemoryStore is read-only.");
+		if (this.txDepth > 0) {
+			const sp = `mem_sp_${this.txDepth}`;
+			this.txDepth++;
+			this.db.exec(`SAVEPOINT ${sp};`);
+			try {
+				const out = fn();
+				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				return out;
+			} catch (err) {
+				this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
+				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				throw err;
+			} finally {
+				this.txDepth--;
+			}
+		}
+		this.txDepth++;
+		this.db.exec("BEGIN IMMEDIATE;");
+		try {
+			const out = fn();
+			this.db.exec("COMMIT;");
+			return out;
+		} catch (err) {
+			this.db.exec("ROLLBACK;");
+			throw err;
+		} finally {
+			this.txDepth--;
+		}
+	}
+
+	private migrate(): void {
+		this.transaction(() => {
+			this.db.exec(MEMORY_SCHEMA_SQL);
+			const row = this.db.prepare("SELECT value FROM memory_schema_meta WHERE key = 'schema_version'").get() as
+				| { value: string }
+				| undefined;
+			if (!row) {
+				this.db
+					.prepare("INSERT INTO memory_schema_meta (key, value) VALUES ('schema_version', ?)")
+					.run(String(MEMORY_SCHEMA_VERSION));
+				return;
+			}
+			const version = Number(row.value);
+			if (version !== MEMORY_SCHEMA_VERSION) {
+				throw new Error(`Unsupported memory schema version ${row.value} (expected: ${MEMORY_SCHEMA_VERSION}).`);
+			}
+		});
+	}
+
+	private getRawRow(key: string): RawMemoryRow | undefined {
+		if (!this.hasTable()) return undefined;
+		return this.db.prepare("SELECT * FROM memories WHERE key = ? LIMIT 1").get(key) as RawMemoryRow | undefined;
+	}
+
+	getByKey(rawKey: string): MemoryRecord | undefined {
+		const key = normalizeMemoryKey(rawKey);
+		if (!key) return undefined;
+		const row = this.getRawRow(key);
+		if (!row || row.status !== "active") return undefined;
+		return mapActiveRecord(row);
+	}
+
+	listActive(options?: { kind?: MemoryKind; limit?: number }): MemoryRecord[] {
+		if (!this.hasTable()) return [];
+		const clauses = ["status = 'active'"];
+		const params: Array<string | number> = [];
+		if (options?.kind) {
+			clauses.push("kind = ?");
+			params.push(options.kind);
+		}
+		let sql = `SELECT * FROM memories WHERE ${clauses.join(" AND ")} ORDER BY pinned DESC, updated_at DESC, key ASC`;
+		if (options?.limit !== undefined && Number.isSafeInteger(options.limit) && options.limit > 0) {
+			sql += " LIMIT ?";
+			params.push(Math.min(500, options.limit));
+		}
+		const rows = this.db.prepare(sql).all(...params) as unknown as RawMemoryRow[];
+		return rows.map(mapActiveRecord);
+	}
+
+	private syncFtsIndex(key: string, title: string, content: string, keywords: string): void {
+		this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
+		const indexed = tokenizeForIndex(`${key.replace(/[_./-]+/g, " ")} ${title} ${content} ${keywords}`);
+		if (indexed) {
+			this.db.prepare("INSERT INTO memories_fts (key, indexed_text) VALUES (?, ?)").run(key, indexed);
+		}
+	}
+
+	private findSimilarActive(
+		excludeKey: string,
+		title: string,
+		content: string,
+		keywords: string,
+	): MemorySummaryItem[] {
+		const q = buildSafeFtsQuery(`${title} ${keywords} ${content.slice(0, 120)}`);
+		if (!q.orMatch || q.tokens.length < 2) return [];
+		const rows = this.db
+			.prepare(
+				`SELECT m.*, f.indexed_text, bm25(memories_fts) AS rank
+				 FROM memories_fts f
+				 JOIN memories m ON m.key = f.key
+				 WHERE memories_fts MATCH ? AND m.status = 'active' AND m.key != ?
+				 ORDER BY rank ASC, m.updated_at DESC
+				 LIMIT 12`,
+			)
+			.all(q.orMatch, excludeKey) as unknown as Array<RawMemoryRow & { indexed_text: string; rank: number }>;
+
+		const scored: Array<{ item: MemorySummaryItem; overlap: number; rank: number }> = [];
+		for (const row of rows) {
+			const tokenSet = new Set((row.indexed_text ?? "").split(" ").filter(Boolean));
+			let overlap = 0;
+			for (const tok of q.tokens) {
+				if (tokenSet.has(tok)) overlap++;
+			}
+			if (overlap < MIN_SIMILAR_OVERLAP) continue;
+			scored.push({
+				overlap,
+				rank: Number(row.rank),
+				item: {
+					key: row.key,
+					kind: row.kind,
+					title: row.title,
+					pinned: Boolean(row.pinned),
+					version: Number(row.version),
+					preview: truncateCodePoints(row.content, 100).text,
+					updatedAt: Number(row.updated_at),
+				},
+			});
+		}
+		scored.sort((a, b) => b.overlap - a.overlap || a.rank - b.rank);
+		return scored.slice(0, 3).map((s) => s.item);
+	}
+
+	upsert(
+		input: MemoryWriteInput,
+		authority: Pick<MemoryWriteAuthority, "sourceSessionId" | "sourceRunId" | "originMessageId">,
+	): MemoryWriteResult {
+		if (this.readOnly) throw new Error("MemoryStore is read-only.");
+		const key = normalizeMemoryKey(input.key);
+		if (!key) {
+			return {
+				ok: false,
+				code: "INVALID_KEY",
+				error: `Invalid memory key "${input.key}". Use 1-80 lowercase letters/digits with '/', '_', '-', or '.' (no '..').`,
+			};
+		}
+		const rawTitle = input.title.trim();
+		const rawContent = input.content.trim();
+		if (!rawTitle || !rawContent) {
+			return {
+				ok: false,
+				code: "INVALID_INPUT",
+				error: "Both title and content must be non-empty.",
+			};
+		}
+		if (
+			input.expectedVersion !== undefined &&
+			(!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0)
+		) {
+			return {
+				ok: false,
+				code: "INVALID_INPUT",
+				error: "expectedVersion must be a non-negative integer.",
+			};
+		}
+
+		const safeTitle = this.redactText(rawTitle, MAX_TITLE_CHARS).trim();
+		const safeContent = this.redactText(rawContent, MAX_CONTENT_CHARS).trim();
+		const safeKeywords = this.redactText(normalizeKeywords(input.keywords), MAX_KEYWORDS_CHARS).trim();
+		const redacted = safeTitle !== rawTitle || safeContent !== rawContent;
+		if (redacted && isRedactedEmpty(safeContent)) {
+			return {
+				ok: false,
+				code: "EMPTY_SECRET_REJECTED",
+				error: "Refused to store memory containing only redacted secret/credential material.",
+			};
+		}
+
+		const kind: MemoryKind = input.kind === "fact" ? "fact" : "preference";
+		const pinned = input.pinned !== undefined ? input.pinned : kind === "preference";
+		const ts = this.now();
+
+		return this.transaction(() => {
+			const existing = this.getRawRow(key);
+			if (input.expectedVersion !== undefined) {
+				const currentVersion = existing ? Number(existing.version) : 0;
+				if (currentVersion !== input.expectedVersion) {
+					return {
+						ok: false,
+						code: "VERSION_CONFLICT",
+						error: `Memory "${key}" version conflict: expected v${input.expectedVersion}, current is v${currentVersion} (${existing?.status ?? "absent"}). Read current state before retrying.`,
+						...(existing ? { current: toConflictInfo(existing) } : {}),
+					};
+				}
+			}
+
+			const isStaleOrder =
+				existing &&
+				existing.last_origin_message_id !== null &&
+				authority.originMessageId !== undefined &&
+				(authority.originMessageId < Number(existing.last_origin_message_id) ||
+					(existing.status === "deleted" &&
+						existing.source_run_id !== authority.sourceRunId &&
+						authority.originMessageId <= Number(existing.last_origin_message_id)));
+			if (isStaleOrder && existing) {
+				return {
+					ok: false,
+					code: "STALE_SOURCE_ORDER",
+					error: `Rejected stale write to "${key}": incoming originMessageId=${authority.originMessageId} does not supersede state at originMessageId=${existing.last_origin_message_id}.`,
+					current: toConflictInfo(existing),
+				};
+			}
+
+			const action: "created" | "updated" | "restored" = !existing
+				? "created"
+				: existing.status === "deleted"
+					? "restored"
+					: "updated";
+			const nextVersion = existing ? Number(existing.version) + 1 : 1;
+			const nextLastOrigin =
+				authority.originMessageId !== undefined
+					? Math.max(authority.originMessageId, existing?.last_origin_message_id ?? 0)
+					: (existing?.last_origin_message_id ?? null);
+			const createdAt = existing ? Number(existing.created_at) : ts;
+
+			// Look for similar active topics when introducing a new/restored key so rewording can consolidate.
+			const similarExisting =
+				action !== "updated" ? this.findSimilarActive(key, safeTitle, safeContent, safeKeywords) : [];
+
+			this.db
+				.prepare(
+					`INSERT INTO memories (
+						key, status, kind, title, content, keywords, pinned, version,
+						last_origin_message_id, source_session_id, source_run_id, origin_message_id,
+						created_at, updated_at, deleted_at
+					) VALUES (?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+					ON CONFLICT(key) DO UPDATE SET
+						status = 'active',
+						kind = excluded.kind,
+						title = excluded.title,
+						content = excluded.content,
+						keywords = excluded.keywords,
+						pinned = excluded.pinned,
+						version = excluded.version,
+						last_origin_message_id = excluded.last_origin_message_id,
+						source_session_id = excluded.source_session_id,
+						source_run_id = excluded.source_run_id,
+						origin_message_id = excluded.origin_message_id,
+						updated_at = excluded.updated_at,
+						deleted_at = NULL`,
+				)
+				.run(
+					key,
+					kind,
+					safeTitle,
+					safeContent,
+					safeKeywords,
+					pinned ? 1 : 0,
+					nextVersion,
+					nextLastOrigin,
+					authority.sourceSessionId ?? null,
+					authority.sourceRunId ?? null,
+					authority.originMessageId ?? null,
+					createdAt,
+					ts,
+				);
+
+			this.syncFtsIndex(key, safeTitle, safeContent, safeKeywords);
+
+			const saved = this.getRawRow(key)!;
+			return {
+				ok: true,
+				action,
+				record: mapActiveRecord(saved),
+				redacted,
+				...(similarExisting.length > 0 ? { similarExisting } : {}),
+			};
+		});
+	}
+
+	/**
+	 * Delete a memory key: clears ALL readable content (`title`, `content`, `keywords`)
+	 * and removes its FTS index entry, retaining only the minimal version/order marker
+	 * so stale/replayed writes cannot resurrect it. Explicit newer user writes may restore it.
+	 */
+	delete(
+		input: MemoryDeleteInput,
+		authority: Pick<MemoryWriteAuthority, "sourceSessionId" | "sourceRunId" | "originMessageId">,
+	): MemoryDeleteResult {
+		if (this.readOnly) throw new Error("MemoryStore is read-only.");
+		const key = normalizeMemoryKey(input.key);
+		if (!key) {
+			return {
+				ok: false,
+				code: "INVALID_KEY",
+				error: `Invalid memory key "${input.key}".`,
+			};
+		}
+		if (
+			input.expectedVersion !== undefined &&
+			(!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0)
+		) {
+			return {
+				ok: false,
+				code: "VERSION_CONFLICT",
+				error: "expectedVersion must be a non-negative integer.",
+			};
+		}
+
+		const ts = this.now();
+		return this.transaction(() => {
+			const existing = this.getRawRow(key);
+			if (input.expectedVersion !== undefined) {
+				const currentVersion = existing ? Number(existing.version) : 0;
+				if (currentVersion !== input.expectedVersion) {
+					return {
+						ok: false,
+						code: "VERSION_CONFLICT",
+						error: `Memory "${key}" version conflict: expected v${input.expectedVersion}, current is v${currentVersion} (${existing?.status ?? "absent"}).`,
+						...(existing ? { current: toConflictInfo(existing) } : {}),
+					};
+				}
+			}
+
+			if (!existing) {
+				return { ok: true, status: "not_found", key };
+			}
+
+			if (
+				existing.last_origin_message_id !== null &&
+				authority.originMessageId !== undefined &&
+				authority.originMessageId < Number(existing.last_origin_message_id)
+			) {
+				return {
+					ok: false,
+					code: "STALE_SOURCE_ORDER",
+					error: `Rejected stale delete of "${key}": incoming originMessageId=${authority.originMessageId} precedes newer state originMessageId=${existing.last_origin_message_id}.`,
+					current: toConflictInfo(existing),
+				};
+			}
+
+			if (existing.status === "deleted") {
+				return { ok: true, status: "already_deleted", key, version: Number(existing.version) };
+			}
+
+			const nextVersion = Number(existing.version) + 1;
+			const nextLastOrigin =
+				authority.originMessageId !== undefined
+					? Math.max(authority.originMessageId, existing.last_origin_message_id ?? 0)
+					: existing.last_origin_message_id;
+
+			this.db
+				.prepare(
+					`UPDATE memories
+					 SET status = 'deleted',
+					     kind = 'preference',
+					     title = '',
+					     content = '',
+					     keywords = '',
+					     pinned = 0,
+					     version = ?,
+					     last_origin_message_id = ?,
+					     source_session_id = ?,
+					     source_run_id = ?,
+					     origin_message_id = ?,
+					     updated_at = ?,
+					     deleted_at = ?
+					 WHERE key = ?`,
+				)
+				.run(
+					nextVersion,
+					nextLastOrigin,
+					authority.sourceSessionId ?? null,
+					authority.sourceRunId ?? null,
+					authority.originMessageId ?? null,
+					ts,
+					ts,
+					key,
+				);
+			this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
+			return { ok: true, status: "deleted", key, version: nextVersion };
+		});
+	}
+
+	/**
+	 * Search active memories with safe FTS5 queries (no raw MATCH injection).
+	 * Strategy: full-term AND match first; if empty and query has >= 2 distinct tokens,
+	 * falls back to OR candidates filtered by a strict >=60% token coverage gate.
+	 */
+	search(rawQuery: string, options?: { kind?: MemoryKind; limit?: number }): MemorySearchHit[] {
+		if (!this.hasTable()) return [];
+		const q = buildSafeFtsQuery(rawQuery);
+		if (q.tokens.length === 0) return [];
+		const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, Math.floor(options?.limit ?? DEFAULT_SEARCH_LIMIT)));
+		const kindFilter = options?.kind ? " AND m.kind = ?" : "";
+		const kindParams = options?.kind ? [options.kind] : [];
+
+		const andRows = this.db
+			.prepare(
+				`SELECT m.*, f.indexed_text, bm25(memories_fts) AS rank
+				 FROM memories_fts f
+				 JOIN memories m ON m.key = f.key
+				 WHERE memories_fts MATCH ? AND m.status = 'active'${kindFilter}
+				 ORDER BY rank ASC, m.pinned DESC, m.updated_at DESC
+				 LIMIT ?`,
+			)
+			.all(q.andMatch, ...kindParams, limit) as unknown as Array<
+			RawMemoryRow & { indexed_text: string; rank: number }
+		>;
+
+		if (andRows.length > 0 || q.tokens.length < 2) {
+			return andRows.map((row) => toSearchHit(row, "all"));
+		}
+
+		// High-coverage partial fallback only for multi-token queries (never pads with unrelated hits).
+		const minCoverage = Math.max(2, Math.ceil(q.tokens.length * PARTIAL_COVERAGE_RATIO));
+		const candidateLimit = Math.max(limit * 3, 24);
+		const orRows = this.db
+			.prepare(
+				`SELECT m.*, f.indexed_text, bm25(memories_fts) AS rank
+				 FROM memories_fts f
+				 JOIN memories m ON m.key = f.key
+				 WHERE memories_fts MATCH ? AND m.status = 'active'${kindFilter}
+				 ORDER BY rank ASC, m.pinned DESC, m.updated_at DESC
+				 LIMIT ?`,
+			)
+			.all(q.orMatch, ...kindParams, candidateLimit) as unknown as Array<
+			RawMemoryRow & { indexed_text: string; rank: number }
+		>;
+
+		const filtered: Array<{ row: RawMemoryRow; coverage: number; rank: number }> = [];
+		for (const row of orRows) {
+			const tokenSet = new Set((row.indexed_text ?? "").split(" ").filter(Boolean));
+			let coverage = 0;
+			for (const tok of q.tokens) {
+				if (tokenSet.has(tok)) coverage++;
+			}
+			if (coverage >= minCoverage) {
+				filtered.push({ row, coverage, rank: Number(row.rank) });
+			}
+		}
+		filtered.sort((a, b) => b.coverage - a.coverage || a.rank - b.rank);
+		return filtered.slice(0, limit).map((f) => toSearchHit(f.row, "partial"));
+	}
+}
+
+function toSearchHit(row: RawMemoryRow, matchMode: "all" | "partial"): MemorySearchHit {
+	const sliced = truncateCodePoints(row.content, MAX_SEARCH_CONTENT_CHARS);
+	return {
+		key: row.key,
+		kind: row.kind,
+		title: row.title,
+		content: sliced.text,
+		keywords: row.keywords,
+		pinned: Boolean(row.pinned),
+		version: Number(row.version),
+		truncated: sliced.truncated,
+		updatedAt: Number(row.updated_at),
+		matchMode,
+	};
+}

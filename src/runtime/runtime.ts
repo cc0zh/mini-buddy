@@ -16,7 +16,7 @@ import {
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
-import { attachContextHooks } from "./context-hook.ts";
+import { attachContextHooks, attachViewOnlyContextHook } from "./context-hook.ts";
 import {
 	buildToolResultRecallView,
 	createHistoryReadTool,
@@ -78,6 +78,7 @@ interface ResolvedBinding {
 	questionTtlMs?: number;
 	enableHistoryRead?: boolean;
 	contextStrategy?: ContextStrategy | false;
+	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
 }
 
 interface PendingSteer {
@@ -420,6 +421,7 @@ export class Runtime {
 			questionTtlMs: options.questionTtlMs ?? this.defaultQuestionTtlMs,
 			enableHistoryRead: options.enableHistoryRead,
 			contextStrategy: options.contextStrategy,
+			getContextViewMessages: options.getContextViewMessages,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -441,6 +443,8 @@ export class Runtime {
 			questionTtlMs: binding.questionTtlMs ?? prev.questionTtlMs,
 			enableHistoryRead: binding.enableHistoryRead ?? prev.enableHistoryRead,
 			contextStrategy: binding.contextStrategy !== undefined ? binding.contextStrategy : prev.contextStrategy,
+			getContextViewMessages:
+				binding.getContextViewMessages !== undefined ? binding.getContextViewMessages : prev.getContextViewMessages,
 		});
 	}
 
@@ -482,6 +486,16 @@ export class Runtime {
 	getHistory(sessionId: string): StoredMessageRecord[] {
 		this.assertOpen();
 		return this.store.listMessages(sessionId);
+	}
+
+	getDatabase(): import("node:sqlite").DatabaseSync {
+		this.assertOpen();
+		return this.store.getDatabase();
+	}
+
+	getRedactor(): Redactor {
+		this.assertOpen();
+		return this.redactor;
 	}
 
 	getSessionSummary(sessionId: string): SessionSummaryState | undefined {
@@ -1952,6 +1966,7 @@ export class Runtime {
 		ctx.agent = agent;
 
 		const contextStrategy = this.resolveContextStrategy(binding);
+		const viewProvider = binding.getContextViewMessages || undefined;
 		const canRecall =
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
@@ -1968,6 +1983,7 @@ export class Runtime {
 				contextStrategy,
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),
+				getInjectedViewMessages: viewProvider,
 				getSummary: () => this.store.getSessionSummary(ctx.sessionId),
 				saveSummary: (summary) => this.store.upsertSessionSummary(ctx.sessionId, summary),
 				redactor: this.redactor,
@@ -1981,6 +1997,8 @@ export class Runtime {
 				},
 				emit: (type, payload) => this.emit(ctx.sessionId, type, payload, ctx.runId),
 			});
+		} else if (viewProvider) {
+			attachViewOnlyContextHook(agent, viewProvider);
 		}
 
 		// Wrap prepareRequest: mark consumed steers `sent_to_model` and persist `turns_used`.

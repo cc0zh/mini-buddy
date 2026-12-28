@@ -437,6 +437,10 @@ export class RuntimeStore {
 		});
 	}
 
+	getDatabase(): DatabaseSync {
+		return this.db;
+	}
+
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;

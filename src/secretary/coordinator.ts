@@ -1,3 +1,10 @@
+import {
+	buildMemoryViewMessage,
+	createMemoryTools,
+	type MemoryStore,
+	type MemoryViewBudget,
+	type MemoryWriteAuthority,
+} from "../memory/index.ts";
 import type {
 	Runtime,
 	RuntimeEvent,
@@ -51,11 +58,17 @@ export interface DeliveryAttemptSummary {
 	}>;
 }
 
+export interface SecretaryMemoryOptions extends MemoryViewBudget {
+	store: MemoryStore;
+	enabled?: boolean;
+}
+
 export interface SecretaryCoordinatorOptions {
 	runtime: Runtime;
 	capabilities: RoleCapabilities;
 	createWorkerBinding: () => SessionExecutionBinding;
 	secretaryBinding?: Omit<SessionExecutionBinding, "tools">;
+	memory?: SecretaryMemoryOptions;
 	maxAutoRounds?: number;
 	maxPreviewChars?: number;
 	onDelivery?: (summary: DeliveryAttemptSummary) => void;
@@ -74,6 +87,7 @@ export class SecretaryCoordinator {
 	private readonly capabilities: RoleCapabilities;
 	private readonly createWorkerBinding: () => SessionExecutionBinding;
 	private readonly secretaryBinding: Omit<SessionExecutionBinding, "tools">;
+	private readonly memory?: SecretaryMemoryOptions;
 	private readonly maxAutoRounds: number;
 	private readonly maxPreviewChars?: number;
 	private readonly onDelivery?: (summary: DeliveryAttemptSummary) => void;
@@ -86,6 +100,7 @@ export class SecretaryCoordinator {
 		this.capabilities = options.capabilities;
 		this.createWorkerBinding = options.createWorkerBinding;
 		this.secretaryBinding = options.secretaryBinding ?? {};
+		this.memory = options.memory;
 		const maxAuto = options.maxAutoRounds ?? DEFAULT_MAX_AUTO_ROUNDS;
 		if (!Number.isSafeInteger(maxAuto) || maxAuto <= 0) {
 			throw new Error(`Invalid maxAutoRounds: expected positive integer, got ${maxAuto}.`);
@@ -95,6 +110,74 @@ export class SecretaryCoordinator {
 		this.onDelivery = options.onDelivery;
 	}
 
+	private resolveMemoryWriteAuthority(
+		secretarySessionId: string,
+		execCtx: { sessionId: string; runId: string; toolCallId: string },
+	): MemoryWriteAuthority {
+		if (execCtx.sessionId !== secretarySessionId) {
+			return {
+				allowed: false,
+				code: "MEMORY_ROLE_FORBIDDEN",
+				reason: "Only the owning secretary session may mutate personal memory.",
+				userTexts: [],
+			};
+		}
+		const session = this.runtime.getSession(execCtx.sessionId);
+		if (!session || session.role !== "secretary") {
+			return {
+				allowed: false,
+				code: "MEMORY_ROLE_FORBIDDEN",
+				reason: "Workers and non-secretary sessions cannot mutate personal memory.",
+				userTexts: [],
+			};
+		}
+		const run = this.runtime.getRun(execCtx.sessionId, execCtx.runId);
+		if (!run) {
+			return {
+				allowed: false,
+				code: "RUN_NOT_FOUND",
+				reason: `Run "${execCtx.runId}" not found.`,
+				userTexts: [],
+			};
+		}
+		if (run.inputKind !== "user") {
+			return {
+				allowed: false,
+				code: "NOTICE_RUN_FORBIDDEN",
+				reason: "System notice runs cannot create, update, or delete personal memory.",
+				userTexts: [],
+			};
+		}
+		const userTexts: string[] = [];
+		if (run.promptText.trim()) {
+			userTexts.push(run.promptText);
+		}
+		for (const input of this.runtime.listInputs(execCtx.sessionId, execCtx.runId)) {
+			if (input.status === "sent_to_model" && input.text.trim()) {
+				userTexts.push(input.text);
+			}
+		}
+		for (const req of this.runtime.getPendingRequests(execCtx.sessionId, true)) {
+			if (
+				req.runId === execCtx.runId &&
+				req.kind === "question" &&
+				req.status === "answered" &&
+				req.responseText?.trim()
+			) {
+				userTexts.push(req.responseText);
+			}
+		}
+		const originMessageId =
+			this.runtime.getLastUserMessageId(execCtx.sessionId, execCtx.runId) ?? run.originMessageId;
+		return {
+			allowed: true,
+			userTexts,
+			sourceSessionId: execCtx.sessionId,
+			sourceRunId: execCtx.runId,
+			originMessageId,
+		};
+	}
+
 	/**
 	 * Ensure a dedicated `role="secretary"` session exists and rebind ONLY:
 	 * - this secretary's coordination tools (zero execution tools)
@@ -102,7 +185,11 @@ export class SecretaryCoordinator {
 	 * Never promotes existing plain M2 sessions (`role === undefined`).
 	 */
 	ensureSecretarySession(options: { id?: string; title?: string } = {}): SessionRecord {
-		const secretaryPrompt = buildSecretarySystemPrompt(this.capabilities);
+		const memoryEnabled = this.memory !== undefined && this.memory.enabled !== false;
+		const secretaryPrompt = buildSecretarySystemPrompt({
+			...this.capabilities,
+			memoryEnabled,
+		});
 		const workerPrompt = buildWorkerSystemPrompt(this.capabilities);
 		let session: SessionRecord;
 
@@ -142,18 +229,39 @@ export class SecretaryCoordinator {
 			createWorkerBinding: this.createWorkerBinding,
 			maxPreviewChars: this.maxPreviewChars,
 		});
+		if (memoryEnabled && this.memory) {
+			const memStore = this.memory.store;
+			secretaryTools.push(
+				...createMemoryTools({
+					store: memStore,
+					getWriteAuthority: (execCtx) => this.resolveMemoryWriteAuthority(session.id, execCtx),
+				}),
+			);
+		}
+		const memViewProvider =
+			memoryEnabled && this.memory
+				? () => {
+						const msg = buildMemoryViewMessage(this.memory!.store, {
+							pinnedBudgetChars: this.memory!.pinnedBudgetChars,
+							catalogBudgetChars: this.memory!.catalogBudgetChars,
+						});
+						return msg ? [msg] : [];
+					}
+				: false;
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
 			enableHistoryRead: true,
+			getContextViewMessages: memViewProvider,
 		});
 
-		// Rebind owned workers strictly with current authorized execution tools (zero session_*).
+		// Rebind owned workers strictly with current authorized execution tools (zero session_*, zero memory_*).
 		const workers = this.runtime.listSessions({ parentSessionId: session.id, role: "worker" });
 		for (const worker of workers) {
 			this.runtime.configureSession(worker.id, {
 				...this.createWorkerBinding(),
 				enableHistoryRead: true,
+				getContextViewMessages: false,
 			});
 		}
 

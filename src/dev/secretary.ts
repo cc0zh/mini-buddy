@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { MemoryStore } from "../memory/index.ts";
 import {
 	createCustomOpenAIProvider,
 	createModelRegistry,
@@ -36,6 +37,9 @@ export interface SecretaryCliOptions {
 	skillDirs: string[];
 	enableCalculate: boolean;
 	enableWeb: boolean;
+	disableMemory: boolean;
+	memoryList: boolean;
+	memoryDeleteKey?: string;
 	allowDomains: string[];
 	searchProvider: WebSearchProviderKind;
 	searchApiKeyEnv?: string;
@@ -75,6 +79,8 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		skillDirs: [],
 		enableCalculate: false,
 		enableWeb: false,
+		disableMemory: false,
+		memoryList: false,
 		allowDomains: [],
 		searchProvider: "auto",
 		api: "openai-responses",
@@ -159,6 +165,15 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			case "--enable-calculate":
 				opts.enableCalculate = true;
 				break;
+			case "--no-memory":
+				opts.disableMemory = true;
+				break;
+			case "--memory-list":
+				opts.memoryList = true;
+				break;
+			case "--memory-delete":
+				opts.memoryDeleteKey = takeNonBlankValue(i++, arg);
+				break;
 			case "--approve":
 				seenApprove.count++;
 				if (seenApprove.count > 1) {
@@ -242,10 +257,12 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		(opts.denyAskId ? 1 : 0) +
 		(opts.answerAskId ? 1 : 0) +
 		(opts.prompt !== undefined ? 1 : 0) +
-		(opts.status ? 1 : 0);
+		(opts.status ? 1 : 0) +
+		(opts.memoryList ? 1 : 0) +
+		(opts.memoryDeleteKey ? 1 : 0);
 	if (actionCount > 1) {
 		throw new Error(
-			"Conflicting action flags: specify only one of --approve, --deny, --ask, --prompt, or --status per invocation.",
+			"Conflicting action flags: specify only one of --approve, --deny, --ask, --prompt, --status, --memory-list, or --memory-delete per invocation.",
 		);
 	}
 	return opts;
@@ -283,6 +300,9 @@ Options:
   --max-tool-calls <n>     Max tool calls per run (default: 24)
   --prompt <text>          Run a single natural-language turn, wait for workers/review, and exit
   --status                 Read-only inspection of persisted Secretary/Worker state (0 model calls)
+  --no-memory              Disable personal memory injection and memory_* tools (preserves stored data)
+  --memory-list            Read-only listing of active personal memories (0 model calls)
+  --memory-delete <key>    Delete an active personal memory by key (0 model calls)
   --resume-pending         Explicitly resume pending runs and replay undelivered child events
   --help                   Show this help`);
 }
@@ -444,7 +464,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		return;
 	}
 
-	if (opts.status) {
+	if (opts.status || opts.memoryList) {
 		const dummyModel = {
 			id: "readonly",
 			name: "readonly",
@@ -459,7 +479,42 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		};
 		const { runtime } = openRuntime({ dbPath: opts.dbPath, readOnly: true, defaultModel: dummyModel });
 		try {
-			console.log(formatStatusSnapshot(runtime, opts.sessionId));
+			if (opts.memoryList) {
+				const memStore = new MemoryStore(runtime.getDatabase(), { readOnly: true });
+				console.log(JSON.stringify({ memories: memStore.listActive() }, null, 2));
+			} else {
+				console.log(formatStatusSnapshot(runtime, opts.sessionId));
+			}
+		} finally {
+			await runtime.close();
+		}
+		return;
+	}
+
+	if (opts.memoryDeleteKey) {
+		const dummyModel = {
+			id: "local",
+			name: "local",
+			api: opts.api,
+			provider: "local",
+			baseUrl: "",
+			reasoning: false,
+			input: ["text" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 4096,
+		};
+		const { runtime } = openRuntime({ dbPath: opts.dbPath, defaultModel: dummyModel });
+		try {
+			const memStore = new MemoryStore(runtime.getDatabase(), {
+				redactText: (t, max) => runtime.getRedactor().text(t, max),
+			});
+			const res = memStore.delete(
+				{ key: opts.memoryDeleteKey },
+				{ sourceSessionId: "cli:user", sourceRunId: "cli:memory-delete" },
+			);
+			console.log(JSON.stringify(res, null, 2));
+			if (!res.ok) process.exitCode = 1;
 		} finally {
 			await runtime.close();
 		}
@@ -535,6 +590,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		};
 	};
 
+	const memoryStore = new MemoryStore(runtime.getDatabase(), {
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
+	});
+
 	const coordinator = new SecretaryCoordinator({
 		runtime,
 		capabilities: {
@@ -557,6 +616,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			authSource: modelBundle.authSource,
 			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
 		},
+		memory: { store: memoryStore, enabled: !opts.disableMemory },
 		maxAutoRounds: opts.maxAutoRounds,
 		onDelivery: (summary) => {
 			for (const d of summary.suppressedLimit) {
@@ -692,10 +752,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 				? `maxConcurrent=${opts.maxConcurrentRuns}, maxWorkers=${maxChildConcurrentRuns}, reservedMain=1`
 				: "maxConcurrent=1 (serial)";
 		console.log(
-			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, ${slotSummary})`,
+			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, memory=${opts.disableMemory ? "off" : "on"}, ${slotSummary})`,
 		);
 		console.log(
-			"Commands: /workers, /status, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop [sessionId] <runId>, /exit",
+			"Commands: /workers, /status, /memory, /memory-delete <key>, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop [sessionId] <runId>, /exit",
 		);
 
 		const rl = readline.createInterface({
@@ -709,6 +769,23 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			if (line === "/exit" || line === "/quit") break;
 			if (line === "/status") {
 				console.log(formatStatusSnapshot(runtime, secretary.id));
+				continue;
+			}
+			if (line === "/memory") {
+				console.log(JSON.stringify({ enabled: !opts.disableMemory, memories: memoryStore.listActive() }, null, 2));
+				continue;
+			}
+			if (line.startsWith("/memory-delete ")) {
+				const key = line.slice("/memory-delete ".length).trim();
+				if (!key) {
+					console.error("Usage: /memory-delete <key>");
+					continue;
+				}
+				console.log(
+					JSON.stringify(
+						memoryStore.delete({ key }, { sourceSessionId: secretary.id, sourceRunId: "cli:memory-delete" }),
+					),
+				);
 				continue;
 			}
 			if (line === "/workers") {

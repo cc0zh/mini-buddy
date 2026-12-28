@@ -70,8 +70,24 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - `session_list` surfaces `activeRun` (when distinct from `latestRun`) and `pendingApprovals`; `session_send` requires explicit `runId` when `mode="steer"` (rejects unbound or switched/cancelled targets with `not_accepted`, never silently falling back to `next_run`) and warns when `next_run` queues behind an active run.
   - Child update notices drop static `isLatest: true` (`snapshotOnly: true`), keep live `waiting_input`/`waiting_approval` notices (with `queuedFollowUpRunId` when a follow-up is queued), keep independent `originMessageId` terminal events, and paginate past `LIMIT 100` stale events without adding timers/debounce or extra tables.
   - REPL `/workers` displays `secretaryPending`, Worker `originMessageId`, `activeRun`/`latestRun`, and each pending request's `askId`/`kind`/`runId`/`toolName`; `/stop [sessionId] <runId>` supports targeted Worker cancellation.
-- **Deferred (remaining M5 and later)**:
-  - Further M5 polish (notice coalescing if real usage warrants it, full multi-ask/approval routing & partial-failure review), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
+- **M6 Personal Memory (`src/memory/`, `src/runtime/`, `src/secretary/`, `src/dev/secretary.ts`)**:
+  - Single-SQLite module (`memory_schema_meta`, `memories`, `memories_fts` using `unicode61` + pure-JS CJK 2-gram / ASCII identifier pre-tokenization). Zero vector DBs, external tokenizers, or background consolidation agents.
+  - Tools mounted strictly on `role="secretary"` sessions only: `memory_search` (`replay: "safe"`, AND-first with strict >=60% coverage partial fallback and safe quoted FTS5 queries), `memory_write` (`replay: "never"`), and `memory_delete` (`replay: "never"`). Workers never receive memory tools or implicit memory views; secretaries pass only task-relevant background/constraints when delegating.
+  - Ephemeral, non-persisted view injected right after `messages[0]` (`system`) via generic `SessionExecutionBinding.getContextViewMessages` (works independently even when M4 `contextStrategy: false`, counted inside M4 request budget, never summarized into `session_summaries`, never double-injected on overflow retry, and omitted when the store is empty).
+  - Structural write guards: rejects non-secretary sessions and `inputKind="notice"` runs (`NOTICE_RUN_FORBIDDEN`), requires direct verbatim `userQuote` from the current run's genuine user messages/steers/answers (`USER_EVIDENCE_MISMATCH`), records provenance from system context, redacts secrets via `Runtime.getRedactor()`, supports optimistic `expectedVersion` (`VERSION_CONFLICT`) and monotonic `originMessageId` ordering (`STALE_SOURCE_ORDER`). Memory never grants file, directory, or approval permissions.
+  - Deletion clears readable fields (`title`, `content`, `keywords`) and removes the FTS row while keeping only minimal version/order metadata so stale/replayed writes cannot resurrect it; explicit newer user writes may restore the topic. Memory deletion does not rewrite raw chat history or existing summaries.
+  - Dev CLI flags (reproducible across sessions with `--session-id` on the same `--db`):
+    ```powershell
+    pnpm run dev:secretary --db "$d\rt.sqlite" --session-id sec-A ...
+    pnpm run dev:secretary --db "$d\rt.sqlite" --session-id sec-B ...
+    pnpm run dev:secretary --db "$d\rt.sqlite" --no-memory ...          # Reversible disable (keeps data)
+    pnpm run dev:secretary --db "$d\rt.sqlite" --memory-list          # Read-only view (0 model calls)
+    pnpm run dev:secretary --db "$d\rt.sqlite" --memory-delete <key>  # Direct delete (0 model calls)
+    ```
+  - REPL commands: `/memory`, `/memory-delete <key>`.
+  - **Known limits**: distinguishing a one-off exception from a lasting preference inside a genuine user turn remains a semantic judgment for the model; an old session's raw history/summary may still contain previously discussed text after `memory_delete`.
+- **Deferred (remaining M5/M6 real-model checks and later)**:
+  - Further M5/M6 live-provider checks (including real Magpie verification, out-of-order notice stress), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 

@@ -33,6 +33,7 @@ export interface ContextHookDeps {
 	contextStrategy: ContextStrategy;
 	canRecall: boolean;
 	resolveRef: (message: AgentMessage) => import("../context/index.ts").ToolResultRefInfo | undefined;
+	getInjectedViewMessages?: () => readonly AgentMessage[];
 	getSummary: () => SessionSummaryState | undefined;
 	saveSummary: (summary: SessionSummaryState) => boolean;
 	redactor: Redactor;
@@ -78,6 +79,29 @@ function makeSafeOverflowAssistant(raw: AssistantMessage, text: string, ts: numb
 	};
 }
 
+export function insertAfterSystem(
+	messages: readonly AgentMessage[],
+	viewMessages: readonly AgentMessage[],
+): AgentMessage[] {
+	if (viewMessages.length === 0) return messages.slice();
+	const out = messages.slice();
+	const idx = out[0]?.role === "system" ? 1 : 0;
+	out.splice(idx, 0, ...viewMessages);
+	return out;
+}
+
+/**
+ * Minimal hook used when M4 folding/compaction is disabled (`contextStrategy: false`)
+ * so ephemeral view providers (such as Memory) continue working independently.
+ */
+export function attachViewOnlyContextHook(agent: Agent, getInjectedViewMessages: () => readonly AgentMessage[]): void {
+	agent.transformContext = async (messages, signal) => {
+		if (signal?.aborted) return messages;
+		const viewMsgs = getInjectedViewMessages();
+		return viewMsgs.length > 0 ? insertAfterSystem(messages, viewMsgs) : messages;
+	};
+}
+
 /**
  * Attach bounded, cache-friendly Context transforms (summary view + read-only folding),
  * on-demand incremental compaction (no tools, bounded input/output, charged against `turns_used`),
@@ -90,6 +114,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		modelBudgetInfo,
 		canRecall,
 		resolveRef,
+		getInjectedViewMessages,
 		getSummary,
 		saveSummary,
 		redactor,
@@ -109,10 +134,12 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
 		const summary = getSummary();
 		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary);
+		const viewMsgs = getInjectedViewMessages?.() ?? [];
+		const withView = viewMsgs.length > 0 ? insertAfterSystem(withSummary, viewMsgs) : withSummary;
 		return contextStrategy.transform({
 			sessionId: deps.sessionId,
 			role: deps.role,
-			messages: withSummary,
+			messages: withView,
 			model: modelBudgetInfo,
 			pressureOverride,
 			canRecall,
