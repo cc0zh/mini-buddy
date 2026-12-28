@@ -8,8 +8,8 @@ import {
 	Moon,
 	PanelLeft,
 	PanelRight,
+	Plus,
 	Settings,
-	Sparkles,
 	Square,
 	Sun,
 	X,
@@ -23,15 +23,16 @@ import type {
 	WorkerBadgeStatus,
 	WorkerDetailView,
 } from "../shared/contracts.ts";
-import { DecisionCard } from "./components/DecisionCard.tsx";
+import { BrandMark } from "./components/BrandMark.tsx";
+import { DecisionCard, SettledDecisionRow } from "./components/DecisionCard.tsx";
 import { SafeMarkdown } from "./components/SafeMarkdown.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { WorkerPanel } from "./components/WorkerPanel.tsx";
 
 const WORKER_STATUS_TEXT: Record<WorkerBadgeStatus, string> = {
-	awaiting_approval: "待审批",
+	awaiting_approval: "待确认",
 	awaiting_input: "待回答",
-	running: "执行中",
+	running: "处理中",
 	queued: "排队中",
 	completed: "已完成",
 	failed: "未完成",
@@ -55,6 +56,13 @@ function useAppliedTheme(theme: ThemeMode): void {
 	}, [theme]);
 }
 
+function cleanCardSummary(text: string): string {
+	return text
+		.replace(/[#*`>_~]+/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
 export function App() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
 	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
@@ -62,8 +70,9 @@ export function App() {
 	const [sending, setSending] = useState(false);
 	const [bannerError, setBannerError] = useState<string | undefined>();
 	const [settingsOpen, setSettingsOpen] = useState(false);
-	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 760);
+	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 780);
 	const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+	const [panelExpanded, setPanelExpanded] = useState(false);
 	const [workerDetail, setWorkerDetail] = useState<WorkerDetailView | null>(null);
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -119,7 +128,6 @@ export function App() {
 		}
 	}, [selectedWorkerId, pendingWorkerRefreshKey, refreshWorkerDetail]);
 
-	// Ctrl+L focuses main composer without hijacking Tab/Enter on decision cards.
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
@@ -131,7 +139,6 @@ export function App() {
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, []);
 
-	// Smart auto-scroll: never yank scroll position when user is reading history.
 	const onFeedScroll = () => {
 		const el = scrollRef.current;
 		if (!el) return;
@@ -158,17 +165,16 @@ export function App() {
 		}
 	}, [chatLength, streamingLength]);
 
-	// Auto-grow textarea height smoothly.
 	useEffect(() => {
 		const el = composerRef.current;
 		if (!el) return;
 		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+		el.style.height = `${Math.min(el.scrollHeight, 152)}px`;
 		void draft;
 	}, [draft]);
 
-	const handleSend = async () => {
-		const text = draft.trim();
+	const handleSend = async (explicitText?: string) => {
+		const text = (explicitText ?? draft).trim();
 		if (!text || sending) return;
 		if (!snapshot?.configured) {
 			setSettingsOpen(true);
@@ -179,7 +185,7 @@ export function App() {
 		try {
 			const res = await window.miniBuddy.sendMessage(text);
 			if (res.ok) {
-				setDraft("");
+				if (explicitText === undefined) setDraft("");
 				stickToBottomRef.current = true;
 			} else {
 				setBannerError(res.error ?? "发送失败");
@@ -187,6 +193,38 @@ export function App() {
 		} finally {
 			setSending(false);
 			composerRef.current?.focus();
+		}
+	};
+
+	const handleNewConversation = async () => {
+		if (!snapshot?.configured) {
+			setSettingsOpen(true);
+			return;
+		}
+		const res = await window.miniBuddy.createConversation();
+		if (res.ok) {
+			setSelectedWorkerId(null);
+			setPanelExpanded(false);
+			setDraft("");
+			setBannerError(undefined);
+			composerRef.current?.focus();
+		} else if (res.error) {
+			setBannerError(res.error);
+		}
+	};
+
+	const handleSelectConversation = async (sessionId: string) => {
+		if (sessionId === snapshot?.activeSessionId) {
+			setSelectedWorkerId(null);
+			return;
+		}
+		const res = await window.miniBuddy.selectConversation(sessionId);
+		if (res.ok) {
+			setSelectedWorkerId(null);
+			setPanelExpanded(false);
+			setBannerError(undefined);
+		} else if (res.error) {
+			setBannerError(res.error);
 		}
 	};
 
@@ -204,7 +242,7 @@ export function App() {
 	const handleDecide = async (sessionId: string, askId: string, approved: boolean, note?: string) => {
 		setBannerError(undefined);
 		const res = await window.miniBuddy.decideApproval(sessionId, askId, approved, note);
-		if (!res.ok) setBannerError(res.error ?? "提交审批失败");
+		if (!res.ok) setBannerError(res.error ?? "提交确认失败");
 	};
 
 	const handleFollowUp = async (
@@ -239,18 +277,19 @@ export function App() {
 
 	if (!snapshot) {
 		return (
-			<div className="empty-state" style={{ marginTop: "20vh" }}>
+			<div className="empty-state-wrap">
 				<div className="empty-desc">正在启动 mini-buddy…</div>
 			</div>
 		);
 	}
 
 	const isRunning = snapshot.secretary.status === "running";
+	const hasPanel = Boolean(selectedWorkerId && workerDetail);
 	const totalDirs = snapshot.config.readDirs.length + snapshot.config.writeDirs.length;
 	const shellClass = [
 		"app-shell",
 		!sidebarOpen ? "sidebar-hidden" : "",
-		selectedWorkerId && workerDetail ? "panel-open" : "",
+		hasPanel ? (panelExpanded ? "panel-expanded" : "panel-open") : "",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -258,14 +297,24 @@ export function App() {
 	const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
 	const themeLabel = theme === "dark" ? "深色" : theme === "light" ? "浅色" : "跟随系统";
 
+	const activeConv = snapshot.conversations.find((c) => c.sessionId === snapshot.activeSessionId);
+	const topTitle = activeConv && activeConv.title !== "新对话" ? activeConv.title : "个人秘书";
+
+	const taskStarters =
+		snapshot.config.readDirs.length > 0 && snapshot.config.writeDirs.length > 0
+			? ["整理资料目录里的重点，生成一份结构化 Markdown 汇总", "梳理已有纪要中的关键待办与风险，按优先级列成清单"]
+			: snapshot.config.readDirs.length > 0
+				? ["阅读当前资料目录，帮我提炼核心结论和下一步建议"]
+				: ["帮我把今天的几件杂事排好先后顺序"];
+
 	return (
 		<div className={shellClass}>
-			{/* Left Sidebar */}
+			{/* Left Sidebar (sits directly on calm desk ground) */}
 			{sidebarOpen && (
-				<aside className="sidebar" aria-label="导航与后台工作">
+				<aside className="sidebar" aria-label="对话与后台工作">
 					<div className="sidebar-top">
 						<div className="brand">
-							<span className="brand-mark">m</span>
+							<BrandMark size={20} />
 							<span>mini-buddy</span>
 						</div>
 						<button
@@ -279,34 +328,48 @@ export function App() {
 					</div>
 
 					<div className="sidebar-scroll">
-						<div className="nav-group">
-							<button
-								type="button"
-								className={`nav-row${!selectedWorkerId ? " active" : ""}`}
-								onClick={() => {
-									setSelectedWorkerId(null);
-									composerRef.current?.focus();
-								}}
-							>
-								<MessageSquare size={14} style={{ flexShrink: 0 }} />
-								<span className="nav-row-label">主对话</span>
-								{snapshot.pendingDecisionCount > 0 && (
-									<span className="nav-badge" title={`${snapshot.pendingDecisionCount} 项待处理`}>
-										{snapshot.pendingDecisionCount}
-									</span>
-								)}
-							</button>
-						</div>
-
-						<div className="nav-group">
-							<div className="nav-section-title">
-								<span>后台工作</span>
-								<span>{snapshot.workers.length > 0 ? snapshot.workers.length : ""}</span>
+						{snapshot.configured && (
+							<div className="nav-group">
+								<button type="button" className="nav-row nav-new" onClick={() => void handleNewConversation()}>
+									<Plus size={14} style={{ flexShrink: 0 }} />
+									<span className="nav-row-label">新对话</span>
+								</button>
 							</div>
-							{snapshot.workers.length === 0 ? (
-								<div className="sidebar-empty">暂无后台委托</div>
-							) : (
-								snapshot.workers.map((w) => (
+						)}
+
+						{snapshot.conversations.length > 0 && (
+							<div className="nav-group">
+								<div className="nav-section-title">
+									<span>对话</span>
+								</div>
+								{snapshot.conversations.map((conv) => (
+									<button
+										key={conv.sessionId}
+										type="button"
+										className={`nav-row${conv.sessionId === snapshot.activeSessionId && !selectedWorkerId ? " active" : ""}`}
+										onClick={() => void handleSelectConversation(conv.sessionId)}
+										title={conv.title}
+									>
+										<MessageSquare size={13.5} style={{ flexShrink: 0, opacity: 0.72 }} />
+										<span className="nav-row-label">{conv.title}</span>
+										{conv.pendingCount > 0 ? (
+											<span className="nav-badge" title={`${conv.pendingCount} 项待确认`}>
+												{conv.pendingCount}
+											</span>
+										) : conv.status === "running" ? (
+											<span className="status-dot running" aria-hidden="true" />
+										) : null}
+									</button>
+								))}
+							</div>
+						)}
+
+						{snapshot.workers.length > 0 && (
+							<div className="nav-group">
+								<div className="nav-section-title">
+									<span>当前任务</span>
+								</div>
+								{snapshot.workers.map((w) => (
 									<button
 										key={w.sessionId}
 										type="button"
@@ -316,24 +379,25 @@ export function App() {
 									>
 										<span className={`status-dot ${w.status}`} aria-hidden="true" />
 										<span className="nav-row-label">{w.title}</span>
-										{w.pendingCount > 0 && <span className="nav-badge">{w.pendingCount}</span>}
 									</button>
-								))
-							)}
-						</div>
+								))}
+							</div>
+						)}
 					</div>
 
 					<div className="sidebar-footer">
 						<button type="button" className="nav-row" onClick={() => setSettingsOpen(true)}>
 							<Settings size={14} style={{ flexShrink: 0 }} />
-							<span className="nav-row-label">{snapshot.configured ? "连接与目录设置" : "配置模型连接"}</span>
+							<span className="nav-row-label">
+								{snapshot.configured ? "模型与工作文件夹" : "连接与目录设置"}
+							</span>
 						</button>
 					</div>
 				</aside>
 			)}
 
-			{/* Main Conversation Pane */}
-			<main className="main-pane">
+			{/* Main Conversation Sheet */}
+			<main className="sheet main-pane">
 				<header className="topbar">
 					<div className="topbar-left">
 						{!sidebarOpen && (
@@ -346,15 +410,14 @@ export function App() {
 								<PanelLeft size={15} />
 							</button>
 						)}
-						<span className="topbar-title">个人秘书</span>
+						<span className="topbar-title" title={topTitle}>
+							{topTitle}
+						</span>
 						{isRunning && (
 							<span className="topbar-status-pill">
 								<span className="status-dot running" aria-hidden="true" />
-								正在处理
+								思考中
 							</span>
-						)}
-						{snapshot.pendingDecisionCount > 0 && (
-							<span className="topbar-status-pill amber">{snapshot.pendingDecisionCount} 项待你决定</span>
 						)}
 					</div>
 					<div className="topbar-right">
@@ -362,33 +425,25 @@ export function App() {
 							type="button"
 							className="icon-btn"
 							onClick={cycleTheme}
-							title={`主题：${themeLabel}（点击切换）`}
-							aria-label={`切换主题，当前${themeLabel}`}
+							title={`外观：${themeLabel}（点击切换）`}
+							aria-label={`切换外观，当前${themeLabel}`}
 						>
 							<ThemeIcon size={15} />
-						</button>
-						<button
-							type="button"
-							className="icon-btn"
-							onClick={() => setSettingsOpen(true)}
-							title="连接与工作目录"
-							aria-label="连接与工作目录"
-						>
-							<Settings size={15} />
 						</button>
 						{snapshot.workers.length > 0 && (
 							<button
 								type="button"
-								className={`icon-btn${selectedWorkerId ? " active" : ""}`}
+								className={`icon-btn${hasPanel ? " active" : ""}`}
 								onClick={() => {
-									if (selectedWorkerId) {
+									if (hasPanel) {
 										setSelectedWorkerId(null);
+										setPanelExpanded(false);
 									} else {
 										setSelectedWorkerId(snapshot.workers[0].sessionId);
 									}
 								}}
-								title="切换成果预览面板"
-								aria-label="切换成果预览面板"
+								title={hasPanel ? "收起成果预览" : "打开成果预览"}
+								aria-label={hasPanel ? "收起成果预览" : "打开成果预览"}
 							>
 								<PanelRight size={15} />
 							</button>
@@ -398,36 +453,61 @@ export function App() {
 
 				<div className="chat-scroll" ref={scrollRef} onScroll={onFeedScroll}>
 					{snapshot.chat.length === 0 && !streaming ? (
-						<div className="empty-state">
-							<div className="empty-icon">
-								<Sparkles size={18} />
-							</div>
-							<h1 className="empty-title">把一件真实的事情交给我</h1>
-							<p className="empty-desc">
-								{snapshot.configured
-									? "我会帮你拆解并交给后台执行；过程中你可以继续聊天，涉及文件新建或修改前会先请你确认。"
-									: "先连接你的模型服务（支持本机回环免密钥）并选择需要协作的工作目录。"}
-							</p>
-							{!snapshot.configured && (
-								<div className="empty-actions">
-									<button type="button" className="btn btn-primary" onClick={() => setSettingsOpen(true)}>
-										<Settings size={14} />
-										<span>设置模型与目录</span>
-									</button>
+						<div className="empty-state-wrap">
+							<div className="empty-state">
+								<div className="empty-brand">
+									<BrandMark size={40} />
 								</div>
-							)}
-							{snapshot.configured && totalDirs === 0 && (
-								<div className="empty-actions">
-									<button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
-										<FolderOpen size={14} />
-										<span>授权工作目录</span>
-									</button>
-								</div>
-							)}
-							<div className="empty-meta">
-								{snapshot.configured
-									? `已连接 ${snapshot.config.modelId} · 已授权 ${snapshot.config.readDirs.length} 个只读 / ${snapshot.config.writeDirs.length} 个可写目录`
-									: "Ctrl+L 随时回到输入框"}
+								{!snapshot.configured ? (
+									<>
+										<h1 className="empty-title">把一件真实的事情交给我</h1>
+										<p className="empty-desc">
+											先连接你的模型并选择需要协作的文件夹，之后就能边聊边委派任务、审阅改动和查看成果。
+										</p>
+										<div className="empty-actions">
+											<button
+												type="button"
+												className="btn btn-primary btn-lg"
+												onClick={() => setSettingsOpen(true)}
+											>
+												<span>连接模型</span>
+											</button>
+										</div>
+									</>
+								) : (
+									<>
+										<h1 className="empty-title">今天想先处理哪件事？</h1>
+										<p className="empty-desc">
+											交代目标后我会在后台完成并随时向你汇报，需要改动文件时会先请你确认。
+										</p>
+										{totalDirs === 0 ? (
+											<div className="empty-actions">
+												<button
+													type="button"
+													className="btn btn-primary"
+													onClick={() => setSettingsOpen(true)}
+												>
+													<FolderOpen size={14} />
+													<span>选择工作文件夹</span>
+												</button>
+											</div>
+										) : (
+											<div className="starter-grid">
+												{taskStarters.map((starter) => (
+													<button
+														key={starter}
+														type="button"
+														className="starter-btn"
+														onClick={() => void handleSend(starter)}
+													>
+														<span>{starter}</span>
+														<ArrowUp size={13} className="starter-arrow" />
+													</button>
+												))}
+											</div>
+										)}
+									</>
+								)}
 							</div>
 						</div>
 					) : (
@@ -465,8 +545,9 @@ export function App() {
 									);
 								}
 								if (item.kind === "worker_card") {
+									const hasArt = item.artifacts.length > 0;
 									return (
-										<div key={item.id} className="card">
+										<div key={item.id} className="card worker-card">
 											<button
 												type="button"
 												className="worker-card-btn"
@@ -492,21 +573,21 @@ export function App() {
 													</span>
 												</div>
 												{item.summary && (
-													<div className="worker-card-summary">
-														{item.summary
-															.replace(/[#*`>_~]+/g, "")
-															.replace(/\s+/g, " ")
-															.trim()}
-													</div>
+													<div className="worker-card-summary">{cleanCardSummary(item.summary)}</div>
 												)}
 												<div className="worker-card-meta">
-													<span>{item.toolCount} 步工具调用</span>
-													{item.artifacts.length > 0 && <span>· {item.artifacts.length} 份产出文件</span>}
-													<span>· 点击查看详情与续改</span>
+													<span>
+														{hasArt
+															? `已生成 ${item.artifacts.length} 份文件 · 点击查看`
+															: `共 ${item.toolCount} 步 · 查看详情`}
+													</span>
 												</div>
 											</button>
 										</div>
 									);
+								}
+								if (item.kind === "settled_decision") {
+									return <SettledDecisionRow key={item.id} item={item} />;
 								}
 								return (
 									<DecisionCard key={item.id} card={item} onAnswer={handleAnswer} onDecide={handleDecide} />
@@ -547,15 +628,13 @@ export function App() {
 							</button>
 						</div>
 					)}
-					<div className="composer">
+					<div className={`composer${!snapshot.configured ? " disabled" : ""}`}>
 						<textarea
 							ref={composerRef}
 							rows={1}
-							placeholder={
-								snapshot.configured
-									? "交代一件任务，或继续聊（Enter 发送，Shift+Enter 换行，Ctrl+L 聚焦）"
-									: "先点击右下角或上方设置连接模型服务"
-							}
+							disabled={!snapshot.configured}
+							placeholder={snapshot.configured ? "交代一件任务，或继续聊…" : "完成模型连接后即可开始对话"}
+							title={snapshot.configured ? "Enter 发送 · Shift+Enter 换行 · Ctrl+L 聚焦" : undefined}
 							value={draft}
 							onChange={(e) => setDraft(e.target.value)}
 							onKeyDown={(e) => {
@@ -567,15 +646,19 @@ export function App() {
 						/>
 						<div className="composer-bar">
 							<div className="composer-meta">
-								<button type="button" className="composer-chip" onClick={() => setSettingsOpen(true)}>
-									{snapshot.configured ? snapshot.config.modelId : "未配置模型"}
-								</button>
-								<button type="button" className="composer-chip" onClick={() => setSettingsOpen(true)}>
-									<FolderOpen size={12} style={{ flexShrink: 0 }} />
-									<span>
-										{snapshot.config.readDirs.length} 读 / {snapshot.config.writeDirs.length} 写
-									</span>
-								</button>
+								{snapshot.configured && (
+									<>
+										<button type="button" className="composer-chip" onClick={() => setSettingsOpen(true)}>
+											{snapshot.config.modelId}
+										</button>
+										<button type="button" className="composer-chip" onClick={() => setSettingsOpen(true)}>
+											<FolderOpen size={12} style={{ flexShrink: 0 }} />
+											<span>
+												{snapshot.config.readDirs.length} 读 / {snapshot.config.writeDirs.length} 写
+											</span>
+										</button>
+									</>
+								)}
 							</div>
 							{isRunning && snapshot.secretary.activeRunId ? (
 								<button
@@ -593,9 +676,9 @@ export function App() {
 								<button
 									type="button"
 									className="send-btn"
-									title="发送"
+									title="发送（Enter）"
 									aria-label="发送"
-									disabled={sending || !draft.trim()}
+									disabled={!snapshot.configured || sending || !draft.trim()}
 									onClick={() => void handleSend()}
 								>
 									<ArrowUp size={15} />
@@ -606,12 +689,17 @@ export function App() {
 				</div>
 			</main>
 
-			{/* Right Preview Panel */}
-			{selectedWorkerId && workerDetail && (
+			{/* Balanced Document-First Preview Sheet */}
+			{hasPanel && workerDetail && (
 				<WorkerPanel
 					key={selectedWorkerId}
 					detail={workerDetail}
-					onClose={() => setSelectedWorkerId(null)}
+					expanded={panelExpanded}
+					onToggleExpand={() => setPanelExpanded((v) => !v)}
+					onClose={() => {
+						setSelectedWorkerId(null);
+						setPanelExpanded(false);
+					}}
 					onStopRun={handleStop}
 					onFollowUp={handleFollowUp}
 				/>

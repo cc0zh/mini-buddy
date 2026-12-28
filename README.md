@@ -34,6 +34,19 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     node src/dev/runtime-demo.ts answer --dir ($d + "-wait") --ask <askId> --text Basic
     ```
   - **Known limits**: single-writer process only (no multi-process simultaneous DB writes), no automatic replay of `UNKNOWN` side effects (must call `resolveUnknown` + `resumeRun` or `stopRun`).
+- **M8 Desktop First Increment (`src/host/secretary-host.ts`, `src/desktop/`)**:
+  - Electron + React + TypeScript desktop workspace reusing the single `Runtime`, single SQLite, and shared Secretary/Worker assembly (`src/host/secretary-host.ts`). Main process holds all authority and projects bounded redacted view models (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP, no generic IPC or arbitrary file reads).
+  - Supports minimal connection setup (loopback OpenAI-compatible URL with keyless mode, or env var name — never writes/echoes raw API keys), authorized read-only/read-write directories, multi-conversation switching (`新对话` / recent list), redacted ephemeral streaming preview, distinct Question & Approval cards (with Diff preview & external-edit version conflict blocking), balanced document-first right preview panel (expandable, Markdown/tables/checklists/Diff), follow-up edits to the same task, light/dark/system themes, and clean lock release on close.
+  - **Build & run locally on Windows**:
+    ```powershell
+    pnpm install
+    pnpm run desktop:build
+    pnpm run desktop:dev
+    # Run desktop unit tests & real Electron GUI E2E:
+    pnpm exec vitest run tests/desktop-core.test.ts
+    pnpm run test:desktop
+    ```
+    *Note*: First increment ships no system tray, MCP, memory/schedule management pages, or installer packaging; closing the last window exits cleanly and releases `${dbPath}.lock`.
 - **M3 Secretary & Single Worker (`src/secretary/`, `src/tools/`, `src/dev/secretary.ts`)**:
   - Two-layer independent Sessions reusing the same Runtime, Pi loop, and SQLite (`SCHEMA_VERSION = 4`, safe upgrade from v3 without auto-promoting plain sessions).
   - Secretary holds coordination tools only (`session_create`, `session_list`, `session_read`, `session_send`, `session_stop`, `session_answer`); Workers hold only host-granted execution tools and cannot delegate or expand scope.

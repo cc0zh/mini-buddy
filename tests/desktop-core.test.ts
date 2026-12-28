@@ -43,7 +43,7 @@ describe("desktop diff & approval preview parsing", () => {
 		expect(parsed.filter((l) => l.type === "add")[0]).toEqual({ type: "add", newLine: 3, text: "new line" });
 	});
 
-	it("extracts create-only file_write preview and truncation flag", () => {
+	it("extracts create-only file_write preview, truncation flag, and version mismatch warning", () => {
 		const preview = extractApprovalPreview(
 			"Approve CREATE-ONLY file_write (refuses overwrite):\nTarget: summary.md (12 bytes)\n--- preview ---\n# Hello\n…[truncated 100 chars]",
 			"file_write",
@@ -52,6 +52,15 @@ describe("desktop diff & approval preview parsing", () => {
 		expect(preview.targetPath).toBe("summary.md");
 		expect(preview.previewText).toContain("# Hello");
 		expect(preview.isTruncated).toBe(true);
+		expect(preview.blocked).toBeUndefined();
+
+		const conflict = extractApprovalPreview(
+			"Approve file_patch on notes.md (VERSION MISMATCH expected=aaaa1111… actual=bbbb2222…, hunks=1):\n--- a/notes.md\n+++ b/notes.md\n@@ -1,1 +1,1 @@\n-old\n+new",
+			"file_patch",
+			undefined,
+		);
+		expect(conflict.blocked).toBe(true);
+		expect(conflict.warning).toContain("外部修改");
 	});
 });
 
@@ -377,6 +386,149 @@ describe("DesktopController boundaries & projection", () => {
 			}
 			await new Promise((r) => setTimeout(r, 400));
 			expect(fs.existsSync(path.join(workDir, "denied.md"))).toBe(false);
+
+			// 3. Switching conversations reuses the single Runtime and preserves history & settled decisions
+			const firstSessionId = ctrl.getSnapshot().activeSessionId;
+			const newConv = ctrl.createConversation();
+			expect(newConv.ok).toBe(true);
+			expect(newConv.sessionId).not.toBe(firstSessionId);
+			expect(ctrl.getSnapshot().chat.length).toBe(0);
+			expect(ctrl.selectConversation(firstSessionId).ok).toBe(true);
+			expect(ctrl.getSnapshot().chat.some((c) => c.kind === "settled_decision")).toBe(true);
+			expect(ctrl.getSnapshot().conversations.length).toBe(2);
+		} finally {
+			await ctrl.dispose();
+			await loopback.close();
+		}
+	});
+
+	it("blocks file_patch overwrite when external process modifies target file during pending approval", async () => {
+		const userData = makeTempDir("mb-ext-ud-");
+		const workDir = makeTempDir("mb-ext-wd-");
+		const targetFile = path.join(workDir, "plan.md");
+		const initial = "# 计划\n- 初稿\n";
+		fs.writeFileSync(targetFile, initial, "utf8");
+		const { createHash } = await import("node:crypto");
+		const initialVer = createHash("sha256").update(initial, "utf8").digest("hex");
+
+		const loopback = await listenFetchLoopback();
+		loopback.server.on("request", (req, res) => {
+			const chunks: Buffer[] = [];
+			req.on("data", (c) => chunks.push(c));
+			req.on("end", () => {
+				const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+				const inputItems = Array.isArray(body.input) ? body.input : [];
+				const lastItem = inputItems[inputItems.length - 1];
+				const lastText = JSON.stringify(lastItem ?? "");
+				const tools = (body.tools ?? []).map((t: { name?: string }) => t.name);
+				const sendEvents = (events: Array<Record<string, unknown>>) => {
+					res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+					for (const ev of events) res.write(`event: ${String(ev.type)}\ndata: ${JSON.stringify(ev)}\n\n`);
+					res.end();
+				};
+				const textResp = (text: string) => {
+					const id = `r_${Math.random().toString(16).slice(2, 8)}`;
+					const out = {
+						id: `m_${id}`,
+						type: "message",
+						role: "assistant",
+						status: "completed",
+						content: [{ type: "output_text", text, annotations: [] }],
+					};
+					return [
+						{ type: "response.created", response: { id, object: "response", status: "in_progress", output: [] } },
+						{ type: "response.output_item.done", output_index: 0, item: out },
+						{
+							type: "response.completed",
+							response: {
+								id,
+								object: "response",
+								status: "completed",
+								output: [out],
+								usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 },
+							},
+						},
+					];
+				};
+				const callResp = (name: string, args: Record<string, unknown>) => {
+					const id = `r_${Math.random().toString(16).slice(2, 8)}`;
+					const cid = `c_${Math.random().toString(16).slice(2, 8)}`;
+					const item = {
+						id: `fc_${cid}`,
+						type: "function_call",
+						call_id: cid,
+						name,
+						arguments: JSON.stringify(args),
+						status: "completed",
+					};
+					return [
+						{ type: "response.created", response: { id, object: "response", status: "in_progress", output: [] } },
+						{ type: "response.output_item.done", output_index: 0, item },
+						{
+							type: "response.completed",
+							response: {
+								id,
+								object: "response",
+								status: "completed",
+								output: [item],
+								usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 },
+							},
+						},
+					];
+				};
+
+				if (tools.includes("session_create")) {
+					if (lastItem?.role === "user" && lastText.includes("update_plan")) {
+						sendEvents(callResp("session_create", { title: "更新计划", task: "修改 plan.md" }));
+						return;
+					}
+					sendEvents(textResp("好的。"));
+					return;
+				}
+				if (tools.includes("file_patch")) {
+					if (lastText.includes("APPROVAL_RESOURCE_CHANGED") || lastText.includes("VERSION_CONFLICT")) {
+						sendEvents(textResp("检测到外部已修改文件，未覆盖。"));
+						return;
+					}
+					sendEvents(
+						callResp("file_patch", {
+							path: "plan.md",
+							expectedVersion: initialVer,
+							patch: "*** Begin Patch\n*** Update File: plan.md\n@@\n - 初稿\n+- 助手改动\n*** End Patch",
+						}),
+					);
+					return;
+				}
+				sendEvents(textResp("ok"));
+			});
+		});
+
+		const ctrl = new DesktopController({ userDataDir: userData, onPush: () => {} });
+		try {
+			await ctrl.saveConfig({
+				baseUrl: loopback.baseUrl,
+				modelId: "local-m",
+				api: "openai-responses",
+				authMode: "keyless",
+				readDirs: [workDir],
+				writeDirs: [workDir],
+			});
+			expect(ctrl.sendMessage("update_plan").ok).toBe(true);
+			let aCard = undefined as ReturnType<typeof ctrl.getSnapshot>["chat"][number] | undefined;
+			for (let i = 0; i < 80; i++) {
+				await new Promise((r) => setTimeout(r, 40));
+				aCard = ctrl.getSnapshot().chat.find((c) => c.kind === "decision" && c.decisionKind === "approval");
+				if (aCard) break;
+			}
+			expect(aCard?.kind).toBe("decision");
+			// External edit happens while approval is pending!
+			const externalText = "# 计划\n- 用户外部刚修改的内容\n";
+			fs.writeFileSync(targetFile, externalText, "utf8");
+			if (aCard?.kind === "decision") {
+				expect(ctrl.decideApproval(aCard.sessionId, aCard.askId, true).ok).toBe(true);
+			}
+			await new Promise((r) => setTimeout(r, 450));
+			expect(fs.readFileSync(targetFile, "utf8")).toBe(externalText);
 		} finally {
 			await ctrl.dispose();
 			await loopback.close();

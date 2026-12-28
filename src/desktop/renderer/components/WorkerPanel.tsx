@@ -5,6 +5,8 @@ import {
 	FileCode2,
 	FileDiff,
 	FileText,
+	Maximize2,
+	Minimize2,
 	Send,
 	Square,
 	X,
@@ -21,9 +23,9 @@ import { DiffView } from "./DiffView.tsx";
 import { SafeMarkdown } from "./SafeMarkdown.tsx";
 
 const STATUS_LABEL: Record<WorkerBadgeStatus, string> = {
-	awaiting_approval: "待你审批",
-	awaiting_input: "待你回答",
-	running: "执行中",
+	awaiting_approval: "待确认",
+	awaiting_input: "待回答",
+	running: "处理中",
 	queued: "排队中",
 	completed: "已完成",
 	failed: "未完成",
@@ -42,19 +44,34 @@ const STATUS_PILL_CLASS: Record<WorkerBadgeStatus, string> = {
 	interrupted: "pill red",
 };
 
+const TOOL_LABEL: Record<string, string> = {
+	file_read: "已读取文件",
+	file_list: "已查看目录",
+	file_write: "新建文件",
+	file_patch: "修改文件",
+	calculate: "计算核对",
+	web_search: "检索网页资料",
+	web_fetch: "读取网页内容",
+	skill_read: "读取参考方法",
+};
+
 interface WorkerPanelProps {
 	detail: WorkerDetailView;
+	expanded: boolean;
+	onToggleExpand: () => void;
 	onClose: () => void;
 	onStopRun: (sessionId: string, runId: string) => Promise<void>;
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
 }
 
-export function WorkerPanel({ detail, onClose, onStopRun, onFollowUp }: WorkerPanelProps) {
-	const [toolsOpen, setToolsOpen] = useState(detail.tools.length <= 6);
+export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopRun, onFollowUp }: WorkerPanelProps) {
+	const hasArtifacts = detail.artifacts.length > 0;
+	const [tab, setTab] = useState<"doc" | "details">(hasArtifacts ? "doc" : "details");
 	const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(detail.artifacts[0]?.id ?? null);
 	const [preview, setPreview] = useState<ArtifactPreviewResult | null>(null);
-	const [previewMode, setPreviewMode] = useState<"file" | "diff">(detail.artifacts[0]?.diffText ? "diff" : "file");
+	const [previewMode, setPreviewMode] = useState<"file" | "diff">("file");
 	const [loadingPreview, setLoadingPreview] = useState(false);
+	const [showRawTools, setShowRawTools] = useState(false);
 	const [followUpText, setFollowUpText] = useState("");
 	const [sending, setSending] = useState(false);
 
@@ -107,16 +124,32 @@ export function WorkerPanel({ detail, onClose, onStopRun, onFollowUp }: WorkerPa
 		}
 	};
 
+	const targetLabel = selectedArtifact ? selectedArtifact.label : detail.title;
+
 	return (
-		<aside className="side-panel" aria-label="后台工作与成果预览">
+		<aside className="side-panel" aria-label="成果预览与任务详情">
 			<div className="panel-header">
-				<div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-					<span className={STATUS_PILL_CLASS[detail.status]}>{STATUS_LABEL[detail.status]}</span>
-					<span className="panel-title" title={detail.title}>
-						{detail.title}
-					</span>
+				<div className="panel-tabs">
+					{hasArtifacts && (
+						<button
+							type="button"
+							className={`panel-tab${tab === "doc" ? " active" : ""}`}
+							onClick={() => setTab("doc")}
+						>
+							<FileText size={13} />
+							<span>成果</span>
+						</button>
+					)}
+					<button
+						type="button"
+						className={`panel-tab${tab === "details" ? " active" : ""}`}
+						onClick={() => setTab("details")}
+					>
+						<span>任务详情</span>
+						<span className={STATUS_PILL_CLASS[detail.status]}>{STATUS_LABEL[detail.status]}</span>
+					</button>
 				</div>
-				<div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+				<div style={{ display: "flex", alignItems: "center", gap: 3 }}>
 					{canStop && (
 						<button
 							type="button"
@@ -128,90 +161,83 @@ export function WorkerPanel({ detail, onClose, onStopRun, onFollowUp }: WorkerPa
 							<Square size={13} />
 						</button>
 					)}
+					<button
+						type="button"
+						className="icon-btn expand-btn"
+						title={expanded ? "还原预览宽度" : "扩大阅读区域"}
+						aria-label={expanded ? "还原预览宽度" : "扩大阅读区域"}
+						onClick={onToggleExpand}
+					>
+						{expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+					</button>
 					<button type="button" className="icon-btn" onClick={onClose} aria-label="收起预览面板">
-						<X size={16} />
+						<X size={15} />
 					</button>
 				</div>
 			</div>
 
-			<div className="panel-scroll">
-				{/* Artifacts & Preview */}
-				{detail.artifacts.length > 0 && (
-					<div>
-						<div className="panel-section-title">
-							<span>产出文件 ({detail.artifacts.length})</span>
-							{selectedArtifact?.diffText && (
-								<div style={{ display: "flex", gap: 4 }}>
-									<button
-										type="button"
-										className={`btn btn-ghost${previewMode === "file" ? " active" : ""}`}
-										style={{ height: 22, padding: "0 6px", fontSize: 11 }}
-										onClick={() => setPreviewMode("file")}
-									>
-										文件
-									</button>
-									<button
-										type="button"
-										className={`btn btn-ghost${previewMode === "diff" ? " active" : ""}`}
-										style={{ height: 22, padding: "0 6px", fontSize: 11 }}
-										onClick={() => setPreviewMode("diff")}
-									>
-										对比
-									</button>
-								</div>
-							)}
-						</div>
-						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8 }}>
+			{tab === "doc" && hasArtifacts ? (
+				<div className="doc-pane">
+					<div className="doc-toolbar">
+						<div className="doc-file-tabs">
 							{detail.artifacts.map((art) => (
 								<button
 									key={art.id}
 									type="button"
-									className={`artifact-btn${selectedArtifact?.id === art.id ? " active" : ""}`}
+									className={`doc-file-chip${selectedArtifact?.id === art.id ? " active" : ""}`}
+									title={art.path}
 									onClick={() => {
 										setSelectedArtifactId(art.id);
-										setPreviewMode(art.diffText ? "diff" : "file");
+										setPreviewMode("file");
 									}}
 								>
-									{art.kind === "patched" ? (
-										<FileDiff size={14} style={{ flexShrink: 0 }} />
-									) : (
-										<FileText size={14} style={{ flexShrink: 0 }} />
-									)}
-									<span
-										style={{
-											flex: 1,
-											minWidth: 0,
-											overflow: "hidden",
-											textOverflow: "ellipsis",
-											whiteSpace: "nowrap",
-										}}
-									>
-										{art.path}
-									</span>
-									<span className="pill">{art.kind === "patched" ? "已修改" : "已新建"}</span>
+									{art.kind === "patched" ? <FileDiff size={13} /> : <FileText size={13} />}
+									<span>{art.label}</span>
 								</button>
 							))}
 						</div>
-
+						{selectedArtifact?.diffText && (
+							<div className="segmented">
+								<button
+									type="button"
+									className={previewMode === "file" ? "active" : ""}
+									onClick={() => setPreviewMode("file")}
+								>
+									文档
+								</button>
+								<button
+									type="button"
+									className={previewMode === "diff" ? "active" : ""}
+									onClick={() => setPreviewMode("diff")}
+								>
+									改动
+								</button>
+							</div>
+						)}
+					</div>
+					<div className="doc-scroll">
 						{loadingPreview ? (
-							<div className="field-hint">正在加载预览…</div>
+							<div className="field-hint">正在打开文档…</div>
 						) : preview ? (
 							preview.ok ? (
 								preview.contentKind === "diff" && preview.diffLines ? (
-									<DiffView lines={preview.diffLines} />
+									<div className="doc-diff-wrap">
+										<div className="doc-path-line">{preview.displayPath}</div>
+										<DiffView lines={preview.diffLines} hideFileMeta />
+									</div>
 								) : preview.contentKind === "markdown" ? (
-									<div className="artifact-preview-box">
+									<article className="doc-sheet">
 										<SafeMarkdown text={preview.content} />
 										{preview.truncated && (
-											<div className="field-hint" style={{ marginTop: 8 }}>
-												内容较长已截断显示。
+											<div className="field-hint" style={{ marginTop: 14 }}>
+												内容较长，仅展示前段。
 											</div>
 										)}
-									</div>
+									</article>
 								) : (
-									<pre className="decision-preview" style={{ maxHeight: 340 }}>
+									<pre className="doc-plain">
 										{preview.content}
-										{preview.truncated ? "\n…（内容已截断）" : ""}
+										{preview.truncated ? "\n…（内容较长已截断）" : ""}
 									</pre>
 								)
 							) : (
@@ -221,124 +247,128 @@ export function WorkerPanel({ detail, onClose, onStopRun, onFollowUp }: WorkerPa
 							)
 						) : null}
 					</div>
-				)}
-
-				{/* Latest Result Summary */}
-				{detail.latestResultText && (
+				</div>
+			) : (
+				<div className="panel-scroll">
 					<div>
 						<div className="panel-section-title">
-							<span>最新汇报摘要</span>
+							<span>{detail.title}</span>
 						</div>
-						<div className="artifact-preview-box">
-							<SafeMarkdown text={detail.latestResultText} />
-						</div>
+						{detail.latestResultText ? (
+							<div className="detail-summary">
+								<SafeMarkdown text={detail.latestResultText} />
+							</div>
+						) : (
+							<div className="field-hint">后台正在整理结果，完成后会在这里汇总。</div>
+						)}
 					</div>
-				)}
 
-				{/* Collapsible Tool Progress */}
-				{detail.tools.length > 0 && (
-					<div>
-						<button
-							type="button"
-							className="panel-section-title"
-							style={{ width: "100%", border: "none", background: "transparent", padding: 0, cursor: "pointer" }}
-							onClick={() => setToolsOpen((v) => !v)}
-						>
-							<span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-								{toolsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-								<span>执行步骤 ({detail.tools.length})</span>
-							</span>
-						</button>
-						{toolsOpen && (
+					{detail.tools.length > 0 && (
+						<div>
+							<div className="panel-section-title">
+								<span>处理过程（{detail.tools.length} 步）</span>
+								<button type="button" className="text-toggle-btn" onClick={() => setShowRawTools((v) => !v)}>
+									{showRawTools ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+									<span>{showRawTools ? "隐藏技术细节" : "查看技术细节"}</span>
+								</button>
+							</div>
 							<div className="tool-list">
-								{detail.tools.map((t) => (
-									<div key={`${t.runId}-${t.toolCallId}`} className="tool-item">
-										{t.isError ? (
-											<XCircle size={13} style={{ color: "var(--accent-red)", flexShrink: 0 }} />
-										) : t.status === "completed" ? (
-											<CheckCircle2 size={13} style={{ color: "var(--accent-green)", flexShrink: 0 }} />
-										) : (
-											<FileCode2 size={13} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
-										)}
-										<span className="tool-item-name">{t.toolName}</span>
-										<span className="tool-item-path" title={t.targetPath ?? t.errorSummary ?? t.status}>
-											{t.targetPath ?? t.errorSummary ?? t.status}
-										</span>
-										{t.durationMs !== undefined && (
-											<span style={{ fontSize: 11, color: "var(--text-muted)", flexShrink: 0 }}>
-												{t.durationMs}ms
+								{detail.tools.map((t) => {
+									const label = TOOL_LABEL[t.toolName] ?? t.toolName;
+									return (
+										<div key={`${t.runId}-${t.toolCallId}`} className="tool-item">
+											{t.isError ? (
+												<XCircle size={14} style={{ color: "var(--accent-red)", flexShrink: 0 }} />
+											) : t.status === "completed" ? (
+												<CheckCircle2 size={14} style={{ color: "var(--accent-green)", flexShrink: 0 }} />
+											) : (
+												<FileCode2 size={14} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+											)}
+											<span className="tool-item-label">{label}</span>
+											<span className="tool-item-path" title={t.targetPath ?? t.errorSummary ?? ""}>
+												{t.targetPath ?? t.errorSummary ?? (t.isError ? "未完成" : "")}
 											</span>
-										)}
+											{showRawTools && (
+												<span className="tool-item-tech">
+													{t.toolName}
+													{t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
+												</span>
+											)}
+										</div>
+									);
+								})}
+							</div>
+						</div>
+					)}
+
+					{detail.resolvedDecisions.length > 0 && (
+						<div>
+							<div className="panel-section-title">
+								<span>已处理确认（{detail.resolvedDecisions.length}）</span>
+							</div>
+							<div className="tool-list">
+								{detail.resolvedDecisions.map((d) => (
+									<div
+										key={d.askId}
+										className="tool-item"
+										style={{ flexDirection: "column", alignItems: "flex-start", gap: 3 }}
+									>
+										<div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
+											<span
+												className={
+													d.status === "approved" || d.status === "answered" ? "pill green" : "pill"
+												}
+											>
+												{d.status === "approved"
+													? "已允许"
+													: d.status === "denied"
+														? "已拒绝"
+														: d.status === "answered"
+															? "已回答"
+															: d.status}
+											</span>
+											<span className="tool-item-label">
+												{d.kind === "question" ? "问答确认" : (TOOL_LABEL[d.toolName ?? ""] ?? "操作确认")}
+											</span>
+										</div>
+										{d.decisionNote && <div className="field-hint">备注：{d.decisionNote}</div>}
 									</div>
 								))}
 							</div>
-						)}
-					</div>
-				)}
-
-				{/* Resolved Decisions History */}
-				{detail.resolvedDecisions.length > 0 && (
-					<div>
-						<div className="panel-section-title">
-							<span>已处理决策 ({detail.resolvedDecisions.length})</span>
 						</div>
-						<div className="tool-list">
-							{detail.resolvedDecisions.map((d) => (
-								<div
-									key={d.askId}
-									className="tool-item"
-									style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
-								>
-									<div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
-										<span className="pill">{d.kind === "approval" ? "审批" : "问答"}</span>
-										<span
-											className={
-												d.status === "approved" || d.status === "answered" ? "pill green" : "pill red"
-											}
-										>
-											{d.status === "approved"
-												? "已允许"
-												: d.status === "denied"
-													? "已拒绝"
-													: d.status === "answered"
-														? "已回答"
-														: d.status}
-										</span>
-										{d.toolName && <span className="tool-item-name">{d.toolName}</span>}
-									</div>
-									{d.decisionNote && <div className="field-hint">备注：{d.decisionNote}</div>}
-								</div>
-							))}
-						</div>
-					</div>
-				)}
-			</div>
+					)}
+				</div>
+			)}
 
-			{/* Follow-up composer targeting the ORIGINAL Worker */}
+			{/* Follow-up composer explicitly tied to the active artifact/task */}
 			<div className="panel-followup">
-				<textarea
-					placeholder={activeRun ? "补充要求（将在当前运行中插话）" : "继续交代此 Worker 修改或完善…"}
-					value={followUpText}
-					disabled={sending}
-					onChange={(e) => setFollowUpText(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-							e.preventDefault();
-							void submitFollowUp();
-						}
-					}}
-				/>
-				<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-					<span className="field-hint">{activeRun ? "将发送至当前运行" : "将由原 Worker 续办"}</span>
+				<div className="followup-target">
+					<span>{activeRun ? "补充要求到：" : "继续修改："}</span>
+					<strong>{targetLabel}</strong>
+				</div>
+				<div className="followup-row">
+					<textarea
+						rows={2}
+						placeholder={activeRun ? "输入补充说明…" : "例如：把行动项按优先级重新排序"}
+						value={followUpText}
+						disabled={sending}
+						onChange={(e) => setFollowUpText(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+								e.preventDefault();
+								void submitFollowUp();
+							}
+						}}
+					/>
 					<button
 						type="button"
-						className="btn btn-primary"
-						style={{ height: 28, fontSize: 12 }}
+						className="send-btn"
+						title={activeRun ? "补充要求" : "继续修改"}
+						aria-label={activeRun ? "补充要求" : "继续修改"}
 						disabled={sending || !followUpText.trim()}
 						onClick={() => void submitFollowUp()}
 					>
-						<Send size={12} />
-						<span>{activeRun ? "补充要求" : "继续修改"}</span>
+						<Send size={13} />
 					</button>
 				</div>
 			</div>

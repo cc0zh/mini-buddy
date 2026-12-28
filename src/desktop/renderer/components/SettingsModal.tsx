@@ -70,7 +70,9 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 							value={baseUrl}
 							onChange={(e) => setBaseUrl(e.target.value)}
 						/>
-						<span className="field-hint">本地免密钥模式仅允许回环地址（127.0.0.1 / localhost / ::1）。</span>
+						<span className="field-hint">
+							支持填写本地回环地址（127.0.0.1 / localhost / ::1）并选择免密钥模式；远程服务请填写环境变量名。
+						</span>
 					</div>
 
 					<div className="field-row">

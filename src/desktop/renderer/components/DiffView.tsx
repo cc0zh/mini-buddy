@@ -1,9 +1,12 @@
 import type { DiffLine } from "../../shared/contracts.ts";
 
-export function DiffView({ lines }: { lines: DiffLine[] }) {
+export function DiffView({ lines, hideFileMeta = false }: { lines: DiffLine[]; hideFileMeta?: boolean }) {
+	const visible = hideFileMeta
+		? lines.filter((l) => !(l.type === "meta" && (l.text.startsWith("--- ") || l.text.startsWith("+++ "))))
+		: lines;
 	return (
 		<section className="diff-box" aria-label="文件变更对比">
-			{lines.map((line, idx) => {
+			{visible.map((line, idx) => {
 				if (line.type === "meta" || line.type === "hunk") {
 					return (
 						<div key={`${line.type}-${idx}`} className={`diff-row ${line.type}`}>

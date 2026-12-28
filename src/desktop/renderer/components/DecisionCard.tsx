@@ -1,12 +1,18 @@
-import { AlertTriangle, Check, FileCode2, HelpCircle, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, FileCode2, HelpCircle, X, XCircle } from "lucide-react";
 import { useState } from "react";
-import type { DecisionCardView } from "../../shared/contracts.ts";
+import type { DecisionCardView, SettledDecisionChatItem } from "../../shared/contracts.ts";
 import { DiffView } from "./DiffView.tsx";
 
 interface DecisionCardProps {
 	card: DecisionCardView;
 	onAnswer: (sessionId: string, askId: string, text: string) => Promise<void>;
 	onDecide: (sessionId: string, askId: string, approved: boolean, note?: string) => Promise<void>;
+}
+
+export function formatActionTitle(toolName?: string): string {
+	if (toolName === "file_patch") return "修改文件";
+	if (toolName === "file_write") return "新建文件";
+	return toolName ? `执行操作` : "确认操作";
 }
 
 export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
@@ -30,15 +36,13 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 			<section className="card decision-card question" data-testid={`question-card-${card.askId}`}>
 				<div className="decision-header">
 					<div className="decision-header-main">
-						<HelpCircle size={15} />
-						<span>
-							{card.ownerKind === "worker" ? `需要回答 · ${card.workerTitle ?? "后台任务"}` : "秘书向你提问"}
-						</span>
+						<HelpCircle size={15} className="decision-icon-blue" />
+						<span>{card.workerTitle ? `需要确认 · ${card.workerTitle}` : "想先跟你确认一下"}</span>
 					</div>
 					<span className="pill amber">等你回答</span>
 				</div>
 				<div className="decision-body">
-					<div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{card.prompt}</div>
+					<div className="decision-prompt">{card.prompt}</div>
 					{card.options && card.options.length > 0 && (
 						<div className="decision-options">
 							{card.options.map((opt, idx) => (
@@ -60,7 +64,7 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 					<input
 						type="text"
 						className="note-input"
-						placeholder="选择上方选项，或直接输入你的回答"
+						placeholder="选择一项，或直接输入你的回答"
 						value={answerText}
 						disabled={busy}
 						onChange={(e) => setAnswerText(e.target.value)}
@@ -85,14 +89,15 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 		);
 	}
 
-	const isPatch = card.toolName === "file_patch";
-	const actionLabel = isPatch
-		? "申请修改现有文件"
-		: card.toolName === "file_write"
-			? "申请新建文件"
-			: `申请执行 ${card.toolName ?? "操作"}`;
+	const actionLabel =
+		card.toolName === "file_patch"
+			? "申请修改现有文件"
+			: card.toolName === "file_write"
+				? "申请新建文件"
+				: "申请执行操作";
 	const handleDecision = async (approved: boolean) => {
 		if (busy) return;
+		if (approved && card.blocked) return;
 		setBusy(true);
 		try {
 			await onDecide(card.sessionId, card.askId, approved, note.trim() || undefined);
@@ -105,35 +110,39 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 		<section className="card decision-card approval" data-testid={`approval-card-${card.askId}`}>
 			<div className="decision-header">
 				<div className="decision-header-main">
-					<AlertTriangle size={15} />
+					<AlertTriangle size={15} className="decision-icon-amber" />
 					<span>{actionLabel}</span>
 					{card.workerTitle && <span className="pill">{card.workerTitle}</span>}
 				</div>
-				<span className="pill amber">精确审批 · 仅本次</span>
+				<span className="pill amber">仅本次生效</span>
 			</div>
 			<div className="decision-body">
+				{card.warning && (
+					<div className="conflict-banner" role="alert">
+						<AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+						<span>{card.warning}</span>
+					</div>
+				)}
 				{card.targetPath && (
-					<div className="decision-target">
+					<div className="decision-target" title={card.targetPath}>
 						<FileCode2 size={14} style={{ flexShrink: 0 }} />
 						<span>{card.targetPath}</span>
 					</div>
 				)}
 				{card.diffLines && card.diffLines.length > 0 ? (
-					<DiffView lines={card.diffLines} />
+					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
 					<pre className="decision-preview">{card.previewText}</pre>
 				) : (
-					<div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{card.prompt}</div>
+					<div className="decision-prompt">{card.prompt}</div>
 				)}
-				{card.isTruncated && (
-					<div className="field-hint">提示：内容较长已按上限截断展示，确认前可核对目标路径。</div>
-				)}
+				{card.isTruncated && <div className="field-hint">内容较长已按上限截断展示，确认前可核对目标路径。</div>}
 			</div>
 			<div className="decision-footer">
 				<input
 					type="text"
 					className="note-input"
-					placeholder="可选备注（说明拒绝原因或修改建议）"
+					placeholder="可选备注（说明拒绝原因或修改意见）"
 					value={note}
 					disabled={busy}
 					onChange={(e) => setNote(e.target.value)}
@@ -142,11 +151,47 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 					<X size={14} />
 					<span>拒绝</span>
 				</button>
-				<button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleDecision(true)}>
+				<button
+					type="button"
+					className="btn btn-primary"
+					disabled={busy || Boolean(card.blocked)}
+					title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : undefined}
+					onClick={() => void handleDecision(true)}
+				>
 					<Check size={14} />
 					<span>允许本次</span>
 				</button>
 			</div>
 		</section>
+	);
+}
+
+const SETTLED_LABEL: Record<string, string> = {
+	approved: "已允许",
+	denied: "已拒绝",
+	answered: "已回答",
+	revoked: "已撤销",
+	expired: "已过期",
+	cancelled: "已取消",
+};
+
+export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) {
+	const ok = item.status === "approved" || item.status === "answered";
+	const Icon = ok ? CheckCircle2 : XCircle;
+	const label = SETTLED_LABEL[item.status] ?? item.status;
+	const what =
+		item.decisionKind === "question"
+			? item.responseText || "已完成问答"
+			: `${formatActionTitle(item.toolName)}${item.targetPath ? ` ${item.targetPath}` : ""}`;
+
+	return (
+		<div className="settled-row" data-testid={`settled-decision-${item.askId}`}>
+			<Icon size={14} className={ok ? "settled-icon-ok" : "settled-icon-muted"} style={{ flexShrink: 0 }} />
+			<span className="settled-badge">{label}</span>
+			<span className="settled-text" title={what}>
+				{what}
+			</span>
+			{item.decisionNote && <span className="settled-note">备注：{item.decisionNote}</span>}
+		</div>
 	);
 }
