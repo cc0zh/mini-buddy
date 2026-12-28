@@ -370,15 +370,18 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 		first.runtime.createSession({ id: "s-q" });
 		// Seed 2 queued runs directly to simulate persisted backlog across restart.
 		const db = new DatabaseSync(dbPath);
-		const now = Date.now();
-		db.prepare("UPDATE sessions SET next_seq = 10 WHERE id = 's-q'").run();
-		db.prepare(
-			"INSERT INTO runs (id, session_id, epoch, status, prompt_text, cancel_requested, created_at, updated_at) VALUES ('q1', 's-q', 2, 'queued', 'First queued', 0, ?, ?)",
-		).run(now, now);
-		db.prepare(
-			"INSERT INTO runs (id, session_id, epoch, status, prompt_text, cancel_requested, created_at, updated_at) VALUES ('q2', 's-q', 3, 'queued', 'Second queued', 0, ?, ?)",
-		).run(now + 1, now + 1);
-		db.close();
+		try {
+			const now = Date.now();
+			db.prepare("UPDATE sessions SET next_seq = 10 WHERE id = 's-q'").run();
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, max_turns, max_tool_calls, cancel_requested, created_at, updated_at) VALUES ('q1', 's-q', 2, 'queued', 'First queued', 8, 16, 0, ?, ?)",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, max_turns, max_tool_calls, cancel_requested, created_at, updated_at) VALUES ('q2', 's-q', 3, 'queued', 'Second queued', 8, 16, 0, ?, ?)",
+			).run(now + 1, now + 1);
+		} finally {
+			db.close();
+		}
 		first.runtime.close();
 
 		const second = await createRt({ dbPath, baseUrl: gw.baseUrl, maxConcurrentRuns: 1 });
@@ -470,14 +473,17 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 		// Interrupted head blocks queue until explicitly cancelled
 		runtime.close();
 		const db = new DatabaseSync(dbPath);
-		const now = Date.now();
-		db.prepare(
-			"INSERT INTO runs (id, session_id, epoch, status, prompt_text, cancel_requested, created_at, started_at, updated_at) VALUES ('int1', 'sB', 50, 'running', 'crashed', 0, ?, ?, ?)",
-		).run(now, now, now);
-		db.prepare(
-			"INSERT INTO runs (id, session_id, epoch, status, prompt_text, cancel_requested, created_at, updated_at) VALUES ('afterInt', 'sB', 51, 'queued', 'after_int', 0, ?, ?)",
-		).run(now + 1, now + 1);
-		db.close();
+		try {
+			const now = Date.now();
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, max_turns, max_tool_calls, cancel_requested, created_at, started_at, updated_at) VALUES ('int1', 'sB', 50, 'running', 'crashed', 8, 16, 0, ?, ?, ?)",
+			).run(now, now, now);
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, max_turns, max_tool_calls, cancel_requested, created_at, updated_at) VALUES ('afterInt', 'sB', 51, 'queued', 'after_int', 8, 16, 0, ?, ?)",
+			).run(now + 1, now + 1);
+		} finally {
+			db.close();
+		}
 
 		const reopened = await createRt({ dbPath, baseUrl: gw.baseUrl });
 		expect(reopened.recovery.interruptedRuns).toBe(1);

@@ -33,12 +33,63 @@ function getPaths(dirArg: string): DemoPaths {
 function ensureQuote(paths: DemoPaths): void {
 	fs.mkdirSync(paths.docsDir, { recursive: true });
 	if (!fs.existsSync(paths.quoteFile)) {
-		fs.writeFileSync(paths.quoteFile, "unit_price=120\nseats=5\nyears=1\ndiscount_3yr=0.15\n", "utf8");
+		fs.writeFileSync(
+			paths.quoteFile,
+			"unit_price=120\nbasic_price=80\nseats=5\nyears=1\ndiscount_3yr=0.15\n",
+			"utf8",
+		);
 	}
 }
 
 function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
 	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function sendMultiToolCalls(
+	res: http.ServerResponse,
+	calls: Array<{ callId: string; name: string; args: Record<string, unknown> }>,
+	id: string,
+) {
+	res.writeHead(200, { "content-type": "text/event-stream" });
+	calls.forEach((c, idx) => {
+		const raw = JSON.stringify(c.args);
+		const itemId = `fc_${c.callId}`;
+		sse(res, "response.output_item.added", {
+			type: "response.output_item.added",
+			output_index: idx,
+			item: {
+				id: itemId,
+				type: "function_call",
+				call_id: c.callId,
+				name: c.name,
+				arguments: "",
+				status: "in_progress",
+			},
+		});
+		sse(res, "response.function_call_arguments.delta", {
+			type: "response.function_call_arguments.delta",
+			item_id: itemId,
+			output_index: idx,
+			delta: raw,
+		});
+		sse(res, "response.output_item.done", {
+			type: "response.output_item.done",
+			output_index: idx,
+			item: {
+				id: itemId,
+				type: "function_call",
+				call_id: c.callId,
+				name: c.name,
+				arguments: raw,
+				status: "completed",
+			},
+		});
+	});
+	sse(res, "response.completed", {
+		type: "response.completed",
+		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
+	});
+	res.end();
 }
 
 function sendToolCall(
@@ -48,30 +99,7 @@ function sendToolCall(
 	args: Record<string, unknown>,
 	id: string,
 ) {
-	const raw = JSON.stringify(args);
-	const itemId = `fc_${callId}`;
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: "", status: "in_progress" },
-	});
-	sse(res, "response.function_call_arguments.delta", {
-		type: "response.function_call_arguments.delta",
-		item_id: itemId,
-		output_index: 0,
-		delta: raw,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: raw, status: "completed" },
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
+	sendMultiToolCalls(res, [{ callId, name, args }], id);
 }
 
 function sendText(res: http.ServerResponse, text: string, id: string) {
@@ -120,6 +148,45 @@ function startLocalGateway(): Promise<{ baseUrl: string; getRequestCount: () => 
 			const outputs = items.filter((i) => i.type === "function_call_output");
 			const users = items.filter((i) => i.role === "user");
 			const latestUser = users.length > 0 ? JSON.stringify(users[users.length - 1].content ?? "") : "";
+
+			// Wait-for-plan scenario: model emits [calculate(guessed Pro), ask_user] in the same batch!
+			if (users.some((u) => JSON.stringify(u.content ?? "").includes("选择套餐"))) {
+				const quoteOut = outputs.find((o) => String(o.output ?? "").includes("unit_price="));
+				if (!quoteOut) {
+					sendToolCall(res, "read_quote", "file_read", { path: "quote.txt" }, `r_${requests}`);
+					return;
+				}
+				const askOut = outputs.find((o) => String(o.call_id ?? "") === "ask_plan");
+				if (!askOut) {
+					sendMultiToolCalls(
+						res,
+						[
+							{ callId: "calc_guess", name: "calculate", args: { expression: "200 * 5" } },
+							{ callId: "ask_plan", name: "ask_user", args: { question: "请选择套餐：Basic 或 Pro？" } },
+						],
+						`r_${requests}`,
+					);
+					return;
+				}
+				const chosenCalc = outputs.find((o) => String(o.call_id ?? "") === "calc_chosen");
+				if (!chosenCalc) {
+					const ans = String(askOut.output ?? "").trim();
+					const match = String(quoteOut.output ?? "").match(
+						ans.toLowerCase() === "basic" ? /basic_price=(\d+)/ : /unit_price=(\d+)/,
+					);
+					const seats = String(quoteOut.output ?? "").match(/seats=(\d+)/)?.[1] ?? "1";
+					sendToolCall(
+						res,
+						"calc_chosen",
+						"calculate",
+						{ expression: `${match?.[1] ?? 0} * ${seats}` },
+						`r_${requests}`,
+					);
+					return;
+				}
+				sendText(res, `已按所选套餐 ${String(askOut.output).trim()} 核算：${chosenCalc.output}`, `r_${requests}`);
+				return;
+			}
 
 			// Follow-up turn ("换成三年呢"): relies strictly on prior history — never re-reads quote.txt!
 			if (latestUser.includes("三年")) {
@@ -209,8 +276,11 @@ function printSummary(runtime: ReturnType<typeof openRuntime>["runtime"], sessio
 	console.log(`Session: ${sessionId} | messages=${hist.length} | gatewayRequests=${gwRequests}`);
 	for (const r of runs) {
 		console.log(
-			`  Run ${r.id} (epoch=${r.epoch}): status=${r.status} prompt="${r.promptText}" result="${r.resultText ?? ""}"`,
+			`  Run ${r.id} (epoch=${r.epoch}): status=${r.status} turns=${r.turnsUsed}/${r.maxTurns} tools=${r.toolCallsUsed}/${r.maxToolCalls} prompt="${r.promptText}" result="${r.resultText ?? ""}"`,
 		);
+	}
+	for (const p of runtime.getPendingRequests(sessionId, false)) {
+		console.log(`  Pending [${p.kind}] askId=${p.id} tool=${p.toolName} prompt="${p.prompt}"`);
 	}
 }
 
@@ -252,7 +322,29 @@ async function main(): Promise<void> {
 			printSummary(runtime, sessionId, gw.getRequestCount());
 			return;
 		}
-		console.log("Usage: node src/dev/runtime-demo.ts <start|status|ask> --dir <path> [--prompt <text>]");
+		if (cmd === "wait-start") {
+			ensureQuote(paths);
+			const tools = [createFileReadTool({ allowedRoots: [paths.docsDir] }), createCalculateTool()];
+			runtime.createSession({ id: sessionId, title: "Quote waiting demo", tools });
+			const sub = runtime.submit(sessionId, "读取报价并先让用户选择套餐再核算。");
+			await runtime.waitForRun(sessionId, sub.runId);
+			printSummary(runtime, sessionId, gw.getRequestCount());
+			return;
+		}
+		if (cmd === "answer") {
+			const askId = getFlag(argv, "--ask");
+			const text = getFlag(argv, "--text");
+			if (!askId || !text) throw new Error("answer requires --ask <id> and --text <value>.");
+			const tools = [createFileReadTool({ allowedRoots: [paths.docsDir] }), createCalculateTool()];
+			runtime.configureSession(sessionId, { tools });
+			const res = runtime.answer(sessionId, askId, text);
+			if (res.ok && res.runId) await runtime.waitForRun(sessionId, res.runId);
+			printSummary(runtime, sessionId, gw.getRequestCount());
+			return;
+		}
+		console.log(
+			"Usage: node src/dev/runtime-demo.ts <start|status|ask|wait-start|answer> --dir <path> [--prompt <text>] [--ask <id> --text <value>]",
+		);
 		process.exitCode = cmd ? 1 : 0;
 	} finally {
 		runtime.close();

@@ -1,18 +1,37 @@
 import { randomUUID } from "node:crypto";
 import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { Agent, AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "../engine/index.ts";
-import { type AgentExecutionLimits, type AgentLimitReached, createConversationAgent } from "../model/index.ts";
+import {
+	type Agent,
+	type AgentEvent,
+	type AgentMessage,
+	type AgentTool,
+	type AgentToolCall,
+	runToolCall,
+	type StreamFn,
+} from "../engine/index.ts";
+import {
+	type AgentExecutionLimits,
+	type AgentLimitReached,
+	createConversationAgent,
+	DEFAULT_MAX_TOOL_CALLS,
+	DEFAULT_MAX_TURNS,
+} from "../model/index.ts";
+import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import { RuntimeStore } from "./store.ts";
 import type {
 	CreateSessionOptions,
+	PendingRequestRecord,
 	RecoverySummary,
+	ReplyOptions,
+	ReplyResult,
 	RunInputRecord,
 	RunRecord,
 	RuntimeEvent,
 	RuntimeEventListener,
 	RuntimeEventType,
 	RuntimeOptions,
+	RuntimeToolSpec,
 	SessionExecutionBinding,
 	SessionRecord,
 	SteerRunResult,
@@ -20,15 +39,17 @@ import type {
 	StoredMessageRecord,
 	SubmitRunOptions,
 	SubmitRunResult,
+	ToolBindingEntry,
 } from "./types.ts";
 
 interface ResolvedBinding {
-	tools: AgentTool<any>[];
+	tools: RuntimeToolSpec[];
 	limits?: AgentExecutionLimits;
 	model: Model<Api>;
 	authSource: string;
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
+	questionTtlMs?: number;
 }
 
 interface PendingSteer {
@@ -40,10 +61,16 @@ interface ActiveRunContext {
 	sessionId: string;
 	runId: string;
 	epoch: number;
+	kind: "prompt" | "continue";
 	agent: Agent;
 	authSource: string;
 	cancelled: boolean;
+	suspend?: { kind: "waiting_input" | "waiting_approval"; askId: string; toolCallId: string };
 	sawInitialPromptUser: boolean;
+	turnsUsed: number;
+	toolCallsUsed: number;
+	maxTurns: number;
+	maxToolCalls: number;
 	inFlightSteers: PendingSteer[];
 	consumedAwaitingRequest: PendingSteer[];
 	limitHit?: AgentLimitReached;
@@ -52,6 +79,25 @@ interface ActiveRunContext {
 	lastAssistantText?: string;
 	promise: Promise<void>;
 	resolvePromise: () => void;
+}
+
+function isRuntimeToolSpec(entry: ToolBindingEntry): entry is RuntimeToolSpec {
+	return typeof entry === "object" && entry !== null && "tool" in entry && typeof entry.tool?.execute === "function";
+}
+
+function normalizeTools(input: readonly ToolBindingEntry[] | undefined): RuntimeToolSpec[] {
+	if (!input) return [];
+	const seen = new Set<string>();
+	const specs: RuntimeToolSpec[] = [];
+	for (const entry of input) {
+		const spec = isRuntimeToolSpec(entry) ? entry : { tool: entry };
+		if (seen.has(spec.tool.name)) {
+			throw new Error(`Duplicate tool name "${spec.tool.name}" in session binding.`);
+		}
+		seen.add(spec.tool.name);
+		specs.push(spec);
+	}
+	return specs;
 }
 
 function extractAssistantText(message: AssistantMessage): string {
@@ -79,13 +125,40 @@ function isTerminalRunStatus(status: RunRecord["status"]): boolean {
 	return status === "completed" || status === "failed" || status === "cancelled";
 }
 
+function resolveLimit(val: number | undefined, fallback: number, name: string): number {
+	const resolved = val ?? fallback;
+	if (!Number.isSafeInteger(resolved) || resolved <= 0) {
+		throw new Error(`Invalid execution limit ${name}: expected positive integer.`);
+	}
+	return resolved;
+}
+
+function makeErrorToolResult(
+	toolCallId: string,
+	toolName: string,
+	text: string,
+	code: string,
+	now: number,
+): ToolResultMessage {
+	return {
+		role: "toolResult",
+		toolCallId,
+		toolName,
+		content: [{ type: "text", text }],
+		details: { code },
+		isError: true,
+		timestamp: now,
+	};
+}
+
 /**
- * Minimal M2-1 Runtime:
+ * M2 Runtime coordinator:
  * - Single SQLite store with short atomic transactions (WAL + synchronous=FULL)
- * - Isolated sessions, FIFO queued runs vs mid-run steering (3-stage delivery tracking)
- * - Targeted stop by `(sessionId, runId)` with monotonic `epoch` fencing
- * - Pure side-effect-free `openRuntime()` recovery (`running -> interrupted`)
- * - Reuses M1 `createConversationAgent` without touching vendored Pi
+ * - Isolated sessions, FIFO queued runs vs mid-run steering (3-stage tracking)
+ * - Batch-preflight `ask_user` & single-operation `approval` suspension (ordinary batches stay parallel)
+ * - `ready` intermediate state separating persisted reply from active execution slot
+ * - Persistent remaining `maxTurns` / `maxToolCalls` across fresh Agent rebuilds
+ * - Epoch & instance-reference fencing against stale/late/duplicate callbacks
  */
 export class Runtime {
 	private readonly store: RuntimeStore;
@@ -97,6 +170,8 @@ export class Runtime {
 	private readonly defaultStreamFn?: StreamFn;
 	private readonly defaultFetch?: FetchFunction;
 	private readonly defaultLimits?: AgentExecutionLimits;
+	private readonly defaultQuestionTtlMs?: number;
+	private readonly defaultApprovalTtlMs?: number;
 	private readonly maxConcurrentRuns: number;
 
 	private readonly bindings = new Map<string, ResolvedBinding>();
@@ -114,6 +189,8 @@ export class Runtime {
 		this.defaultStreamFn = options.streamFn;
 		this.defaultFetch = options.fetch;
 		this.defaultLimits = options.defaultLimits;
+		this.defaultQuestionTtlMs = options.defaultQuestionTtlMs;
+		this.defaultApprovalTtlMs = options.defaultApprovalTtlMs;
 		const cap = options.maxConcurrentRuns ?? 4;
 		if (!Number.isSafeInteger(cap) || cap <= 0) {
 			throw new Error(`Invalid maxConcurrentRuns: expected positive integer, got ${cap}.`);
@@ -143,7 +220,7 @@ export class Runtime {
 			try {
 				listener(event);
 			} catch {
-				// Observer errors must not break runtime transitions.
+				// Observer errors must not break runtime state transitions.
 			}
 		}
 	}
@@ -158,6 +235,7 @@ export class Runtime {
 			authSource: this.defaultAuthSource,
 			streamFn: this.defaultStreamFn,
 			fetch: this.defaultFetch,
+			questionTtlMs: this.defaultQuestionTtlMs,
 		};
 	}
 
@@ -167,13 +245,16 @@ export class Runtime {
 	}
 
 	/**
-	 * Side-effect-free recovery: marks orphaned `running` runs as `interrupted`.
-	 * Never fires model requests, executes tools, or auto-starts queued runs.
+	 * Side-effect-free recovery:
+	 * - Expires overdue pending/unconsumed approval requests cleanly.
+	 * - Transitions orphaned `running` runs to `interrupted`.
+	 * - Preserves `waiting_input`, `waiting_approval`, `ready`, and `queued` untouched.
 	 */
 	recover(): RecoverySummary {
 		this.assertOpen();
+		const expiredRequests = this.expireDueRequests();
 		let interruptedRuns = 0;
-		for (const run of this.store.listRunningRuns()) {
+		for (const run of this.store.listRunsByStatus("running")) {
 			if (this.activeByRun.has(run.id)) continue;
 			const updated = this.store.transitionRunStatus(run.sessionId, run.id, ["running"], "interrupted", {
 				expectedEpoch: run.epoch,
@@ -183,13 +264,57 @@ export class Runtime {
 			interruptedRuns++;
 			this.emit(run.sessionId, "run.interrupted", { runId: run.id, epoch: run.epoch }, run.id);
 		}
-		return { interruptedRuns, queuedRuns: this.store.countQueuedRuns() };
+		return {
+			interruptedRuns,
+			readyRuns: this.store.countRunsByStatus(["ready"]),
+			waitingRuns: this.store.countRunsByStatus(["waiting_input", "waiting_approval"]),
+			expiredRequests,
+			queuedRuns: this.store.countRunsByStatus(["queued"]),
+		};
+	}
+
+	private expireDueRequests(): number {
+		const expired = this.store.expireDuePendingRequests(this.now());
+		for (const req of expired) {
+			this.emit(
+				req.sessionId,
+				"ask.expired",
+				{ askId: req.id, kind: req.kind, toolCallId: req.toolCallId },
+				req.runId,
+			);
+			const run = this.store.getRun(req.sessionId, req.runId);
+			if (!run) continue;
+			if (run.status === "waiting_input" || run.status === "waiting_approval") {
+				if (run.epoch !== req.epoch) continue;
+				const reason =
+					req.kind === "question"
+						? "Question expired before user replied."
+						: "Approval request expired before user decided.";
+				const stored = this.store.appendMessage(
+					req.sessionId,
+					makeErrorToolResult(req.toolCallId, req.toolName, reason, "REQUEST_EXPIRED", this.now()),
+					req.runId,
+					this.getBinding(req.sessionId).authSource,
+				);
+				this.store.setPendingResultMessageId(req.id, stored.id);
+				this.fillMissingToolResults(req.sessionId, req.runId, reason);
+				this.store.transitionRunStatus(req.sessionId, req.runId, ["waiting_input", "waiting_approval"], "failed", {
+					expectedEpoch: req.epoch,
+					errorSummary: reason,
+					setFinishedAt: true,
+				});
+				this.discardRemainingInputs(req.sessionId, req.runId);
+				this.emit(req.sessionId, "run.failed", { errorSummary: reason, code: "REQUEST_EXPIRED" }, req.runId);
+			}
+		}
+		return expired.length;
 	}
 
 	createSession(options: CreateSessionOptions = {}): SessionRecord {
 		this.assertOpen();
 		const id = options.id?.trim() || `sess_${randomUUID()}`;
 		const model = options.model ?? this.defaultModel;
+		const tools = normalizeTools(options.tools);
 		const { session, event } = this.store.createSession({
 			id,
 			title: options.title,
@@ -200,12 +325,13 @@ export class Runtime {
 			modelBaseUrl: model.baseUrl || undefined,
 		});
 		this.bindings.set(session.id, {
-			tools: options.tools ? [...options.tools] : [],
+			tools,
 			limits: options.limits ?? this.defaultLimits,
 			model,
 			authSource: options.authSource ?? this.defaultAuthSource,
 			streamFn: options.streamFn ?? this.defaultStreamFn,
 			fetch: options.fetch ?? this.defaultFetch,
+			questionTtlMs: options.questionTtlMs ?? this.defaultQuestionTtlMs,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -218,12 +344,13 @@ export class Runtime {
 		}
 		const prev = this.getBinding(sessionId);
 		this.bindings.set(sessionId, {
-			tools: binding.tools !== undefined ? [...binding.tools] : prev.tools,
+			tools: binding.tools !== undefined ? normalizeTools(binding.tools) : prev.tools,
 			limits: binding.limits ?? prev.limits,
 			model: binding.model ?? prev.model,
 			authSource: binding.authSource ?? prev.authSource,
 			streamFn: binding.streamFn ?? prev.streamFn,
 			fetch: binding.fetch ?? prev.fetch,
+			questionTtlMs: binding.questionTtlMs ?? prev.questionTtlMs,
 		});
 	}
 
@@ -257,6 +384,12 @@ export class Runtime {
 		return this.store.listInputs(sessionId, runId);
 	}
 
+	getPendingRequests(sessionId?: string, includeResolved = false): PendingRequestRecord[] {
+		this.assertOpen();
+		this.expireDueRequests();
+		return this.store.listPendingRequests(sessionId, includeResolved);
+	}
+
 	listEvents(sessionId: string, runId?: string): RuntimeEvent[] {
 		this.assertOpen();
 		return this.store.listEvents(sessionId, runId);
@@ -278,10 +411,6 @@ export class Runtime {
 		}
 	}
 
-	/**
-	 * Submit a new prompt run in a session.
-	 * Activates automatic queue advancement for this session during the current runtime lifetime.
-	 */
 	submit(sessionId: string, prompt: string, options: SubmitRunOptions = {}): SubmitRunResult {
 		this.assertOpen();
 		if (typeof prompt !== "string" || prompt.trim().length === 0) {
@@ -290,41 +419,76 @@ export class Runtime {
 		if (!this.store.getSession(sessionId)) {
 			throw new Error(`Session "${sessionId}" not found.`);
 		}
-
+		this.expireDueRequests();
 		this.activatedSessions.add(sessionId);
+
+		const binding = this.getBinding(sessionId);
+		const maxTurns = resolveLimit(
+			options.limits?.maxTurns ?? binding.limits?.maxTurns ?? this.defaultLimits?.maxTurns,
+			DEFAULT_MAX_TURNS,
+			"maxTurns",
+		);
+		const maxToolCalls = resolveLimit(
+			options.limits?.maxToolCalls ?? binding.limits?.maxToolCalls ?? this.defaultLimits?.maxToolCalls,
+			DEFAULT_MAX_TOOL_CALLS,
+			"maxToolCalls",
+		);
+
 		const runId = options.runId?.trim() || `run_${randomUUID()}`;
 		const blocking = this.store.getBlockingRun(sessionId);
 		const slotAvailable = this.activeByRun.size < this.maxConcurrentRuns;
 
 		if (blocking || this.activeBySession.has(sessionId) || !slotAvailable) {
-			const run = this.store.createRun({ id: runId, sessionId, status: "queued", promptText: prompt });
+			const run = this.store.createRun({
+				id: runId,
+				sessionId,
+				status: "queued",
+				promptText: prompt,
+				maxTurns,
+				maxToolCalls,
+			});
 			this.emit(sessionId, "run.queued", { runId, epoch: run.epoch }, runId);
 			return { sessionId, runId, status: "queued", epoch: run.epoch };
 		}
 
-		const run = this.store.createRun({ id: runId, sessionId, status: "running", promptText: prompt });
-		this.emit(sessionId, "run.started", { runId, epoch: run.epoch }, runId);
-		this.launchRun(run, options.limits);
+		const run = this.store.createRun({
+			id: runId,
+			sessionId,
+			status: "running",
+			promptText: prompt,
+			maxTurns,
+			maxToolCalls,
+		});
+		this.emit(sessionId, "run.started", { runId, epoch: run.epoch, kind: "prompt" }, runId);
+		this.launchRun(run, "prompt");
 		return { sessionId, runId, status: "running", epoch: run.epoch };
 	}
 
 	/**
-	 * Explicitly kick off eligible queued runs across sessions (up to `maxConcurrentRuns`).
-	 * Once started, subsequent queued runs advance automatically as earlier runs settle.
+	 * Explicitly kick off eligible `ready` and `queued` runs across sessions (up to `maxConcurrentRuns`).
+	 * Once started, subsequent eligible runs advance automatically as earlier runs settle.
 	 */
 	startPending(): RunRecord[] {
 		this.assertOpen();
-		for (const sessionId of this.store.listQueuedSessions()) {
+		this.expireDueRequests();
+		for (const sessionId of this.store.listSessionsWithPendingWork()) {
 			this.activatedSessions.add(sessionId);
 		}
 		return this.pumpQueues();
 	}
 
-	/**
-	 * Inject a steering instruction into an actively running execution.
-	 * Persists `accepted` before enqueueing into Pi; tracks `consumed` (`message_end`)
-	 * and `sent_to_model` (`prepareRequest`) distinctly.
-	 */
+	/** Explicitly wake a specific `ready` run (if a global slot is free and old instance exited). */
+	resumeRun(sessionId: string, runId: string): RunRecord | undefined {
+		this.assertOpen();
+		this.expireDueRequests();
+		const run = this.store.getRun(sessionId, runId);
+		if (!run || run.status !== "ready") return undefined;
+		if (this.activeByRun.has(runId) || this.activeBySession.has(sessionId)) return undefined;
+		if (this.activeByRun.size >= this.maxConcurrentRuns) return undefined;
+		this.activatedSessions.add(sessionId);
+		return this.startReadyRun(run);
+	}
+
 	steer(sessionId: string, text: string, targetRunId?: string): SteerRunResult {
 		this.assertOpen();
 		if (typeof text !== "string" || text.trim().length === 0) {
@@ -347,8 +511,13 @@ export class Runtime {
 				reason: `Target run "${targetRunId}" is not active ("${active.runId}").`,
 			};
 		}
-		if (active.cancelled) {
-			return { sessionId, runId: active.runId, accepted: false, reason: "Active run is cancelling." };
+		if (active.cancelled || active.suspend) {
+			return {
+				sessionId,
+				runId: active.runId,
+				accepted: false,
+				reason: "Active run is cancelling or suspending and cannot accept steering.",
+			};
 		}
 
 		const inputId = `inp_${randomUUID()}`;
@@ -366,16 +535,316 @@ export class Runtime {
 		return { sessionId, runId: active.runId, inputId, accepted: true };
 	}
 
-	/**
-	 * Targeted cancellation by `(sessionId, runId)`.
-	 * Cancelling a queued run never disrupts an active run; wrong/finished stops no-op cleanly.
-	 */
+	answer(sessionId: string, askId: string, answerText: string, options: ReplyOptions = {}): ReplyResult {
+		this.assertOpen();
+		this.expireDueRequests();
+		if (typeof answerText !== "string" || answerText.trim().length === 0) {
+			return { ok: false, sessionId, askId, reason: "Answer text must not be empty." };
+		}
+		const req = this.store.getPendingRequest(askId);
+		if (!req) return { ok: false, sessionId, askId, reason: "Pending request not found." };
+		if (req.sessionId !== sessionId) {
+			return { ok: false, sessionId, askId, kind: req.kind, reason: "Request does not belong to this session." };
+		}
+		if (req.kind !== "question") {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				status: req.status,
+				reason: "This request is an action approval, not a question. Use decideApproval().",
+			};
+		}
+		if (req.status !== "pending") {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				status: req.status,
+				reason: `Question is already ${req.status}.`,
+			};
+		}
+		const run = this.store.getRun(sessionId, req.runId);
+		if (!run || run.status !== "waiting_input" || run.epoch !== req.epoch) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				reason: "Run is no longer waiting for input.",
+			};
+		}
+
+		const safeAnswer = this.redactor.text(answerText, 16_384);
+		const binding = this.getBinding(sessionId);
+		const tr: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: req.toolCallId,
+			toolName: req.toolName,
+			content: [{ type: "text", text: safeAnswer }],
+			details: { askId, kind: "question" },
+			isError: false,
+			timestamp: this.now(),
+		};
+
+		const updatedRun = this.store.transaction(() => {
+			const storedMsg = this.store.appendMessage(sessionId, tr, run.id, binding.authSource);
+			const updatedReq = this.store.resolvePendingRequest({
+				askId,
+				sessionId,
+				kind: "question",
+				status: "answered",
+				responseText: safeAnswer,
+				resultMessageId: storedMsg.id,
+			});
+			if (!updatedReq) return undefined;
+			return this.store.transitionRunStatus(sessionId, run.id, ["waiting_input"], "ready", {
+				expectedEpoch: run.epoch,
+				bumpEpoch: true,
+			});
+		});
+
+		if (!updatedRun) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: "question",
+				reason: "Question was already resolved.",
+			};
+		}
+
+		this.emit(sessionId, "ask.answered", { askId, toolCallId: req.toolCallId }, run.id);
+		this.emit(sessionId, "run.ready", { runId: run.id, epoch: updatedRun.epoch, cause: "answer" }, run.id);
+
+		let runStatus = updatedRun.status;
+		if (options.wake !== false) {
+			this.activatedSessions.add(sessionId);
+			const woken = this.resumeRun(sessionId, run.id);
+			if (woken) runStatus = woken.status;
+		}
+		return { ok: true, sessionId, runId: run.id, askId, kind: "question", status: "answered", runStatus };
+	}
+
+	decideApproval(
+		sessionId: string,
+		askId: string,
+		decision: { approved: boolean; note?: string },
+		options: ReplyOptions = {},
+	): ReplyResult {
+		this.assertOpen();
+		this.expireDueRequests();
+		const req = this.store.getPendingRequest(askId);
+		if (!req) return { ok: false, sessionId, askId, reason: "Pending request not found." };
+		if (req.sessionId !== sessionId) {
+			return { ok: false, sessionId, askId, kind: req.kind, reason: "Request does not belong to this session." };
+		}
+		if (req.kind !== "approval") {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				status: req.status,
+				reason: "This request is a question, not an approval. Use answer().",
+			};
+		}
+		if (req.status !== "pending") {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				status: req.status,
+				reason: `Approval request is already ${req.status}.`,
+			};
+		}
+		const run = this.store.getRun(sessionId, req.runId);
+		if (!run || run.status !== "waiting_approval" || run.epoch !== req.epoch) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: req.kind,
+				reason: "Run is no longer waiting for approval.",
+			};
+		}
+
+		const binding = this.getBinding(sessionId);
+		const targetStatus = decision.approved ? "approved" : "denied";
+
+		const updatedRun = this.store.transaction(() => {
+			let resultMessageId: number | undefined;
+			if (!decision.approved) {
+				const reason = decision.note?.trim()
+					? `Action "${req.toolName}" denied by user: ${this.redactor.text(decision.note.trim(), 512)}`
+					: `Action "${req.toolName}" denied by user.`;
+				const storedMsg = this.store.appendMessage(
+					sessionId,
+					makeErrorToolResult(req.toolCallId, req.toolName, reason, "APPROVAL_DENIED", this.now()),
+					run.id,
+					binding.authSource,
+				);
+				resultMessageId = storedMsg.id;
+			}
+			const updatedReq = this.store.resolvePendingRequest({
+				askId,
+				sessionId,
+				kind: "approval",
+				status: targetStatus,
+				decisionNote: decision.note,
+				resultMessageId,
+			});
+			if (!updatedReq) return undefined;
+			return this.store.transitionRunStatus(sessionId, run.id, ["waiting_approval"], "ready", {
+				expectedEpoch: run.epoch,
+				bumpEpoch: true,
+			});
+		});
+
+		if (!updatedRun) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: "approval",
+				reason: "Approval was already resolved.",
+			};
+		}
+
+		this.emit(
+			sessionId,
+			"approval.decided",
+			{ askId, toolCallId: req.toolCallId, toolName: req.toolName, approved: decision.approved },
+			run.id,
+		);
+		this.emit(sessionId, "run.ready", { runId: run.id, epoch: updatedRun.epoch, cause: "approval" }, run.id);
+
+		let runStatus = updatedRun.status;
+		if (options.wake !== false) {
+			this.activatedSessions.add(sessionId);
+			const woken = this.resumeRun(sessionId, run.id);
+			if (woken) runStatus = woken.status;
+		}
+		return { ok: true, sessionId, runId: run.id, askId, kind: "approval", status: targetStatus, runStatus };
+	}
+
+	revokeApproval(sessionId: string, askId: string, note?: string, options: ReplyOptions = {}): ReplyResult {
+		this.assertOpen();
+		const req = this.store.getPendingRequest(askId);
+		if (!req) return { ok: false, sessionId, askId, reason: "Pending request not found." };
+		if (req.sessionId !== sessionId) {
+			return { ok: false, sessionId, askId, kind: req.kind, reason: "Request does not belong to this session." };
+		}
+		if (req.kind !== "approval") {
+			return { ok: false, sessionId, askId, kind: req.kind, reason: "Only approvals can be revoked." };
+		}
+		if (req.consumedAt !== undefined) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: "approval",
+				status: req.status,
+				reason: "Approval already consumed.",
+			};
+		}
+		if (req.status !== "pending" && req.status !== "approved") {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: "approval",
+				status: req.status,
+				reason: `Approval is already ${req.status}.`,
+			};
+		}
+
+		const reason = note?.trim()
+			? `Approval revoked for "${req.toolName}": ${this.redactor.text(note.trim(), 512)}`
+			: `Approval revoked for "${req.toolName}".`;
+		const binding = this.getBinding(sessionId);
+
+		const result = this.store.transaction(() => {
+			const updatedReq = this.store.resolvePendingRequest({
+				askId,
+				sessionId,
+				kind: "approval",
+				allowedStatuses: ["pending", "approved"],
+				status: "revoked",
+				decisionNote: note ?? "Revoked",
+			});
+			if (!updatedReq) return undefined;
+			const run = this.store.getRun(sessionId, req.runId);
+			let runStatus = run?.status;
+			if (run && (run.status === "waiting_approval" || run.status === "ready")) {
+				const storedMsg = this.store.appendMessage(
+					sessionId,
+					makeErrorToolResult(req.toolCallId, req.toolName, reason, "APPROVAL_REVOKED", this.now()),
+					run.id,
+					binding.authSource,
+				);
+				this.store.setPendingResultMessageId(askId, storedMsg.id);
+				if (run.status === "waiting_approval") {
+					const moved = this.store.transitionRunStatus(sessionId, run.id, ["waiting_approval"], "ready", {
+						expectedEpoch: run.epoch,
+						bumpEpoch: true,
+					});
+					runStatus = moved?.status;
+				}
+			}
+			return { updatedReq, runStatus };
+		});
+
+		if (!result) {
+			return {
+				ok: false,
+				sessionId,
+				runId: req.runId,
+				askId,
+				kind: "approval",
+				reason: "Approval state changed concurrently.",
+			};
+		}
+
+		this.emit(
+			sessionId,
+			"approval.revoked",
+			{ askId, toolCallId: req.toolCallId, toolName: req.toolName },
+			req.runId,
+		);
+		if (options.wake !== false && result.runStatus === "ready") {
+			this.activatedSessions.add(sessionId);
+			const woken = this.resumeRun(sessionId, req.runId);
+			if (woken) result.runStatus = woken.status;
+		}
+		return {
+			ok: true,
+			sessionId,
+			runId: req.runId,
+			askId,
+			kind: "approval",
+			status: "revoked",
+			runStatus: result.runStatus,
+		};
+	}
+
 	stopRun(sessionId: string, runId: string): StopRunResult {
 		this.assertOpen();
 		const run = this.store.getRun(sessionId, runId);
-		if (!run) {
-			return { sessionId, runId, cancelled: false, reason: "Run not found for this session." };
-		}
+		if (!run) return { sessionId, runId, cancelled: false, reason: "Run not found for this session." };
 		if (isTerminalRunStatus(run.status)) {
 			return {
 				sessionId,
@@ -397,18 +866,32 @@ export class Runtime {
 			return { sessionId, runId, cancelled: true, previousStatus: "queued" };
 		}
 
-		if (run.status === "interrupted") {
-			this.fillMissingToolResults(sessionId, runId, "Run cancelled after interruption.");
-			const updated = this.store.transitionRunStatus(sessionId, runId, ["interrupted"], "cancelled", {
-				expectedEpoch: run.epoch,
-				cancelRequested: true,
-				setFinishedAt: true,
-			});
+		if (
+			run.status === "waiting_input" ||
+			run.status === "waiting_approval" ||
+			run.status === "ready" ||
+			run.status === "interrupted"
+		) {
+			const prevStatus = run.status;
+			const cancelledPending = this.store.cancelPendingRequestsForRun(sessionId, runId, "Run cancelled by user.");
+			this.fillMissingToolResults(sessionId, runId, "Operation cancelled by user.");
+			const updated = this.store.transitionRunStatus(
+				sessionId,
+				runId,
+				["waiting_input", "waiting_approval", "ready", "interrupted"],
+				"cancelled",
+				{ expectedEpoch: run.epoch, cancelRequested: true, setFinishedAt: true },
+			);
 			if (!updated) return { sessionId, runId, cancelled: false, reason: "Run state changed concurrently." };
-			this.discardRemainingInputs(sessionId, runId, run.epoch);
-			this.emit(sessionId, "run.cancelled", { runId, previousStatus: "interrupted" }, runId);
+			this.discardRemainingInputs(sessionId, runId);
+			this.emit(
+				sessionId,
+				"run.cancelled",
+				{ runId, previousStatus: prevStatus, cancelledPendingCount: cancelledPending.length },
+				runId,
+			);
 			this.pumpQueues();
-			return { sessionId, runId, cancelled: true, previousStatus: "interrupted" };
+			return { sessionId, runId, cancelled: true, previousStatus: prevStatus };
 		}
 
 		// Active running run
@@ -417,9 +900,7 @@ export class Runtime {
 		const live = this.activeByRun.get(runId);
 		if (live && live.sessionId === sessionId) {
 			live.cancelled = true;
-			if (live.agent.hasQueuedMessages()) {
-				live.agent.clearAllQueues();
-			}
+			if (live.agent.hasQueuedMessages()) live.agent.clearAllQueues();
 			live.agent.abort();
 		} else {
 			this.fillMissingToolResults(sessionId, runId, "Operation cancelled by user.");
@@ -428,7 +909,7 @@ export class Runtime {
 				cancelRequested: true,
 				setFinishedAt: true,
 			});
-			this.discardRemainingInputs(sessionId, runId, run.epoch);
+			this.discardRemainingInputs(sessionId, runId);
 			this.emit(sessionId, "run.cancelled", { runId, previousStatus: "running" }, runId);
 			this.pumpQueues();
 		}
@@ -443,12 +924,38 @@ export class Runtime {
 
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
 
+	private startReadyRun(run: RunRecord): RunRecord | undefined {
+		const transitioned = this.store.transitionRunStatus(run.sessionId, run.id, ["ready"], "running", {
+			expectedEpoch: run.epoch,
+			bumpEpoch: true,
+			setStartedAt: true,
+		});
+		if (!transitioned) return undefined;
+		this.emit(
+			transitioned.sessionId,
+			"run.started",
+			{ runId: transitioned.id, epoch: transitioned.epoch, kind: "continue" },
+			transitioned.id,
+		);
+		this.launchRun(transitioned, "continue");
+		return transitioned;
+	}
+
 	private pumpQueues(): RunRecord[] {
 		if (this.closed) return [];
 		const started: RunRecord[] = [];
 		for (const sessionId of this.activatedSessions) {
 			if (this.activeByRun.size >= this.maxConcurrentRuns) break;
 			if (this.activeBySession.has(sessionId)) continue;
+
+			const ready = this.store.getReadyRun(sessionId);
+			if (ready) {
+				if (this.activeByRun.has(ready.id)) continue;
+				const startedReady = this.startReadyRun(ready);
+				if (startedReady) started.push(startedReady);
+				continue;
+			}
+
 			if (this.store.getBlockingRun(sessionId)) continue;
 			const next = this.store.getNextQueuedRun(sessionId);
 			if (!next) continue;
@@ -457,8 +964,13 @@ export class Runtime {
 				setStartedAt: true,
 			});
 			if (!transitioned) continue;
-			this.emit(sessionId, "run.started", { runId: transitioned.id, epoch: transitioned.epoch }, transitioned.id);
-			this.launchRun(transitioned);
+			this.emit(
+				sessionId,
+				"run.started",
+				{ runId: transitioned.id, epoch: transitioned.epoch, kind: "prompt" },
+				transitioned.id,
+			);
+			this.launchRun(transitioned, "prompt");
 			started.push(transitioned);
 		}
 		return started;
@@ -469,49 +981,324 @@ export class Runtime {
 		return row !== undefined && row.epoch === ctx.epoch && row.status === "running";
 	}
 
-	private discardRemainingInputs(sessionId: string, runId: string, epoch: number): void {
+	private discardRemainingInputs(sessionId: string, runId: string, epoch?: number): void {
 		const ids = this.store.discardUnconsumedInputs(sessionId, runId, epoch);
 		for (const inputId of ids) {
 			this.emit(sessionId, "input.discarded", { inputId }, runId);
 		}
 	}
 
-	private fillMissingToolResults(sessionId: string, runId: string, reason: string): void {
+	private getLastAssistant(sessionId: string): AssistantMessage | undefined {
 		const msgs = this.store.listMessages(sessionId);
-		let lastAssistant: AssistantMessage | undefined;
 		for (let i = msgs.length - 1; i >= 0; i--) {
-			if (msgs[i].role === "assistant") {
-				lastAssistant = msgs[i].message as AssistantMessage;
-				break;
-			}
+			if (msgs[i].role === "assistant") return msgs[i].message as AssistantMessage;
 		}
+		return undefined;
+	}
+
+	private fillMissingToolResults(sessionId: string, runId: string, reason: string): void {
+		const lastAssistant = this.getLastAssistant(sessionId);
 		if (!lastAssistant) return;
 		const binding = this.getBinding(sessionId);
 		for (const tc of extractToolCalls(lastAssistant)) {
 			if (this.store.hasToolResultForRun(runId, tc.id)) continue;
-			const tr: ToolResultMessage = {
-				role: "toolResult",
-				toolCallId: tc.id,
-				toolName: tc.name,
-				content: [{ type: "text", text: reason }],
-				details: { code: "CANCELLED_OR_ERROR" },
-				isError: true,
-				timestamp: this.now(),
-			};
-			this.store.appendMessage(sessionId, tr, runId, binding.authSource);
+			this.store.appendMessage(
+				sessionId,
+				makeErrorToolResult(tc.id, tc.name, reason, "CANCELLED_OR_ERROR", this.now()),
+				runId,
+				binding.authSource,
+			);
 		}
 	}
 
-	private launchRun(run: RunRecord, limitsOverride?: AgentExecutionLimits): void {
+	private hasCompleteToolPairing(sessionId: string, runId: string): boolean {
+		const lastAssistant = this.getLastAssistant(sessionId);
+		if (!lastAssistant) return true;
+		for (const tc of extractToolCalls(lastAssistant)) {
+			if (!this.store.hasToolResultForRun(runId, tc.id)) return false;
+		}
+		return true;
+	}
+
+	private buildWrappedTools(ctx: ActiveRunContext, binding: ResolvedBinding): AgentTool<any>[] {
+		const specs = [...binding.tools];
+		if (!specs.some((s) => s.tool.name === ASK_USER_TOOL_NAME)) {
+			specs.push({ tool: createAskUserTool() });
+		}
+		return specs.map((spec) => ({
+			...spec.tool,
+			execute: async (toolCallId, params, signal, onUpdate) => {
+				if (ctx.cancelled || signal?.aborted) {
+					return {
+						content: [{ type: "text", text: "Operation aborted" }],
+						details: { code: "CANCELLED" },
+						isError: true,
+					};
+				}
+				const argsHash = sha256Hex(canonicalJson(params));
+				const argsSummary = this.redactor.value(params, 1_024, 6);
+
+				if (spec.tool.name === ASK_USER_TOOL_NAME) {
+					const q = params as { question: string; options?: string[]; ttlMs?: number };
+					const askId = `ask_${randomUUID()}`;
+					const ttl = q.ttlMs ?? binding.questionTtlMs ?? this.defaultQuestionTtlMs;
+					const expiresAt = ttl !== undefined && ttl > 0 ? this.now() + ttl : undefined;
+					const transitioned = this.store.transaction(() => {
+						const moved = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "waiting_input", {
+							expectedEpoch: ctx.epoch,
+						});
+						if (!moved) return undefined;
+						this.store.createPendingRequest({
+							id: askId,
+							sessionId: ctx.sessionId,
+							runId: ctx.runId,
+							epoch: ctx.epoch,
+							kind: "question",
+							prompt: q.question,
+							options: q.options,
+							toolCallId,
+							toolName: spec.tool.name,
+							argsHash,
+							argsSummary,
+							expiresAt,
+						});
+						return moved;
+					});
+					if (transitioned) {
+						ctx.suspend = { kind: "waiting_input", askId, toolCallId };
+						this.emit(
+							ctx.sessionId,
+							"run.waiting_input",
+							{ askId, toolCallId, toolName: spec.tool.name, prompt: q.question },
+							ctx.runId,
+						);
+					}
+					return {
+						content: [{ type: "text", text: "WAITING_USER_INPUT" }],
+						details: { pending: true, askId },
+						terminate: true,
+					};
+				}
+
+				if (spec.requiresApproval) {
+					const askId = `apr_${randomUUID()}`;
+					const ttl = spec.approvalTtlMs ?? this.defaultApprovalTtlMs;
+					const expiresAt = ttl !== undefined && ttl > 0 ? this.now() + ttl : undefined;
+					const resourceVersion = await spec.getResourceVersion?.(params);
+					const prompt = spec.describeApproval
+						? spec.describeApproval(params)
+						: `Approve execution of "${spec.tool.name}"?`;
+					const transitioned = this.store.transaction(() => {
+						const moved = this.store.transitionRunStatus(
+							ctx.sessionId,
+							ctx.runId,
+							["running"],
+							"waiting_approval",
+							{
+								expectedEpoch: ctx.epoch,
+							},
+						);
+						if (!moved) return undefined;
+						this.store.createPendingRequest({
+							id: askId,
+							sessionId: ctx.sessionId,
+							runId: ctx.runId,
+							epoch: ctx.epoch,
+							kind: "approval",
+							prompt,
+							toolCallId,
+							toolName: spec.tool.name,
+							argsHash,
+							argsSummary,
+							resourceVersion,
+							expiresAt,
+						});
+						return moved;
+					});
+					if (transitioned) {
+						ctx.suspend = { kind: "waiting_approval", askId, toolCallId };
+						this.emit(
+							ctx.sessionId,
+							"run.waiting_approval",
+							{
+								askId,
+								toolCallId,
+								toolName: spec.tool.name,
+								argsHash,
+								...(resourceVersion ? { resourceVersion } : {}),
+							},
+							ctx.runId,
+						);
+					}
+					return {
+						content: [{ type: "text", text: "WAITING_USER_APPROVAL" }],
+						details: { pending: true, askId },
+						terminate: true,
+					};
+				}
+
+				return spec.tool.execute(toolCallId, params, signal, onUpdate);
+			},
+		}));
+	}
+
+	private async executeApprovedCallIfPending(ctx: ActiveRunContext, binding: ResolvedBinding): Promise<void> {
+		const approval = this.store.getUnconsumedApprovedForRun(ctx.sessionId, ctx.runId);
+		if (!approval) return;
+
+		const lastAssistant = this.getLastAssistant(ctx.sessionId);
+		const tc = extractToolCalls(lastAssistant).find((c) => c.id === approval.toolCallId);
+		const spec = binding.tools.find((s) => s.tool.name === approval.toolName);
+		const block = (reason: string, code: string) => {
+			const msg = makeErrorToolResult(approval.toolCallId, approval.toolName, reason, code, this.now());
+			const stored = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, binding.authSource);
+			this.store.setPendingResultMessageId(approval.id, stored.id);
+			this.emit(
+				ctx.sessionId,
+				"approval.blocked",
+				{ askId: approval.id, toolCallId: approval.toolCallId, reason },
+				ctx.runId,
+			);
+		};
+
+		if (!tc || !spec) {
+			block(
+				`Approval verification failed: tool "${approval.toolName}" is unavailable in the current session.`,
+				"APPROVAL_SCOPE_MISMATCH",
+			);
+			return;
+		}
+		if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
+			ctx.limitHit = {
+				kind: "max_tool_calls",
+				limit: ctx.maxToolCalls,
+				used: ctx.toolCallsUsed,
+				hadQueuedMessages: false,
+			};
+			block(`Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`, "LIMIT_REACHED");
+			return;
+		}
+		if (approval.expiresAt !== undefined && approval.expiresAt <= this.now()) {
+			block("Approval verification failed: authorization expired before execution.", "APPROVAL_EXPIRED");
+			return;
+		}
+		const argsHash = sha256Hex(canonicalJson(tc.arguments));
+		if (approval.argsHash !== argsHash || approval.toolName !== tc.name) {
+			block("Approval verification failed: arguments or tool name changed.", "APPROVAL_SCOPE_MISMATCH");
+			return;
+		}
+		if (approval.resourceVersion !== undefined) {
+			const currentVersion = await spec.getResourceVersion?.(tc.arguments);
+			if (currentVersion !== approval.resourceVersion) {
+				block("Approval verification failed: target resource version changed.", "APPROVAL_RESOURCE_CHANGED");
+				return;
+			}
+		}
+		if (spec.verifyPermission) {
+			const perm = await spec.verifyPermission(tc.arguments);
+			if (perm !== true) {
+				block(
+					`Approval verification failed: ${typeof perm === "string" ? perm : "current permission denied."}`,
+					"APPROVAL_PERMISSION_DENIED",
+				);
+				return;
+			}
+		}
+		// Atomically consume approval BEFORE executing (single-use guarantee).
+		if (!this.store.consumeApproval(approval.id, ctx.sessionId, ctx.runId, approval.toolCallId, argsHash)) {
+			block("Approval verification failed: authorization already consumed or revoked.", "APPROVAL_ALREADY_USED");
+			return;
+		}
+
+		this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
+		ctx.toolCallsUsed++;
+		this.emit(ctx.sessionId, "tool.started", { toolCallId: tc.id, toolName: tc.name }, ctx.runId);
+		const outcome = await runToolCall(tc, {
+			tools: [spec.tool],
+			assistantMessage: lastAssistant!,
+			context: { messages: this.store.listMessages(ctx.sessionId).map((m) => m.message), tools: [spec.tool] },
+		});
+		const tr: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: tc.id,
+			toolName: tc.name,
+			content: outcome.result.content ?? [],
+			details: outcome.result.details as any,
+			usage: outcome.result.usage,
+			isError: outcome.isError,
+			...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
+			timestamp: this.now(),
+		};
+		const stored = this.store.appendMessage(ctx.sessionId, tr, ctx.runId, binding.authSource);
+		this.store.setPendingResultMessageId(approval.id, stored.id);
+		this.emit(
+			ctx.sessionId,
+			"tool.completed",
+			{
+				toolCallId: tc.id,
+				toolName: tc.name,
+				isError: outcome.isError,
+				...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
+			},
+			ctx.runId,
+		);
+	}
+
+	private launchRun(run: RunRecord, kind: "prompt" | "continue"): void {
 		const binding = this.getBinding(run.sessionId);
 		const session = this.store.getSession(run.sessionId)!;
 		const history = this.store.listMessages(run.sessionId).map((m) => m.message);
+
+		const remTurns = run.maxTurns - run.turnsUsed;
+		const remToolCalls = run.maxToolCalls - run.toolCallsUsed;
+		if (remTurns <= 0) {
+			const summary = `Stopped: reached max_turns limit (${run.turnsUsed}/${run.maxTurns}).`;
+			this.fillMissingToolResults(run.sessionId, run.id, summary);
+			this.store.transitionRunStatus(run.sessionId, run.id, ["running"], "failed", {
+				expectedEpoch: run.epoch,
+				errorSummary: summary,
+				limitKind: "max_turns",
+				limitUsed: run.turnsUsed,
+				limitMax: run.maxTurns,
+				setFinishedAt: true,
+			});
+			this.discardRemainingInputs(run.sessionId, run.id);
+			this.emit(
+				run.sessionId,
+				"run.limit_reached",
+				{ kind: "max_turns", used: run.turnsUsed, limit: run.maxTurns },
+				run.id,
+			);
+			this.pumpQueues();
+			return;
+		}
 
 		let resolvePromise = () => {};
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
 
+		const ctx: ActiveRunContext = {
+			sessionId: run.sessionId,
+			runId: run.id,
+			epoch: run.epoch,
+			kind,
+			agent: undefined as unknown as Agent,
+			authSource: binding.authSource,
+			cancelled: false,
+			sawInitialPromptUser: kind === "continue",
+			turnsUsed: run.turnsUsed,
+			toolCallsUsed: run.toolCallsUsed,
+			maxTurns: run.maxTurns,
+			maxToolCalls: run.maxToolCalls,
+			inFlightSteers: [],
+			consumedAwaitingRequest: [],
+			promise,
+			resolvePromise,
+		};
+
+		const wrappedTools = this.buildWrappedTools(ctx, binding);
+		const approvalTools = new Set(binding.tools.filter((s) => s.requiresApproval).map((s) => s.tool.name));
 		const models =
 			this.models ??
 			({
@@ -520,56 +1307,97 @@ export class Runtime {
 				},
 			} as unknown as Models);
 
-		const ctx: ActiveRunContext = {
-			sessionId: run.sessionId,
-			runId: run.id,
-			epoch: run.epoch,
-			agent: undefined as unknown as Agent,
-			authSource: binding.authSource,
-			cancelled: false,
-			sawInitialPromptUser: false,
-			inFlightSteers: [],
-			consumedAwaitingRequest: [],
-			promise,
-			resolvePromise,
-		};
-
 		const agent = createConversationAgent({
 			models,
 			model: binding.model,
 			systemPrompt: history.length === 0 ? session.systemPrompt : undefined,
-			tools: [...binding.tools],
+			tools: wrappedTools,
 			streamFn: binding.streamFn,
 			fetch: binding.fetch,
-			limits: limitsOverride ?? binding.limits ?? this.defaultLimits,
+			// Pass REMAINING budget so rebuilds never reset logical Run limits!
+			limits: { maxTurns: remTurns, maxToolCalls: Math.max(1, remToolCalls) },
 			onLimitReached: (limit) => {
-				ctx.limitHit = limit;
+				ctx.limitHit = {
+					...limit,
+					limit: limit.kind === "max_turns" ? ctx.maxTurns : ctx.maxToolCalls,
+					used: limit.kind === "max_turns" ? ctx.turnsUsed : ctx.toolCallsUsed,
+				};
 			},
 		});
 		agent.sessionId = run.sessionId;
-		if (history.length > 0) {
-			agent.state.messages = history;
-		}
+		if (history.length > 0) agent.state.messages = history;
 		ctx.agent = agent;
 
-		// Wrap prepareRequest to mark `consumed` steering inputs as `sent_to_model` right before streamFn.
+		// Wrap prepareRequest: mark consumed steers `sent_to_model` and persist `turns_used`.
 		const origPrepareRequest = agent.prepareRequest;
 		agent.prepareRequest = async (request, signal) => {
-			if (!signal?.aborted && !ctx.cancelled && this.isCurrentEpoch(ctx) && ctx.consumedAwaitingRequest.length > 0) {
-				const sent = ctx.consumedAwaitingRequest.splice(0);
-				for (const item of sent) {
-					if (this.store.markInputSentToModel(item.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
-						this.emit(ctx.sessionId, "input.sent_to_model", { inputId: item.inputId }, ctx.runId);
+			if (!signal?.aborted && !ctx.cancelled && !ctx.suspend && this.isCurrentEpoch(ctx)) {
+				if (ctx.consumedAwaitingRequest.length > 0) {
+					const sent = ctx.consumedAwaitingRequest.splice(0);
+					for (const item of sent) {
+						if (this.store.markInputSentToModel(item.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
+							this.emit(ctx.sessionId, "input.sent_to_model", { inputId: item.inputId }, ctx.runId);
+						}
 					}
 				}
+				this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "turns_used");
+				ctx.turnsUsed++;
 			}
 			const res = await origPrepareRequest?.(request, signal);
 			return res === undefined ? undefined : res;
 		};
 
+		// Wrap beforeToolCall: batch-preflight SHORT-CIRCUITS before origBefore so blocked siblings never burn budget!
+		const origBeforeToolCall = agent.beforeToolCall;
+		agent.beforeToolCall = async (toolCtx, signal) => {
+			if (signal?.aborted || ctx.cancelled) {
+				return { block: true, reason: "Operation cancelled by user.", terminate: true };
+			}
+			const batchToolCalls = extractToolCalls(toolCtx.assistantMessage);
+			const gate = evaluateBatchGate(batchToolCalls, toolCtx.toolCall, (name) => approvalTools.has(name));
+			if (!gate.allow) {
+				return { block: true, reason: gate.reason, terminate: true };
+			}
+			// Defer tool_calls_used increment for approval requests until actually approved & executed.
+			if (approvalTools.has(toolCtx.toolCall.name)) {
+				return undefined;
+			}
+			if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
+				ctx.limitHit = {
+					kind: "max_tool_calls",
+					limit: ctx.maxToolCalls,
+					used: ctx.toolCallsUsed,
+					hadQueuedMessages: agent.hasQueuedMessages(),
+				};
+				return {
+					block: true,
+					reason: `Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`,
+					terminate: true,
+				};
+			}
+			const origRes = await origBeforeToolCall?.(toolCtx, signal);
+			if (!origRes?.block) {
+				this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
+				ctx.toolCallsUsed++;
+			}
+			return origRes;
+		};
+
+		// Wrap finishTurn: suspend cleanly without draining followUp/steer or calling LLM again!
+		const origFinishTurn = agent.finishTurn;
+		agent.finishTurn = async (turn, signal) => {
+			if (ctx.suspend) return { action: "end" };
+			const res = await origFinishTurn?.(turn, signal);
+			return res === undefined ? undefined : res;
+		};
+
 		let persistedInitialSystem = history.length > 0;
 		agent.subscribe((event: AgentEvent) => {
-			if (!this.isCurrentEpoch(ctx)) return;
+			const row = this.store.getRun(ctx.sessionId, ctx.runId);
+			const activeOk =
+				row !== undefined && row.epoch === ctx.epoch && (row.status === "running" || ctx.suspend !== undefined);
+			if (!activeOk) return;
+
 			if (event.type === "message_start" && !persistedInitialSystem && event.message.role !== "system") {
 				const lead = agent.state.messages[0];
 				if (lead?.role === "system") {
@@ -587,6 +1415,7 @@ export class Runtime {
 				return;
 			}
 			if (event.type === "tool_execution_end") {
+				if (ctx.suspend && event.toolCallId === ctx.suspend.toolCallId) return;
 				this.emit(
 					ctx.sessionId,
 					"tool.completed",
@@ -630,6 +1459,16 @@ export class Runtime {
 				return;
 			}
 
+			if (msg.role === "toolResult") {
+				// Suppress ONLY the suspended ask/approval call's internal placeholder result;
+				// keep paired "未执行..." results from blocked siblings!
+				if (ctx.suspend && msg.toolCallId === ctx.suspend.toolCallId) {
+					return;
+				}
+				this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
+				return;
+			}
+
 			this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
 		});
 
@@ -638,7 +1477,26 @@ export class Runtime {
 
 		void (async () => {
 			try {
-				await agent.prompt(run.promptText);
+				if (kind === "prompt") {
+					await agent.prompt(run.promptText);
+				} else {
+					await this.executeApprovedCallIfPending(ctx, binding);
+					if (ctx.cancelled || ctx.limitHit) return;
+					if (!this.hasCompleteToolPairing(ctx.sessionId, ctx.runId)) {
+						ctx.lastStopReason = "error";
+						ctx.lastErrorMessage = "Transcript has unpaired tool calls; refusing to continue.";
+						return;
+					}
+					const freshHistory = this.store.listMessages(ctx.sessionId).map((m) => m.message);
+					agent.state.messages = freshHistory;
+					// Re-inject persisted unconsumed `accepted` steers via Pi's native steer() queue!
+					const unconsumed = this.store.rebindAcceptedInputsEpoch(ctx.sessionId, ctx.runId, ctx.epoch);
+					for (const inp of unconsumed) {
+						ctx.inFlightSteers.push({ inputId: inp.id, text: inp.text });
+						agent.steer({ role: "user", content: [{ type: "text", text: inp.text }], timestamp: this.now() });
+					}
+					await agent.continue();
+				}
 			} catch (error) {
 				ctx.lastStopReason = ctx.cancelled ? "aborted" : "error";
 				ctx.lastErrorMessage = error instanceof Error ? error.message : String(error);
@@ -653,9 +1511,13 @@ export class Runtime {
 		if (this.activeByRun.get(ctx.runId) === ctx) this.activeByRun.delete(ctx.runId);
 
 		try {
-			if (ctx.agent.hasQueuedMessages()) {
-				ctx.agent.clearAllQueues();
+			if (ctx.suspend) {
+				// Preserve unconsumed `accepted` steers and waiting_* status cleanly!
+				if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+				return;
 			}
+			if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+
 			const current = this.store.getRun(ctx.sessionId, ctx.runId);
 			if (!current || current.epoch !== ctx.epoch || current.status !== "running") {
 				return;
@@ -674,7 +1536,10 @@ export class Runtime {
 					this.emit(ctx.sessionId, "run.cancelled", { runId: ctx.runId, previousStatus: "running" }, ctx.runId);
 				}
 			} else if (ctx.lastStopReason === "error") {
-				const safeErr = this.redactor.safeError(ctx.lastErrorMessage, ctx.authSource);
+				const safeErr =
+					ctx.lastErrorMessage === "Transcript has unpaired tool calls; refusing to continue."
+						? ctx.lastErrorMessage
+						: this.redactor.safeError(ctx.lastErrorMessage, ctx.authSource);
 				this.fillMissingToolResults(ctx.sessionId, ctx.runId, safeErr);
 				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
 					expectedEpoch: ctx.epoch,

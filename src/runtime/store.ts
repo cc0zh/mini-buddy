@@ -4,6 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentMessage } from "../engine/index.ts";
 import type { Redactor } from "./redact.ts";
 import type {
+	PendingRequestKind,
+	PendingRequestRecord,
+	PendingRequestStatus,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -14,7 +17,7 @@ import type {
 	StoredMessageRecord,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -40,10 +43,14 @@ CREATE TABLE IF NOT EXISTS runs (
 	id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
 	epoch INTEGER NOT NULL,
-	status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+	status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting_input', 'waiting_approval', 'ready', 'completed', 'failed', 'cancelled', 'interrupted')),
 	prompt_text TEXT NOT NULL,
 	result_text TEXT,
 	error_summary TEXT,
+	turns_used INTEGER NOT NULL DEFAULT 0,
+	tool_calls_used INTEGER NOT NULL DEFAULT 0,
+	max_turns INTEGER NOT NULL,
+	max_tool_calls INTEGER NOT NULL,
 	limit_kind TEXT,
 	limit_used INTEGER,
 	limit_max INTEGER,
@@ -86,6 +93,31 @@ CREATE TABLE IF NOT EXISTS run_inputs (
 );
 CREATE INDEX IF NOT EXISTS idx_run_inputs_run ON run_inputs(session_id, run_id, created_at, id);
 
+CREATE TABLE IF NOT EXISTS pending_requests (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	epoch INTEGER NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('question', 'approval')),
+	status TEXT NOT NULL CHECK (status IN ('pending', 'answered', 'approved', 'denied', 'revoked', 'cancelled', 'expired')),
+	prompt TEXT NOT NULL,
+	options_json TEXT,
+	tool_call_id TEXT NOT NULL,
+	tool_name TEXT NOT NULL,
+	args_hash TEXT,
+	args_summary_json TEXT,
+	resource_version TEXT,
+	response_text TEXT,
+	decision_note TEXT,
+	result_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+	expires_at INTEGER,
+	created_at INTEGER NOT NULL,
+	resolved_at INTEGER,
+	consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_pending_session_status ON pending_requests(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_pending_run ON pending_requests(run_id, status);
+
 CREATE TABLE IF NOT EXISTS events (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -124,6 +156,10 @@ function mapRun(row: Record<string, any>): RunRecord {
 		promptText: row.prompt_text as string,
 		...(row.result_text !== null ? { resultText: row.result_text as string } : {}),
 		...(row.error_summary !== null ? { errorSummary: row.error_summary as string } : {}),
+		turnsUsed: row.turns_used as number,
+		toolCallsUsed: row.tool_calls_used as number,
+		maxTurns: row.max_turns as number,
+		maxToolCalls: row.max_tool_calls as number,
 		...(row.limit_kind !== null ? { limitKind: row.limit_kind as "max_turns" | "max_tool_calls" } : {}),
 		...(row.limit_used !== null ? { limitUsed: row.limit_used as number } : {}),
 		...(row.limit_max !== null ? { limitMax: row.limit_max as number } : {}),
@@ -148,6 +184,31 @@ function mapInput(row: Record<string, any>): RunInputRecord {
 		...(row.consumed_at !== null ? { consumedAt: row.consumed_at as number } : {}),
 		...(row.sent_at !== null ? { sentAt: row.sent_at as number } : {}),
 		...(row.discarded_at !== null ? { discardedAt: row.discarded_at as number } : {}),
+	};
+}
+
+function mapPending(row: Record<string, any>): PendingRequestRecord {
+	return {
+		id: row.id as string,
+		sessionId: row.session_id as string,
+		runId: row.run_id as string,
+		epoch: row.epoch as number,
+		kind: row.kind as PendingRequestKind,
+		status: row.status as PendingRequestStatus,
+		prompt: row.prompt as string,
+		...(row.options_json !== null ? { options: JSON.parse(row.options_json as string) as string[] } : {}),
+		toolCallId: row.tool_call_id as string,
+		toolName: row.tool_name as string,
+		...(row.args_hash !== null ? { argsHash: row.args_hash as string } : {}),
+		...(row.args_summary_json !== null ? { argsSummary: JSON.parse(row.args_summary_json as string) } : {}),
+		...(row.resource_version !== null ? { resourceVersion: row.resource_version as string } : {}),
+		...(row.response_text !== null ? { responseText: row.response_text as string } : {}),
+		...(row.decision_note !== null ? { decisionNote: row.decision_note as string } : {}),
+		...(row.result_message_id !== null ? { resultMessageId: row.result_message_id as number } : {}),
+		...(row.expires_at !== null ? { expiresAt: row.expires_at as number } : {}),
+		createdAt: row.created_at as number,
+		...(row.resolved_at !== null ? { resolvedAt: row.resolved_at as number } : {}),
+		...(row.consumed_at !== null ? { consumedAt: row.consumed_at as number } : {}),
 	};
 }
 
@@ -176,10 +237,6 @@ function mapMessage(row: Record<string, any>): StoredMessageRecord {
 	};
 }
 
-/**
- * Single SQLite persistence layer using Node's built-in `node:sqlite`.
- * WAL + `synchronous = FULL` ensures committed state and events survive process exits.
- */
 export class RuntimeStore {
 	private readonly db: DatabaseSync;
 	private readonly redactor: Redactor;
@@ -211,8 +268,8 @@ export class RuntimeStore {
 				this.db
 					.prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?)")
 					.run(String(SCHEMA_VERSION));
-			} else if (Number(row.value) > SCHEMA_VERSION) {
-				throw new Error(`Unsupported schema version ${row.value} (max supported: ${SCHEMA_VERSION}).`);
+			} else if (Number(row.value) !== SCHEMA_VERSION) {
+				throw new Error(`Unsupported schema version ${row.value} (expected: ${SCHEMA_VERSION}).`);
 			}
 		});
 	}
@@ -346,15 +403,22 @@ export class RuntimeStore {
 		return rows.map(mapSession);
 	}
 
-	createRun(input: { id: string; sessionId: string; status: "queued" | "running"; promptText: string }): RunRecord {
+	createRun(input: {
+		id: string;
+		sessionId: string;
+		status: "queued" | "running";
+		promptText: string;
+		maxTurns: number;
+		maxToolCalls: number;
+	}): RunRecord {
 		return this.transaction(() => {
 			const now = this.now();
 			const epoch = this.allocateSeq(input.sessionId);
 			const safePrompt = this.redactor.text(input.promptText, 64_000);
 			this.db
 				.prepare(
-					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, cancel_requested, created_at, started_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, created_at, started_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?)`,
 				)
 				.run(
 					input.id,
@@ -362,6 +426,8 @@ export class RuntimeStore {
 					epoch,
 					input.status,
 					safePrompt,
+					input.maxTurns,
+					input.maxToolCalls,
 					now,
 					input.status === "running" ? now : null,
 					now,
@@ -389,32 +455,44 @@ export class RuntimeStore {
 		return rows.map(mapRun);
 	}
 
-	listRunningRuns(): RunRecord[] {
+	listRunsByStatus(status: RunStatus): RunRecord[] {
 		const rows = this.db
-			.prepare("SELECT * FROM runs WHERE status = 'running' ORDER BY epoch ASC, id ASC")
-			.all() as Record<string, any>[];
+			.prepare("SELECT * FROM runs WHERE status = ? ORDER BY created_at ASC, id ASC")
+			.all(status) as Record<string, any>[];
 		return rows.map(mapRun);
 	}
 
-	listQueuedSessions(): string[] {
+	listSessionsWithPendingWork(): string[] {
 		const rows = this.db
 			.prepare(
-				"SELECT DISTINCT session_id FROM runs WHERE status = 'queued' ORDER BY created_at ASC, session_id ASC",
+				"SELECT DISTINCT session_id FROM runs WHERE status IN ('ready', 'queued') ORDER BY created_at ASC, session_id ASC",
 			)
 			.all() as Array<{ session_id: string }>;
 		return rows.map((r) => r.session_id);
 	}
 
-	countQueuedRuns(): number {
-		const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE status = 'queued'").get() as { cnt: number };
+	countRunsByStatus(statuses: readonly RunStatus[]): number {
+		const ph = statuses.map(() => "?").join(", ");
+		const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM runs WHERE status IN (${ph})`).get(...statuses) as {
+			cnt: number;
+		};
 		return row.cnt;
 	}
 
 	getBlockingRun(sessionId: string): RunRecord | undefined {
 		const row = this.db
 			.prepare(
-				"SELECT * FROM runs WHERE session_id = ? AND status IN ('running', 'interrupted') ORDER BY epoch ASC LIMIT 1",
+				`SELECT * FROM runs
+				 WHERE session_id = ? AND status IN ('running', 'waiting_input', 'waiting_approval', 'ready', 'interrupted')
+				 ORDER BY created_at ASC LIMIT 1`,
 			)
+			.get(sessionId) as Record<string, any> | undefined;
+		return row ? mapRun(row) : undefined;
+	}
+
+	getReadyRun(sessionId: string): RunRecord | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM runs WHERE session_id = ? AND status = 'ready' ORDER BY created_at ASC LIMIT 1")
 			.get(sessionId) as Record<string, any> | undefined;
 		return row ? mapRun(row) : undefined;
 	}
@@ -426,6 +504,21 @@ export class RuntimeStore {
 		return row ? mapRun(row) : undefined;
 	}
 
+	incrementRunBudget(
+		sessionId: string,
+		runId: string,
+		expectedEpoch: number,
+		field: "turns_used" | "tool_calls_used",
+	): boolean {
+		const info = this.db
+			.prepare(
+				`UPDATE runs SET ${field} = ${field} + 1, updated_at = ?
+				 WHERE id = ? AND session_id = ? AND epoch = ? AND status = 'running'`,
+			)
+			.run(this.now(), runId, sessionId, expectedEpoch);
+		return info.changes > 0;
+	}
+
 	transitionRunStatus(
 		sessionId: string,
 		runId: string,
@@ -433,6 +526,7 @@ export class RuntimeStore {
 		to: RunStatus,
 		patch?: {
 			expectedEpoch?: number;
+			bumpEpoch?: boolean;
 			resultText?: string;
 			errorSummary?: string;
 			limitKind?: "max_turns" | "max_tool_calls";
@@ -448,6 +542,10 @@ export class RuntimeStore {
 			const sets = ["status = ?", "updated_at = ?"];
 			const params: Array<string | number | null> = [to, now];
 
+			if (patch?.bumpEpoch) {
+				sets.push("epoch = ?");
+				params.push(this.allocateSeq(sessionId));
+			}
 			if (patch?.resultText !== undefined) {
 				sets.push("result_text = ?");
 				params.push(this.redactor.text(patch.resultText, 64_000));
@@ -569,6 +667,20 @@ export class RuntimeStore {
 		return mapInput(this.db.prepare("SELECT * FROM run_inputs WHERE id = ?").get(input.id) as Record<string, any>);
 	}
 
+	rebindAcceptedInputsEpoch(sessionId: string, runId: string, newEpoch: number): RunInputRecord[] {
+		return this.transaction(() => {
+			this.db
+				.prepare("UPDATE run_inputs SET epoch = ? WHERE session_id = ? AND run_id = ? AND status = 'accepted'")
+				.run(newEpoch, sessionId, runId);
+			const rows = this.db
+				.prepare(
+					"SELECT * FROM run_inputs WHERE session_id = ? AND run_id = ? AND status = 'accepted' ORDER BY created_at ASC, id ASC",
+				)
+				.all(sessionId, runId) as Record<string, any>[];
+			return rows.map(mapInput);
+		});
+	}
+
 	markInputConsumed(inputId: string, sessionId: string, runId: string, epoch: number): boolean {
 		const info = this.db
 			.prepare(
@@ -589,20 +701,36 @@ export class RuntimeStore {
 		return info.changes > 0;
 	}
 
-	discardUnconsumedInputs(sessionId: string, runId: string, epoch: number): string[] {
+	discardUnconsumedInputs(sessionId: string, runId: string, epoch?: number): string[] {
 		return this.transaction(() => {
-			const rows = this.db
-				.prepare(
-					"SELECT id FROM run_inputs WHERE session_id = ? AND run_id = ? AND epoch = ? AND status IN ('accepted', 'consumed')",
-				)
-				.all(sessionId, runId, epoch) as Array<{ id: string }>;
+			const rows =
+				epoch !== undefined
+					? (this.db
+							.prepare(
+								"SELECT id FROM run_inputs WHERE session_id = ? AND run_id = ? AND epoch = ? AND status IN ('accepted', 'consumed')",
+							)
+							.all(sessionId, runId, epoch) as Array<{ id: string }>)
+					: (this.db
+							.prepare(
+								"SELECT id FROM run_inputs WHERE session_id = ? AND run_id = ? AND status IN ('accepted', 'consumed')",
+							)
+							.all(sessionId, runId) as Array<{ id: string }>);
 			if (rows.length === 0) return [];
-			this.db
-				.prepare(
-					`UPDATE run_inputs SET status = 'discarded', discarded_at = ?
-					 WHERE session_id = ? AND run_id = ? AND epoch = ? AND status IN ('accepted', 'consumed')`,
-				)
-				.run(this.now(), sessionId, runId, epoch);
+			if (epoch !== undefined) {
+				this.db
+					.prepare(
+						`UPDATE run_inputs SET status = 'discarded', discarded_at = ?
+						 WHERE session_id = ? AND run_id = ? AND epoch = ? AND status IN ('accepted', 'consumed')`,
+					)
+					.run(this.now(), sessionId, runId, epoch);
+			} else {
+				this.db
+					.prepare(
+						`UPDATE run_inputs SET status = 'discarded', discarded_at = ?
+						 WHERE session_id = ? AND run_id = ? AND status IN ('accepted', 'consumed')`,
+					)
+					.run(this.now(), sessionId, runId);
+			}
 			return rows.map((r) => r.id);
 		});
 	}
@@ -619,6 +747,172 @@ export class RuntimeStore {
 						.prepare("SELECT * FROM run_inputs WHERE session_id = ? ORDER BY created_at ASC, id ASC")
 						.all(sessionId) as Record<string, any>[]);
 		return rows.map(mapInput);
+	}
+
+	createPendingRequest(input: {
+		id: string;
+		sessionId: string;
+		runId: string;
+		epoch: number;
+		kind: PendingRequestKind;
+		prompt: string;
+		options?: readonly string[];
+		toolCallId: string;
+		toolName: string;
+		argsHash?: string;
+		argsSummary?: unknown;
+		resourceVersion?: string;
+		expiresAt?: number;
+	}): PendingRequestRecord {
+		const now = this.now();
+		this.db
+			.prepare(
+				`INSERT INTO pending_requests
+				 (id, session_id, run_id, epoch, kind, status, prompt, options_json, tool_call_id, tool_name, args_hash, args_summary_json, resource_version, expires_at, created_at)
+				 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				input.id,
+				input.sessionId,
+				input.runId,
+				input.epoch,
+				input.kind,
+				this.redactor.text(input.prompt, 4_096),
+				input.options?.length ? JSON.stringify(input.options.map((o) => this.redactor.text(o, 512))) : null,
+				input.toolCallId,
+				input.toolName,
+				input.argsHash ?? null,
+				input.argsSummary !== undefined ? JSON.stringify(this.redactor.value(input.argsSummary, 1_024, 6)) : null,
+				input.resourceVersion ?? null,
+				input.expiresAt ?? null,
+				now,
+			);
+		return this.getPendingRequest(input.id)!;
+	}
+
+	getPendingRequest(askId: string): PendingRequestRecord | undefined {
+		const row = this.db.prepare("SELECT * FROM pending_requests WHERE id = ?").get(askId) as
+			| Record<string, any>
+			| undefined;
+		return row ? mapPending(row) : undefined;
+	}
+
+	listPendingRequests(sessionId?: string, includeResolved = false): PendingRequestRecord[] {
+		const clauses: string[] = [];
+		const params: string[] = [];
+		if (sessionId !== undefined) {
+			clauses.push("session_id = ?");
+			params.push(sessionId);
+		}
+		if (!includeResolved) {
+			clauses.push("status = 'pending'");
+		}
+		const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+		const rows = this.db
+			.prepare(`SELECT * FROM pending_requests ${where} ORDER BY created_at ASC, id ASC`)
+			.all(...params) as Record<string, any>[];
+		return rows.map(mapPending);
+	}
+
+	getUnconsumedApprovedForRun(sessionId: string, runId: string): PendingRequestRecord | undefined {
+		const row = this.db
+			.prepare(
+				`SELECT * FROM pending_requests
+				 WHERE session_id = ? AND run_id = ? AND kind = 'approval' AND status = 'approved' AND consumed_at IS NULL
+				 ORDER BY resolved_at DESC LIMIT 1`,
+			)
+			.get(sessionId, runId) as Record<string, any> | undefined;
+		return row ? mapPending(row) : undefined;
+	}
+
+	resolvePendingRequest(input: {
+		askId: string;
+		sessionId: string;
+		kind: PendingRequestKind;
+		allowedStatuses?: readonly PendingRequestStatus[];
+		status: PendingRequestStatus;
+		responseText?: string;
+		decisionNote?: string;
+		resultMessageId?: number;
+	}): PendingRequestRecord | undefined {
+		const allowed = input.allowedStatuses ?? ["pending"];
+		const ph = allowed.map(() => "?").join(", ");
+		const info = this.db
+			.prepare(
+				`UPDATE pending_requests
+				 SET status = ?, response_text = COALESCE(?, response_text), decision_note = COALESCE(?, decision_note),
+				     result_message_id = COALESCE(?, result_message_id), resolved_at = ?
+				 WHERE id = ? AND session_id = ? AND kind = ? AND status IN (${ph})`,
+			)
+			.run(
+				input.status,
+				input.responseText !== undefined ? this.redactor.text(input.responseText, 16_384) : null,
+				input.decisionNote !== undefined ? this.redactor.text(input.decisionNote, 2_048) : null,
+				input.resultMessageId ?? null,
+				this.now(),
+				input.askId,
+				input.sessionId,
+				input.kind,
+				...allowed,
+			);
+		if (info.changes === 0) return undefined;
+		return this.getPendingRequest(input.askId);
+	}
+
+	setPendingResultMessageId(askId: string, messageId: number): void {
+		this.db.prepare("UPDATE pending_requests SET result_message_id = ? WHERE id = ?").run(messageId, askId);
+	}
+
+	consumeApproval(askId: string, sessionId: string, runId: string, toolCallId: string, argsHash: string): boolean {
+		const info = this.db
+			.prepare(
+				`UPDATE pending_requests SET consumed_at = ?
+				 WHERE id = ? AND session_id = ? AND run_id = ? AND tool_call_id = ? AND args_hash = ?
+				   AND kind = 'approval' AND status = 'approved' AND consumed_at IS NULL`,
+			)
+			.run(this.now(), askId, sessionId, runId, toolCallId, argsHash);
+		return info.changes > 0;
+	}
+
+	cancelPendingRequestsForRun(sessionId: string, runId: string, note: string): PendingRequestRecord[] {
+		return this.transaction(() => {
+			const rows = this.db
+				.prepare(
+					"SELECT * FROM pending_requests WHERE session_id = ? AND run_id = ? AND (status = 'pending' OR (status = 'approved' AND consumed_at IS NULL))",
+				)
+				.all(sessionId, runId) as Record<string, any>[];
+			if (rows.length === 0) return [];
+			const now = this.now();
+			const safeNote = this.redactor.text(note, 512);
+			this.db
+				.prepare(
+					`UPDATE pending_requests SET status = 'cancelled', decision_note = ?, resolved_at = ?
+					 WHERE session_id = ? AND run_id = ? AND (status = 'pending' OR (status = 'approved' AND consumed_at IS NULL))`,
+				)
+				.run(safeNote, now, sessionId, runId);
+			return rows.map((r) => mapPending({ ...r, status: "cancelled", decision_note: safeNote, resolved_at: now }));
+		});
+	}
+
+	expireDuePendingRequests(nowTs = this.now()): PendingRequestRecord[] {
+		return this.transaction(() => {
+			const due = this.db
+				.prepare(
+					`SELECT * FROM pending_requests
+					 WHERE expires_at IS NOT NULL AND expires_at <= ?
+					   AND (status = 'pending' OR (status = 'approved' AND consumed_at IS NULL))`,
+				)
+				.all(nowTs) as Record<string, any>[];
+			if (due.length === 0) return [];
+			this.db
+				.prepare(
+					`UPDATE pending_requests SET status = 'expired', resolved_at = ?
+					 WHERE expires_at IS NOT NULL AND expires_at <= ?
+					   AND (status = 'pending' OR (status = 'approved' AND consumed_at IS NULL))`,
+				)
+				.run(nowTs, nowTs);
+			return due.map((r) => mapPending({ ...r, status: "expired", resolved_at: nowTs }));
+		});
 	}
 
 	listEvents(sessionId: string, runId?: string): RuntimeEvent[] {

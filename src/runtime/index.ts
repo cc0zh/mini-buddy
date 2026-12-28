@@ -1,8 +1,14 @@
+export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from "./ask-gate.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
 export { openRuntime, Runtime } from "./runtime.ts";
 export type {
 	CreateSessionOptions,
+	PendingRequestKind,
+	PendingRequestRecord,
+	PendingRequestStatus,
 	RecoverySummary,
+	ReplyOptions,
+	ReplyResult,
 	RunInputRecord,
 	RunInputStatus,
 	RunRecord,
@@ -11,6 +17,7 @@ export type {
 	RuntimeEventListener,
 	RuntimeEventType,
 	RuntimeOptions,
+	RuntimeToolSpec,
 	SessionExecutionBinding,
 	SessionRecord,
 	SteerRunResult,
@@ -18,4 +25,5 @@ export type {
 	StoredMessageRecord,
 	SubmitRunOptions,
 	SubmitRunResult,
+	ToolBindingEntry,
 } from "./types.ts";
