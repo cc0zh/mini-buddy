@@ -108,7 +108,8 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 				userQuote: str({
 					minLength: 2,
 					maxLength: 240,
-					description: "直接出自本轮真实用户消息的最小完整原话片段；该原文片段将作为有效记忆正文落库",
+					description:
+						"引用本轮真实用户对该项的完整表达，保留主题、否定和条件。系统核实语境后才会存入对应原文，无法确认时请澄清。",
 				}),
 			}),
 			execute: async (_toolCallId, params) => {

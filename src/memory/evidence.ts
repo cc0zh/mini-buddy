@@ -112,41 +112,108 @@ export function extractVerbatimUserSlice(userQuote: string, genuineUserTexts: re
 	return undefined;
 }
 
-const CLAUSE_BREAK = /[。！!；;？?，,\n]+|然后|但是|不过|同时/;
+const CLAUSE_BREAK = /[。！!；;？?，,、\n]+|然后|但(?:是)?|不过|同时|并(?!不)且?|而/;
 const NEGATE_WRITE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:记住?|保存|存入|写入|改|覆盖|更新)/;
 const NEGATE_DELETE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:删|忘|清空|移除|去掉)/;
 const TEMPORARY = /这一?[次回趟单轮份场]|本次|此次|单次|临时|暂且|暂时|先按|先用/;
-const LASTING =
-	/以后|今后|往后|长期|默认|永久|一律|每次|一直|平时|通常|习惯|偏好是|喜欢|记住|记下|记得|牢记|存入记忆|写入记忆/;
+const LASTING = /以后|今后|往后|长期|默认|永久|一律|每次|一直|平时|通常|习惯|偏好是|喜欢/;
+const FRAME = /^(?:请)?(?:帮我)?(?:重新)?(?:记住|记下|以后|今后|往后|改成|改为)[：:]?$/;
+const REMEMBER = /记住|记下|记得|牢记|(?:存入|写入|记入)记忆/;
 const FORGET = /忘(?:记|掉)|不再记|别再记/;
 const REMOVE = /删|清空|移除|去掉|撤销|取消|作废/;
 const MEMORY_OBJECT = /记忆|偏好|习惯|规则|默认设置/;
+const QUOTED = /["'`“‘「『《〈][^"'`”’」』》〉]*["'`”’」』》〉]/g;
 
 function clauses(text: string): string[] {
-	return stripZeroWidth(text).split(CLAUSE_BREAK).map(normalizeEvidenceText).filter(Boolean);
+	return stripZeroWidth(text)
+		.split(CLAUSE_BREAK)
+		.map((c) => c.trim())
+		.filter(Boolean);
+}
+
+function prohibits(action: "write" | "delete", quote: string, text: string) {
+	const negative = action === "write" ? NEGATE_WRITE : NEGATE_DELETE;
+	const parts = clauses(quote);
+	return clauses(text.replace(QUOTED, " ")).some((c) => {
+		if (!negative.test(c)) return false;
+		// An unqualified veto applies even after the preference, e.g. “……，不要记住”。
+		return (
+			parts.some((part) => c.includes(part)) ||
+			!topicTerms(c, false).size ||
+			hasSubstantiveEvidenceOverlap(quote, [c])
+		);
+	});
 }
 
 export function isNegatedMemoryIntent(
 	action: "write" | "delete",
 	userQuote: string,
 	genuineUserTexts: readonly string[],
-): boolean {
-	const negative = action === "write" ? NEGATE_WRITE : NEGATE_DELETE;
-	const parts = clauses(userQuote);
-	return genuineUserTexts.some((text) => {
-		const context = clauses(text);
-		return (
-			context.some((c) => negative.test(c) && parts.some((part) => c.includes(part))) ||
-			(action === "write" &&
-				context.length === 2 &&
-				context.some((c) => negative.test(c)) &&
-				!context.some((c) => !negative.test(c) && LASTING.test(c)))
-		);
-	});
+) {
+	return genuineUserTexts.some((text) => prohibits(action, userQuote, text));
 }
 
-// A search hit, a task instruction or an isolated delete verb cannot authorize a mutation.
-// Bind the action to the cited clause. Only an explicit list introduction may scope multiple items.
+// The locator must identify one complete expression. Inspect the omitted context,
+// but never copy neighboring material into the body or borrow its acceptance event.
+function inspectExpression(action: "write" | "delete", quote: string, text: string) {
+	const mismatch = denied(
+		"USER_EVIDENCE_TARGET_MISMATCH",
+		"Cite one complete instruction including its subject and qualifications.",
+	);
+	const at = text.indexOf(quote);
+	if (at < 0 || !quote || text.indexOf(quote, at + 1) !== -1) return mismatch;
+	const left = stripZeroWidth(text.slice(0, at)).split(CLAUSE_BREAK);
+	const before = left.pop()!;
+	const after = stripZeroWidth(text.slice(at + quote.length)).split(CLAUSE_BREAK)[0];
+	const expression = stripZeroWidth(before + quote + after);
+	// Treat quoted material as data. Only the enclosing request can authorize its use.
+	const outside = expression.replace(QUOTED, " ");
+	const parts = clauses(quote);
+	if (action === "delete") {
+		const command = (s: string) => FORGET.test(s) || (REMOVE.test(s) && MEMORY_OBJECT.test(outside));
+		const adjacent = (s: string) => command(s) && !topicTerms(s).size;
+		if (
+			parts.length !== 1 ||
+			!command(outside) ||
+			/照旧|保留|不变/.test(outside) ||
+			!(command(quote) || adjacent(before) || adjacent(after))
+		) {
+			return denied("USER_DELETE_EVIDENCE_MISSING", "Cite a single explicit request to forget this memory.");
+		}
+		return { ok: true } as const;
+	}
+	const previous = left.at(-1)?.trim() ?? "";
+	if (TEMPORARY.test(expression) || (TEMPORARY.test(previous) && !LASTING.test(expression))) {
+		return denied("USER_ONE_OFF_INTENT", "Apply this instruction only to the current task.");
+	}
+	const introduction = FRAME.test(previous) && (REMEMBER.test(previous) || LASTING.test(previous));
+	const list = /(?:记住|记下).*[件项条点]事?[：:]/.test(left[0] ?? "");
+	const explicit = REMEMBER.test(outside) || introduction || list;
+	const preference = LASTING.test(outside) || (/改成|改为/.test(outside) && /优先|偏好|规则/.test(outside));
+	if (!explicit && (outside !== expression || !preference)) return mismatch;
+	if (FORGET.test(outside) || (REMOVE.test(outside) && MEMORY_OBJECT.test(outside))) return mismatch;
+
+	// A leading request may be left out. A substantive prefix, negation, or trailing
+	// qualifier may not. A colon by itself is not a request to store the following text.
+	const prefix = before
+		.replace(/(?<=\p{Script=Han})\s+/gu, "")
+		.split(/\s/)
+		.at(-1)!
+		.replace(SURROUNDING_QUOTES_RE, "");
+	const framing = !prefix || prefix === "请" || FRAME.test(prefix);
+	const preamble = /[：:]$/.test(prefix) && (REMEMBER.test(prefix) || LASTING.test(prefix) || /^我.*改/.test(prefix));
+	const wrapped = /^(?:请)?(?:把|将)$/.test(prefix) && REMEMBER.test(after);
+	if ((!framing && !preamble && !wrapped) || topicTerms(after).size) return mismatch;
+	if (parts.length > 1) {
+		// Retain an explicitly scoped rule with its details or a dated qualifier in a
+		// numbered list. Otherwise require one item per call, including for private facts.
+		const scopedRule = /^(?:以后|今后|往后)/.test(parts[0]) && /^(?:一律|默认|每次)/.test(parts[1]);
+		const datedItem = list && parts.length === 2 && /^\d/.test(parts[1]);
+		if ((!scopedRule && !datedItem) || /[。；;\n]/.test(quote.slice(0, -1))) return mismatch;
+	}
+	return { ok: true } as const;
+}
+
 export function checkMemoryActionIntent(
 	action: "write" | "delete",
 	groundedQuote: string,
@@ -155,52 +222,10 @@ export function checkMemoryActionIntent(
 	if (isNegatedMemoryIntent(action, groundedQuote, genuineUserTexts)) {
 		return denied("USER_NEGATION_DETECTED", "The user prohibited this change.");
 	}
-	const parts = clauses(groundedQuote);
-	const matches = genuineUserTexts.flatMap((text) => {
-		const context = clauses(text);
-		return context.flatMap((_, index) => {
-			if (!parts.length || !parts.every((part, offset) => context[index + offset]?.includes(part))) return [];
-			const scope = context.slice(index, index + parts.length);
-			const list =
-				!NEGATE_WRITE.test(context[0]) && /记住|记下/.test(context[0]) && /[件项条点]事?[：:]/.test(context[0]);
-			const lead = /^(?:请|帮我)?(?:记住|记下|以后|今后|往后)[：:]?$/.test(context[index - 1] ?? "");
-			return [
-				{
-					scope,
-					introduced: list || lead,
-					once: TEMPORARY.test(context[index - 1] ?? "") && !LASTING.test(scope[0]),
-				},
-			];
-		});
-	});
-	if (action === "delete") {
-		if (
-			matches.length &&
-			matches.every(
-				({ scope }) =>
-					scope.length === 1 && (FORGET.test(scope[0]) || (REMOVE.test(scope[0]) && MEMORY_OBJECT.test(scope[0]))),
-			)
-		) {
-			return { ok: true } as const;
-		}
-		return denied("USER_DELETE_EVIDENCE_MISSING", "Cite a single explicit request to forget this memory.");
-	}
-	if (matches.some(({ scope, once }) => once || scope.some((c) => TEMPORARY.test(c)))) {
-		return denied("USER_ONE_OFF_INTENT", "Apply this instruction only to the current task.");
-	}
-	if (
-		!matches.length ||
-		!matches.every(({ scope, introduced }) => {
-			if (scope.some((c) => FORGET.test(c) || REMOVE.test(c))) return false;
-			return introduced || LASTING.test(scope[0]) || (/改成|改为/.test(scope[0]) && /优先|偏好|规则/.test(scope[0]));
-		})
-	) {
-		return denied(
-			"USER_EVIDENCE_TARGET_MISMATCH",
-			"The quoted instruction does not establish a lasting preference or fact.",
-		);
-	}
-	return { ok: true } as const;
+	const source = genuineUserTexts.find((text) => text.includes(groundedQuote));
+	return source
+		? inspectExpression(action, groundedQuote, source)
+		: denied("USER_EVIDENCE_MISMATCH", "Quote a genuine user input from this run.");
 }
 
 function denied<T extends string>(code: T, reason: string) {
@@ -214,18 +239,18 @@ function denied<T extends string>(code: T, reason: string) {
 // ICU words, independent of FTS n-grams, token caps, ranking and query expansion.
 const words = new Intl.Segmenter("zh", { granularity: "word" });
 const NON_TOPIC = new Set(
-	"以后 今后 往后 长期 默认 永久 一律 每次 一直 平时 通常 习惯 喜欢 记住 记下 记得 保存 写进 存入 写入 改为 改成 改掉 更新 覆盖 忘掉 忘记 删除 删掉 清空 移除 去掉 撤销 作废 不再 别再 偏好 规则 记忆 重新 设置 之前 原来 刚才 关于 排序 优先 时间".split(
+	"以后 今后 往后 长期 默认 永久 一律 每次 一直 平时 通常 习惯 喜欢 记住 记下 记得 保存 写进 存入 写入 记入 改为 改成 改掉 更新 覆盖 忘掉 忘记 删除 删掉 清空 移除 去掉 撤销 作废 不再 别再 偏好 规则 记忆 重新 设置 之前 原来 刚才 关于 排序 优先 时间 不要 不用 暂不 先不 无需 不必 这条 这个 这次 我不".split(
 		" ",
 	),
 );
 
-function topicTerms(text: string): Set<string> {
+function topicTerms(text: string, joinSingles = true): Set<string> {
 	const terms = new Set<string>();
 	let singles = "";
 	for (const { segment, isWordLike } of words.segment(normalizeEvidenceText(text))) {
 		if (isWordLike && segment.length === 1) {
 			singles += segment;
-			if (singles.length >= 2) terms.add(singles.slice(-2));
+			if (joinSingles && singles.length >= 2 && !NON_TOPIC.has(singles.slice(-2))) terms.add(singles.slice(-2));
 		} else {
 			singles = "";
 			if (isWordLike && !NON_TOPIC.has(segment)) terms.add(segment);
@@ -236,7 +261,13 @@ function topicTerms(text: string): Set<string> {
 
 export function hasSubstantiveEvidenceOverlap(targetText: string, genuineUserTexts: readonly string[]): boolean {
 	const target = topicTerms(targetText);
-	return genuineUserTexts.some((src) => [...topicTerms(src)].some((term) => target.has(term)));
+	// A shared value (e.g. 不加糖) does not identify the subject being updated.
+	const [first] = target;
+	return genuineUserTexts.some((src) => {
+		const terms = topicTerms(src);
+		const [subject] = terms;
+		return terms.has(first) || target.has(subject);
+	});
 }
 
 export function hasSubstantiveTargetContent(text: string): boolean {
@@ -262,10 +293,8 @@ export function resolveMemoryEvidence(
 	if (!chosen) return denied("USER_EVIDENCE_MISMATCH", "Quote a genuine user input from this run.");
 	const intent = checkMemoryActionIntent(action, groundedText, [chosen.text]);
 	if (!intent.ok) return intent;
-	const negative = action === "write" ? NEGATE_WRITE : NEGATE_DELETE;
 	for (const other of evidence) {
-		if (other.acceptEventId <= chosen.acceptEventId) continue;
-		if (clauses(other.text).some((c) => negative.test(c) && hasSubstantiveEvidenceOverlap(groundedText, [c]))) {
+		if (other.acceptEventId > chosen.acceptEventId && prohibits(action, groundedText, other.text)) {
 			return denied("USER_NEGATION_DETECTED", "A newer user input prohibits this change.");
 		}
 	}
