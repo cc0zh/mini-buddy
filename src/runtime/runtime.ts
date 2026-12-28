@@ -89,6 +89,7 @@ interface ActiveRunContext {
 	sessionId: string;
 	runId: string;
 	epoch: number;
+	isChild: boolean;
 	kind: "prompt" | "continue";
 	agent: Agent;
 	authSource: string;
@@ -186,6 +187,7 @@ export class Runtime {
 	private readonly defaultQuestionTtlMs?: number;
 	private readonly defaultApprovalTtlMs?: number;
 	private readonly maxConcurrentRuns: number;
+	private readonly maxChildConcurrentRuns?: number;
 	private readonly defaultContextStrategy: ContextStrategy | undefined;
 
 	private readonly bindings = new Map<string, ResolvedBinding>();
@@ -216,6 +218,14 @@ export class Runtime {
 			throw new Error(`Invalid maxConcurrentRuns: expected positive integer, got ${cap}.`);
 		}
 		this.maxConcurrentRuns = cap;
+		if (options.maxChildConcurrentRuns !== undefined) {
+			if (!Number.isSafeInteger(options.maxChildConcurrentRuns) || options.maxChildConcurrentRuns <= 0) {
+				throw new Error(
+					`Invalid maxChildConcurrentRuns: expected positive integer, got ${options.maxChildConcurrentRuns}.`,
+				);
+			}
+			this.maxChildConcurrentRuns = options.maxChildConcurrentRuns;
+		}
 		this.redactor = createRedactor(options.redactSecrets);
 		if (!this.readOnly) {
 			this.ownerLock = acquireOwnerLock(options.dbPath);
@@ -608,7 +618,7 @@ export class Runtime {
 		);
 
 		const blocking = this.store.getBlockingRun(sessionId);
-		const slotAvailable = this.activeByRun.size < this.maxConcurrentRuns;
+		const slotAvailable = this.canStartRun(sessionId);
 
 		if (blocking || this.activeBySession.has(sessionId) || !slotAvailable) {
 			const run = this.store.createRun({
@@ -835,8 +845,8 @@ export class Runtime {
 		if (this.activeByRun.has(runId) || this.activeBySession.has(sessionId)) {
 			return { sessionId, runId, status: "not_resumable", reason: "Session or run is already active." };
 		}
-		if (this.activeByRun.size >= this.maxConcurrentRuns) {
-			return { sessionId, runId, status: "not_resumable", reason: "Global concurrency limit reached." };
+		if (!this.canStartRun(sessionId)) {
+			return { sessionId, runId, status: "not_resumable", reason: "Concurrency limit reached." };
 		}
 
 		if (run.status === "ready") {
@@ -975,6 +985,9 @@ export class Runtime {
 
 		if (this.closing) {
 			return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
+		}
+		if (!this.canStartRun(sessionId)) {
+			return { sessionId, runId, status: "not_resumable", reason: "Concurrency limit reached." };
 		}
 
 		// Transition interrupted -> running (clearing stale interruption error_summary; event history remains!).
@@ -1136,7 +1149,7 @@ export class Runtime {
 				freshRun?.status === "ready" &&
 				!this.activeByRun.has(run.id) &&
 				!this.activeBySession.has(sessionId) &&
-				this.activeByRun.size < this.maxConcurrentRuns
+				this.canStartRun(sessionId)
 			) {
 				const woken = this.startReadyRun(freshRun);
 				if (woken) runStatus = woken.status;
@@ -1251,7 +1264,7 @@ export class Runtime {
 				freshRun?.status === "ready" &&
 				!this.activeByRun.has(run.id) &&
 				!this.activeBySession.has(sessionId) &&
-				this.activeByRun.size < this.maxConcurrentRuns
+				this.canStartRun(sessionId)
 			) {
 				const woken = this.startReadyRun(freshRun);
 				if (woken) runStatus = woken.status;
@@ -1353,7 +1366,7 @@ export class Runtime {
 				freshRun?.status === "ready" &&
 				!this.activeByRun.has(req.runId) &&
 				!this.activeBySession.has(sessionId) &&
-				this.activeByRun.size < this.maxConcurrentRuns
+				this.canStartRun(sessionId)
 			) {
 				const woken = this.startReadyRun(freshRun);
 				if (woken) result.runStatus = woken.status;
@@ -1504,12 +1517,33 @@ export class Runtime {
 		return transitioned;
 	}
 
+	private canStartRun(sessionId: string): boolean {
+		if (this.activeByRun.size >= this.maxConcurrentRuns) return false;
+		if (this.maxChildConcurrentRuns === undefined) return true;
+		const session = this.store.getSession(sessionId);
+		if (session?.parentSessionId === undefined) return true;
+		let activeChildren = 0;
+		for (const ctx of this.activeByRun.values()) {
+			if (ctx.isChild) activeChildren++;
+		}
+		return activeChildren < this.maxChildConcurrentRuns;
+	}
+
 	private pumpQueues(): RunRecord[] {
 		if (this.closed || this.closing) return [];
 		const started: RunRecord[] = [];
+		const rootSessions: string[] = [];
+		const childSessions: string[] = [];
 		for (const sessionId of this.activatedSessions) {
+			const session = this.store.getSession(sessionId);
+			if (session?.parentSessionId === undefined) rootSessions.push(sessionId);
+			else childSessions.push(sessionId);
+		}
+		// Dispatch root sessions before child sessions so user turns in root never starve behind queued children.
+		for (const sessionId of [...rootSessions, ...childSessions]) {
 			if (this.activeByRun.size >= this.maxConcurrentRuns) break;
 			if (this.activeBySession.has(sessionId)) continue;
+			if (!this.canStartRun(sessionId)) continue;
 
 			const ready = this.store.getReadyRun(sessionId);
 			if (ready) {
@@ -1857,6 +1891,7 @@ export class Runtime {
 			sessionId: run.sessionId,
 			runId: run.id,
 			epoch: run.epoch,
+			isChild: session.parentSessionId !== undefined,
 			kind,
 			agent: undefined as unknown as Agent,
 			authSource: binding.authSource,

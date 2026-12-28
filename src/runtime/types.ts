@@ -352,6 +352,12 @@ export interface RuntimeOptions {
 	defaultQuestionTtlMs?: number;
 	defaultApprovalTtlMs?: number;
 	maxConcurrentRuns?: number;
+	/**
+	 * Optional generic cap on concurrently active runs belonging to child sessions
+	 * (`parentSessionId !== undefined`). Never exceeds `maxConcurrentRuns`.
+	 * Leaves remaining slots available to root sessions when `maxChildConcurrentRuns < maxConcurrentRuns`.
+	 */
+	maxChildConcurrentRuns?: number;
 	redactSecrets?: readonly string[];
 	/**
 	 * Optional Context strategy applied right before model calls via Pi's `transformContext` hook.

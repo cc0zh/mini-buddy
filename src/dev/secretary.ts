@@ -60,6 +60,12 @@ export interface SecretaryCliOptions {
 	help: boolean;
 }
 
+export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
+
+export function resolveChildConcurrencyCap(maxConcurrentRuns: number): number | undefined {
+	return maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined;
+}
+
 export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions {
 	const opts: SecretaryCliOptions = {
 		dbPath: path.join(os.tmpdir(), "mini-buddy-secretary.sqlite"),
@@ -74,7 +80,7 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		api: "openai-responses",
 		apiKeyEnv: "OPENAI_API_KEY",
 		noApiKey: false,
-		maxConcurrentRuns: 1,
+		maxConcurrentRuns: DEFAULT_SECRETARY_MAX_CONCURRENT,
 		maxAutoRounds: DEFAULT_MAX_AUTO_ROUNDS,
 		maxTurns: 12,
 		maxToolCalls: 24,
@@ -269,7 +275,9 @@ Options:
   --api <mode>             openai-responses (default) | openai-completions
   --api-key-env <name>     Env var name holding API key (default: OPENAI_API_KEY)
   --no-api-key             Use a non-secret placeholder for keyless local gateways (e.g. 127.0.0.1)
-  --max-concurrent <n>     Max concurrent runs across sessions (default: 1)
+  --max-concurrent <n>     Total max concurrent runs across Secretary and Workers (default: 3).
+                           When n > 1, Workers are capped at n - 1 so 1 slot stays reserved for the main Secretary chat.
+                           When n = 1, Secretary and Workers run serially with queueing (no deadlock).
   --max-auto-rounds <n>    Max consecutive notice-triggered Secretary runs (default: 6)
   --max-turns <n>          Max model turns per run (default: 12)
   --max-tool-calls <n>     Max tool calls per run (default: 24)
@@ -468,6 +476,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		return;
 	}
 
+	const maxChildConcurrentRuns = resolveChildConcurrencyCap(opts.maxConcurrentRuns);
 	const { runtime, recovery } = openRuntime({
 		dbPath: opts.dbPath,
 		models: modelBundle.models,
@@ -475,6 +484,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		defaultAuthSource: modelBundle.authSource,
 		defaultLimits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
 		maxConcurrentRuns: opts.maxConcurrentRuns,
+		maxChildConcurrentRuns,
 	});
 
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
@@ -677,8 +687,12 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			return;
 		}
 
+		const slotSummary =
+			maxChildConcurrentRuns !== undefined
+				? `maxConcurrent=${opts.maxConcurrentRuns}, maxWorkers=${maxChildConcurrentRuns}, reservedMain=1`
+				: "maxConcurrent=1 (serial)";
 		console.log(
-			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, maxConcurrent=${opts.maxConcurrentRuns})`,
+			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, ${slotSummary})`,
 		);
 		console.log(
 			"Commands: /workers, /status, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop <runId>, /exit",

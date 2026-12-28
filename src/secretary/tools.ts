@@ -260,16 +260,35 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 			execute: async () => {
 				const workers = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
 				const items = workers.map((w) => {
+					const allRuns = runtime.listRuns(w.id);
 					const latest = runtime.getLatestRun(w.id);
-					const pending = runtime
-						.getPendingRequests(w.id, false)
+					const activeRun = allRuns.find(
+						(r) =>
+							r.status === "running" ||
+							r.status === "waiting_input" ||
+							r.status === "waiting_approval" ||
+							r.status === "ready",
+					);
+					const pendingAll = runtime.getPendingRequests(w.id, false);
+					const pending = pendingAll
 						.filter((r) => r.kind === "question")
 						.map((r) => ({ askId: r.id, runId: r.runId, prompt: truncate(r.prompt, 300) }));
+					const pendingApprovals = pendingAll
+						.filter((r) => r.kind === "approval")
+						.map((r) => ({
+							askId: r.id,
+							runId: r.runId,
+							toolName: r.toolName,
+							prompt: truncate(r.prompt, 300),
+						}));
 					return {
 						sessionId: w.id,
 						title: w.title,
 						originMessageId: w.originMessageId,
 						originRunId: w.originRunId,
+						...(activeRun && activeRun.id !== latest?.id
+							? { activeRun: { runId: activeRun.id, status: activeRun.status } }
+							: {}),
 						...(latest
 							? {
 									latestRun: {
@@ -283,6 +302,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 								}
 							: {}),
 						pendingQuestions: pending,
+						...(pendingApprovals.length > 0 ? { pendingApprovals } : {}),
 					};
 				});
 				return jsonResult({ ok: true, workers: items });
@@ -674,6 +694,12 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				description: "默认 next_run（非阻塞排队执行新一轮）；仅在 Worker 正在运行时可用 steer 插话",
 			}),
 		),
+		runId: opt(
+			str({
+				minLength: 1,
+				description: "预期目标 runId（仅 mode='steer' 支持）：绑定正在运行的 Run，遇切换或撤回不会误投新 Run",
+			}),
+		),
 	});
 
 	const sessionSendSpec: RuntimeToolSpec = {
@@ -697,8 +723,32 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				}
 
 				if (params.mode === "steer") {
-					const steerRes = runtime.steer(params.sessionId, params.message);
-					return jsonResult({ ok: steerRes.accepted, mode: "steer", ...steerRes }, !steerRes.accepted);
+					const steerRes = runtime.steer(params.sessionId, params.message, params.runId);
+					return jsonResult(
+						{
+							ok: steerRes.accepted,
+							mode: "steer",
+							deliveryState: steerRes.accepted ? "accepted" : "not_accepted",
+							...steerRes,
+							note: steerRes.accepted
+								? "仅已被系统受理（accepted），尚未送入模型；核对完成前请调用 session_read 查看 steerInputs 是否达到 sent_to_model 且产出已落实新要求。"
+								: "未受理，未自动转为新 Run；请先调用 session_read 核对当前 runId 与状态后再决定。",
+						},
+						!steerRes.accepted,
+					);
+				}
+
+				if (params.runId !== undefined) {
+					return jsonResult(
+						{
+							ok: false,
+							code: "RUN_ID_ONLY_FOR_STEER",
+							sessionId: params.sessionId,
+							runId: params.runId,
+							error: "runId 仅用于 mode='steer' 定向插话；排队续办请勿传 runId，或改用 mode='steer' / session_stop。",
+						},
+						true,
+					);
 				}
 
 				const pending = runtime.getPendingRequests(params.sessionId, false);
@@ -721,6 +771,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					);
 				}
 
+				const activeRun = runtime.listRuns(params.sessionId).find((r) => r.status === "running");
 				const { childRunId } = getIdsForToolCall(secretarySessionId, execCtx.runId, toolCallId);
 				const origin = findOrigin(runtime, secretarySessionId, execCtx.runId);
 				const submitted = runtime.submit(params.sessionId, params.message, {
@@ -730,14 +781,26 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					originRunId: origin.originRunId,
 					inputKind: "user",
 				});
+				const queuedBehindActive = Boolean(activeRun && submitted.status === "queued");
 				return jsonResult({
 					ok: true,
 					mode: "next_run",
+					deliveryState: queuedBehindActive ? "queued_behind_active_run" : submitted.status,
+					...(activeRun ? { activeRunId: activeRun.id } : {}),
 					sessionId: submitted.sessionId,
 					runId: submitted.runId,
 					status: submitted.status,
 					reused: Boolean(submitted.reused),
-					note: "已受理并入队，请结束本轮以释放执行名额，不要等待或轮询。",
+					...(queuedBehindActive
+						? {
+								warning: `目标 Worker 当前仍有运行中的 Run（${activeRun!.id}），本条要求已排队，不会中断旧 Run；若要改正在执行的任务，请改用 mode='steer' 并指定 runId，或先 session_stop 旧 Run。`,
+							}
+						: {}),
+					note: queuedBehindActive
+						? "已排队等待旧 Run 结束后执行，请结束本轮以释放执行名额。"
+						: submitted.status === "queued"
+							? "已受理并排队等待并发名额，请结束本轮，不要等待或轮询。"
+							: "已受理并开始运行，请结束本轮，不要等待或轮询。",
 				});
 			},
 		},

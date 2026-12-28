@@ -933,7 +933,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 		]);
 		expect(parsed.enableCalculate).toBe(true);
 		expect(parsed.noApiKey).toBe(true);
-		expect(parsed.maxConcurrentRuns).toBe(1);
+		expect(parsed.maxConcurrentRuns).toBe(3);
 
 		const dir = makeTempDir();
 		const gw = await startGateway((_b, res) => sendText(res, "ok", "r_b"));
