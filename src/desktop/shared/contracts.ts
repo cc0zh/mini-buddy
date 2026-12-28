@@ -374,7 +374,7 @@ export interface MiniBuddyDesktopApi {
 	getSnapshot(): Promise<DesktopSnapshot>;
 	saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
 	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
-	sendMessage(text: string): Promise<ActionResult>;
+	sendMessage(text: string, targetSessionId?: string): Promise<ActionResult>;
 	stopRun(sessionId: string, runId: string): Promise<ActionResult>;
 	answerQuestion(sessionId: string, askId: string, text: string): Promise<ActionResult>;
 	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): Promise<ActionResult>;
@@ -387,7 +387,7 @@ export interface MiniBuddyDesktopApi {
 	getWorkerDetail(workerSessionId: string): Promise<WorkerDetailView | null>;
 	previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult>;
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
-	createConversation(): Promise<ActionResult & { sessionId?: string }>;
+	createConversation(excludeSessionIds?: string[]): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;
 	listSchedules(): Promise<{ defaultTimezone: string; items: ScheduleItemView[] }>;
 	createSchedule(form: ScheduleFormInput, ownerSessionId?: string): Promise<ActionResult & { scheduleId?: string }>;

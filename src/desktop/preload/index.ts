@@ -11,7 +11,7 @@ const api: MiniBuddyDesktopApi = {
 	getSnapshot: () => ipcRenderer.invoke("mb:getSnapshot"),
 	saveConfig: (input: Partial<DesktopConfig>) => ipcRenderer.invoke("mb:saveConfig", input),
 	pickDirectory: (kind: "read" | "write") => ipcRenderer.invoke("mb:pickDirectory", kind),
-	sendMessage: (text: string) => ipcRenderer.invoke("mb:sendMessage", text),
+	sendMessage: (text: string, targetSessionId?: string) => ipcRenderer.invoke("mb:sendMessage", text, targetSessionId),
 	stopRun: (sessionId: string, runId: string) => ipcRenderer.invoke("mb:stopRun", sessionId, runId),
 	answerQuestion: (sessionId: string, askId: string, text: string) =>
 		ipcRenderer.invoke("mb:answerQuestion", sessionId, askId, text),
@@ -23,7 +23,7 @@ const api: MiniBuddyDesktopApi = {
 	previewArtifact: (targetPath: string, diffText?: string) =>
 		ipcRenderer.invoke("mb:previewArtifact", targetPath, diffText),
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
-	createConversation: () => ipcRenderer.invoke("mb:createConversation"),
+	createConversation: (excludeSessionIds?: string[]) => ipcRenderer.invoke("mb:createConversation", excludeSessionIds),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
 	listSchedules: () => ipcRenderer.invoke("mb:listSchedules"),
 	createSchedule: (form: ScheduleFormInput, ownerSessionId?: string) =>

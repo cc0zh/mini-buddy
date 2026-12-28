@@ -109,13 +109,15 @@ async function startMockGateway() {
 					writeSseResponses(res, textEv(`已完成 \`${LONG_FILENAME}\` 创建，请审阅。`));
 					return;
 				}
-				writeSseResponses(
-					res,
-					toolEv("file_write", {
-						path: LONG_FILENAME,
-						content: "# 装修采购核对表\n\n- 状态：待最终复核\n- 文件名保留下划线：`装修_采购核对表_2026_最终确认版.md`\n",
-					}),
-				);
+				setTimeout(() => {
+					writeSseResponses(
+						res,
+						toolEv("file_write", {
+							path: LONG_FILENAME,
+							content: "# 装修采购核对表\n\n- 状态：待最终复核\n- 文件名保留下划线：`装修_采购核对表_2026_最终确认版.md`\n",
+						}),
+					);
+				}, 350);
 				return;
 			}
 			if (allText.includes("预算上限")) {

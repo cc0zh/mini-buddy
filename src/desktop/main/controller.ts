@@ -450,10 +450,13 @@ export class DesktopController {
 		});
 	}
 
-	createConversation(): ActionResult & { sessionId?: string } {
+	createConversation(excludeSessionIds?: readonly string[]): ActionResult & { sessionId?: string } {
 		if (!this.host) return { ok: false, error: "请先完成模型连接设置。" };
+		const excluded = new Set(excludeSessionIds ?? []);
 		const isTrulyBlank = (sid: string): boolean => {
 			if (!this.host) return false;
+			// Never treat a conversation with an active in-memory draft as blank/reusable.
+			if (excluded.has(sid)) return false;
 			if (this.host.runtime.listRuns(sid).length > 0) return false;
 			if (this.host.runtime.getPendingRequests(sid, false).length > 0) return false;
 			if (this.host.runtime.listSessions({ parentSessionId: sid, role: "worker" }).length > 0) return false;
@@ -524,7 +527,7 @@ export class DesktopController {
 		return { ok: true };
 	}
 
-	sendMessage(text: string): ActionResult {
+	sendMessage(text: string, targetSessionId?: string): ActionResult {
 		if (!this.host) {
 			return { ok: false, error: this.lastError ?? "请先完成模型服务连接设置。" };
 		}
@@ -532,7 +535,12 @@ export class DesktopController {
 		if (!trimmed) {
 			return { ok: false, error: "请输入内容后再发送。" };
 		}
-		const secPending = this.host.runtime.getPendingRequests(this.activeSessionId, false);
+		const sessionId = targetSessionId?.trim() || this.activeSessionId;
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在或已失效，未发送消息。" };
+		}
+		const secPending = this.host.runtime.getPendingRequests(sessionId, false);
 		if (secPending.length > 0) {
 			return {
 				ok: false,
@@ -540,7 +548,7 @@ export class DesktopController {
 			};
 		}
 		try {
-			const res = this.host.coordinator.sendUserMessage(this.activeSessionId, trimmed);
+			const res = this.host.coordinator.sendUserMessage(sessionId, trimmed);
 			this.pushSnapshotNow();
 			return { ok: true, runId: res.runId, status: res.status };
 		} catch (error) {

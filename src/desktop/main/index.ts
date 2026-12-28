@@ -135,7 +135,12 @@ function registerIpc(ctrl: DesktopController): void {
 		});
 		return { ok: !res.canceled, paths: res.canceled ? [] : res.filePaths };
 	});
-	ipcMain.handle("mb:sendMessage", (_e, text: string) => ctrl.sendMessage(typeof text === "string" ? text : ""));
+	ipcMain.handle("mb:sendMessage", (_e, text: string, targetSessionId?: string) =>
+		ctrl.sendMessage(
+			typeof text === "string" ? text : "",
+			typeof targetSessionId === "string" ? targetSessionId : undefined,
+		),
+	);
 	ipcMain.handle("mb:stopRun", (_e, sessionId: string, runId: string) =>
 		ctrl.stopRun(String(sessionId ?? ""), String(runId ?? "")),
 	);
@@ -173,7 +178,13 @@ function registerIpc(ctrl: DesktopController): void {
 		}
 		return res;
 	});
-	ipcMain.handle("mb:createConversation", () => ctrl.createConversation());
+	ipcMain.handle("mb:createConversation", (_e, excludeSessionIds?: string[]) =>
+		ctrl.createConversation(
+			Array.isArray(excludeSessionIds)
+				? excludeSessionIds.filter((s): s is string => typeof s === "string").slice(0, 200)
+				: undefined,
+		),
+	);
 	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
 	ipcMain.handle("mb:listSchedules", () => ctrl.listSchedules());
 	ipcMain.handle("mb:createSchedule", (_e, form: ScheduleFormInput, ownerSessionId?: string) =>

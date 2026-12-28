@@ -107,13 +107,22 @@ function summarizeCapabilitiesUsed(tools: WorkerDetailView["tools"]): string[] {
 interface WorkerPanelProps {
 	detail: WorkerDetailView;
 	expanded: boolean;
+	openDocNonce?: number;
 	onToggleExpand: () => void;
 	onClose: () => void;
 	onStopRun: (sessionId: string, runId: string) => Promise<void>;
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
 }
 
-export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopRun, onFollowUp }: WorkerPanelProps) {
+export function WorkerPanel({
+	detail,
+	expanded,
+	openDocNonce = 0,
+	onToggleExpand,
+	onClose,
+	onStopRun,
+	onFollowUp,
+}: WorkerPanelProps) {
 	const hasArtifacts = detail.artifacts.length > 0;
 	const [tab, setTab] = useState<"doc" | "details">(hasArtifacts ? "doc" : "details");
 	const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(detail.artifacts[0]?.id ?? null);
@@ -150,6 +159,13 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 		};
 	}, [activeArtPath, activeArtDiff, previewMode]);
 
+	useEffect(() => {
+		if (openDocNonce > 0 && hasArtifacts) {
+			setTab("doc");
+			setPreviewMode("file");
+		}
+	}, [openDocNonce, hasArtifacts]);
+
 	const activeRun = detail.runs.find((r) => r.status === "running");
 	const canStop = detail.runs.find(
 		(r) =>
@@ -162,12 +178,15 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 	const submitFollowUp = async () => {
 		const trimmed = followUpText.trim();
 		if (!trimmed || sending) return;
+		const targetWorkerId = detail.sessionId;
 		setSending(true);
 		try {
 			const ok = activeRun
-				? await onFollowUp(detail.sessionId, trimmed, "steer", activeRun.runId)
-				: await onFollowUp(detail.sessionId, trimmed, "next_run");
-			if (ok) setFollowUpText("");
+				? await onFollowUp(targetWorkerId, trimmed, "steer", activeRun.runId)
+				: await onFollowUp(targetWorkerId, trimmed, "next_run");
+			if (ok) {
+				setFollowUpText((cur) => (cur.trim() === trimmed ? "" : cur));
+			}
 		} finally {
 			setSending(false);
 		}

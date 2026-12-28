@@ -462,7 +462,7 @@ select:focus-visible {
 	min-height: 0;
 	overflow-y: auto;
 	overflow-x: hidden;
-	padding: 20px 22px 14px;
+	padding: 20px 22px 46px;
 	display: flex;
 	flex-direction: column;
 }
@@ -1213,8 +1213,7 @@ select:focus-visible {
 .scroll-bottom-btn {
 	position: absolute;
 	top: -36px;
-	left: 50%;
-	transform: translateX(-50%);
+	right: 22px;
 	height: 28px;
 	padding: 0 12px;
 	border-radius: var(--radius-pill);

@@ -70,7 +70,6 @@ function cleanCardSummary(text: string): string {
 		.replace(/`([^`]*)`/g, "$1")
 		.replace(/\*\*([^*]+)\*\*/g, "$1")
 		.replace(/~~([^~]+)~~/g, "$1")
-		.replace(/(?<![A-Za-z0-9\u4e00-\u9fff])_([^_\n]+)_(?![A-Za-z0-9\u4e00-\u9fff])/g, "$1")
 		.replace(/\s+/g, " ")
 		.trim();
 }
@@ -78,16 +77,36 @@ function cleanCardSummary(text: string): string {
 export function App() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
 	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
-	const [draft, setDraft] = useState("");
+	// In-memory per-conversation draft map (never persisted to SQLite/IPC logs/model context).
+	const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 	const [sending, setSending] = useState(false);
 	const [bannerError, setBannerError] = useState<string | undefined>();
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [activeView, setActiveView] = useState<"chat" | "schedules" | "memory">("chat");
 	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 780);
 	const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+	const [openDocNonce, setOpenDocNonce] = useState(0);
 	const [panelExpanded, setPanelExpanded] = useState(false);
 	const [workerDetail, setWorkerDetail] = useState<WorkerDetailView | null>(null);
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+	const activeSessionId = snapshot?.activeSessionId ?? "";
+	const draft = activeSessionId ? (draftsBySession[activeSessionId] ?? "") : "";
+	const setCurrentDraft = useCallback(
+		(value: string) => {
+			if (!activeSessionId) return;
+			setDraftsBySession((prev) => {
+				if (value.length === 0) {
+					if (!(activeSessionId in prev)) return prev;
+					const next = { ...prev };
+					delete next[activeSessionId];
+					return next;
+				}
+				return prev[activeSessionId] === value ? prev : { ...prev, [activeSessionId]: value };
+			});
+		},
+		[activeSessionId],
+	);
 
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -255,18 +274,29 @@ export function App() {
 	}, [draft]);
 
 	const handleSend = async (explicitText?: string) => {
-		const text = (explicitText ?? draft).trim();
-		if (!text || sending) return;
 		if (!snapshot?.configured) {
 			setSettingsOpen(true);
 			return;
 		}
+		const targetSessionId = snapshot.activeSessionId;
+		const currentDraft = draftsBySession[targetSessionId] ?? "";
+		const text = (explicitText ?? currentDraft).trim();
+		if (!text || sending) return;
 		setSending(true);
 		setBannerError(undefined);
 		try {
-			const res = await window.miniBuddy.sendMessage(text);
+			const res = await window.miniBuddy.sendMessage(text, targetSessionId);
 			if (res.ok) {
-				if (explicitText === undefined) setDraft("");
+				if (explicitText === undefined) {
+					// Clear ONLY the originating session's draft, and ONLY if unchanged while send was in flight.
+					setDraftsBySession((prev) => {
+						const live = prev[targetSessionId] ?? "";
+						if (live.trim() !== text) return prev;
+						const next = { ...prev };
+						delete next[targetSessionId];
+						return next;
+					});
+				}
 				stickToBottomRef.current = true;
 			} else {
 				setBannerError(res.error ?? "发送失败");
@@ -282,12 +312,15 @@ export function App() {
 			setSettingsOpen(true);
 			return;
 		}
-		const res = await window.miniBuddy.createConversation();
+		// Protect any conversation holding an unsent in-memory draft from being cleared or reused as blank.
+		const draftProtectedIds = Object.entries(draftsBySession)
+			.filter(([, v]) => v.trim().length > 0)
+			.map(([k]) => k);
+		const res = await window.miniBuddy.createConversation(draftProtectedIds);
 		if (res.ok) {
 			setActiveView("chat");
 			setSelectedWorkerId(null);
 			setPanelExpanded(false);
-			setDraft("");
 			setBannerError(undefined);
 			composerRef.current?.focus();
 		} else if (res.error) {
@@ -584,7 +617,7 @@ export function App() {
 					<MemoryView
 						onEditInChat={(prompt) => {
 							setActiveView("chat");
-							setDraft(prompt);
+							setCurrentDraft(prompt);
 							setTimeout(() => composerRef.current?.focus(), 0);
 						}}
 					/>
@@ -787,7 +820,7 @@ export function App() {
 									placeholder={snapshot.configured ? "交代一件任务，或继续聊…" : "完成模型连接后即可开始对话"}
 									title={snapshot.configured ? "Enter 发送 · Shift+Enter 换行 · Ctrl+L 聚焦" : undefined}
 									value={draft}
-									onChange={(e) => setDraft(e.target.value)}
+									onChange={(e) => setCurrentDraft(e.target.value)}
 									onKeyDown={(e) => {
 										if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 											e.preventDefault();
@@ -824,7 +857,11 @@ export function App() {
 														type="button"
 														className="composer-chip artifact-quick-chip"
 														title={`直接打开 ${latestArtifactWorker.artifacts[0].path}`}
-														onClick={() => navigateToWorker(latestArtifactWorker.sessionId)}
+														onClick={() => {
+															setActiveView("chat");
+															setSelectedWorkerId(latestArtifactWorker.sessionId);
+															setOpenDocNonce((n) => n + 1);
+														}}
 													>
 														<FileText size={12} style={{ flexShrink: 0 }} />
 														<span className="composer-chip-text">
@@ -872,6 +909,7 @@ export function App() {
 					key={selectedWorkerId}
 					detail={workerDetail}
 					expanded={panelExpanded}
+					openDocNonce={openDocNonce}
 					onToggleExpand={() => setPanelExpanded((v) => !v)}
 					onClose={() => {
 						setSelectedWorkerId(null);
