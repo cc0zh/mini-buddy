@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +9,7 @@ import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel 
 import { openRuntime, type Runtime } from "../src/runtime/index.ts";
 import { createCalculateTool, createFileReadTool } from "../src/tools/index.ts";
 import { startJsonGateway as startGateway } from "./helpers/loopback.ts";
-import { makeTempDir } from "./helpers/resources.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
 import { sendText, sendCall as sendToolCall } from "./helpers/responses.ts";
 
 function lastUserText(input: Array<Record<string, any>> | undefined): string {
@@ -87,35 +86,25 @@ function assertPairingPerRun(runtime: Runtime, sessionId: string): void {
 }
 
 describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safety", () => {
-	it("reopens across 3 OS processes via runtime-demo CLI: status sends 0 requests, follow-up uses saved quote", () => {
+	it("reopens across 3 OS processes via runtime-demo CLI: status sends 0 requests, follow-up uses saved quote", async () => {
 		const dir = makeTempDir("mini-buddy-m21-cli-");
 
-		const start = spawnSync(process.execPath, ["src/dev/runtime-demo.ts", "start", "--dir", dir], {
-			cwd: process.cwd(),
-			encoding: "utf8",
-		});
+		const start = await runNodeAsync(["src/dev/runtime-demo.ts", "start", "--dir", dir]);
 		expect(start.status, start.stderr).toBe(0);
 		expect(start.stdout).toContain("600");
 
 		// Reopen to inspect ONLY — must send ZERO gateway requests.
-		const status = spawnSync(process.execPath, ["src/dev/runtime-demo.ts", "status", "--dir", dir], {
-			cwd: process.cwd(),
-			encoding: "utf8",
-		});
+		const status = await runNodeAsync(["src/dev/runtime-demo.ts", "status", "--dir", dir]);
 		expect(status.status, status.stderr).toBe(0);
 		expect(status.stdout).toContain("gatewayRequests=0");
 		expect(status.stdout).toContain("600");
 
 		// Reopen & ask follow-up WITHOUT re-supplying quote data!
-		const ask = spawnSync(
-			process.execPath,
-			["src/dev/runtime-demo.ts", "ask", "--dir", dir, "--prompt", "换成三年呢"],
-			{ cwd: process.cwd(), encoding: "utf8" },
-		);
+		const ask = await runNodeAsync(["src/dev/runtime-demo.ts", "ask", "--dir", dir, "--prompt", "换成三年呢"]);
 		expect(ask.status, ask.stderr).toBe(0);
 		expect(ask.stdout).toContain("1530");
 		expect(ask.stdout).not.toContain("ERROR: prior quote output missing");
-	});
+	}, 20_000);
 
 	it("preserves exact toolCall/toolResult history across real process reopen and allows same toolCallId across runs", async () => {
 		const dir = makeTempDir("mini-buddy-m2-1-");

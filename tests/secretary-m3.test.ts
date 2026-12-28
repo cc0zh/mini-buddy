@@ -329,7 +329,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 		expect(r2.stdout).toContain("total=39000");
 		expect(r2.stdout).toContain("超预算 14000");
 		expect(r2.stdout).toContain(origWorkerId);
-	});
+	}, 20_000);
 
 	it("forwards Worker ask_user through Secretary under maxConcurrentRuns=1 and forbids answering approvals", async () => {
 		const dir = makeTempDir("mini-buddy-sec-m3-");

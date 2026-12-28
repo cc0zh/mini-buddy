@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +9,7 @@ import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel 
 import { openRuntime, type Runtime, type ToolBindingEntry } from "../src/runtime/index.ts";
 import { createFileReadTool } from "../src/tools/index.ts";
 import { startJsonGateway as startGateway } from "./helpers/loopback.ts";
-import { makeTempDir } from "./helpers/resources.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
 import { sendCalls, sendText } from "./helpers/responses.ts";
 
 async function openTestRt(opts: {
@@ -511,35 +510,31 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 		assertPairingPerRun(runtime, "s1");
 	});
 
-	it("runs wait-start -> status -> answer across 3 separate OS processes via runtime-demo CLI", () => {
+	it("runs wait-start -> status -> answer across 3 separate OS processes via runtime-demo CLI", async () => {
 		const dir = makeTempDir("mb-m22-cli-");
-		const s1 = spawnSync(process.execPath, ["src/dev/runtime-demo.ts", "wait-start", "--dir", dir], {
-			cwd: process.cwd(),
-			encoding: "utf8",
-		});
+		const s1 = await runNodeAsync(["src/dev/runtime-demo.ts", "wait-start", "--dir", dir]);
 		expect(s1.status, s1.stderr).toBe(0);
 		expect(s1.stdout).toContain("status=waiting_input");
 		const askId = s1.stdout.match(/Pending \[question\] askId=(\S+)/)?.[1];
 		expect(askId).toBeTruthy();
 
-		const st = spawnSync(process.execPath, ["src/dev/runtime-demo.ts", "status", "--dir", dir], {
-			cwd: process.cwd(),
-			encoding: "utf8",
-		});
+		const st = await runNodeAsync(["src/dev/runtime-demo.ts", "status", "--dir", dir]);
 		expect(st.status, st.stderr).toBe(0);
 		expect(st.stdout).toContain("gatewayRequests=0");
 		expect(st.stdout).toContain("status=waiting_input");
 
-		const ans = spawnSync(
-			process.execPath,
-			["src/dev/runtime-demo.ts", "answer", "--dir", dir, "--ask", askId!, "--text", "Basic"],
-			{
-				cwd: process.cwd(),
-				encoding: "utf8",
-			},
-		);
+		const ans = await runNodeAsync([
+			"src/dev/runtime-demo.ts",
+			"answer",
+			"--dir",
+			dir,
+			"--ask",
+			askId!,
+			"--text",
+			"Basic",
+		]);
 		expect(ans.status, ans.stderr).toBe(0);
 		expect(ans.stdout).toContain("status=completed");
 		expect(ans.stdout).toContain("400"); // basic_price=80 * seats=5
-	});
+	}, 20_000);
 });

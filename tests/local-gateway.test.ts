@@ -98,3 +98,11 @@ it("reaps an unfinished CLI child before removing its SQLite directory", async (
 	expect(exited).toBe(false);
 	// Return with the request still open, as when a test stops awaiting the CLI.
 });
+
+it("reports an abnormal CLI exit and fails a blocked process at its own deadline", async () => {
+	const failed = await runNodeAsync(["-e", "console.error('synthetic failure'); process.exitCode = 17"]);
+	expect(failed.status).toBe(17);
+	expect(failed.stderr).toContain("synthetic failure");
+	const blocked = runNodeAsync(["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0)"], 500);
+	await expect(blocked).rejects.toThrow("timed out after 500ms");
+});

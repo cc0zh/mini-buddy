@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -105,7 +104,7 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 		} finally {
 			db.close();
 		}
-	});
+	}, 20_000);
 
 	it("drives real cross-session delegation & output changes: remember -> exception -> update -> delete -> disable/re-enable", async () => {
 		const tmp = makeTempDir("mini-buddy-m6-e2e-");
@@ -493,28 +492,18 @@ describe("M6 Personal Memory end-to-end across sessions, restarts, and security 
 		}
 
 		// 6) CLI --memory-list and --memory-delete work directly with 0 model calls!
-		const cliList = spawnSync(process.execPath, ["src/dev/secretary.ts", "--db", dbPath, "--memory-list"], {
-			encoding: "utf8",
-			timeout: 15_000,
-		});
+		const cliList = await runNodeAsync(["src/dev/secretary.ts", "--db", dbPath, "--memory-list"]);
 		expect(cliList.status).toBe(0);
 		expect(JSON.parse(cliList.stdout).memories.map((m: any) => m.key)).toEqual(["pref/lang"]);
 
-		const cliDel = spawnSync(
-			process.execPath,
-			["src/dev/secretary.ts", "--db", dbPath, "--memory-delete", "pref/lang"],
-			{ encoding: "utf8", timeout: 15_000 },
-		);
+		const cliDel = await runNodeAsync(["src/dev/secretary.ts", "--db", dbPath, "--memory-delete", "pref/lang"]);
 		expect(cliDel.status).toBe(0);
 		expect(JSON.parse(cliDel.stdout)).toMatchObject({ ok: true, status: "deleted", key: "pref/lang" });
 
-		const cliListAfter = spawnSync(process.execPath, ["src/dev/secretary.ts", "--db", dbPath, "--memory-list"], {
-			encoding: "utf8",
-			timeout: 15_000,
-		});
+		const cliListAfter = await runNodeAsync(["src/dev/secretary.ts", "--db", dbPath, "--memory-list"]);
 		expect(cliListAfter.status).toBe(0);
 		expect(JSON.parse(cliListAfter.stdout).memories).toEqual([]);
-	});
+	}, 20_000);
 
 	it("blocks notice-run mutations, Worker-output injection quotes, and keeps M4 budget/retry clean", async () => {
 		const tmp = makeTempDir("mini-buddy-m6-sec-");
