@@ -1286,15 +1286,24 @@ select:focus-visible {
 	font-size: 12px;
 	white-space: nowrap;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	max-width: 220px;
+	max-width: 240px;
 	min-width: 0;
 	flex-shrink: 1;
+	white-space: nowrap;
+}
+.composer-chip-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .composer-chip:hover {
 	background: var(--bg-hover);
 	color: var(--text-primary);
+}
+.card-focus-pulse {
+	box-shadow: 0 0 0 2px var(--accent-amber), 0 6px 20px rgba(217, 119, 6, 0.16);
+	transition: box-shadow 0.25s ease;
 }
 .send-btn {
 	flex-shrink: 0;

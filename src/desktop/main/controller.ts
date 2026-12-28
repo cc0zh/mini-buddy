@@ -452,10 +452,30 @@ export class DesktopController {
 
 	createConversation(): ActionResult & { sessionId?: string } {
 		if (!this.host) return { ok: false, error: "请先完成模型连接设置。" };
-		// Reuse empty current conversation instead of piling up blank rows.
-		const curRuns = this.host.runtime.listRuns(this.activeSessionId);
-		if (curRuns.length === 0) {
+		const isTrulyBlank = (sid: string): boolean => {
+			if (!this.host) return false;
+			if (this.host.runtime.listRuns(sid).length > 0) return false;
+			if (this.host.runtime.getPendingRequests(sid, false).length > 0) return false;
+			if (this.host.runtime.listSessions({ parentSessionId: sid, role: "worker" }).length > 0) return false;
+			const schedules = this.host.scheduler.list(sid, { includeCancelled: true, includeCompleted: true });
+			return schedules.length === 0;
+		};
+		// Reuse empty current conversation first, otherwise reuse any existing blank secretary session
+		// so blank placeholder rows never pile up (never deletes/hides history or active drafts/schedules).
+		if (isTrulyBlank(this.activeSessionId)) {
 			return { ok: true, sessionId: this.activeSessionId };
+		}
+		const existingBlank = this.host.runtime
+			.listSessions({ role: "secretary" })
+			.find((s) => s.parentSessionId === undefined && isTrulyBlank(s.id));
+		if (existingBlank) {
+			this.host.coordinator.ensureSecretarySession({ id: existingBlank.id });
+			this.activeSessionId = existingBlank.id;
+			this.streamingState = undefined;
+			this.config = { ...this.config, lastSessionId: existingBlank.id };
+			saveDesktopConfig(this.userDataDir, this.config);
+			this.pushSnapshotNow();
+			return { ok: true, sessionId: existingBlank.id };
 		}
 		const id = `sec-${randomUUID().slice(0, 8)}`;
 		this.host.coordinator.ensureSecretarySession({ id });

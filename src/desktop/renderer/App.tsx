@@ -64,7 +64,13 @@ function useAppliedTheme(theme: ThemeMode): void {
 
 function cleanCardSummary(text: string): string {
 	return text
-		.replace(/[#*`>_~]+/g, "")
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/^\s{0,3}#{1,6}\s+/gm, "")
+		.replace(/^\s*>\s?/gm, "")
+		.replace(/`([^`]*)`/g, "$1")
+		.replace(/\*\*([^*]+)\*\*/g, "$1")
+		.replace(/~~([^~]+)~~/g, "$1")
+		.replace(/(?<![A-Za-z0-9\u4e00-\u9fff])_([^_\n]+)_(?![A-Za-z0-9\u4e00-\u9fff])/g, "$1")
 		.replace(/\s+/g, " ")
 		.trim();
 }
@@ -86,6 +92,8 @@ export function App() {
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const stickToBottomRef = useRef(true);
+	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string } | null>(null);
+	const [navNonce, setNavNonce] = useState(0);
 
 	const theme = snapshot?.config.theme ?? "system";
 	useAppliedTheme(theme);
@@ -111,6 +119,8 @@ export function App() {
 				setSnapshot((prev) => {
 					if (prev && prev.activeSessionId !== ev.snapshot.activeSessionId) {
 						setActiveView("chat");
+						setSelectedWorkerId(null);
+						setPanelExpanded(false);
 					}
 					return ev.snapshot;
 				});
@@ -125,6 +135,10 @@ export function App() {
 				} else {
 					setStreaming({ runId: ev.runId, text: ev.text });
 				}
+			} else if (ev.type === "navigate") {
+				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
+				setActiveView("chat");
+				setNavNonce((n) => n + 1);
 			}
 		});
 		return () => {
@@ -132,6 +146,61 @@ export function App() {
 			unsub();
 		};
 	}, []);
+
+	const navigateToWorker = useCallback((workerSessionId: string) => {
+		pendingNavRef.current = { workerSessionId };
+		setActiveView("chat");
+		setNavNonce((n) => n + 1);
+	}, []);
+
+	// Shared navigation resolver for BOTH sidebar "当前任务" clicks and notification clicks (same- or cross-session).
+	useEffect(() => {
+		void navNonce;
+		const target = pendingNavRef.current;
+		if (!target || !snapshot) return;
+		// Wait until the matching session snapshot is active AND chat view is mounted before resolving target cards.
+		if (target.sessionId && snapshot.activeSessionId !== target.sessionId) return;
+		if (activeView !== "chat") {
+			setActiveView("chat");
+			return;
+		}
+		if (!scrollRef.current) return;
+		pendingNavRef.current = null;
+
+		if (!target.workerSessionId) return;
+		const worker = snapshot.workers.find((w) => w.sessionId === target.workerSessionId);
+		if (!worker) {
+			// Target worker is stale/missing/no longer in this session: stay in the conversation without jumping elsewhere.
+			setSelectedWorkerId(null);
+			return;
+		}
+		const hasPending = worker.pendingCount > 0;
+		const isNarrow = window.innerWidth < 1020;
+		// Keep narrow-screen overlay panel closed when a pending decision needs immediate visibility/action in the feed.
+		if (hasPending && isNarrow) {
+			setSelectedWorkerId(null);
+			setPanelExpanded(false);
+		} else {
+			setSelectedWorkerId(worker.sessionId);
+		}
+
+		// Scroll the exact target decision card (if pending) or worker card into view after chat mounts.
+		window.requestAnimationFrame(() => {
+			const container = scrollRef.current;
+			if (!container) return;
+			const selector = hasPending
+				? `.decision-card[data-session-id="${worker.sessionId}"]`
+				: `[data-worker-card-id="${worker.sessionId}"]`;
+			const el = container.querySelector<HTMLElement>(selector);
+			if (!el) return;
+			stickToBottomRef.current = false;
+			el.scrollIntoView({ block: "center", behavior: "instant" });
+			el.classList.remove("card-focus-pulse");
+			void el.offsetWidth;
+			el.classList.add("card-focus-pulse");
+			window.setTimeout(() => el.classList.remove("card-focus-pulse"), 1400);
+		});
+	}, [navNonce, snapshot, activeView]);
 
 	const pendingWorkerRefreshKey = snapshot?.workers.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`).join("|");
 	useEffect(() => {
@@ -420,7 +489,7 @@ export function App() {
 										key={w.sessionId}
 										type="button"
 										className={`nav-row${selectedWorkerId === w.sessionId ? " active" : ""}`}
-										onClick={() => setSelectedWorkerId(w.sessionId)}
+										onClick={() => navigateToWorker(w.sessionId)}
 										title={`${w.title} · ${WORKER_STATUS_TEXT[w.status]}`}
 									>
 										<span className={`status-dot ${w.status}`} aria-hidden="true" />
@@ -619,7 +688,11 @@ export function App() {
 										if (item.kind === "worker_card") {
 											const hasArt = item.artifacts.length > 0;
 											return (
-												<div key={item.id} className="card worker-card">
+												<div
+													key={item.id}
+													className="card worker-card"
+													data-worker-card-id={item.workerSessionId}
+												>
 													<button
 														type="button"
 														className="worker-card-btn"
@@ -729,19 +802,20 @@ export function App() {
 												<button
 													type="button"
 													className="composer-chip"
+													title={`当前模型：${snapshot.config.modelId}`}
 													onClick={() => setSettingsOpen(true)}
 												>
-													{snapshot.config.modelId}
+													<span className="composer-chip-text">{snapshot.config.modelId}</span>
 												</button>
 												<button
 													type="button"
 													className="composer-chip"
-													title="管理只读与可写工作文件夹范围"
+													title={`工作文件夹 · 只读 ${snapshot.config.readDirs.length} / 可写 ${snapshot.config.writeDirs.length}（点击管理）`}
 													onClick={() => setSettingsOpen(true)}
 												>
 													<FolderOpen size={12} style={{ flexShrink: 0 }} />
-													<span>
-														工作文件夹 · 只读 {snapshot.config.readDirs.length} / 可写{" "}
+													<span className="composer-chip-text">
+														只读 {snapshot.config.readDirs.length} / 可写{" "}
 														{snapshot.config.writeDirs.length}
 													</span>
 												</button>
@@ -750,10 +824,12 @@ export function App() {
 														type="button"
 														className="composer-chip artifact-quick-chip"
 														title={`直接打开 ${latestArtifactWorker.artifacts[0].path}`}
-														onClick={() => setSelectedWorkerId(latestArtifactWorker.sessionId)}
+														onClick={() => navigateToWorker(latestArtifactWorker.sessionId)}
 													>
 														<FileText size={12} style={{ flexShrink: 0 }} />
-														<span>打开 {latestArtifactWorker.artifacts[0].label}</span>
+														<span className="composer-chip-text">
+															打开 {latestArtifactWorker.artifacts[0].label}
+														</span>
 													</button>
 												)}
 											</>

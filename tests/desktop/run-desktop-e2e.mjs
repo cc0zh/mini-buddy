@@ -550,7 +550,7 @@ async function run() {
 		assert.equal(statusLineCount, 1, `Status table cell wrapped onto ${statusLineCount} lines`);
 
 		// Capture SHOT 2: Worker Detail tab showing "本次用到的能力" + expanded raw tool names & timings!
-		await win2.getByRole("button", { name: /任务详情/ }).click();
+		await win2.getByRole("tab", { name: /任务详情/ }).click();
 		await win2.waitForSelector(".cap-used-wrap", { timeout: 5_000 });
 		await win2.getByRole("button", { name: "查看技术细节" }).click();
 		await win2.waitForTimeout(200);

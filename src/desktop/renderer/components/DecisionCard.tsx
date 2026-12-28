@@ -33,7 +33,12 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 		};
 
 		return (
-			<section className="card decision-card question" data-testid={`question-card-${card.askId}`}>
+			<section
+				className="card decision-card question"
+				data-testid={`question-card-${card.askId}`}
+				data-session-id={card.sessionId}
+				data-ask-id={card.askId}
+			>
 				<div className="decision-header">
 					<div className="decision-header-main">
 						<HelpCircle size={15} className="decision-icon-blue" />
@@ -109,7 +114,12 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 	};
 
 	return (
-		<section className="card decision-card approval" data-testid={`approval-card-${card.askId}`}>
+		<section
+			className="card decision-card approval"
+			data-testid={`approval-card-${card.askId}`}
+			data-session-id={card.sessionId}
+			data-ask-id={card.askId}
+		>
 			<div className="decision-header">
 				<div className="decision-header-main">
 					<AlertTriangle size={15} className="decision-icon-amber" />

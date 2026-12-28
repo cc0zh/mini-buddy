@@ -174,14 +174,49 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 	};
 
 	const targetLabel = selectedArtifact ? selectedArtifact.label : detail.title;
+	const tabKeys: Array<"doc" | "details"> = hasArtifacts ? ["doc", "details"] : ["details"];
+	const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if (tabKeys.length < 2) return;
+		const idx = tabKeys.indexOf(tab);
+		if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+			e.preventDefault();
+			const next = tabKeys[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabKeys.length) % tabKeys.length];
+			setTab(next);
+			const targetBtn = e.currentTarget.querySelector<HTMLButtonElement>(`[data-panel-tab="${next}"]`);
+			targetBtn?.focus();
+		} else if (e.key === "Home") {
+			e.preventDefault();
+			setTab(tabKeys[0]);
+			e.currentTarget.querySelector<HTMLButtonElement>(`[data-panel-tab="${tabKeys[0]}"]`)?.focus();
+		} else if (e.key === "End") {
+			e.preventDefault();
+			setTab(tabKeys[tabKeys.length - 1]);
+			e.currentTarget.querySelector<HTMLButtonElement>(`[data-panel-tab="${tabKeys[tabKeys.length - 1]}"]`)?.focus();
+		}
+	};
+
+	const emptyResultHint: Record<WorkerBadgeStatus, string> = {
+		awaiting_approval: "等待你在对话中确认文件改动，确认后会继续完成。",
+		awaiting_input: "等待你在对话中回答问题，收到回复后会继续处理。",
+		queued: "任务已排队，马上开始处理。",
+		running: "后台正在整理结果，完成后会在这里汇总。",
+		failed: "任务未能完成，可查看下方步骤详情或继续补充要求。",
+		cancelled: "任务已停止，可查看下方记录或重新交代。",
+		interrupted: "任务意外中断，可继续补充要求重试。",
+		completed: "任务已完成，未生成额外汇总文字。",
+	};
 
 	return (
 		<aside className="side-panel" aria-label="成果预览与任务详情">
 			<div className="panel-header">
-				<div className="panel-tabs">
+				<div className="panel-tabs" role="tablist" aria-label="任务面板视图" onKeyDown={handleTabKeyDown}>
 					{hasArtifacts && (
 						<button
 							type="button"
+							role="tab"
+							data-panel-tab="doc"
+							aria-selected={tab === "doc"}
+							tabIndex={tab === "doc" ? 0 : -1}
 							className={`panel-tab${tab === "doc" ? " active" : ""}`}
 							onClick={() => setTab("doc")}
 						>
@@ -191,6 +226,10 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 					)}
 					<button
 						type="button"
+						role="tab"
+						data-panel-tab="details"
+						aria-selected={tab === "details"}
+						tabIndex={tab === "details" ? 0 : -1}
 						className={`panel-tab${tab === "details" ? " active" : ""}`}
 						onClick={() => setTab("details")}
 					>
@@ -308,7 +347,7 @@ export function WorkerPanel({ detail, expanded, onToggleExpand, onClose, onStopR
 								<SafeMarkdown text={detail.latestResultText} />
 							</div>
 						) : (
-							<div className="field-hint">后台正在整理结果，完成后会在这里汇总。</div>
+							<div className="field-hint">{emptyResultHint[detail.status]}</div>
 						)}
 					</div>
 

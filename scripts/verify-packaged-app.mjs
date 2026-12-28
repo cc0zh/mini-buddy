@@ -458,12 +458,12 @@ async function run() {
 			// Refresh doc tab & capture terminal-state screenshots (NO 处理中/思考中!)
 			if (args.shotDir) {
 				await w.waitForTimeout(350);
-				if (await w.getByRole("button", { name: /^成果$/ }).count()) {
-					await w.getByRole("button", { name: /^成果$/ }).click();
+				if (await w.getByRole("tab", { name: /^成果$/ }).count()) {
+					await w.getByRole("tab", { name: /^成果$/ }).click();
 					await w.waitForTimeout(300);
 				}
 				await w.screenshot({ path: path.join(args.shotDir, "01-live-final-brief-terminal.png") });
-				await w.getByRole("button", { name: /任务详情/ }).click();
+				await w.getByRole("tab", { name: /任务详情/ }).click();
 				await w.waitForTimeout(250);
 				if (await w.getByRole("button", { name: "查看技术细节" }).count()) {
 					await w.getByRole("button", { name: "查看技术细节" }).click();

@@ -367,7 +367,8 @@ export interface DesktopSnapshot {
 
 export type DesktopPushEvent =
 	| { type: "snapshot"; snapshot: DesktopSnapshot }
-	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string };
+	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string }
+	| { type: "navigate"; sessionId?: string; workerSessionId?: string };
 
 export interface MiniBuddyDesktopApi {
 	getSnapshot(): Promise<DesktopSnapshot>;

@@ -22,8 +22,10 @@ function getWindowBackground(theme: ThemeMode): string {
 }
 
 function showAndFocusWindow(target?: { sessionId?: string; workerSessionId?: string }): void {
-	if (target?.sessionId && controller) {
-		controller.selectConversation(target.sessionId);
+	let targetSessionId = target?.sessionId;
+	if (targetSessionId && controller) {
+		const res = controller.selectConversation(targetSessionId);
+		if (!res.ok) targetSessionId = undefined;
 	}
 	if (!mainWindow && controller) {
 		mainWindow = createWindow(controller);
@@ -32,11 +34,20 @@ function showAndFocusWindow(target?: { sessionId?: string; workerSessionId?: str
 	if (mainWindow.isMinimized()) mainWindow.restore();
 	mainWindow.show();
 	mainWindow.focus();
-	if (target?.workerSessionId) {
-		mainWindow.webContents.send("mb:navigate", {
-			sessionId: target.sessionId,
-			workerSessionId: target.workerSessionId,
-		});
+	if (target && (targetSessionId || target.workerSessionId)) {
+		const payload = {
+			type: "navigate" as const,
+			...(targetSessionId ? { sessionId: targetSessionId } : {}),
+			...(target.workerSessionId ? { workerSessionId: target.workerSessionId } : {}),
+		};
+		const win = mainWindow;
+		if (win.webContents.isLoading()) {
+			win.webContents.once("did-finish-load", () => {
+				if (!win.isDestroyed()) win.webContents.send("mb:event", payload);
+			});
+		} else {
+			win.webContents.send("mb:event", payload);
+		}
 	}
 }
 
