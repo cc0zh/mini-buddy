@@ -64,8 +64,14 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - **Self-scoped `history_read(ref, offset, maxChars)`**: available to both Workers and Secretaries strictly scoped to their own `sessionId` (`user`/`assistant`/`toolResult` text only; never exposes `system` messages, `thinking` blocks, or cross-session data). Paginates safely by Unicode code points (emoji-safe).
   - **Replaceable read-only folding (`src/context/`)**: hooks Pi's `transformContext` with request-level budget tiers (`normal` -> `pressure` -> `tight` -> `over_budget_irreducible`), distinguishing `usage_anchored` vs `local_estimate` and `model` vs `fallback` window. Protects system prefix, user messages/corrections, tool pairs, errors, approvals, writes, and recent `history_read` results.
   - **Pre-redaction overflow detection + single controlled retry + incremental compaction**: detects `isContextOverflow` before redaction (allowlisted local `SAFE_CONTEXT_OVERFLOW_ERRORS` only; prevents provider prefix spoofing), retries once without restarting the Run or replaying tools, and triggers bounded no-tool incremental summaries persisted in `session_summaries` only when folding alone cannot fit. `--status` shows non-secret `summary: { revision, coveredUpToMessageId, sourceModel }`.
-- **Deferred (M5 and later)**:
-  - Multi-Worker coordination (M5), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
+- **M5 Multi-Worker Increment (in progress on `feat/m5-multi-worker`)**:
+  - `RuntimeOptions.maxChildConcurrentRuns`: optional generic cap on concurrent active runs across child sessions (`parentSessionId !== undefined`), always bounded by `maxConcurrentRuns` across `submit`, `resumeRun`, `answer`, `decideApproval`, `revokeApproval`, and `pumpQueues` (root sessions dispatch first).
+  - `dev:secretary` defaults to `--max-concurrent 3` (at most 2 concurrent Workers, 1 slot reserved for the main Secretary chat; explicit `N > 1` reserves 1 main slot and caps Workers at `N - 1`; `N = 1` stays serial with queueing and no deadlock).
+  - `session_list` surfaces `activeRun` (when distinct from `latestRun`) and `pendingApprovals`; `session_send` requires explicit `runId` when `mode="steer"` (rejects unbound or switched/cancelled targets with `not_accepted`, never silently falling back to `next_run`) and warns when `next_run` queues behind an active run.
+  - Child update notices drop static `isLatest: true` (`snapshotOnly: true`), keep live `waiting_input`/`waiting_approval` notices (with `queuedFollowUpRunId` when a follow-up is queued), keep independent `originMessageId` terminal events, and paginate past `LIMIT 100` stale events without adding timers/debounce or extra tables.
+  - REPL `/workers` displays `secretaryPending`, Worker `originMessageId`, `activeRun`/`latestRun`, and each pending request's `askId`/`kind`/`runId`/`toolName`; `/stop [sessionId] <runId>` supports targeted Worker cancellation.
+- **Deferred (remaining M5 and later)**:
+  - Further M5 polish (notice coalescing if real usage warrants it, full multi-ask/approval routing & partial-failure review), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 

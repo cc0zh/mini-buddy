@@ -588,7 +588,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			const askId = String(ev.payload.askId ?? "");
 			const req = runtime.getPendingRequests(ev.sessionId, false).find((p) => p.id === askId);
 			console.log(
-				`\n[worker:approval ${ev.sessionId} askId=${askId} tool=${String(ev.payload.toolName ?? "")}]\n${req?.prompt ?? ""}\n`,
+				`\n[worker:approval ${ev.sessionId} run=${ev.runId ?? ""} askId=${askId} tool=${String(ev.payload.toolName ?? "")}]\n${req?.prompt ?? ""}\n`,
 			);
 		} else if (
 			(ev.type === "run.started" ||
@@ -695,7 +695,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			`mini-buddy secretary ready (session=${secretary.id}, model=${modelBundle.model.provider}/${modelBundle.model.id}, ${slotSummary})`,
 		);
 		console.log(
-			"Commands: /workers, /status, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop <runId>, /exit",
+			"Commands: /workers, /status, /answer <askId> <text>, /approve <askId> [note], /deny <askId> [note], /stop [sessionId] <runId>, /exit",
 		);
 
 		const rl = readline.createInterface({
@@ -712,13 +712,40 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 				continue;
 			}
 			if (line === "/workers") {
-				const workers = runtime.listSessions({ parentSessionId: secretary.id, role: "worker" }).map((w) => ({
-					sessionId: w.id,
-					title: w.title,
-					latestRun: runtime.getLatestRun(w.id)?.status,
-					pending: runtime.getPendingRequests(w.id, false).map((p) => ({ askId: p.id, prompt: p.prompt })),
+				const secretaryPending = runtime.getPendingRequests(secretary.id, false).map((p) => ({
+					askId: p.id,
+					kind: p.kind,
+					runId: p.runId,
+					prompt: p.prompt,
 				}));
-				console.log(JSON.stringify(workers, null, 2));
+				const workers = runtime.listSessions({ parentSessionId: secretary.id, role: "worker" }).map((w) => {
+					const allRuns = runtime.listRuns(w.id);
+					const latest = runtime.getLatestRun(w.id);
+					const activeRun = allRuns.find(
+						(r) =>
+							r.status === "running" ||
+							r.status === "waiting_input" ||
+							r.status === "waiting_approval" ||
+							r.status === "ready",
+					);
+					return {
+						sessionId: w.id,
+						title: w.title,
+						originMessageId: w.originMessageId,
+						...(activeRun && activeRun.id !== latest?.id
+							? { activeRun: { runId: activeRun.id, status: activeRun.status } }
+							: {}),
+						latestRun: latest ? { runId: latest.id, status: latest.status } : undefined,
+						pending: runtime.getPendingRequests(w.id, false).map((p) => ({
+							askId: p.id,
+							kind: p.kind,
+							runId: p.runId,
+							toolName: p.toolName,
+							prompt: p.prompt,
+						})),
+					};
+				});
+				console.log(JSON.stringify({ secretaryPending, workers }, null, 2));
 				continue;
 			}
 			if (line.startsWith("/answer ")) {
@@ -747,7 +774,20 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 				continue;
 			}
 			if (line.startsWith("/stop ")) {
-				const runId = line.slice("/stop ".length).trim();
+				const parts = line.slice("/stop ".length).trim().split(/\s+/);
+				if (parts.length === 2) {
+					const [targetSessionId, runId] = parts;
+					const owned = runtime
+						.listSessions({ parentSessionId: secretary.id, role: "worker" })
+						.some((w) => w.id === targetSessionId);
+					if (!owned && targetSessionId !== secretary.id) {
+						console.log(JSON.stringify({ ok: false, reason: "Target session is not owned by this secretary." }));
+						continue;
+					}
+					console.log(JSON.stringify(runtime.stopRun(targetSessionId, runId)));
+					continue;
+				}
+				const runId = parts[0];
 				console.log(JSON.stringify(runtime.stopRun(secretary.id, runId)));
 				continue;
 			}

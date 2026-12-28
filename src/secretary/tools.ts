@@ -697,7 +697,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		runId: opt(
 			str({
 				minLength: 1,
-				description: "预期目标 runId（仅 mode='steer' 支持）：绑定正在运行的 Run，遇切换或撤回不会误投新 Run",
+				description: "预期目标 runId（mode='steer' 必填）：绑定正在运行的 Run，遇切换或撤回不会误投新 Run",
 			}),
 		),
 	});
@@ -723,6 +723,19 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				}
 
 				if (params.mode === "steer") {
+					if (!params.runId || params.runId.trim().length === 0) {
+						return jsonResult(
+							{
+								ok: false,
+								code: "RUN_ID_REQUIRED_FOR_STEER",
+								mode: "steer",
+								deliveryState: "not_accepted",
+								sessionId: params.sessionId,
+								error: "mode='steer' 必须传入明确的 runId，防止 Worker 切换 Run 后误投新任务；请先调用 session_list/session_read 获取当前运行中的 runId。",
+							},
+							true,
+						);
+					}
 					const steerRes = runtime.steer(params.sessionId, params.message, params.runId);
 					return jsonResult(
 						{
@@ -771,7 +784,9 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					);
 				}
 
-				const activeRun = runtime.listRuns(params.sessionId).find((r) => r.status === "running");
+				const activeRun = runtime
+					.listRuns(params.sessionId)
+					.find((r) => r.status === "running" || r.status === "ready" || r.status === "interrupted");
 				const { childRunId } = getIdsForToolCall(secretarySessionId, execCtx.runId, toolCallId);
 				const origin = findOrigin(runtime, secretarySessionId, execCtx.runId);
 				const submitted = runtime.submit(params.sessionId, params.message, {

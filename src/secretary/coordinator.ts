@@ -239,18 +239,24 @@ export class SecretaryCoordinator {
 						if (!childRun) continue;
 
 						const isWaitingEvent = ev.type === "run.waiting_input" || ev.type === "run.waiting_approval";
-						const supersededBy = latestRun && latestRun.id !== childRun.id ? latestRun.id : undefined;
+						const newerRun = latestRun && latestRun.id !== childRun.id ? latestRun : undefined;
+						const sameOriginAsLatest =
+							newerRun !== undefined &&
+							(childRun.originMessageId === undefined ||
+								newerRun.originMessageId === undefined ||
+								childRun.originMessageId === newerRun.originMessageId);
 
 						// Do NOT swallow live pending questions/approvals just because another run was queued later.
-						// Terminal events from superseded runs stay skipped so late old replies do not masquerade as latest.
-						if (!isWaitingEvent && supersededBy) {
+						// Do NOT swallow terminal results belonging to a DIFFERENT explicit user message (originMessageId).
+						// Only skip terminal events superseded by a newer run for the same user delegation (or untagged).
+						if (!isWaitingEvent && newerRun && sameOriginAsLatest) {
 							summary.skippedStale.push({
 								parentSessionId: parentId,
 								childSessionId: child.id,
 								childRunId: childRun.id,
 								eventId: ev.id,
 								eventType: ev.type,
-								reason: `superseded_by_${supersededBy}`,
+								reason: `superseded_by_${newerRun.id}`,
 							});
 							continue;
 						}
@@ -263,7 +269,9 @@ export class SecretaryCoordinator {
 							eventType: ev.type,
 							status: childRun.status,
 							snapshotOnly: true,
-							...(supersededBy ? { supersededByRunId: supersededBy } : {}),
+							// Never stamp live pending asks/approvals as superseded; only note a queued follow-up factually.
+							...(isWaitingEvent && newerRun ? { queuedFollowUpRunId: newerRun.id } : {}),
+							...(!isWaitingEvent && newerRun ? { newerRunId: newerRun.id } : {}),
 							originMessageId: childRun.originMessageId ?? child.originMessageId,
 						};
 

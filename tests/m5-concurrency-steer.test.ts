@@ -788,7 +788,8 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 		const askNotice = runtime
 			.listRuns(sec.id)
 			.find((r) => r.promptText.includes(rAsk.runId) && r.promptText.includes("run.waiting_input"));
-		expect(askNotice?.promptText).toContain(`"supersededByRunId":"${rAfterAsk.runId}"`);
+		expect(askNotice?.promptText).toContain(`"queuedFollowUpRunId":"${rAfterAsk.runId}"`);
+		expect(askNotice?.promptText).not.toContain(`"supersededByRunId"`);
 		expect(askNotice?.promptText).not.toContain(`"isLatest":true`);
 
 		// 3) >100 skipped stale terminal events MUST NOT starve a newer valid event past LIMIT 100!
