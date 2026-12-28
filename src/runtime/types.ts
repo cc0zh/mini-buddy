@@ -252,6 +252,12 @@ export interface SessionExecutionBinding {
 	 * Keeps generic Runtime/Context independent from business modules (e.g. Memory).
 	 */
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
+	/**
+	 * Optional pure projection applied to outbound view messages and compaction inputs
+	 * (e.g. replacing stale `memory_search` hits with non-leaking stubs without mutating SQLite history).
+	 * Pass `false` to clear any previous projector.
+	 */
+	projectMessageForView?: ((message: AgentMessage) => AgentMessage) | false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {

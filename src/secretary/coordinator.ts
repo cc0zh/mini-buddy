@@ -4,6 +4,7 @@ import {
 	type MemoryStore,
 	type MemoryViewBudget,
 	type MemoryWriteAuthority,
+	projectMemorySearchToolResult,
 } from "../memory/index.ts";
 import type {
 	Runtime,
@@ -248,11 +249,16 @@ export class SecretaryCoordinator {
 						return msg ? [msg] : [];
 					}
 				: false;
+		const memViewProjector =
+			memoryEnabled && this.memory
+				? (msg: import("../engine/index.ts").AgentMessage) => projectMemorySearchToolResult(this.memory!.store, msg)
+				: false;
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
 			enableHistoryRead: true,
 			getContextViewMessages: memViewProvider,
+			projectMessageForView: memViewProjector,
 		});
 
 		// Rebind owned workers strictly with current authorized execution tools (zero session_*, zero memory_*).
@@ -262,6 +268,7 @@ export class SecretaryCoordinator {
 				...this.createWorkerBinding(),
 				enableHistoryRead: true,
 				getContextViewMessages: false,
+				projectMessageForView: false,
 			});
 		}
 

@@ -2,6 +2,7 @@ export { MemoryStore, normalizeMemoryKey } from "./store.ts";
 export {
 	buildSafeFtsQuery,
 	hasDirectUserEvidence,
+	hasSubstantiveEvidenceOverlap,
 	normalizeEvidenceText,
 	type SafeFtsQuery,
 	tokenizeBilingual,
@@ -30,5 +31,6 @@ export {
 	DEFAULT_MEMORY_CATALOG_BUDGET_CHARS,
 	DEFAULT_MEMORY_PINNED_BUDGET_CHARS,
 	MEMORY_VIEW_HEADER,
+	projectMemorySearchToolResult,
 	renderMemoryViewText,
 } from "./view.ts";

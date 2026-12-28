@@ -89,6 +89,56 @@ export function renderMemoryViewText(store: MemoryStore, budget: MemoryViewBudge
 }
 
 /**
+ * Project a persisted `memory_search` toolResult message against the current MemoryStore state
+ * for outbound request views and newly generated M4 summaries.
+ * Replaces ONLY stale (deleted, missing, or superseded) hits with minimal non-leaking stubs,
+ * preserving toolCallId pairing, still-valid hits, and raw SQLite history untouched.
+ */
+export function projectMemorySearchToolResult(store: MemoryStore, message: AgentMessage): AgentMessage {
+	if (message.role !== "toolResult" || message.toolName !== "memory_search") {
+		return message;
+	}
+	const textBlock = message.content.find((b) => b.type === "text");
+	if (!textBlock || textBlock.type !== "text") return message;
+	let parsed: Record<string, unknown>;
+	try {
+		parsed = JSON.parse(textBlock.text) as Record<string, unknown>;
+	} catch {
+		return message;
+	}
+	if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.hits)) {
+		return message;
+	}
+
+	let changed = false;
+	const projectedHits = parsed.hits.map((rawHit) => {
+		if (!rawHit || typeof rawHit !== "object") return rawHit;
+		const hit = rawHit as Record<string, unknown>;
+		const key = typeof hit.key === "string" ? hit.key : undefined;
+		const version = typeof hit.version === "number" ? hit.version : undefined;
+		if (!key || version === undefined) return rawHit;
+		const current = store.getKeyState(key);
+		if (!current || current.status === "deleted") {
+			changed = true;
+			return { key, version, stale: true, reason: "deleted" };
+		}
+		if (current.version > version) {
+			changed = true;
+			return { key, version, stale: true, reason: "superseded", currentVersion: current.version };
+		}
+		return rawHit;
+	});
+
+	if (!changed) return message;
+	const nextPayload = { ...parsed, hits: projectedHits };
+	return {
+		...message,
+		content: message.content.map((b) => (b === textBlock ? { ...b, text: JSON.stringify(nextPayload) } : b)),
+		details: nextPayload,
+	};
+}
+
+/**
  * Build a non-persisted view message using a deterministic `timestamp: 0` so it never
  * perturbs M4's `latestPrefixTs` tracking when inserted right after `messages[0]`.
  */

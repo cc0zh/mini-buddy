@@ -34,6 +34,7 @@ export interface ContextHookDeps {
 	canRecall: boolean;
 	resolveRef: (message: AgentMessage) => import("../context/index.ts").ToolResultRefInfo | undefined;
 	getInjectedViewMessages?: () => readonly AgentMessage[];
+	projectMessageForView?: (message: AgentMessage) => AgentMessage;
 	getSummary: () => SessionSummaryState | undefined;
 	saveSummary: (summary: SessionSummaryState) => boolean;
 	redactor: Redactor;
@@ -94,11 +95,16 @@ export function insertAfterSystem(
  * Minimal hook used when M4 folding/compaction is disabled (`contextStrategy: false`)
  * so ephemeral view providers (such as Memory) continue working independently.
  */
-export function attachViewOnlyContextHook(agent: Agent, getInjectedViewMessages: () => readonly AgentMessage[]): void {
+export function attachViewOnlyContextHook(
+	agent: Agent,
+	getInjectedViewMessages?: () => readonly AgentMessage[],
+	projectMessageForView?: (message: AgentMessage) => AgentMessage,
+): void {
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
-		const viewMsgs = getInjectedViewMessages();
-		return viewMsgs.length > 0 ? insertAfterSystem(messages, viewMsgs) : messages;
+		const base = projectMessageForView ? messages.map((m) => projectMessageForView(m)) : messages;
+		const viewMsgs = getInjectedViewMessages?.() ?? [];
+		return viewMsgs.length > 0 ? insertAfterSystem(base, viewMsgs) : base;
 	};
 }
 
@@ -115,6 +121,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		canRecall,
 		resolveRef,
 		getInjectedViewMessages,
+		projectMessageForView,
 		getSummary,
 		saveSummary,
 		redactor,
@@ -131,11 +138,26 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
 
+	const projectSlice = (msgs: readonly AgentMessage[]) => {
+		if (!projectMessageForView) {
+			return { messages: msgs, refFn: resolveRef };
+		}
+		const projectedRefMap = new WeakMap<AgentMessage, import("../context/index.ts").ToolResultRefInfo>();
+		const projected = msgs.map((m) => {
+			const next = projectMessageForView(m);
+			const ref = resolveRef(m);
+			if (ref) projectedRefMap.set(next, ref);
+			return next;
+		});
+		return { messages: projected, refFn: (m: AgentMessage) => projectedRefMap.get(m) ?? resolveRef(m) };
+	};
+
 	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
 		const summary = getSummary();
 		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary);
+		const { messages: projected, refFn } = projectSlice(withSummary);
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
-		const withView = viewMsgs.length > 0 ? insertAfterSystem(withSummary, viewMsgs) : withSummary;
+		const withView = viewMsgs.length > 0 ? insertAfterSystem(projected, viewMsgs) : projected;
 		return contextStrategy.transform({
 			sessionId: deps.sessionId,
 			role: deps.role,
@@ -143,7 +165,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			model: modelBudgetInfo,
 			pressureOverride,
 			canRecall,
-			resolveToolResultRef: resolveRef,
+			resolveToolResultRef: refFn,
 		});
 	};
 
@@ -173,9 +195,10 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
+		const { messages: compactMsgs, refFn: compactRefFn } = projectSlice(rawMessages);
 		let plan = planIncrementalCompaction({
-			messages: rawMessages,
-			resolveRef,
+			messages: compactMsgs,
+			resolveRef: compactRefFn,
 			previousSummary: prev,
 			maxChunkInputChars,
 		});
@@ -192,8 +215,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
 			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
 			const shrunkPlan = planIncrementalCompaction({
-				messages: rawMessages,
-				resolveRef,
+				messages: compactMsgs,
+				resolveRef: compactRefFn,
 				previousSummary: prev,
 				maxChunkInputChars: shrunkChunkChars,
 			});

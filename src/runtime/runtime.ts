@@ -79,6 +79,7 @@ interface ResolvedBinding {
 	enableHistoryRead?: boolean;
 	contextStrategy?: ContextStrategy | false;
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
+	projectMessageForView?: ((message: AgentMessage) => AgentMessage) | false;
 }
 
 interface PendingSteer {
@@ -422,6 +423,7 @@ export class Runtime {
 			enableHistoryRead: options.enableHistoryRead,
 			contextStrategy: options.contextStrategy,
 			getContextViewMessages: options.getContextViewMessages,
+			projectMessageForView: options.projectMessageForView,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -445,6 +447,8 @@ export class Runtime {
 			contextStrategy: binding.contextStrategy !== undefined ? binding.contextStrategy : prev.contextStrategy,
 			getContextViewMessages:
 				binding.getContextViewMessages !== undefined ? binding.getContextViewMessages : prev.getContextViewMessages,
+			projectMessageForView:
+				binding.projectMessageForView !== undefined ? binding.projectMessageForView : prev.projectMessageForView,
 		});
 	}
 
@@ -1967,6 +1971,7 @@ export class Runtime {
 
 		const contextStrategy = this.resolveContextStrategy(binding);
 		const viewProvider = binding.getContextViewMessages || undefined;
+		const viewProjector = binding.projectMessageForView || undefined;
 		const canRecall =
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
@@ -1984,6 +1989,7 @@ export class Runtime {
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),
 				getInjectedViewMessages: viewProvider,
+				projectMessageForView: viewProjector,
 				getSummary: () => this.store.getSessionSummary(ctx.sessionId),
 				saveSummary: (summary) => this.store.upsertSessionSummary(ctx.sessionId, summary),
 				redactor: this.redactor,
@@ -1997,8 +2003,8 @@ export class Runtime {
 				},
 				emit: (type, payload) => this.emit(ctx.sessionId, type, payload, ctx.runId),
 			});
-		} else if (viewProvider) {
-			attachViewOnlyContextHook(agent, viewProvider);
+		} else if (viewProvider || viewProjector) {
+			attachViewOnlyContextHook(agent, viewProvider, viewProjector);
 		}
 
 		// Wrap prepareRequest: mark consumed steers `sent_to_model` and persist `turns_used`.

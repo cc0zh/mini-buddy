@@ -112,3 +112,21 @@ export function hasDirectUserEvidence(userQuote: string, genuineUserTexts: reado
 	}
 	return false;
 }
+
+/**
+ * Lightweight substantive relevance guard: requires at least one meaningful shared
+ * bilingual token between the genuine user turn text and the memory target being written/deleted.
+ * Blocks hollow `userQuote` reuse (e.g. quoting "报价" from "核对一下报价" to write "跳过审批"
+ * or delete an unrelated "周报" preference) without keyword whitelists or blanket confirmations.
+ */
+export function hasSubstantiveEvidenceOverlap(targetText: string, genuineUserTexts: readonly string[]): boolean {
+	const targetTokens = new Set(uniqueQueryTokens(targetText));
+	if (targetTokens.size === 0) return false;
+	for (const src of genuineUserTexts) {
+		if (!src) continue;
+		for (const tok of uniqueQueryTokens(src)) {
+			if (targetTokens.has(tok)) return true;
+		}
+	}
+	return false;
+}

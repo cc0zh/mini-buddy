@@ -220,6 +220,15 @@ export class MemoryStore {
 		return mapActiveRecord(row);
 	}
 
+	/** Minimal status/version probe (never exposes deleted plaintext). */
+	getKeyState(rawKey: string): { status: "active" | "deleted"; version: number } | undefined {
+		const key = normalizeMemoryKey(rawKey);
+		if (!key) return undefined;
+		const row = this.getRawRow(key);
+		if (!row) return undefined;
+		return { status: row.status, version: Number(row.version) };
+	}
+
 	listActive(options?: { kind?: MemoryKind; limit?: number }): MemoryRecord[] {
 		if (!this.hasTable()) return [];
 		const clauses = ["status = 'active'"];
@@ -300,7 +309,14 @@ export class MemoryStore {
 			return {
 				ok: false,
 				code: "INVALID_KEY",
-				error: `Invalid memory key "${input.key}". Use 1-80 lowercase letters/digits with '/', '_', '-', or '.' (no '..').`,
+				error: `Invalid memory key "${this.redactText(input.key, MAX_KEY_LENGTH)}". Use 1-80 lowercase letters/digits with '/', '_', '-', or '.' (no '..').`,
+			};
+		}
+		if (this.redactText(key, MAX_KEY_LENGTH) !== key) {
+			return {
+				ok: false,
+				code: "EMPTY_SECRET_REJECTED",
+				error: "Refused to use credential/secret-like text as a memory key.",
 			};
 		}
 		const rawTitle = input.title.trim();
@@ -323,11 +339,22 @@ export class MemoryStore {
 			};
 		}
 
+		const rawKeywords = normalizeKeywords(input.keywords);
 		const safeTitle = this.redactText(rawTitle, MAX_TITLE_CHARS).trim();
 		const safeContent = this.redactText(rawContent, MAX_CONTENT_CHARS).trim();
-		const safeKeywords = this.redactText(normalizeKeywords(input.keywords), MAX_KEYWORDS_CHARS).trim();
-		const redacted = safeTitle !== rawTitle || safeContent !== rawContent;
-		if (redacted && isRedactedEmpty(safeContent)) {
+		const rawRedactedKeywords = this.redactText(rawKeywords, MAX_KEYWORDS_CHARS).trim();
+		const safeKeywords =
+			rawRedactedKeywords !== rawKeywords
+				? rawRedactedKeywords
+						.replace(/\[REDACTED\]/g, "")
+						.replace(/\s+/g, " ")
+						.trim()
+				: rawRedactedKeywords;
+		const redacted = safeTitle !== rawTitle || safeContent !== rawContent || rawRedactedKeywords !== rawKeywords;
+		if (
+			(safeContent !== rawContent && isRedactedEmpty(safeContent)) ||
+			(safeTitle !== rawTitle && isRedactedEmpty(safeTitle))
+		) {
 			return {
 				ok: false,
 				code: "EMPTY_SECRET_REJECTED",
@@ -452,7 +479,7 @@ export class MemoryStore {
 			return {
 				ok: false,
 				code: "INVALID_KEY",
-				error: `Invalid memory key "${input.key}".`,
+				error: `Invalid memory key "${this.redactText(input.key, MAX_KEY_LENGTH)}".`,
 			};
 		}
 		if (
