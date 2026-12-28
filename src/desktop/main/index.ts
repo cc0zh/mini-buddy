@@ -1,0 +1,166 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import type { DesktopConfig, ThemeMode } from "../shared/contracts.ts";
+import { DesktopController } from "./controller.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RENDERER_INDEX = path.join(__dirname, "renderer", "index.html");
+const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
+
+let mainWindow: BrowserWindow | null = null;
+let controller: DesktopController | null = null;
+let quitFinalized = false;
+
+function getWindowBackground(theme: ThemeMode): string {
+	const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
+	return isDark ? "#1a1a1d" : "#ffffff";
+}
+
+function createWindow(ctrl: DesktopController): BrowserWindow {
+	const win = new BrowserWindow({
+		width: 1220,
+		height: 780,
+		minWidth: 720,
+		minHeight: 520,
+		title: "mini-buddy",
+		backgroundColor: getWindowBackground(ctrl.getTheme()),
+		autoHideMenuBar: true,
+		webPreferences: {
+			preload: PRELOAD_PATH,
+			contextIsolation: true,
+			nodeIntegration: false,
+			sandbox: true,
+			spellcheck: false,
+			webviewTag: false,
+		},
+	});
+
+	// Block all unintended navigation and popups.
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event, url) => {
+		const isLocalFile = url.startsWith("file://") && url.includes("renderer");
+		if (!isLocalFile) {
+			event.preventDefault();
+		}
+	});
+
+	// Strict CSP header for renderer document.
+	win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+		callback({
+			responseHeaders: {
+				...details.responseHeaders,
+				"Content-Security-Policy": [
+					"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';",
+				],
+			},
+		});
+	});
+
+	void win.loadFile(RENDERER_INDEX);
+	win.on("closed", () => {
+		if (mainWindow === win) mainWindow = null;
+	});
+	return win;
+}
+
+function registerIpc(ctrl: DesktopController): void {
+	ipcMain.handle("mb:getSnapshot", () => ctrl.getSnapshot());
+	ipcMain.handle("mb:saveConfig", (_e, input: Partial<DesktopConfig>) => ctrl.saveConfig(input ?? {}));
+	ipcMain.handle("mb:pickDirectory", async (_e, kind: "read" | "write") => {
+		const target = mainWindow;
+		if (!target) return { ok: false, paths: [] };
+		const title = kind === "write" ? "选择可写工作目录（修改需经你审批）" : "选择只读资料目录";
+		const res = await dialog.showOpenDialog(target, {
+			title,
+			properties: ["openDirectory", "multiSelections", "createDirectory"],
+		});
+		return { ok: !res.canceled, paths: res.canceled ? [] : res.filePaths };
+	});
+	ipcMain.handle("mb:sendMessage", (_e, text: string) => ctrl.sendMessage(typeof text === "string" ? text : ""));
+	ipcMain.handle("mb:stopRun", (_e, sessionId: string, runId: string) =>
+		ctrl.stopRun(String(sessionId ?? ""), String(runId ?? "")),
+	);
+	ipcMain.handle("mb:answerQuestion", (_e, sessionId: string, askId: string, text: string) =>
+		ctrl.answerQuestion(String(sessionId ?? ""), String(askId ?? ""), String(text ?? "")),
+	);
+	ipcMain.handle("mb:decideApproval", (_e, sessionId: string, askId: string, approved: boolean, note?: string) =>
+		ctrl.decideApproval(
+			String(sessionId ?? ""),
+			String(askId ?? ""),
+			Boolean(approved),
+			typeof note === "string" ? note : undefined,
+		),
+	);
+	ipcMain.handle(
+		"mb:sendWorkerFollowUp",
+		(_e, workerSessionId: string, text: string, mode?: "next_run" | "steer", runId?: string) =>
+			ctrl.sendWorkerFollowUp(
+				String(workerSessionId ?? ""),
+				String(text ?? ""),
+				mode === "steer" ? "steer" : "next_run",
+				typeof runId === "string" ? runId : undefined,
+			),
+	);
+	ipcMain.handle("mb:getWorkerDetail", (_e, workerSessionId: string) =>
+		ctrl.getWorkerDetail(String(workerSessionId ?? "")),
+	);
+	ipcMain.handle("mb:previewArtifact", (_e, targetPath: string, diffText?: string) =>
+		ctrl.previewArtifact(String(targetPath ?? ""), typeof diffText === "string" ? diffText : undefined),
+	);
+	ipcMain.handle("mb:setTheme", (_e, theme: ThemeMode) => {
+		const res = ctrl.setTheme(theme);
+		if (res.ok && mainWindow) {
+			mainWindow.setBackgroundColor(getWindowBackground(ctrl.getTheme()));
+		}
+		return res;
+	});
+}
+
+async function main(): Promise<void> {
+	await app.whenReady();
+
+	const userDataDir = app.getPath("userData");
+	controller = new DesktopController({
+		userDataDir,
+		onPush: (event) => {
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				mainWindow.webContents.send("mb:event", event);
+			}
+		},
+	});
+	await controller.init();
+	registerIpc(controller);
+	mainWindow = createWindow(controller);
+
+	app.on("activate", () => {
+		if (BrowserWindow.getAllWindows().length === 0 && controller) {
+			mainWindow = createWindow(controller);
+		}
+	});
+}
+
+// First increment has no tray icon: closing the last window cleanly exits and releases the Runtime lock.
+app.on("window-all-closed", () => {
+	app.quit();
+});
+
+app.on("before-quit", (event) => {
+	if (quitFinalized) return;
+	event.preventDefault();
+	quitFinalized = true;
+	const ctrl = controller;
+	controller = null;
+	if (!ctrl) {
+		app.exit(0);
+		return;
+	}
+	void ctrl.dispose().finally(() => {
+		app.exit(0);
+	});
+});
+
+void main().catch((error) => {
+	console.error("[mini-buddy desktop] failed to start:", error);
+	app.exit(1);
+});

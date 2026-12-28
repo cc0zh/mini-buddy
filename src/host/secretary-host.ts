@@ -1,0 +1,331 @@
+import path from "node:path";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { MemoryStore } from "../memory/index.ts";
+import {
+	createCustomOpenAIProvider,
+	createModelRegistry,
+	type SupportedCustomApi,
+	selectConfiguredModel,
+} from "../model/index.ts";
+import {
+	openRuntime,
+	type RecoverySummary,
+	type Runtime,
+	type SessionExecutionBinding,
+	type SessionRecord,
+} from "../runtime/index.ts";
+import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
+import {
+	createCalculateTool,
+	createFileListTool,
+	createFilePatchApprovalDescriber,
+	createFilePatchTool,
+	createFilePatchVersionGetter,
+	createFileReadTool,
+	createFileWriteTool,
+	createSkillReadTool,
+	createWebFetchTool,
+	createWebSearchTool,
+	describeFileWriteApproval,
+	loadTrustedSkillCatalog,
+	resolveWebSearchProvider,
+	type SkillEntry,
+	type WebSearchProvider,
+	type WebSearchProviderKind,
+} from "../tools/index.ts";
+
+export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
+
+export function resolveChildConcurrencyCap(maxConcurrentRuns: number): number | undefined {
+	return maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined;
+}
+
+export function isLoopbackBaseUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl.trim());
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+		const host = parsed.hostname.toLowerCase();
+		return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+	} catch {
+		return false;
+	}
+}
+
+export interface HostModelOptions {
+	provider?: string;
+	modelId?: string;
+	baseUrl?: string;
+	api: SupportedCustomApi;
+	apiKeyEnv: string;
+	noApiKey: boolean;
+	env?: Record<string, string | undefined>;
+}
+
+export interface HostModelBundle {
+	models: Models;
+	model: Model<Api>;
+	authSource: string;
+}
+
+export async function buildHostModelBundle(opts: HostModelOptions): Promise<HostModelBundle> {
+	const env: Record<string, string | undefined> = { ...(opts.env ?? process.env) };
+	const providers = [];
+	let provider = opts.provider;
+	const modelId = opts.modelId?.trim() || undefined;
+
+	if (opts.baseUrl?.trim()) {
+		if (!modelId) {
+			throw new Error("--model is required when using --base-url.");
+		}
+		let keyEnv = opts.apiKeyEnv;
+		if (opts.noApiKey) {
+			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
+			env[keyEnv] = "local-keyless-placeholder";
+		}
+		providers.push(
+			createCustomOpenAIProvider({
+				id: "custom",
+				baseUrl: opts.baseUrl.trim(),
+				modelId,
+				api: opts.api,
+				apiKeyEnv: keyEnv,
+			}),
+		);
+		provider = "custom";
+	}
+
+	const models = createModelRegistry({ env, providers });
+	const selected = await selectConfiguredModel(models, { provider, modelId });
+	return { models, model: selected.model, authSource: selected.authSource };
+}
+
+export interface WorkerBindingFactoryOptions {
+	allowDirs: readonly string[];
+	allowWriteDirs: readonly string[];
+	enableCalculate: boolean;
+	enableWeb: boolean;
+	allowDomains: readonly string[];
+	searchProvider?: WebSearchProvider;
+	skillCatalog: readonly SkillEntry[];
+	model: Model<Api>;
+	authSource: string;
+	maxTurns: number;
+	maxToolCalls: number;
+}
+
+export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
+	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
+	return (): SessionExecutionBinding => {
+		const tools = [];
+		if (allReadRoots.length > 0) {
+			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
+			tools.push(createFileReadTool({ allowedRoots: allReadRoots }));
+		}
+		if (opts.allowWriteDirs.length > 0) {
+			tools.push({
+				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				replay: "never" as const,
+				requiresApproval: true,
+				describeApproval: describeFileWriteApproval,
+			});
+			tools.push({
+				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				replay: "never" as const,
+				requiresApproval: true,
+				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
+				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
+			});
+		}
+		if (opts.enableCalculate) {
+			tools.push(createCalculateTool());
+		}
+		if (opts.enableWeb) {
+			tools.push(createWebFetchTool({ enabled: true, allowedDomains: opts.allowDomains }));
+			if (opts.searchProvider) {
+				tools.push(
+					createWebSearchTool({
+						enabled: true,
+						allowedDomains: opts.allowDomains,
+						provider: opts.searchProvider,
+					}),
+				);
+			}
+		}
+		if (opts.skillCatalog.length > 0) {
+			tools.push(createSkillReadTool(opts.skillCatalog));
+		}
+		return {
+			tools,
+			model: opts.model,
+			authSource: opts.authSource,
+			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
+		};
+	};
+}
+
+export interface OpenSecretaryHostOptions {
+	dbPath: string;
+	sessionId: string;
+	modelBundle: HostModelBundle;
+	allowDirs: readonly string[];
+	allowWriteDirs: readonly string[];
+	skillDirs?: readonly string[];
+	enableCalculate?: boolean;
+	enableWeb?: boolean;
+	allowDomains?: readonly string[];
+	searchProvider?: WebSearchProviderKind;
+	searchApiKeyEnv?: string;
+	disableMemory?: boolean;
+	maxConcurrentRuns?: number;
+	maxAutoRounds?: number;
+	maxTurns?: number;
+	maxToolCalls?: number;
+	startScheduler?: boolean;
+	onNotify?: (event: ScheduleNotificationEvent) => boolean;
+	onDelivery?: (summary: {
+		suppressedLimit: Array<{ maxAutoRounds: number; childSessionId: string; childRunId: string }>;
+	}) => void;
+}
+
+export interface SecretaryHostHandle {
+	runtime: Runtime;
+	recovery: RecoverySummary;
+	memoryStore: MemoryStore;
+	scheduler: Scheduler;
+	coordinator: SecretaryCoordinator;
+	secretary: SessionRecord;
+	readRoots: string[];
+	writeRoots: string[];
+	close(): Promise<void>;
+}
+
+export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise<SecretaryHostHandle> {
+	const maxConcurrentRuns = opts.maxConcurrentRuns ?? DEFAULT_SECRETARY_MAX_CONCURRENT;
+	const maxAutoRounds = opts.maxAutoRounds ?? DEFAULT_MAX_AUTO_ROUNDS;
+	const maxTurns = opts.maxTurns ?? 12;
+	const maxToolCalls = opts.maxToolCalls ?? 24;
+	const allowDirs = [...opts.allowDirs];
+	const allowWriteDirs = [...opts.allowWriteDirs];
+	const allowDomains = [...(opts.allowDomains ?? [])];
+	const skillDirs = opts.skillDirs ?? [];
+	const enableCalculate = opts.enableCalculate ?? (allowDirs.length > 0 || allowWriteDirs.length > 0);
+	const enableWeb = opts.enableWeb ?? false;
+	const disableMemory = opts.disableMemory ?? false;
+
+	const maxChildConcurrentRuns = resolveChildConcurrencyCap(maxConcurrentRuns);
+	const { runtime, recovery } = openRuntime({
+		dbPath: opts.dbPath,
+		models: opts.modelBundle.models,
+		defaultModel: opts.modelBundle.model,
+		defaultAuthSource: opts.modelBundle.authSource,
+		defaultLimits: { maxTurns, maxToolCalls },
+		maxConcurrentRuns,
+		maxChildConcurrentRuns,
+	});
+
+	const allReadRoots = [...allowDirs, ...allowWriteDirs];
+	const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
+	const searchProvider = enableWeb
+		? resolveWebSearchProvider(opts.searchProvider ?? "auto", { apiKeyEnv: opts.searchApiKeyEnv })
+		: undefined;
+	const createWorkerBinding = createWorkerBindingFactory({
+		allowDirs,
+		allowWriteDirs,
+		enableCalculate,
+		enableWeb,
+		allowDomains,
+		searchProvider,
+		skillCatalog,
+		model: opts.modelBundle.model,
+		authSource: opts.modelBundle.authSource,
+		maxTurns,
+		maxToolCalls,
+	});
+
+	const memoryStore = new MemoryStore(runtime.getDatabase(), {
+		readOnly: disableMemory,
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
+	});
+	const scheduler = new Scheduler(runtime.getDatabase(), {
+		onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
+		onDispatchRun: (ctx) => {
+			const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
+				runId: ctx.runtimeRunId,
+				idempotent: true,
+				inputKind: "notice",
+				triggerChainId: ctx.runRecordId,
+			});
+			return { ok: true, status: res.status };
+		},
+		inspectChainRuns: (triggerChainId) =>
+			runtime.listRunsByTriggerChain(triggerChainId).map((r) => ({
+				sessionId: r.sessionId,
+				runId: r.id,
+				status: r.status,
+				isChild: r.sessionId !== opts.sessionId,
+				errorSummary: r.errorSummary,
+			})),
+		stopQueuedRun: (ownerSessionId, runtimeRunId) => {
+			const existing = runtime.getRun(ownerSessionId, runtimeRunId);
+			if (existing && existing.status === "queued") {
+				return runtime.stopRun(ownerSessionId, runtimeRunId).cancelled;
+			}
+			return false;
+		},
+	});
+
+	const coordinator = new SecretaryCoordinator({
+		runtime,
+		capabilities: {
+			hasFileList: allReadRoots.length > 0,
+			hasFileRead: allReadRoots.length > 0,
+			hasFileWrite: allowWriteDirs.length > 0,
+			hasFilePatch: allowWriteDirs.length > 0,
+			hasCalculate: enableCalculate,
+			hasWebSearch: enableWeb && searchProvider !== undefined,
+			hasWebFetch: enableWeb,
+			searchProviderId: searchProvider?.id,
+			allowedDomains: allowDomains,
+			allowedRootLabels: allowDirs.map((d) => path.basename(d)),
+			writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),
+			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			schedulerEnabled: true,
+		},
+		createWorkerBinding,
+		secretaryBinding: {
+			model: opts.modelBundle.model,
+			authSource: opts.modelBundle.authSource,
+			limits: { maxTurns, maxToolCalls },
+		},
+		memory: { store: memoryStore, enabled: !disableMemory },
+		scheduler,
+		maxAutoRounds,
+		onDelivery: (summary) => opts.onDelivery?.(summary),
+	});
+
+	const secretary = coordinator.ensureSecretarySession({ id: opts.sessionId });
+	coordinator.start();
+	if (opts.startScheduler) {
+		scheduler.start();
+	}
+
+	let closed = false;
+	return {
+		runtime,
+		recovery,
+		memoryStore,
+		scheduler,
+		coordinator,
+		secretary,
+		readRoots: allowDirs,
+		writeRoots: allowWriteDirs,
+		async close() {
+			if (closed) return;
+			closed = true;
+			scheduler.stop();
+			coordinator.stop();
+			await runtime.close();
+		},
+	};
+}

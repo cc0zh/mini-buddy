@@ -1,0 +1,141 @@
+import fs from "node:fs";
+import path from "node:path";
+import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
+import type { SupportedCustomApi } from "../../model/index.ts";
+import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../shared/contracts.ts";
+
+const CONFIG_FILENAME = "desktop-config.json";
+const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
+
+export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
+	baseUrl: "",
+	modelId: "",
+	api: "openai-responses",
+	authMode: "keyless",
+	apiKeyEnv: "OPENAI_API_KEY",
+	readDirs: [],
+	writeDirs: [],
+	theme: "system",
+};
+
+function sanitizeDirList(input: unknown): string[] {
+	if (!Array.isArray(input)) return [];
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const item of input) {
+		if (typeof item !== "string") continue;
+		const trimmed = item.trim();
+		if (!trimmed || trimmed.includes("\0")) continue;
+		if (/^(\\\\|\/\/)/.test(trimmed)) continue;
+		const resolved = path.resolve(trimmed);
+		const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(resolved);
+	}
+	return out;
+}
+
+export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, base?: DesktopConfig): DesktopConfig {
+	const fallback = base ?? DEFAULT_DESKTOP_CONFIG;
+	const api: SupportedCustomApi =
+		raw?.api === "openai-completions" || raw?.api === "openai-responses" ? raw.api : fallback.api;
+	const authMode: AuthMode = raw?.authMode === "env" || raw?.authMode === "keyless" ? raw.authMode : fallback.authMode;
+	const theme: ThemeMode =
+		raw?.theme === "light" || raw?.theme === "dark" || raw?.theme === "system" ? raw.theme : fallback.theme;
+	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
+	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
+
+	return {
+		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
+		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
+		api,
+		authMode,
+		apiKeyEnv,
+		readDirs: raw?.readDirs !== undefined ? sanitizeDirList(raw.readDirs) : [...fallback.readDirs],
+		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
+		theme,
+	};
+}
+
+export function validateDesktopConfigForConnection(config: DesktopConfig): string | undefined {
+	if (!config.baseUrl) return "请填写模型服务地址（例如 http://127.0.0.1:8080/v1）。";
+	let parsed: URL;
+	try {
+		parsed = new URL(config.baseUrl);
+	} catch {
+		return "模型服务地址格式无效，请填写完整的 http:// 或 https:// 地址。";
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return "模型服务地址仅支持 http:// 或 https:// 协议。";
+	}
+	if (!config.modelId) return "请填写模型名称。";
+	if (config.authMode === "keyless" && !isLoopbackBaseUrl(config.baseUrl)) {
+		return "免密钥模式仅允许本机回环地址（127.0.0.1 / localhost / ::1）；远程地址请改用环境变量名。";
+	}
+	if (config.authMode === "env") {
+		if (!ENV_VAR_RE.test(config.apiKeyEnv)) {
+			return "环境变量名格式无效（仅允许字母、数字和下划线，且不接受直接填入密钥值）。";
+		}
+		if (!process.env[config.apiKeyEnv]?.trim()) {
+			return `当前进程环境中未检测到变量 ${config.apiKeyEnv}，请先在启动前设置后再连接。`;
+		}
+	}
+	for (const dir of [...config.readDirs, ...config.writeDirs]) {
+		try {
+			const st = fs.statSync(dir);
+			if (!st.isDirectory()) return `授权路径不是文件夹：${dir}`;
+		} catch {
+			return `授权文件夹不存在或无权访问：${dir}`;
+		}
+	}
+	return undefined;
+}
+
+export function getConfigPath(userDataDir: string): string {
+	return path.join(userDataDir, CONFIG_FILENAME);
+}
+
+export function loadDesktopConfig(userDataDir: string): DesktopConfig {
+	const filePath = getConfigPath(userDataDir);
+	try {
+		const raw = fs.readFileSync(filePath, "utf8");
+		const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
+		return normalizeDesktopConfig(parsed);
+	} catch {
+		return { ...DEFAULT_DESKTOP_CONFIG };
+	}
+}
+
+export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): void {
+	fs.mkdirSync(userDataDir, { recursive: true });
+	const filePath = getConfigPath(userDataDir);
+	// Never persist any API key value — only protocol, URL, model id, authMode, and env var name.
+	const payload: DesktopConfig = {
+		baseUrl: config.baseUrl,
+		modelId: config.modelId,
+		api: config.api,
+		authMode: config.authMode,
+		apiKeyEnv: config.apiKeyEnv,
+		readDirs: config.readDirs,
+		writeDirs: config.writeDirs,
+		theme: config.theme,
+	};
+	const tmpPath = `${filePath}.${process.pid}.tmp`;
+	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
+	fs.renameSync(tmpPath, filePath);
+}
+
+export function toConfigView(config: DesktopConfig, dbPath: string, error?: string): DesktopConfigView {
+	const envVarPresent = Boolean(config.apiKeyEnv && process.env[config.apiKeyEnv]?.trim());
+	const isLoopback = config.baseUrl ? isLoopbackBaseUrl(config.baseUrl) : false;
+	const configured = validateDesktopConfigForConnection(config) === undefined;
+	return {
+		...config,
+		configured,
+		envVarPresent,
+		dbPath,
+		isLoopback,
+		...(error ? { error } : {}),
+	};
+}

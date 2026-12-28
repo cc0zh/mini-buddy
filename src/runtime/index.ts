@@ -35,6 +35,8 @@ export type {
 	RuntimeEventListener,
 	RuntimeEventType,
 	RuntimeOptions,
+	RuntimeStreamEvent,
+	RuntimeStreamListener,
 	RuntimeToolSpec,
 	SessionExecutionBinding,
 	SessionRecord,

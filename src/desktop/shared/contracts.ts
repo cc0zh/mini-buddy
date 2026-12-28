@@ -1,0 +1,247 @@
+import type { SupportedCustomApi } from "../../model/index.ts";
+import type { RunStatus } from "../../runtime/index.ts";
+
+export type ThemeMode = "system" | "light" | "dark";
+export type AuthMode = "keyless" | "env";
+
+export interface DesktopConfig {
+	baseUrl: string;
+	modelId: string;
+	api: SupportedCustomApi;
+	authMode: AuthMode;
+	apiKeyEnv: string;
+	readDirs: string[];
+	writeDirs: string[];
+	theme: ThemeMode;
+}
+
+export interface DesktopConfigView extends DesktopConfig {
+	configured: boolean;
+	envVarPresent: boolean;
+	dbPath: string;
+	isLoopback: boolean;
+	error?: string;
+}
+
+export type WorkerBadgeStatus =
+	| "awaiting_approval"
+	| "awaiting_input"
+	| "running"
+	| "queued"
+	| "failed"
+	| "cancelled"
+	| "completed"
+	| "interrupted";
+
+export interface DiffLine {
+	type: "meta" | "hunk" | "context" | "add" | "del";
+	oldLine?: number;
+	newLine?: number;
+	text: string;
+}
+
+export interface ArtifactRef {
+	id: string;
+	workerSessionId: string;
+	label: string;
+	path: string;
+	kind: "created" | "patched";
+	version?: string;
+	bytes?: number;
+	runId?: string;
+	diffText?: string;
+}
+
+export interface DecisionCardView {
+	kind: "decision";
+	id: string;
+	askId: string;
+	ownerKind: "secretary" | "worker";
+	sessionId: string;
+	workerTitle?: string;
+	runId: string;
+	decisionKind: "question" | "approval";
+	toolName?: string;
+	prompt: string;
+	options?: string[];
+	targetPath?: string;
+	previewText?: string;
+	diffLines?: DiffLine[];
+	isTruncated?: boolean;
+	expiresAt?: number;
+	createdAt: number;
+}
+
+export interface UserChatItem {
+	kind: "user";
+	id: string;
+	runId?: string;
+	text: string;
+	createdAt: number;
+}
+
+export interface AssistantChatItem {
+	kind: "assistant";
+	id: string;
+	runId?: string;
+	text: string;
+	createdAt: number;
+	status?: RunStatus;
+	errorSummary?: string;
+}
+
+export interface NotificationChatItem {
+	kind: "notification";
+	id: string;
+	severity: "reminder" | "report" | "error";
+	title: string;
+	text: string;
+	createdAt: number;
+}
+
+export interface WorkerCardChatItem {
+	kind: "worker_card";
+	id: string;
+	workerSessionId: string;
+	title: string;
+	status: WorkerBadgeStatus;
+	runId?: string;
+	summary?: string;
+	toolCount: number;
+	pendingCount: number;
+	createdAt: number;
+	artifacts: ArtifactRef[];
+}
+
+export type ChatItem = UserChatItem | AssistantChatItem | NotificationChatItem | WorkerCardChatItem | DecisionCardView;
+
+export interface WorkerSummaryView {
+	sessionId: string;
+	title: string;
+	status: WorkerBadgeStatus;
+	latestRunId?: string;
+	latestStatus?: RunStatus;
+	turnsUsed: number;
+	toolCallsUsed: number;
+	pendingCount: number;
+	pendingKind?: "question" | "approval";
+	summary?: string;
+	errorSummary?: string;
+	updatedAt: number;
+	artifacts: ArtifactRef[];
+}
+
+export interface WorkerToolStepView {
+	toolCallId: string;
+	runId: string;
+	toolName: string;
+	status: string;
+	isError: boolean;
+	durationMs?: number;
+	errorSummary?: string;
+	targetPath?: string;
+}
+
+export interface ResolvedDecisionView {
+	askId: string;
+	runId: string;
+	kind: "question" | "approval";
+	status: string;
+	toolName?: string;
+	summary: string;
+	decisionNote?: string;
+	resolvedAt?: number;
+}
+
+export interface WorkerDetailView {
+	sessionId: string;
+	title: string;
+	status: WorkerBadgeStatus;
+	runs: Array<{
+		runId: string;
+		status: RunStatus;
+		promptPreview: string;
+		resultText?: string;
+		errorSummary?: string;
+		turnsUsed: number;
+		toolCallsUsed: number;
+		createdAt: number;
+		finishedAt?: number;
+	}>;
+	tools: WorkerToolStepView[];
+	pendingDecisions: DecisionCardView[];
+	resolvedDecisions: ResolvedDecisionView[];
+	artifacts: ArtifactRef[];
+	latestResultText?: string;
+	activeRunId?: string;
+}
+
+export type ArtifactPreviewResult =
+	| {
+			ok: true;
+			path: string;
+			displayPath: string;
+			rootLabel: string;
+			contentKind: "markdown" | "text" | "diff";
+			content: string;
+			diffLines?: DiffLine[];
+			bytes: number;
+			truncated: boolean;
+	  }
+	| { ok: false; error: string };
+
+export interface ActionResult {
+	ok: boolean;
+	error?: string;
+	runId?: string;
+	status?: string;
+}
+
+export interface DesktopSnapshot {
+	ready: boolean;
+	configured: boolean;
+	config: DesktopConfigView;
+	secretary: {
+		sessionId: string;
+		activeRunId?: string;
+		status: "idle" | "running" | "waiting_input" | "waiting_approval";
+		errorSummary?: string;
+	};
+	pendingDecisionCount: number;
+	chat: ChatItem[];
+	workers: WorkerSummaryView[];
+	streaming?: {
+		runId: string;
+		text: string;
+	};
+}
+
+export type DesktopPushEvent =
+	| { type: "snapshot"; snapshot: DesktopSnapshot }
+	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string };
+
+export interface MiniBuddyDesktopApi {
+	getSnapshot(): Promise<DesktopSnapshot>;
+	saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
+	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
+	sendMessage(text: string): Promise<ActionResult>;
+	stopRun(sessionId: string, runId: string): Promise<ActionResult>;
+	answerQuestion(sessionId: string, askId: string, text: string): Promise<ActionResult>;
+	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): Promise<ActionResult>;
+	sendWorkerFollowUp(
+		workerSessionId: string,
+		text: string,
+		mode?: "next_run" | "steer",
+		runId?: string,
+	): Promise<ActionResult>;
+	getWorkerDetail(workerSessionId: string): Promise<WorkerDetailView | null>;
+	previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult>;
+	setTheme(theme: ThemeMode): Promise<ActionResult>;
+	subscribe(listener: (event: DesktopPushEvent) => void): () => void;
+}
+
+declare global {
+	interface Window {
+		miniBuddy: MiniBuddyDesktopApi;
+	}
+}

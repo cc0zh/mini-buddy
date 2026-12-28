@@ -1,0 +1,407 @@
+import path from "node:path";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { PendingRequestRecord, RunRecord, RunStatus, Runtime, StoredMessageRecord } from "../../runtime/index.ts";
+import type {
+	ArtifactRef,
+	ChatItem,
+	DecisionCardView,
+	DesktopConfigView,
+	DesktopSnapshot,
+	NotificationChatItem,
+	ResolvedDecisionView,
+	WorkerBadgeStatus,
+	WorkerDetailView,
+	WorkerSummaryView,
+	WorkerToolStepView,
+} from "../shared/contracts.ts";
+import { extractApprovalPreview } from "./diff.ts";
+
+const MAX_CHAT_ITEMS = 160;
+const MAX_MESSAGE_CHARS = 24_000;
+const MAX_WORKER_SUMMARY_CHARS = 240;
+const MAX_RESULT_CHARS = 16_000;
+
+function extractVisibleText(message: StoredMessageRecord["message"]): string {
+	if (typeof message.content === "string") return message.content;
+	if (!Array.isArray(message.content)) return "";
+	const parts: string[] = [];
+	for (const block of message.content) {
+		// Strictly exclude thinking/toolCall blocks from chat presentation.
+		if (block && typeof block === "object" && "type" in block && block.type === "text" && "text" in block) {
+			if (typeof block.text === "string" && block.text.length > 0) parts.push(block.text);
+		}
+	}
+	return parts.join("");
+}
+
+function redact(runtime: Runtime, text: string, maxChars = MAX_MESSAGE_CHARS): string {
+	return runtime.getRedactor().text(text, maxChars);
+}
+
+function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): ArtifactRef[] {
+	const history = runtime.getHistory(workerSessionId);
+	const byPath = new Map<string, ArtifactRef>();
+
+	for (const row of history) {
+		if (row.role !== "toolResult") continue;
+		const tr = row.message as ToolResultMessage;
+		if (tr.isError) continue;
+		const details =
+			typeof tr.details === "object" && tr.details !== null ? (tr.details as Record<string, unknown>) : undefined;
+		if (!details || details.ok !== true) continue;
+
+		if (tr.toolName === "file_write" && typeof details.path === "string") {
+			const relPath = details.path;
+			byPath.set(relPath, {
+				id: `art_${workerSessionId}_${row.id}`,
+				workerSessionId,
+				label: path.basename(relPath),
+				path: relPath,
+				kind: "created",
+				...(typeof details.version === "string" ? { version: details.version } : {}),
+				...(typeof details.bytesWritten === "number" ? { bytes: details.bytesWritten } : {}),
+				...(row.runId ? { runId: row.runId } : {}),
+			});
+		} else if (tr.toolName === "file_patch" && typeof details.path === "string") {
+			const relPath = details.path;
+			byPath.set(relPath, {
+				id: `art_${workerSessionId}_${row.id}`,
+				workerSessionId,
+				label: path.basename(relPath),
+				path: relPath,
+				kind: "patched",
+				...(typeof details.newVersion === "string" ? { version: details.newVersion } : {}),
+				...(typeof details.bytesAfter === "number" ? { bytes: details.bytesAfter } : {}),
+				...(row.runId ? { runId: row.runId } : {}),
+				...(typeof details.diff === "string" ? { diffText: redact(runtime, details.diff, 16_000) } : {}),
+			});
+		}
+	}
+	return [...byPath.values()];
+}
+
+function computeWorkerBadgeStatus(
+	runs: readonly RunRecord[],
+	pending: readonly PendingRequestRecord[],
+): WorkerBadgeStatus {
+	if (pending.some((p) => p.kind === "approval" && p.status === "pending")) return "awaiting_approval";
+	if (pending.some((p) => p.kind === "question" && p.status === "pending")) return "awaiting_input";
+	if (runs.some((r) => r.status === "running" || r.status === "ready")) return "running";
+	if (runs.some((r) => r.status === "queued")) return "queued";
+	const latest = runs[runs.length - 1];
+	if (!latest) return "completed";
+	if (latest.status === "waiting_approval") return "awaiting_approval";
+	if (latest.status === "waiting_input") return "awaiting_input";
+	if (latest.status === "failed") return "failed";
+	if (latest.status === "cancelled") return "cancelled";
+	if (latest.status === "interrupted") return "interrupted";
+	return "completed";
+}
+
+function buildDecisionCard(
+	runtime: Runtime,
+	req: PendingRequestRecord,
+	ownerKind: "secretary" | "worker",
+	workerTitle?: string,
+): DecisionCardView {
+	const safePrompt = redact(runtime, req.prompt, 8_000);
+	const preview =
+		req.kind === "approval" ? extractApprovalPreview(safePrompt, req.toolName, req.argsSummary) : undefined;
+	return {
+		kind: "decision",
+		id: `dec_${req.id}`,
+		askId: req.id,
+		ownerKind,
+		sessionId: req.sessionId,
+		...(workerTitle ? { workerTitle } : {}),
+		runId: req.runId,
+		decisionKind: req.kind,
+		...(req.kind === "approval" ? { toolName: req.toolName } : {}),
+		prompt: req.kind === "question" ? safePrompt : redact(runtime, req.prompt, 2_000),
+		...(req.options && req.options.length > 0 ? { options: req.options.map((o) => redact(runtime, o, 300)) } : {}),
+		...(preview?.targetPath ? { targetPath: preview.targetPath } : {}),
+		...(preview?.previewText ? { previewText: redact(runtime, preview.previewText, 12_000) } : {}),
+		...(preview?.diffLines ? { diffLines: preview.diffLines } : {}),
+		...(preview?.isTruncated ? { isTruncated: true } : {}),
+		...(req.expiresAt !== undefined ? { expiresAt: req.expiresAt } : {}),
+		createdAt: req.createdAt,
+	};
+}
+
+export function buildDesktopSnapshot(opts: {
+	runtime: Runtime;
+	secretarySessionId: string;
+	config: DesktopConfigView;
+	notifications: readonly NotificationChatItem[];
+	streaming?: { runId: string; text: string };
+}): DesktopSnapshot {
+	const { runtime, secretarySessionId, config, notifications, streaming } = opts;
+	const secRuns = runtime.listRuns(secretarySessionId);
+	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
+	const secHistory = runtime.getHistory(secretarySessionId);
+	const secPending = runtime.getPendingRequests(secretarySessionId, false);
+
+	const workersRaw = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
+	const workers: WorkerSummaryView[] = [];
+	const workerCards: Array<{ item: ChatItem; sortAt: number }> = [];
+	const pendingDecisions: DecisionCardView[] = [];
+
+	for (const p of secPending) {
+		pendingDecisions.push(buildDecisionCard(runtime, p, "secretary"));
+	}
+
+	for (const w of workersRaw) {
+		const runs = runtime.listRuns(w.id);
+		const latest = runs[runs.length - 1];
+		// Do not surface routine quiet scheduled-run internal workers unless they failed or need user decision.
+		const pending = runtime.getPendingRequests(w.id, false);
+		const isScheduledOnly =
+			runs.length > 0 && runs.every((r) => r.triggerChainId !== undefined) && pending.length === 0;
+		const hasFailure = runs.some((r) => r.status === "failed");
+		if (isScheduledOnly && !hasFailure) continue;
+
+		const status = computeWorkerBadgeStatus(runs, pending);
+		const artifacts = extractWorkerArtifacts(runtime, w.id);
+		const toolExecs = runtime.getToolExecutions(w.id);
+		const summaryText = latest?.resultText
+			? redact(runtime, latest.resultText, MAX_WORKER_SUMMARY_CHARS)
+			: latest?.errorSummary
+				? redact(runtime, latest.errorSummary, MAX_WORKER_SUMMARY_CHARS)
+				: undefined;
+		const firstPending = pending[0];
+		const updatedAt = Math.max(w.updatedAt, latest?.updatedAt ?? 0, firstPending?.createdAt ?? 0);
+
+		workers.push({
+			sessionId: w.id,
+			title: redact(runtime, w.title || "后台任务", 120),
+			status,
+			...(latest ? { latestRunId: latest.id, latestStatus: latest.status } : {}),
+			turnsUsed: runs.reduce((acc, r) => acc + r.turnsUsed, 0),
+			toolCallsUsed: toolExecs.length,
+			pendingCount: pending.length,
+			...(firstPending ? { pendingKind: firstPending.kind } : {}),
+			...(summaryText ? { summary: summaryText } : {}),
+			...(latest?.errorSummary ? { errorSummary: redact(runtime, latest.errorSummary, 300) } : {}),
+			updatedAt,
+			artifacts,
+		});
+
+		for (const p of pending) {
+			pendingDecisions.push(buildDecisionCard(runtime, p, "worker", redact(runtime, w.title || "后台任务", 80)));
+		}
+
+		workerCards.push({
+			sortAt: w.createdAt,
+			item: {
+				kind: "worker_card",
+				id: `wrkcard_${w.id}`,
+				workerSessionId: w.id,
+				title: redact(runtime, w.title || "后台任务", 120),
+				status,
+				...(latest ? { runId: latest.id } : {}),
+				...(summaryText ? { summary: summaryText } : {}),
+				toolCount: toolExecs.length,
+				pendingCount: pending.length,
+				createdAt: w.createdAt,
+				artifacts,
+			},
+		});
+	}
+
+	workers.sort((a, b) => {
+		const rank = (s: WorkerBadgeStatus) =>
+			s === "awaiting_approval" || s === "awaiting_input" ? 0 : s === "running" || s === "queued" ? 1 : 2;
+		const diff = rank(a.status) - rank(b.status);
+		return diff !== 0 ? diff : b.updatedAt - a.updatedAt;
+	});
+
+	const timeline: Array<{ item: ChatItem; sortAt: number; seq: number }> = [];
+
+	// Strictly project ONLY user-facing Secretary conversation (no system, no notice, no quiet scheduled runs, no toolResult/thinking).
+	for (const row of secHistory) {
+		if (row.role === "system" || row.role === "toolResult") continue;
+		const run = row.runId ? secRunById.get(row.runId) : undefined;
+		if (run) {
+			if (run.triggerChainId !== undefined) continue;
+			if (row.role === "user" && run.inputKind !== "user") continue;
+		}
+		const text = extractVisibleText(row.message);
+		if (!text.trim()) continue;
+		if (row.role === "user") {
+			timeline.push({
+				sortAt: row.createdAt,
+				seq: row.id,
+				item: {
+					kind: "user",
+					id: `msg_${row.id}`,
+					runId: row.runId,
+					text: redact(runtime, text, MAX_MESSAGE_CHARS),
+					createdAt: row.createdAt,
+				},
+			});
+		} else if (row.role === "assistant") {
+			// Skip internal notice-run prose that only asks to relay? Wait: notice runs DO deliver real final review replies to the user!
+			// They are NOT user messages (filtered above via run.inputKind !== "user"), while their visible assistant text IS the secretary's reply.
+			timeline.push({
+				sortAt: row.createdAt,
+				seq: row.id,
+				item: {
+					kind: "assistant",
+					id: `msg_${row.id}`,
+					runId: row.runId,
+					text: redact(runtime, text, MAX_MESSAGE_CHARS),
+					createdAt: row.createdAt,
+					...(run ? { status: run.status } : {}),
+				},
+			});
+		}
+	}
+
+	// Surface failed user-initiated secretary runs clearly even when no assistant text was persisted.
+	for (const run of secRuns) {
+		if (run.triggerChainId !== undefined) continue;
+		if (run.status !== "failed") continue;
+		const hasAssistant = timeline.some((t) => t.item.kind === "assistant" && t.item.runId === run.id);
+		if (!hasAssistant && run.errorSummary) {
+			timeline.push({
+				sortAt: run.finishedAt ?? run.updatedAt,
+				seq: 1_000_000_000 + (run.finishedAt ?? run.updatedAt),
+				item: {
+					kind: "assistant",
+					id: `fail_${run.id}`,
+					runId: run.id,
+					text: redact(runtime, `本次处理未完成：${run.errorSummary}`, 2_000),
+					createdAt: run.finishedAt ?? run.updatedAt,
+					status: "failed",
+					errorSummary: redact(runtime, run.errorSummary, 1_000),
+				},
+			});
+		}
+	}
+
+	for (const note of notifications) {
+		timeline.push({ sortAt: note.createdAt, seq: 1_500_000_000 + note.createdAt, item: note });
+	}
+	for (const wc of workerCards) {
+		timeline.push({ sortAt: wc.sortAt, seq: 1_600_000_000 + wc.sortAt, item: wc.item });
+	}
+	for (const dec of pendingDecisions) {
+		timeline.push({ sortAt: dec.createdAt, seq: 1_900_000_000 + dec.createdAt, item: dec });
+	}
+
+	timeline.sort((a, b) => (a.sortAt !== b.sortAt ? a.sortAt - b.sortAt : a.seq - b.seq));
+	const chat = timeline.slice(-MAX_CHAT_ITEMS).map((t) => t.item);
+
+	const activeSecRun = [...secRuns]
+		.reverse()
+		.find((r) => r.status === "running" || r.status === "ready" || r.status === "queued");
+	const waitingApproval = secPending.some((p) => p.kind === "approval");
+	const waitingInput = secPending.some((p) => p.kind === "question");
+	const secretaryStatus = waitingApproval
+		? "waiting_approval"
+		: waitingInput
+			? "waiting_input"
+			: activeSecRun
+				? "running"
+				: "idle";
+	const latestSecRun = secRuns[secRuns.length - 1];
+
+	return {
+		ready: true,
+		configured: config.configured,
+		config,
+		secretary: {
+			sessionId: secretarySessionId,
+			...(activeSecRun ? { activeRunId: activeSecRun.id } : {}),
+			status: secretaryStatus,
+			...(latestSecRun?.status === "failed" && latestSecRun.errorSummary
+				? { errorSummary: redact(runtime, latestSecRun.errorSummary, 600) }
+				: {}),
+		},
+		pendingDecisionCount: pendingDecisions.length,
+		chat,
+		workers,
+		...(streaming ? { streaming } : {}),
+	};
+}
+
+export function buildWorkerDetail(
+	runtime: Runtime,
+	secretarySessionId: string,
+	workerSessionId: string,
+): WorkerDetailView | null {
+	const w = runtime.getSession(workerSessionId);
+	if (!w || w.role !== "worker" || w.parentSessionId !== secretarySessionId) return null;
+
+	const runs = runtime.listRuns(w.id);
+	const allReqs = runtime.getPendingRequests(w.id, true);
+	const pending = allReqs.filter((p) => p.status === "pending");
+	const resolved = allReqs.filter((p) => p.status !== "pending").slice(-20);
+	const tools = runtime.getToolExecutions(w.id);
+	const artifacts = extractWorkerArtifacts(runtime, w.id);
+	const status = computeWorkerBadgeStatus(runs, pending);
+	const latestRun = runs[runs.length - 1];
+	const activeRun = [...runs]
+		.reverse()
+		.find(
+			(r) =>
+				r.status === "running" ||
+				r.status === "waiting_input" ||
+				r.status === "waiting_approval" ||
+				r.status === "ready",
+		);
+
+	const toolViews: WorkerToolStepView[] = tools.map((t) => {
+		const argsObj =
+			typeof t.argsSummary === "object" && t.argsSummary !== null
+				? (t.argsSummary as Record<string, unknown>)
+				: undefined;
+		const targetPath = typeof argsObj?.path === "string" ? argsObj.path : undefined;
+		return {
+			toolCallId: t.toolCallId,
+			runId: t.runId,
+			toolName: t.toolName,
+			status: t.status,
+			isError: t.isError,
+			...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
+			...(t.errorSummary ? { errorSummary: redact(runtime, t.errorSummary, 300) } : {}),
+			...(targetPath ? { targetPath } : {}),
+		};
+	});
+
+	const resolvedViews: ResolvedDecisionView[] = resolved.map((p) => ({
+		askId: p.id,
+		runId: p.runId,
+		kind: p.kind,
+		status: p.status,
+		...(p.kind === "approval" ? { toolName: p.toolName } : {}),
+		summary: redact(runtime, p.prompt, 240),
+		...(p.decisionNote ? { decisionNote: redact(runtime, p.decisionNote, 240) } : {}),
+		...(p.resolvedAt !== undefined ? { resolvedAt: p.resolvedAt } : {}),
+	}));
+
+	return {
+		sessionId: w.id,
+		title: redact(runtime, w.title || "后台任务", 120),
+		status,
+		runs: runs.map((r) => ({
+			runId: r.id,
+			status: r.status as RunStatus,
+			promptPreview: redact(runtime, r.promptText, 400),
+			...(r.resultText ? { resultText: redact(runtime, r.resultText, MAX_RESULT_CHARS) } : {}),
+			...(r.errorSummary ? { errorSummary: redact(runtime, r.errorSummary, 400) } : {}),
+			turnsUsed: r.turnsUsed,
+			toolCallsUsed: r.toolCallsUsed,
+			createdAt: r.createdAt,
+			...(r.finishedAt !== undefined ? { finishedAt: r.finishedAt } : {}),
+		})),
+		tools: toolViews,
+		pendingDecisions: pending.map((p) =>
+			buildDecisionCard(runtime, p, "worker", redact(runtime, w.title || "后台任务", 80)),
+		),
+		resolvedDecisions: resolvedViews,
+		artifacts,
+		...(latestRun?.resultText ? { latestResultText: redact(runtime, latestRun.resultText, MAX_RESULT_CHARS) } : {}),
+		...(activeRun ? { activeRunId: activeRun.id } : {}),
+	};
+}

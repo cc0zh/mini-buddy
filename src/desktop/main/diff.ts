@@ -1,0 +1,82 @@
+import type { DiffLine } from "../shared/contracts.ts";
+
+const HUNK_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
+
+export function parseUnifiedDiffLines(diffText: string): DiffLine[] {
+	const lines = diffText.split(/\r?\n/);
+	const out: DiffLine[] = [];
+	let oldLine = 0;
+	let newLine = 0;
+	let inHunk = false;
+
+	for (const line of lines) {
+		if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+			out.push({ type: "meta", text: line });
+			continue;
+		}
+		const hunk = HUNK_RE.exec(line);
+		if (hunk) {
+			oldLine = Number(hunk[1]);
+			newLine = Number(hunk[2]);
+			inHunk = true;
+			out.push({ type: "hunk", text: line });
+			continue;
+		}
+		if (!inHunk) {
+			if (line.length > 0) out.push({ type: "meta", text: line });
+			continue;
+		}
+		if (line.startsWith("+")) {
+			out.push({ type: "add", newLine: newLine++, text: line.slice(1) });
+		} else if (line.startsWith("-")) {
+			out.push({ type: "del", oldLine: oldLine++, text: line.slice(1) });
+		} else if (line.startsWith(" ")) {
+			out.push({ type: "context", oldLine: oldLine++, newLine: newLine++, text: line.slice(1) });
+		} else {
+			out.push({ type: "meta", text: line });
+		}
+	}
+	return out;
+}
+
+export function extractApprovalPreview(
+	prompt: string,
+	toolName: string,
+	argsSummary: unknown,
+): {
+	targetPath?: string;
+	previewText?: string;
+	diffLines?: DiffLine[];
+	isTruncated?: boolean;
+} {
+	const argsObj =
+		typeof argsSummary === "object" && argsSummary !== null ? (argsSummary as Record<string, unknown>) : undefined;
+	let targetPath = typeof argsObj?.path === "string" ? argsObj.path : undefined;
+
+	if (!targetPath) {
+		const targetMatch = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/m.exec(prompt);
+		if (targetMatch) targetPath = targetMatch[1].trim();
+		const patchMatch = /^Approve file_patch on\s+(.+?)\s+\(/m.exec(prompt);
+		if (!targetPath && patchMatch) targetPath = patchMatch[1].trim();
+	}
+
+	const isTruncated = /\[(?:diff )?truncated/i.test(prompt);
+
+	if (toolName === "file_write") {
+		const marker = "--- preview ---\n";
+		const idx = prompt.indexOf(marker);
+		const previewText = idx >= 0 ? prompt.slice(idx + marker.length) : prompt;
+		return { targetPath, previewText, isTruncated };
+	}
+
+	if (toolName === "file_patch") {
+		const diffIdx = prompt.indexOf("--- a/");
+		if (diffIdx >= 0) {
+			const diffText = prompt.slice(diffIdx);
+			return { targetPath, diffLines: parseUnifiedDiffLines(diffText), isTruncated };
+		}
+		return { targetPath, previewText: prompt, isTruncated };
+	}
+
+	return { targetPath, previewText: prompt, isTruncated };
+}

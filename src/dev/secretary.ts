@@ -2,33 +2,18 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
-import { MemoryStore } from "../memory/index.ts";
 import {
-	createCustomOpenAIProvider,
-	createModelRegistry,
-	formatMissingConfigHint,
-	type SupportedCustomApi,
-	selectConfiguredModel,
-} from "../model/index.ts";
-import { openRuntime, type Runtime, type SessionExecutionBinding } from "../runtime/index.ts";
+	buildHostModelBundle,
+	createWorkerBindingFactory,
+	DEFAULT_SECRETARY_MAX_CONCURRENT,
+	resolveChildConcurrencyCap,
+} from "../host/secretary-host.ts";
+import { MemoryStore } from "../memory/index.ts";
+import { formatMissingConfigHint, type SupportedCustomApi } from "../model/index.ts";
+import { openRuntime, type Runtime } from "../runtime/index.ts";
 import { formatNotificationLine, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, deletePersonalMemory, SecretaryCoordinator } from "../secretary/index.ts";
-import {
-	createCalculateTool,
-	createFileListTool,
-	createFilePatchApprovalDescriber,
-	createFilePatchTool,
-	createFilePatchVersionGetter,
-	createFileReadTool,
-	createFileWriteTool,
-	createSkillReadTool,
-	createWebFetchTool,
-	createWebSearchTool,
-	describeFileWriteApproval,
-	loadTrustedSkillCatalog,
-	resolveWebSearchProvider,
-	type WebSearchProviderKind,
-} from "../tools/index.ts";
+import { loadTrustedSkillCatalog, resolveWebSearchProvider, type WebSearchProviderKind } from "../tools/index.ts";
 
 export interface SecretaryCliOptions {
 	dbPath: string;
@@ -77,11 +62,7 @@ export interface SecretaryCliOptions {
 	help: boolean;
 }
 
-export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
-
-export function resolveChildConcurrencyCap(maxConcurrentRuns: number): number | undefined {
-	return maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined;
-}
+export { DEFAULT_SECRETARY_MAX_CONCURRENT, resolveChildConcurrencyCap };
 
 export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions {
 	const opts: SecretaryCliOptions = {
@@ -499,35 +480,14 @@ async function waitForSettled(
 }
 
 async function buildModel(opts: SecretaryCliOptions) {
-	const env: Record<string, string | undefined> = { ...process.env };
-	const providers = [];
-	let provider = opts.provider;
-	const modelId = opts.modelId;
-
-	if (opts.baseUrl) {
-		if (!modelId) {
-			throw new Error("--model is required when using --base-url.");
-		}
-		let keyEnv = opts.apiKeyEnv;
-		if (opts.noApiKey) {
-			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
-			env[keyEnv] = "local-keyless-placeholder";
-		}
-		providers.push(
-			createCustomOpenAIProvider({
-				id: "custom",
-				baseUrl: opts.baseUrl,
-				modelId,
-				api: opts.api,
-				apiKeyEnv: keyEnv,
-			}),
-		);
-		provider = "custom";
-	}
-
-	const models = createModelRegistry({ env, providers });
-	const selected = await selectConfiguredModel(models, { provider, modelId });
-	return { models, model: selected.model, authSource: selected.authSource };
+	return buildHostModelBundle({
+		provider: opts.provider,
+		modelId: opts.modelId,
+		baseUrl: opts.baseUrl,
+		api: opts.api,
+		apiKeyEnv: opts.apiKeyEnv,
+		noApiKey: opts.noApiKey,
+	});
 }
 
 export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
@@ -687,48 +647,19 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	const searchProvider = opts.enableWeb
 		? resolveWebSearchProvider(opts.searchProvider, { apiKeyEnv: opts.searchApiKeyEnv })
 		: undefined;
-	const createWorkerBinding = (): SessionExecutionBinding => {
-		const tools = [];
-		if (allReadRoots.length > 0) {
-			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
-			tools.push(createFileReadTool({ allowedRoots: allReadRoots }));
-		}
-		if (opts.allowWriteDirs.length > 0) {
-			tools.push({
-				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
-				replay: "never" as const,
-				requiresApproval: true,
-				describeApproval: describeFileWriteApproval,
-			});
-			tools.push({
-				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs }),
-				replay: "never" as const,
-				requiresApproval: true,
-				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
-				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
-			});
-		}
-		if (opts.enableCalculate) {
-			tools.push(createCalculateTool());
-		}
-		if (opts.enableWeb) {
-			tools.push(createWebFetchTool({ enabled: true, allowedDomains: opts.allowDomains }));
-			if (searchProvider) {
-				tools.push(
-					createWebSearchTool({ enabled: true, allowedDomains: opts.allowDomains, provider: searchProvider }),
-				);
-			}
-		}
-		if (skillCatalog.length > 0) {
-			tools.push(createSkillReadTool(skillCatalog));
-		}
-		return {
-			tools,
-			model: modelBundle.model,
-			authSource: modelBundle.authSource,
-			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
-		};
-	};
+	const createWorkerBinding = createWorkerBindingFactory({
+		allowDirs: opts.allowDirs,
+		allowWriteDirs: opts.allowWriteDirs,
+		enableCalculate: opts.enableCalculate,
+		enableWeb: opts.enableWeb,
+		allowDomains: opts.allowDomains,
+		searchProvider,
+		skillCatalog,
+		model: modelBundle.model,
+		authSource: modelBundle.authSource,
+		maxTurns: opts.maxTurns,
+		maxToolCalls: opts.maxToolCalls,
+	});
 
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
 		readOnly: opts.disableMemory,

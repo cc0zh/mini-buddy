@@ -52,6 +52,8 @@ import type {
 	RuntimeEventListener,
 	RuntimeEventType,
 	RuntimeOptions,
+	RuntimeStreamEvent,
+	RuntimeStreamListener,
 	RuntimeToolSpec,
 	SessionExecutionBinding,
 	SessionRecord,
@@ -199,6 +201,18 @@ export class Runtime {
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
+	private readonly streamListeners = new Set<RuntimeStreamListener>();
+	private readonly streamStates = new Map<
+		string,
+		{
+			sessionId: string;
+			runId: string;
+			lastEmitAt: number;
+			latestText: string;
+			emitted: boolean;
+			timer?: NodeJS.Timeout;
+		}
+	>();
 	private closing = false;
 	private closed = false;
 	private closePromise?: Promise<void>;
@@ -304,6 +318,85 @@ export class Runtime {
 	subscribe(listener: RuntimeEventListener): () => void {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
+	}
+
+	/**
+	 * Subscribe to coalesced, whole-buffer redacted ephemeral text previews for user-initiated
+	 * root secretary runs only. Never persists per-token chunks to SQLite and never emits thinking,
+	 * tool calls, system notices, or quiet scheduled-run text.
+	 */
+	subscribeStream(listener: RuntimeStreamListener): () => void {
+		this.streamListeners.add(listener);
+		return () => this.streamListeners.delete(listener);
+	}
+
+	private isStreamEligible(sessionId: string, runId: string): boolean {
+		if (this.streamListeners.size === 0) return false;
+		const session = this.store.getSession(sessionId);
+		if (!session || session.role !== "secretary" || session.parentSessionId !== undefined) return false;
+		const run = this.store.getRun(sessionId, runId);
+		return run !== undefined && run.inputKind === "user" && run.triggerChainId === undefined;
+	}
+
+	private dispatchStream(event: RuntimeStreamEvent): void {
+		for (const listener of this.streamListeners) {
+			try {
+				listener(event);
+			} catch {
+				// Keep runtime execution isolated from UI listener errors.
+			}
+		}
+	}
+
+	private emitStreamPreview(sessionId: string, runId: string, rawText: string): void {
+		if (!this.isStreamEligible(sessionId, runId)) return;
+		const redacted = this.redactor.text(rawText, 64_000);
+		if (!redacted) return;
+		const STREAM_INTERVAL_MS = 50;
+		const now = Date.now();
+		let state = this.streamStates.get(runId);
+		if (!state) {
+			state = { sessionId, runId, lastEmitAt: 0, latestText: redacted, emitted: false };
+			this.streamStates.set(runId, state);
+		}
+		state.latestText = redacted;
+		const elapsed = now - state.lastEmitAt;
+		if (elapsed >= STREAM_INTERVAL_MS) {
+			if (state.timer) {
+				clearTimeout(state.timer);
+				state.timer = undefined;
+			}
+			state.lastEmitAt = now;
+			state.emitted = true;
+			this.dispatchStream({ sessionId, runId, phase: "streaming", text: redacted });
+			return;
+		}
+		if (!state.timer) {
+			const delay = Math.max(1, STREAM_INTERVAL_MS - elapsed);
+			state.timer = setTimeout(() => {
+				const cur = this.streamStates.get(runId);
+				if (!cur) return;
+				cur.timer = undefined;
+				cur.lastEmitAt = Date.now();
+				cur.emitted = true;
+				this.dispatchStream({
+					sessionId: cur.sessionId,
+					runId: cur.runId,
+					phase: "streaming",
+					text: cur.latestText,
+				});
+			}, delay);
+		}
+	}
+
+	private clearStreamPreview(sessionId: string, runId: string): void {
+		const state = this.streamStates.get(runId);
+		if (!state) return;
+		if (state.timer) clearTimeout(state.timer);
+		this.streamStates.delete(runId);
+		if (state.emitted) {
+			this.dispatchStream({ sessionId, runId, phase: "clear", text: "" });
+		}
 	}
 
 	/**
@@ -1511,6 +1604,10 @@ export class Runtime {
 		if (this.closed) return Promise.resolve();
 		if (this.closePromise) return this.closePromise;
 		this.closing = true;
+		for (const state of this.streamStates.values()) {
+			if (state.timer) clearTimeout(state.timer);
+		}
+		this.streamStates.clear();
 
 		const inFlightRuns = Array.from(this.activeByRun.values());
 		for (const ctx of inFlightRuns) {
@@ -2153,6 +2250,15 @@ export class Runtime {
 				);
 				return;
 			}
+			if (event.type === "message_update") {
+				if (event.message.role === "assistant" && !ctx.cancelled && !ctx.closing) {
+					const partialText = extractAssistantText(event.message);
+					if (partialText) {
+						this.emitStreamPreview(ctx.sessionId, ctx.runId, partialText);
+					}
+				}
+				return;
+			}
 			if (event.type !== "message_end") return;
 			const msg = event.message;
 
@@ -2179,6 +2285,7 @@ export class Runtime {
 			}
 
 			if (msg.role === "assistant") {
+				this.clearStreamPreview(ctx.sessionId, ctx.runId);
 				if (ctx.closing && msg.stopReason === "aborted") {
 					return;
 				}
@@ -2251,6 +2358,7 @@ export class Runtime {
 	}
 
 	private finalizeRun(ctx: ActiveRunContext): void {
+		this.clearStreamPreview(ctx.sessionId, ctx.runId);
 		if (this.activeBySession.get(ctx.sessionId) === ctx) this.activeBySession.delete(ctx.sessionId);
 		if (this.activeByRun.get(ctx.runId) === ctx) this.activeByRun.delete(ctx.runId);
 

@@ -391,3 +391,13 @@ export interface RuntimeOptions {
 }
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void;
+
+export interface RuntimeStreamEvent {
+	sessionId: string;
+	runId: string;
+	phase: "streaming" | "clear";
+	/** Full redacted accumulated assistant text blocks for the active message (never thinking/toolCall). */
+	text: string;
+}
+
+export type RuntimeStreamListener = (event: RuntimeStreamEvent) => void;
