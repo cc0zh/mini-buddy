@@ -1661,6 +1661,18 @@ export class Runtime {
 				const argsSummary = this.redactor.value(params, 1_024, 6);
 
 				if (spec.tool.name === ASK_USER_TOOL_NAME) {
+					if (spec.verifyPermission) {
+						const allowed = await spec.verifyPermission(params);
+						if (allowed !== true) {
+							const reason =
+								typeof allowed === "string" && allowed.trim() ? allowed : "Question target rejected.";
+							return {
+								content: [{ type: "text", text: reason }],
+								details: { code: "INVALID_ASK_TARGET" },
+								isError: true,
+							};
+						}
+					}
 					const q = params as { question: string; options?: string[]; ttlMs?: number };
 					const askId = `ask_${randomUUID()}`;
 					const ttl = q.ttlMs ?? binding.questionTtlMs ?? this.defaultQuestionTtlMs;

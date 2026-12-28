@@ -1,5 +1,5 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import { int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
+import { arr, int, lit, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
 	extractToolResultMeta,
 	extractToolResultText,
@@ -9,6 +9,7 @@ import {
 } from "../context/index.ts";
 import type { AgentToolResult } from "../engine/index.ts";
 import {
+	ASK_USER_TOOL_NAME,
 	getToolExecutionContext,
 	type Runtime,
 	type RuntimeToolSpec,
@@ -974,5 +975,63 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		},
 	};
 
-	return [sessionCreateSpec, sessionListSpec, sessionReadSpec, sessionSendSpec, sessionStopSpec, sessionAnswerSpec];
+	const askUserParams = obj({
+		question: str({ minLength: 1, description: "Clear question for the user when required information is missing." }),
+		options: opt(arr(str({ minLength: 1 }), { description: "Optional choices for the user." })),
+		ttlMs: opt(num({ minimum: 1, description: "Optional expiry window in milliseconds." })),
+		relayForAskId: opt(
+			str({
+				minLength: 1,
+				description:
+					"仅在替当前秘书名下某 Worker 转问其 pending 提问时传入该 Worker 的 askId；独立用户偏好/决定或不确定时必须省略。",
+			}),
+		),
+	});
+
+	const secretaryAskUserSpec: RuntimeToolSpec = {
+		tool: {
+			name: ASK_USER_TOOL_NAME,
+			label: "Ask User",
+			description:
+				"Ask the user for missing information before proceeding. When relaying an owned Worker's pending question, pass relayForAskId so direct answers unblock the stale relay without affecting unrelated asks.",
+			parameters: askUserParams,
+			execute: async () => {
+				throw new Error("ask_user must be executed through Runtime.");
+			},
+		},
+		verifyPermission: (args) => {
+			const relayForAskId =
+				typeof args === "object" && args !== null && "relayForAskId" in args
+					? (args as { relayForAskId?: unknown }).relayForAskId
+					: undefined;
+			if (relayForAskId === undefined) return true;
+			if (typeof relayForAskId !== "string" || relayForAskId.trim().length === 0) {
+				return "relayForAskId must be a non-empty string.";
+			}
+			const workers = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
+			for (const w of workers) {
+				const req = runtime.getPendingRequests(w.id, true).find((p) => p.id === relayForAskId);
+				if (!req) continue;
+				if (req.kind !== "question") {
+					return "relayForAskId refers to an approval, not a question; approvals cannot be relayed via ask_user.";
+				}
+				const childRun = runtime.getRun(w.id, req.runId);
+				if (req.status !== "pending" || !childRun || childRun.status !== "waiting_input") {
+					return "relayForAskId is no longer pending/waiting_input; call session_read before deciding.";
+				}
+				return true;
+			}
+			return "relayForAskId does not belong to any Worker owned by this secretary.";
+		},
+	};
+
+	return [
+		sessionCreateSpec,
+		sessionListSpec,
+		sessionReadSpec,
+		sessionSendSpec,
+		sessionStopSpec,
+		sessionAnswerSpec,
+		secretaryAskUserSpec,
+	];
 }

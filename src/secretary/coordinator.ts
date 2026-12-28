@@ -192,39 +192,66 @@ export class SecretaryCoordinator {
 	}
 
 	/**
-	 * Cancel stale `notice` runs (`queued` or `waiting_input` relay) whose exact target
-	 * child question/approval is no longer `pending`, preventing premature reports and
-	 * deadlocked relay prompts while preserving `source_event_id` so it is never re-sent.
-	 * Never touches `inputKind === "user"`, unrelated asks, or still-pending targets.
+	 * Cancel stale waiting notices safely without ever inferring relay ownership from `sourceEventId`:
+	 * - Unstarted `queued` waiting_input/waiting_approval notices: cancel if the notice's own target ask is no longer `pending`.
+	 * - Started `waiting_input` Secretary runs: cancel ONLY when the Secretary's pending `ask_user` explicitly carries
+	 *   `argsSummary.relayForAskId` pointing to an owned Worker question that is no longer `pending`/`waiting_input`.
+	 *   Unbound independent questions and relays for other still-pending Workers are NEVER cancelled.
 	 */
 	private pruneStaleWaitingNotices(parentId: string): number {
 		let pruned = 0;
+		const workers = this.runtime.listSessions({ parentSessionId: parentId, role: "worker" });
+		const pendingSecQuestions = this.runtime.getPendingRequests(parentId, false).filter((p) => p.kind === "question");
+
 		for (const run of this.runtime.listRuns(parentId)) {
-			if (
-				(run.status !== "queued" && run.status !== "waiting_input") ||
-				run.inputKind !== "notice" ||
-				run.sourceEventId === undefined
-			) {
+			if (run.status === "queued" && run.inputKind === "notice" && run.sourceEventId !== undefined) {
+				const jsonLine = run.promptText.split("\n").find((l) => l.startsWith("{"));
+				if (!jsonLine) continue;
+				let parsed: Record<string, unknown>;
+				try {
+					parsed = JSON.parse(jsonLine) as Record<string, unknown>;
+				} catch {
+					continue;
+				}
+				const evType = parsed.eventType;
+				if (evType !== "run.waiting_input" && evType !== "run.waiting_approval") continue;
+				const childSessionId = typeof parsed.childSessionId === "string" ? parsed.childSessionId : undefined;
+				const childRunId = typeof parsed.childRunId === "string" ? parsed.childRunId : undefined;
+				const askId = typeof parsed.askId === "string" ? parsed.askId : undefined;
+				if (!childSessionId || !childRunId || !askId) continue;
+				const childRun = this.runtime.getRun(childSessionId, childRunId);
+				const req = this.runtime.getPendingRequests(childSessionId, true).find((p) => p.id === askId);
+				const expectedStatus = evType === "run.waiting_input" ? "waiting_input" : "waiting_approval";
+				if (!req || req.status !== "pending" || !childRun || childRun.status !== expectedStatus) {
+					if (this.runtime.stopRun(parentId, run.id).cancelled) pruned++;
+				}
 				continue;
 			}
-			const jsonLine = run.promptText.split("\n").find((l) => l.startsWith("{"));
-			if (!jsonLine) continue;
-			let parsed: Record<string, unknown>;
-			try {
-				parsed = JSON.parse(jsonLine) as Record<string, unknown>;
-			} catch {
-				continue;
+
+			if (run.status !== "waiting_input") continue;
+			const runPending = pendingSecQuestions.filter((p) => p.runId === run.id);
+			if (runPending.length !== 1) continue;
+			const argsObj = runPending[0].argsSummary;
+			const relayForAskId =
+				typeof argsObj === "object" && argsObj !== null && "relayForAskId" in argsObj
+					? (argsObj as { relayForAskId?: unknown }).relayForAskId
+					: undefined;
+			if (typeof relayForAskId !== "string" || relayForAskId.trim().length === 0) continue;
+
+			let matchedOwnedQuestion = false;
+			let targetNoLongerWaiting = false;
+			for (const w of workers) {
+				const targetReq = this.runtime.getPendingRequests(w.id, true).find((p) => p.id === relayForAskId);
+				if (!targetReq) continue;
+				if (targetReq.kind !== "question") break;
+				matchedOwnedQuestion = true;
+				const targetRun = this.runtime.getRun(w.id, targetReq.runId);
+				if (targetReq.status !== "pending" || !targetRun || targetRun.status !== "waiting_input") {
+					targetNoLongerWaiting = true;
+				}
+				break;
 			}
-			const evType = parsed.eventType;
-			if (evType !== "run.waiting_input" && evType !== "run.waiting_approval") continue;
-			const childSessionId = typeof parsed.childSessionId === "string" ? parsed.childSessionId : undefined;
-			const childRunId = typeof parsed.childRunId === "string" ? parsed.childRunId : undefined;
-			const askId = typeof parsed.askId === "string" ? parsed.askId : undefined;
-			if (!childSessionId || !childRunId || !askId) continue;
-			const childRun = this.runtime.getRun(childSessionId, childRunId);
-			const req = this.runtime.getPendingRequests(childSessionId, true).find((p) => p.id === askId);
-			const expectedStatus = evType === "run.waiting_input" ? "waiting_input" : "waiting_approval";
-			if (!req || req.status !== "pending" || !childRun || childRun.status !== expectedStatus) {
+			if (matchedOwnedQuestion && targetNoLongerWaiting) {
 				if (this.runtime.stopRun(parentId, run.id).cancelled) pruned++;
 			}
 		}

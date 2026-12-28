@@ -790,9 +790,17 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 				const last = getUserTexts(body).at(-1) ?? "";
 				const outs = getTurnOutputs(body);
 				if (last.includes("CHILD_SESSION_UPDATE") && last.includes("run.waiting_input") && outs.length === 0) {
+					const jsonLine = last.split("\n").find((l) => l.startsWith("{"));
+					const payload = jsonLine ? JSON.parse(jsonLine) : {};
 					sendCalls(
 						res,
-						[{ id: "relay_q", name: "ask_user", args: { question: "转问：选 A 还是 B？" } }],
+						[
+							{
+								id: "relay_q",
+								name: "ask_user",
+								args: { question: "转问：选 A 还是 B？", relayForAskId: payload.askId },
+							},
+						],
 						`r_${seq}`,
 					);
 					return;
@@ -895,5 +903,239 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 		expect(dWithdraw.delivered.some((x) => x.childRunId === rwQ2.runId && x.eventType === "run.cancelled")).toBe(
 			true,
 		);
+	});
+
+	it("preserves B-relay and unbound preference ask_user woken by A's notice, and rejects invalid/cross/approval relayForAskId", async () => {
+		const outDir = makeTempDir("mini-buddy-m5-rel-out-");
+		const dbPath = path.join(makeTempDir("mini-buddy-m5-rel-db-"), "rel.sqlite");
+		let askBId = "";
+		let askAprId = "";
+		const invalidResults: Record<string, any> = {};
+		let mode: "relay_b" | "unbound_pref" | "reject_invalid" | "long_relay_a" = "relay_b";
+		let askAId = "";
+		let seenAskSchemaHasRelay = false;
+
+		const gw = await startGateway(async (body, res, seq) => {
+			if (isSecretaryReq(body)) {
+				const askTool = (body.tools ?? []).find((t: any) => t.name === "ask_user");
+				if (askTool?.parameters?.properties?.relayForAskId) seenAskSchemaHasRelay = true;
+				const last = getUserTexts(body).at(-1) ?? "";
+				const outs = getTurnOutputs(body);
+				if (last.includes("CHILD_SESSION_UPDATE") && last.includes("run.waiting_input") && outs.length === 0) {
+					if (mode === "relay_b") {
+						if (!last.includes('"childSessionId":"w_a"')) {
+							sendText(res, "skip-b-notice", `r_${seq}`);
+							return;
+						}
+						sendCalls(
+							res,
+							[{ id: "rb", name: "ask_user", args: { question: "转问B", relayForAskId: askBId } }],
+							`r_${seq}`,
+						);
+						return;
+					}
+					if (mode === "unbound_pref") {
+						sendCalls(
+							res,
+							[{ id: "up", name: "ask_user", args: { question: "偏好：简体还是繁体？" } }],
+							`r_${seq}`,
+						);
+						return;
+					}
+					if (mode === "long_relay_a") {
+						sendCalls(
+							res,
+							[
+								{
+									id: "la",
+									name: "ask_user",
+									args: { question: `长问题:${"甲".repeat(1600)}`, relayForAskId: askAId },
+								},
+							],
+							`r_${seq}`,
+						);
+						return;
+					}
+				}
+				if (last.includes("CHECK_INVALID") && outs.length === 0) {
+					sendCalls(
+						res,
+						[{ id: "inv_miss", name: "ask_user", args: { question: "bad1", relayForAskId: "ask_nonexistent" } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (
+					last.includes("CHECK_INVALID") &&
+					outs.some((o) => o.call_id === "inv_miss") &&
+					!outs.some((o) => o.call_id === "inv_ws")
+				) {
+					invalidResults.miss = JSON.parse(JSON.stringify(outs.find((o) => o.call_id === "inv_miss")));
+					sendCalls(
+						res,
+						[{ id: "inv_ws", name: "ask_user", args: { question: "bad2", relayForAskId: "   " } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (
+					last.includes("CHECK_INVALID") &&
+					outs.some((o) => o.call_id === "inv_ws") &&
+					!outs.some((o) => o.call_id === "inv_apr")
+				) {
+					invalidResults.ws = JSON.parse(JSON.stringify(outs.find((o) => o.call_id === "inv_ws")));
+					sendCalls(
+						res,
+						[{ id: "inv_apr", name: "ask_user", args: { question: "bad3", relayForAskId: askAprId } }],
+						`r_${seq}`,
+					);
+					return;
+				}
+				if (last.includes("CHECK_INVALID") && outs.some((o) => o.call_id === "inv_apr")) {
+					invalidResults.apr = JSON.parse(JSON.stringify(outs.find((o) => o.call_id === "inv_apr")));
+					sendText(res, "invalid-checked", `r_${seq}`);
+					return;
+				}
+				sendText(res, "sec-ok", `r_${seq}`);
+				return;
+			}
+			const last = getUserTexts(body).at(-1) ?? "";
+			const outs = getTurnOutputs(body);
+			if (last.includes("DO_ASK") && outs.length === 0) {
+				sendCalls(res, [{ id: `q_${seq}`, name: "ask_user", args: { question: "请确认" } }], `r_${seq}`);
+				return;
+			}
+			if (last.includes("DO_APR") && outs.length === 0) {
+				sendCalls(
+					res,
+					[{ id: `fw_${seq}`, name: "file_write", args: { path: "x.md", content: "no-write" } }],
+					`r_${seq}`,
+				);
+				return;
+			}
+			sendText(res, "worker-done", `r_${seq}`);
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			models: gw.models,
+			defaultModel: gw.model,
+			defaultAuthSource: gw.authSource,
+			maxConcurrentRuns: 4,
+			maxChildConcurrentRuns: 3,
+		});
+		closers.push(() => runtime.close());
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasFileWrite: true, hasCalculate: false },
+			createWorkerBinding: () => ({ tools: [] }),
+			maxAutoRounds: 10,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_rel" });
+		const otherSec = coord.ensureSecretarySession({ id: "sec_other" });
+		const wOther = runtime.createSession({ id: "w_other", role: "worker", parentSessionId: otherSec.id });
+		const rOther = runtime.submit(wOther.id, "DO_ASK");
+		await waitFor(() => runtime.getRun(wOther.id, rOther.runId)?.status === "waiting_input", "other ask");
+		const crossAskId = runtime.getPendingRequests(wOther.id, false)[0].id;
+
+		// Case 1: A wakes Secretary -> Secretary relays B -> user answers A directly -> B's relay MUST stay waiting_input!
+		const wA = runtime.createSession({ id: "w_a", title: "甲", role: "worker", parentSessionId: sec.id });
+		const wB = runtime.createSession({ id: "w_b", title: "乙", role: "worker", parentSessionId: sec.id });
+		const rA = runtime.submit(wA.id, "DO_ASK");
+		const rB = runtime.submit(wB.id, "DO_ASK");
+		await waitFor(
+			() =>
+				runtime.getRun(wA.id, rA.runId)?.status === "waiting_input" &&
+				runtime.getRun(wB.id, rB.runId)?.status === "waiting_input",
+			"A and B waiting",
+		);
+		askAId = runtime.getPendingRequests(wA.id, false)[0].id;
+		askBId = runtime.getPendingRequests(wB.id, false)[0].id;
+		mode = "relay_b";
+		const d1 = coord.deliverPending(sec.id);
+		const secRunBRelay = d1.delivered.find((x) => x.childSessionId === wA.id)!.parentRunId;
+		await waitFor(() => runtime.getRun(sec.id, secRunBRelay)?.status === "waiting_input", "sec relaying B");
+		expect(seenAskSchemaHasRelay).toBe(true);
+
+		// Answer A directly -> B's relay MUST stay alive and answerable!
+		expect(runtime.answer(wA.id, askAId, "A答案").ok).toBe(true);
+		await waitFor(() => runtime.getRun(wA.id, rA.runId)?.status === "completed", "A completed");
+		coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, secRunBRelay)?.status).toBe("waiting_input");
+		expect(runtime.getPendingRequests(sec.id, false)).toHaveLength(1);
+		// Answering B directly THEN unblocks B's relay!
+		expect(runtime.answer(wB.id, askBId, "B答案").ok).toBe(true);
+		await waitFor(() => runtime.getRun(wB.id, rB.runId)?.status === "completed", "B completed");
+		coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, secRunBRelay)?.status).toBe("cancelled");
+		await runtime.waitForSessionIdle(sec.id);
+
+		// Case 2: A2 wakes Secretary -> Secretary asks UNBOUND preference -> user answers A2 -> preference MUST stay waiting_input!
+		const rA2 = runtime.submit(wA.id, "DO_ASK");
+		await waitFor(() => runtime.getRun(wA.id, rA2.runId)?.status === "waiting_input", "A2 waiting");
+		const askA2Id = runtime.getPendingRequests(wA.id, false)[0].id;
+		mode = "unbound_pref";
+		const d2 = coord.deliverPending(sec.id);
+		const secRunPref = d2.delivered.find((x) => x.childRunId === rA2.runId)!.parentRunId;
+		await waitFor(() => runtime.getRun(sec.id, secRunPref)?.status === "waiting_input", "sec pref waiting");
+		expect(runtime.answer(wA.id, askA2Id, "A2答案").ok).toBe(true);
+		await waitFor(() => runtime.getRun(wA.id, rA2.runId)?.status === "completed", "A2 completed");
+		coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, secRunPref)?.status).toBe("waiting_input");
+		const prefAsk = runtime.getPendingRequests(sec.id, false)[0];
+		expect(runtime.answer(sec.id, prefAsk.id, "简体").ok).toBe(true);
+		await waitFor(() => runtime.getRun(sec.id, secRunPref)?.status === "completed", "pref answered");
+		await runtime.waitForSessionIdle(sec.id);
+
+		// Case 3: Negative validation (missing, whitespace, approval, cross-owner) never silently binds!
+		const wApr = runtime.createSession({
+			id: "w_apr_rel",
+			role: "worker",
+			parentSessionId: sec.id,
+			tools: [
+				{
+					tool: createFileWriteTool({ allowedWriteRoots: [outDir] }),
+					replay: "never" as const,
+					requiresApproval: true,
+					describeApproval: describeFileWriteApproval,
+				},
+			],
+		});
+		const rApr = runtime.submit(wApr.id, "DO_APR");
+		await waitFor(() => runtime.getRun(wApr.id, rApr.runId)?.status === "waiting_approval", "approval waiting");
+		askAprId = runtime.getPendingRequests(wApr.id, false)[0].id;
+		mode = "reject_invalid";
+		const rInv = coord.sendUserMessage(sec.id, "CHECK_INVALID");
+		await runtime.waitForRun(sec.id, rInv.runId);
+		expect(runtime.getRun(sec.id, rInv.runId)?.status).toBe("completed");
+		expect(invalidResults.miss.output).toMatch(/does not belong|not found|owned/i);
+		expect(invalidResults.ws.output).toMatch(/non-empty/i);
+		expect(invalidResults.apr.output).toMatch(/approval/i);
+		expect(runtime.getPendingRequests(sec.id, false)).toHaveLength(0);
+		expect(fs.existsSync(path.join(outDir, "x.md"))).toBe(false);
+		// Cross-owner check via verifyPermission directly:
+		const secTools = (await import("../src/secretary/index.ts")).createSecretaryTools({
+			runtime,
+			secretarySessionId: sec.id,
+			workerSystemPrompt: "w",
+			createWorkerBinding: () => ({ tools: [] }),
+		});
+		const askSpec = secTools.find((t) => t.tool.name === "ask_user")!;
+		expect(await askSpec.verifyPermission?.({ question: "x", relayForAskId: crossAskId })).not.toBe(true);
+		expect(await askSpec.verifyPermission?.({ question: "x", relayForAskId: askA2Id })).not.toBe(true);
+
+		// Case 4: Boundary — >1500 char question preserves relayForAskId in argsSummary and still unblocks cleanly!
+		const rA3 = runtime.submit(wA.id, "DO_ASK");
+		await waitFor(() => runtime.getRun(wA.id, rA3.runId)?.status === "waiting_input", "A3 waiting");
+		askAId = runtime.getPendingRequests(wA.id, false)[0].id;
+		mode = "long_relay_a";
+		const d3 = coord.deliverPending(sec.id);
+		const secRunLong = d3.delivered.find((x) => x.childRunId === rA3.runId)!.parentRunId;
+		await waitFor(() => runtime.getRun(sec.id, secRunLong)?.status === "waiting_input", "long relay waiting");
+		expect((runtime.getPendingRequests(sec.id, false)[0].argsSummary as any)?.relayForAskId).toBe(askAId);
+		expect(runtime.answer(wA.id, askAId, "A3答案").ok).toBe(true);
+		await waitFor(() => runtime.getRun(wA.id, rA3.runId)?.status === "completed", "A3 completed");
+		coord.deliverPending(sec.id);
+		expect(runtime.getRun(sec.id, secRunLong)?.status).toBe("cancelled");
 	});
 });
