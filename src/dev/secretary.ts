@@ -511,7 +511,11 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			});
 			const res = memStore.delete(
 				{ key: opts.memoryDeleteKey },
-				{ sourceSessionId: "cli:user", sourceRunId: "cli:memory-delete" },
+				{
+					sourceSessionId: "cli:user",
+					sourceRunId: "cli:memory-delete",
+					originMessageId: runtime.getLatestMessageId(),
+				},
 			);
 			console.log(JSON.stringify(res, null, 2));
 			if (!res.ok) process.exitCode = 1;
@@ -782,9 +786,26 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 					console.error("Usage: /memory-delete <key>");
 					continue;
 				}
+				if (opts.disableMemory) {
+					console.log(
+						JSON.stringify({
+							ok: false,
+							code: "MEMORY_DISABLED",
+							error: "Personal memory is disabled (--no-memory); use --memory-delete <key> to delete directly.",
+						}),
+					);
+					continue;
+				}
 				console.log(
 					JSON.stringify(
-						memoryStore.delete({ key }, { sourceSessionId: secretary.id, sourceRunId: "cli:memory-delete" }),
+						memoryStore.delete(
+							{ key },
+							{
+								sourceSessionId: secretary.id,
+								sourceRunId: "cli:memory-delete",
+								originMessageId: runtime.getLatestMessageId(),
+							},
+						),
 					),
 				);
 				continue;

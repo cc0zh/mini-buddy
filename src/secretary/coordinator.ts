@@ -14,7 +14,12 @@ import type {
 	SessionRecord,
 	SubmitRunResult,
 } from "../runtime/index.ts";
-import { buildSecretarySystemPrompt, buildWorkerSystemPrompt, type RoleCapabilities } from "./prompts.ts";
+import {
+	buildSecretarySystemPrompt,
+	buildWorkerSystemPrompt,
+	type RoleCapabilities,
+	syncSecretaryMemoryPrompt,
+} from "./prompts.ts";
 import { createSecretaryTools } from "./tools.ts";
 
 export const DEFAULT_MAX_AUTO_ROUNDS = 6;
@@ -250,10 +255,15 @@ export class SecretaryCoordinator {
 					}
 				: false;
 		const memViewProjector = this.memory
-			? (msg: import("../engine/index.ts").AgentMessage, purpose?: "view" | "compaction") =>
-					projectMemorySearchToolResult(this.memory!.store, msg, {
+			? (msg: import("../engine/index.ts").AgentMessage, purpose?: "view" | "compaction") => {
+					if (msg.role === "system" && purpose !== "compaction" && typeof msg.content === "string") {
+						const synced = syncSecretaryMemoryPrompt(msg.content, memoryEnabled);
+						return synced === msg.content ? msg : { ...msg, content: synced };
+					}
+					return projectMemorySearchToolResult(this.memory!.store, msg, {
 						mode: !memoryEnabled ? "disabled" : purpose === "compaction" ? "compaction" : "active",
-					})
+					});
+				}
 			: false;
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,

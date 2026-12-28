@@ -190,17 +190,21 @@ export function extractVerbatimUserSlice(userQuote: string, genuineUserTexts: re
 }
 
 const NEGATION_WRITE_RE =
-	/(?:别|不要|不用|勿|暂不|先不)(?:再)?(?:把[^，,。！!；;]{0,16})?(?:记住?|保存|写进记忆|存入记忆|写入记忆|修改?|更改?|改掉?|覆盖|更新)/i;
-const NEGATION_DELETE_RE = /(?:别|不要|不用|勿|暂不|先不)(?:再)?(?:把[^，,。！!；;]{0,16})?(?:删(?:除)?|忘掉|清空)/i;
+	/(?:别|不要|不用|勿|暂不|先不|无需|不必)(?:再)?[^。！!；;？?，,]*(?:记住?|保存|写进记忆|存入记忆|写入记忆|修改?|更改?|改掉?|覆盖|更新)/i;
+const NEGATION_DELETE_RE =
+	/(?:别|不要|不用|勿|暂不|先不|无需|不必)(?:再)?[^。！!；;？?，,]*(?:删(?:除|掉)?|忘掉|清空|移除|去掉)/i;
+
+const POSITIVE_WRITE_CUE_RE = /记住?|保存|写进|存入|写入|改为|改成|永久|默认|以后|今后|往后|一律|长期/;
+const ONE_OFF_CUE_RE = /(?:这次|本次|此次|这一?次|这一?回|单次|临时|暂且|暂时|先按|先用)/;
+const LASTING_WRITE_CUE_RE =
+	/(?:以后|今后|往后|长期|默认|永久|一律|每次|一直|记住?|保存|写进|存入|写入|改(?:成|为|掉)?|更新|覆盖)/;
+const DELETE_CUE_RE = /(?:忘(?:记|掉)|删(?:除|掉)?|清空|取消(?:这条|该)?记忆|移除|去掉|撤销|作废|不再记|别再记)/;
 
 /**
- * Lightweight clause-level negation guard for clear-cut "don't remember/change/delete" phrasing
- * (e.g. "这次别记住，只查一下报价", "别改原来的报价排序", "别删蓝鲸计划").
+ * Lightweight clause/sentence-level negation guard (no fixed char-distance cliff).
  * Avoids blocking positive clauses in the same message (e.g. "别改报价排序，但帮我记住蓝鲸规则")
  * or unrelated negations (e.g. "不用每次都提", "不要算税").
  */
-const POSITIVE_WRITE_CUE_RE = /记住?|保存|写进|存入|写入|改为|改成|永久|默认|以后|今后/;
-
 export function isNegatedMemoryIntent(
 	action: "write" | "delete",
 	userQuote: string,
@@ -230,6 +234,89 @@ export function isNegatedMemoryIntent(
 		}
 	}
 	return sawNegatedMatchClause && !sawPositiveMatchClause;
+}
+
+/**
+ * Reject clear one-off / temporary phrases (e.g. "这次临时按千岛酱查一下沙拉酱热量")
+ * unless the matched clause explicitly expresses a lasting write/change.
+ * Also requires a delete/forget cue in the matched sentence for model-initiated `memory_delete`.
+ */
+export function checkMemoryActionIntent(
+	action: "write" | "delete",
+	groundedQuote: string,
+	genuineUserTexts: readonly string[],
+):
+	| { ok: true }
+	| {
+			ok: false;
+			code: "USER_NEGATION_DETECTED" | "USER_ONE_OFF_INTENT" | "USER_DELETE_EVIDENCE_MISSING";
+			error: string;
+	  } {
+	if (isNegatedMemoryIntent(action, groundedQuote, genuineUserTexts)) {
+		return {
+			ok: false,
+			code: "USER_NEGATION_DETECTED",
+			error:
+				action === "write"
+					? "Current user message appears to explicitly prohibit remembering or changing this preference. Preserve existing memory and clarify with ask_user if uncertain."
+					: "Current user message appears to explicitly prohibit deleting this memory. Preserve existing memory and clarify with ask_user if uncertain.",
+		};
+	}
+
+	const needle = normalizeEvidenceText(groundedQuote);
+	let sawSentenceMatch = false;
+	let sawDeleteCue = false;
+	let sawOneOffWithoutLasting = false;
+	let sawPositiveNonOneOff = false;
+
+	for (const src of genuineUserTexts) {
+		const sentences = src
+			.split(/[。！!；;？?\n]+/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		for (const sentence of sentences) {
+			const normSent = normalizeEvidenceText(sentence);
+			if (!needle || !normSent.includes(needle)) continue;
+			sawSentenceMatch = true;
+			if (action === "delete" && DELETE_CUE_RE.test(sentence)) {
+				sawDeleteCue = true;
+			}
+			if (action === "write") {
+				const clauses = sentence
+					.split(/[，,]+/)
+					.map((c) => c.trim())
+					.filter(Boolean);
+				for (const clause of clauses) {
+					if (!normalizeEvidenceText(clause).includes(needle)) continue;
+					if (ONE_OFF_CUE_RE.test(clause) && !LASTING_WRITE_CUE_RE.test(clause)) {
+						sawOneOffWithoutLasting = true;
+					} else {
+						sawPositiveNonOneOff = true;
+					}
+				}
+			}
+		}
+	}
+
+	if (action === "write" && sawOneOffWithoutLasting && !sawPositiveNonOneOff) {
+		return {
+			ok: false,
+			code: "USER_ONE_OFF_INTENT",
+			error:
+				"Matched user phrase expresses a one-off or temporary instruction rather than a lasting preference. " +
+				"Apply it only to the current task without modifying long-term memory, or clarify via ask_user.",
+		};
+	}
+	if (action === "delete" && sawSentenceMatch && !sawDeleteCue) {
+		return {
+			ok: false,
+			code: "USER_DELETE_EVIDENCE_MISSING",
+			error:
+				"Matched user sentence does not contain an explicit forget/delete request. " +
+				"Preserve existing memory and clarify via ask_user if uncertain.",
+		};
+	}
+	return { ok: true };
 }
 
 /**

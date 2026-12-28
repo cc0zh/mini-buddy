@@ -4,5 +4,12 @@ export {
 	SecretaryCoordinator,
 	type SecretaryCoordinatorOptions,
 } from "./coordinator.ts";
-export { buildSecretarySystemPrompt, buildWorkerSystemPrompt, type RoleCapabilities } from "./prompts.ts";
+export {
+	buildSecretaryMemoryPromptBlock,
+	buildSecretarySystemPrompt,
+	buildWorkerSystemPrompt,
+	type RoleCapabilities,
+	SECRETARY_MEMORY_PROMPT_HEADER,
+	syncSecretaryMemoryPrompt,
+} from "./prompts.ts";
 export { createSecretaryTools, type SecretaryToolsOptions } from "./tools.ts";

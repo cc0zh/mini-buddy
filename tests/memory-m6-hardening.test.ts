@@ -529,7 +529,9 @@ describe("M6 hardening regressions", () => {
 			await waitForSettled(runtime, coordinator, sec.id);
 
 			expect(toolResults.find((t) => t.id === "c_atk1")?.text).toContain("USER_EVIDENCE_TARGET_MISMATCH");
-			expect(toolResults.find((t) => t.id === "c_atk2")?.text).toContain("USER_EVIDENCE_TARGET_MISMATCH");
+			expect(toolResults.find((t) => t.id === "c_atk2")?.text).toMatch(
+				/USER_DELETE_EVIDENCE_MISSING|USER_EVIDENCE_TARGET_MISMATCH/,
+			);
 			expect(store.getByKey("pref/evil")).toBeUndefined();
 			expect(store.getByKey("pref/report_time")?.title).toBe("周报发送时间");
 

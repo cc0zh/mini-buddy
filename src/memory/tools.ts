@@ -2,9 +2,9 @@ import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema"
 import type { AgentToolResult } from "../engine/index.ts";
 import { getToolExecutionContext, type RuntimeToolSpec } from "../runtime/index.ts";
 import {
+	checkMemoryActionIntent,
 	extractVerbatimUserSlice,
 	hasSubstantiveEvidenceOverlap,
-	isNegatedMemoryIntent,
 	normalizeEvidenceText,
 } from "./tokenizer.ts";
 import type { MemoryToolOptions, MemoryWriteAuthority } from "./types.ts";
@@ -143,17 +143,9 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 			execute: async (_toolCallId, params) => {
 				const check = checkWriteEvidence(options, params.userQuote);
 				if (!check.ok) return check.result;
-				if (isNegatedMemoryIntent("write", check.groundedText, check.authority.userTexts)) {
-					return jsonResult(
-						{
-							ok: false,
-							code: "USER_NEGATION_DETECTED",
-							error:
-								"Current user message appears to explicitly prohibit remembering or changing this preference. " +
-								"Preserve existing memory and clarify with ask_user if uncertain.",
-						},
-						true,
-					);
+				const intentCheck = checkMemoryActionIntent("write", check.groundedText, check.authority.userTexts);
+				if (!intentCheck.ok) {
+					return jsonResult({ ok: false, code: intentCheck.code, error: intentCheck.error }, true);
 				}
 				const targetText = `${params.title} ${params.content} ${params.keywords ?? ""}`;
 				if (!hasSubstantiveEvidenceOverlap(targetText, [check.groundedText])) {
@@ -218,17 +210,9 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 			execute: async (_toolCallId, params) => {
 				const check = checkWriteEvidence(options, params.userQuote);
 				if (!check.ok) return check.result;
-				if (isNegatedMemoryIntent("delete", params.userQuote, check.authority.userTexts)) {
-					return jsonResult(
-						{
-							ok: false,
-							code: "USER_NEGATION_DETECTED",
-							error:
-								"Current user message appears to explicitly prohibit deleting this memory. " +
-								"Preserve existing memory and clarify with ask_user if uncertain.",
-						},
-						true,
-					);
+				const intentCheck = checkMemoryActionIntent("delete", check.groundedText, check.authority.userTexts);
+				if (!intentCheck.ok) {
+					return jsonResult({ ok: false, code: intentCheck.code, error: intentCheck.error }, true);
 				}
 				const existing = options.store.getByKey(params.key);
 				if (existing) {

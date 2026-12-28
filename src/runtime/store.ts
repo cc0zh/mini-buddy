@@ -672,6 +672,13 @@ export class RuntimeStore {
 		return count;
 	}
 
+	getLatestMessageId(): number | undefined {
+		const row = this.db.prepare("SELECT MAX(id) AS max_id FROM messages").get() as
+			| { max_id: number | null }
+			| undefined;
+		return row?.max_id ?? undefined;
+	}
+
 	getLastUserMessageId(sessionId: string, runId?: string): number | undefined {
 		const row =
 			runId !== undefined
