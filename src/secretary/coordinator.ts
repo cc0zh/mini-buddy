@@ -145,7 +145,7 @@ export class SecretaryCoordinator {
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
-			enableHistoryRead: false,
+			enableHistoryRead: true,
 		});
 
 		// Rebind owned workers strictly with current authorized execution tools (zero session_*).

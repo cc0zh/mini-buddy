@@ -15,6 +15,20 @@ import type {
 	ToolResultSourceMeta,
 } from "./types.ts";
 
+export {
+	applySummaryToMessages,
+	buildSummaryMessage,
+	type CompactionPlan,
+	type CoveredMessageRef,
+	DEFAULT_KEEP_RECENT_MESSAGES,
+	DEFAULT_MAX_CHUNK_INPUT_CHARS,
+	DEFAULT_MAX_SUMMARY_CHARS,
+	DEFAULT_MIN_COMPACTION_SAVING_RATIO,
+	MAX_COVERED_REFS,
+	planIncrementalCompaction,
+	type SessionSummaryState,
+	validateCompactionResult,
+} from "./compaction.ts";
 export type {
 	ContextBudgetBreakdown,
 	ContextBudgetReport,

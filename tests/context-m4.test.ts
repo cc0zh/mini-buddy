@@ -599,7 +599,8 @@ describe("M4 End-to-End: recall after folding & restart without re-fetching", ()
 			const id = `resp_${Math.random().toString(36).slice(2, 8)}`;
 
 			if (isSecretary) {
-				if (tools.includes("file_read") || tools.includes(HISTORY_READ_TOOL_NAME)) secSawSessionToolsOnly = false;
+				if (tools.includes("file_read") || tools.includes("web_fetch") || tools.includes("file_write"))
+					secSawSessionToolsOnly = false;
 				for (const it of items) {
 					if (it.type === "function_call_output") {
 						const outStr = typeof it.output === "string" ? it.output : JSON.stringify(it.output);

@@ -314,11 +314,19 @@ function extractHttpStatus(message: string): number | undefined {
  * Format an external provider or stream failure for display or persistence
  * without leaking raw response bodies or potentially sensitive error details.
  */
+export const SAFE_CONTEXT_OVERFLOW_ERRORS = {
+	RETRY_EXHAUSTED: "CONTEXT_OVERFLOW: Input exceeded the model context window after one bounded reduction retry.",
+	NO_REDUCTION:
+		"CONTEXT_OVERFLOW: Input exceeded the model context window and no further safe reduction is available.",
+} as const;
+
+const SAFE_CONTEXT_OVERFLOW_ERROR_SET: ReadonlySet<string> = new Set(Object.values(SAFE_CONTEXT_OVERFLOW_ERRORS));
+
 export function formatSafeProviderError(rawMessage: string | undefined, authSource?: string): string {
 	const message = rawMessage ?? "";
-	// Preserve our own non-secret locally-generated context overflow codes while suppressing all raw provider text.
-	if (message.startsWith("CONTEXT_OVERFLOW:")) {
-		return message.slice(0, 240);
+	// Allowlist ONLY exact locally-generated non-secret overflow codes (prevents provider prefix spoofing!).
+	if (SAFE_CONTEXT_OVERFLOW_ERROR_SET.has(message)) {
+		return message;
 	}
 	const envHint = authSource && authSource !== "injected-stream" && authSource !== "local" ? ` (${authSource})` : "";
 	const status = extractHttpStatus(message);

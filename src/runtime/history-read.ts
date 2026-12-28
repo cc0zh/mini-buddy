@@ -1,4 +1,3 @@
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
 	extractToolResultMeta,
@@ -102,12 +101,21 @@ export function buildToolResultRecallView(
 	paging: ToolResultRecallPaging = {},
 	redactor?: Redactor,
 ): ToolResultRecallView {
-	const tr = record.message as ToolResultMessage;
-	const toolName = typeof tr.toolName === "string" ? tr.toolName : "unknown";
-	const rawText = extractToolResultText(tr);
+	const msg = record.message as {
+		role: string;
+		toolName?: string;
+		isError?: boolean;
+		details?: unknown;
+		content?: unknown;
+	};
+	const isToolResult = msg.role === "toolResult";
+	const toolName = isToolResult ? (typeof msg.toolName === "string" ? msg.toolName : "unknown") : msg.role;
+	const rawText = extractToolResultText(msg);
 	// Re-apply redactor without truncating (stored payload is already sanitized, this is defense-in-depth).
 	const safeText = redactor ? redactor.text(rawText) : rawText;
-	const meta = extractToolResultMeta(toolName, safeText, tr.details);
+	const meta = isToolResult
+		? extractToolResultMeta(toolName, safeText, msg.details)
+		: { contentTrust: "tool_output" as const, fields: { role: msg.role } };
 	const metrics = measureTextMetrics(safeText);
 	const rawOffset = paging.offset ?? 0;
 	const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
@@ -125,7 +133,7 @@ export function buildToolResultRecallView(
 		...(record.runId ? { runId: record.runId } : {}),
 		...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
 		toolName,
-		isError: Boolean(tr.isError),
+		isError: isToolResult ? Boolean(msg.isError) : false,
 		contentTrust: meta.contentTrust,
 		source: meta.fields,
 		...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),

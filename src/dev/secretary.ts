@@ -300,34 +300,61 @@ function formatStatusSnapshot(runtime: Runtime, secretaryId: string): string {
 		kind: p.kind,
 		prompt: p.prompt,
 	}));
-	const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" }).map((w) => ({
-		sessionId: w.id,
-		title: w.title,
-		originMessageId: w.originMessageId,
-		runs: runtime.listRuns(w.id).map((r) => ({
-			runId: r.id,
-			status: r.status,
-			turnsUsed: r.turnsUsed,
-			toolCallsUsed: r.toolCallsUsed,
-			...(r.errorSummary ? { errorSummary: r.errorSummary } : {}),
-			...(r.resultText ? { resultText: r.resultText } : {}),
-		})),
-		toolExecutions: runtime.getToolExecutions(w.id).map((t) => ({
-			runId: t.runId,
-			toolName: t.toolName,
-			status: t.status,
-			isError: t.isError,
-		})),
-		pendingRequests: runtime.getPendingRequests(w.id, false).map((p) => ({
-			askId: p.id,
-			runId: p.runId,
-			kind: p.kind,
-			prompt: p.prompt,
-		})),
-	}));
+	const secSummary = runtime.getSessionSummary(sec.id);
+	const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" }).map((w) => {
+		const wSum = runtime.getSessionSummary(w.id);
+		return {
+			sessionId: w.id,
+			title: w.title,
+			originMessageId: w.originMessageId,
+			...(wSum
+				? {
+						summary: {
+							revision: wSum.revision,
+							coveredUpToMessageId: wSum.coveredUpToMessageId,
+							sourceModel: wSum.sourceModel,
+						},
+					}
+				: {}),
+			runs: runtime.listRuns(w.id).map((r) => ({
+				runId: r.id,
+				status: r.status,
+				turnsUsed: r.turnsUsed,
+				toolCallsUsed: r.toolCallsUsed,
+				...(r.errorSummary ? { errorSummary: r.errorSummary } : {}),
+				...(r.resultText ? { resultText: r.resultText } : {}),
+			})),
+			toolExecutions: runtime.getToolExecutions(w.id).map((t) => ({
+				runId: t.runId,
+				toolName: t.toolName,
+				status: t.status,
+				isError: t.isError,
+			})),
+			pendingRequests: runtime.getPendingRequests(w.id, false).map((p) => ({
+				askId: p.id,
+				runId: p.runId,
+				kind: p.kind,
+				prompt: p.prompt,
+			})),
+		};
+	});
 	return JSON.stringify(
 		{
-			secretary: { sessionId: sec.id, role: sec.role, runs: secRuns, pendingRequests: secPending },
+			secretary: {
+				sessionId: sec.id,
+				role: sec.role,
+				...(secSummary
+					? {
+							summary: {
+								revision: secSummary.revision,
+								coveredUpToMessageId: secSummary.coveredUpToMessageId,
+								sourceModel: secSummary.sourceModel,
+							},
+						}
+					: {}),
+				runs: secRuns,
+				pendingRequests: secPending,
+			},
 			workers,
 		},
 		null,

@@ -53,7 +53,9 @@ export type RuntimeEventType =
 	| "tool.unknown"
 	| "tool.resolved"
 	| "context.overflow_retry"
-	| "context.overflow_unrecoverable";
+	| "context.overflow_unrecoverable"
+	| "context.compacted"
+	| "context.compaction_skipped";
 
 export type RunInputKind = "user" | "notice";
 

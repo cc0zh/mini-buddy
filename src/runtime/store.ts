@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { CoveredMessageRef, SessionSummaryState } from "../context/index.ts";
 import type { AgentMessage } from "../engine/index.ts";
 import type { Redactor } from "./redact.ts";
 import type {
@@ -23,7 +24,7 @@ import type {
 	UndeliveredChildEventFilter,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -170,6 +171,16 @@ CREATE INDEX IF NOT EXISTS idx_tool_exec_session ON tool_executions(session_id, 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_exec_approval_unique
 	ON tool_executions(approval_id)
 	WHERE approval_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS session_summaries (
+	session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+	summary_text TEXT NOT NULL,
+	covered_up_to_message_id INTEGER NOT NULL,
+	source_model TEXT NOT NULL,
+	covered_refs_json TEXT NOT NULL DEFAULT '[]',
+	revision INTEGER NOT NULL DEFAULT 1,
+	updated_at INTEGER NOT NULL
+);
 `;
 
 const POST_MIGRATE_INDEX_SQL = `
@@ -404,6 +415,14 @@ export class RuntimeStore {
 					"input_kind",
 					"TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice'))",
 				);
+				this.db.exec(POST_MIGRATE_INDEX_SQL);
+				this.db
+					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
+					.run(String(SCHEMA_VERSION));
+				return;
+			}
+			if (version === 4) {
+				// Safe in-place upgrade from v4 -> v5: adds optional session_summaries table (already created by SCHEMA_SQL).
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -1139,8 +1158,8 @@ export class RuntimeStore {
 	}
 
 	/**
-	 * Strictly session-scoped lookup for a persisted `toolResult` row.
-	 * Never crosses sessions and never accepts a bare `toolCallId` without `runId`.
+	 * Strictly session-scoped lookup for a persisted recallable message (`user`, `assistant`, or `toolResult`).
+	 * Never crosses sessions, never exposes `system` messages, and never accepts a bare `toolCallId` without `runId`.
 	 */
 	getToolResultMessage(
 		sessionId: string,
@@ -1148,7 +1167,9 @@ export class RuntimeStore {
 	): StoredMessageRecord | undefined {
 		if (query.messageId !== undefined) {
 			const row = this.db
-				.prepare("SELECT * FROM messages WHERE session_id = ? AND id = ? AND role = 'toolResult' LIMIT 1")
+				.prepare(
+					"SELECT * FROM messages WHERE session_id = ? AND id = ? AND role IN ('user', 'assistant', 'toolResult') LIMIT 1",
+				)
 				.get(sessionId, query.messageId) as Record<string, any> | undefined;
 			return row ? mapMessage(row) : undefined;
 		}
@@ -1161,6 +1182,70 @@ export class RuntimeStore {
 			return row ? mapMessage(row) : undefined;
 		}
 		return undefined;
+	}
+
+	getSessionSummary(sessionId: string): SessionSummaryState | undefined {
+		const row = this.db.prepare("SELECT * FROM session_summaries WHERE session_id = ? LIMIT 1").get(sessionId) as
+			| Record<string, any>
+			| undefined;
+		if (!row) return undefined;
+		let coveredRefs: CoveredMessageRef[] = [];
+		try {
+			const parsed = JSON.parse(String(row.covered_refs_json ?? "[]"));
+			if (Array.isArray(parsed)) coveredRefs = parsed as CoveredMessageRef[];
+		} catch {
+			coveredRefs = [];
+		}
+		return {
+			summaryText: String(row.summary_text),
+			coveredUpToMessageId: Number(row.covered_up_to_message_id),
+			sourceModel: String(row.source_model),
+			coveredRefs,
+			revision: Number(row.revision),
+			updatedAt: Number(row.updated_at),
+		};
+	}
+
+	upsertSessionSummary(sessionId: string, summary: SessionSummaryState): boolean {
+		return this.transaction(() => {
+			const existing = this.db
+				.prepare("SELECT covered_up_to_message_id FROM session_summaries WHERE session_id = ?")
+				.get(sessionId) as { covered_up_to_message_id: number } | undefined;
+			// Monotonic guard: never regress the summary boundary backward!
+			if (existing && summary.coveredUpToMessageId < Number(existing.covered_up_to_message_id)) {
+				return false;
+			}
+			const safeText = this.redactor.text(summary.summaryText, 4_000);
+			const safeRefs = JSON.stringify(
+				summary.coveredRefs.slice(0, 12).map((r) => ({
+					ref: String(r.ref).slice(0, 32),
+					role: String(r.role).slice(0, 64),
+					tag: this.redactor.text(String(r.tag), 64),
+				})),
+			);
+			this.db
+				.prepare(
+					`INSERT INTO session_summaries (session_id, summary_text, covered_up_to_message_id, source_model, covered_refs_json, revision, updated_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT(session_id) DO UPDATE SET
+					   summary_text = excluded.summary_text,
+					   covered_up_to_message_id = excluded.covered_up_to_message_id,
+					   source_model = excluded.source_model,
+					   covered_refs_json = excluded.covered_refs_json,
+					   revision = excluded.revision,
+					   updated_at = excluded.updated_at`,
+				)
+				.run(
+					sessionId,
+					safeText,
+					summary.coveredUpToMessageId,
+					String(summary.sourceModel).slice(0, 120),
+					safeRefs,
+					summary.revision,
+					summary.updatedAt,
+				);
+			return true;
+		});
 	}
 
 	/**
