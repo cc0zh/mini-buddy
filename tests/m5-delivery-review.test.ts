@@ -1,114 +1,23 @@
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
+import type http from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { createFileWriteTool, describeFileWriteApproval } from "../src/tools/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { getTurnOutputs, getUserTexts, isSecretaryReq } from "./helpers/requests.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText, sse } from "./helpers/responses.ts";
+import { waitFor } from "./helpers/wait.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m5-deliv-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	firstIndex: 1,
+	id: "custom",
+	modelId: "mock-m5d",
+	apiKeyEnv: "__M5D_KEY__",
+	key: "mock-key-only",
 });
-
-function deferred() {
-	let resolve!: () => void;
-	const promise = new Promise<void>((r) => {
-		resolve = r;
-	});
-	return { promise, resolve };
-}
-
-async function waitFor<T>(fn: () => T | undefined | false, label: string, timeoutMs = 8_000): Promise<T> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		const v = fn();
-		if (v) return v;
-		await new Promise((r) => setTimeout(r, 10));
-	}
-	throw new Error(`Timed out waiting for: ${label}`);
-}
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
 
 function sendTruncated(res: http.ServerResponse, text: string, respId: string) {
 	res.writeHead(200, { "content-type": "text/event-stream" });
@@ -147,79 +56,11 @@ function sendTruncated(res: http.ServerResponse, text: string, respId: string) {
 	res.end();
 }
 
-function getItems(body: Record<string, any>): any[] {
-	return Array.isArray(body.input) ? body.input : [];
-}
-
-function getUserTexts(body: Record<string, any>): string[] {
-	return getItems(body)
-		.filter((x) => x.role === "user")
-		.map((x) =>
-			typeof x.content === "string" ? x.content : (x.content ?? []).map((c: any) => c.text ?? "").join(""),
-		);
-}
-
-function getTurnOutputs(body: Record<string, any>): Array<{ call_id: string; output: string }> {
-	const items = getItems(body);
-	let lastUserIdx = -1;
-	for (let i = items.length - 1; i >= 0; i--) {
-		if (items[i].role === "user") {
-			lastUserIdx = i;
-			break;
-		}
-	}
-	return items
-		.slice(lastUserIdx + 1)
-		.filter((x) => x.type === "function_call_output")
-		.map((x) => ({ call_id: String(x.call_id), output: String(x.output ?? "") }));
-}
-
-function isSecretaryReq(body: Record<string, any>): boolean {
-	return Array.isArray(body.tools) && body.tools.some((t: any) => t.name === "session_create");
-}
-
-async function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, seq: number) => Promise<void>,
-) {
-	let seq = 0;
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c) => chunks.push(c));
-		req.on("end", () => {
-			seq++;
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>;
-			void handler(body, res, seq).catch((err) => {
-				if (!res.writableEnded) {
-					res.writeHead(500, { "content-type": "application/json" });
-					res.end(JSON.stringify({ error: { message: String(err) } }));
-				}
-			});
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-	const models = createModelRegistry({
-		env: { __M5D_KEY__: "mock-key-only" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "custom",
-				baseUrl,
-				modelId: "mock-m5d",
-				api: "openai-responses",
-				apiKeyEnv: "__M5D_KEY__",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "custom", modelId: "mock-m5d" });
-	closers.push(() => new Promise<void>((r) => server.close(() => r())));
-	return { baseUrl, models, model: sel.model, authSource: sel.authSource };
-}
-
 describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool provenance", () => {
 	it("prunes stale queued waiting_approval notice once resolved, keeps pending ones live, and delivers completed once across reopen", async () => {
 		const outDir = makeTempDir("mini-buddy-m5-prune-out-");
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-prune-db-"), "p.sqlite");
-		const gateSec = deferred();
+		const gateSec = Promise.withResolvers<void>();
 		let secBusy = false;
 		const seenNoticeTypes: string[] = [];
 
@@ -335,7 +176,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		}).runtime;
-		closers.push(() => reopened.close());
+		onTestFinished(() => reopened.close());
 		const coord2 = new SecretaryCoordinator({
 			runtime: reopened,
 			capabilities: { hasFileRead: false, hasFileWrite: true, hasCalculate: false },
@@ -347,7 +188,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 
 	it("delivers truthful mixed outcomes (completed + failed + cancelled + length-truncated) and tracks real tool originMessageId", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-mix-"), "mix.sqlite");
-		const gateCancel = deferred();
+		const gateCancel = Promise.withResolvers<void>();
 		let cancelIn = false;
 		const receivedNotices: Array<Record<string, any>> = [];
 		let wAId = "";
@@ -420,7 +261,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
@@ -481,9 +322,9 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 
 	it("Bug 1: excludes unstarted cancelled notices from countConsecutiveNoticeRuns without weakening real maxAutoRounds cap", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-b1-"), "b1.sqlite");
-		const gateSec = deferred();
+		const gateSec = Promise.withResolvers<void>();
 		let secBusy = false;
-		const gateMid = deferred();
+		const gateMid = Promise.withResolvers<void>();
 		let midBusy = false;
 		const gw = await startGateway(async (body, res, seq) => {
 			if (isSecretaryReq(body)) {
@@ -577,7 +418,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		}).runtime;
-		closers.push(() => rt2.close());
+		onTestFinished(() => rt2.close());
 		const coord2 = new SecretaryCoordinator({
 			runtime: rt2,
 			capabilities: { hasFileRead: false, hasCalculate: false },
@@ -662,7 +503,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
@@ -700,7 +541,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 
 	it("Bug 3: delivers both independent session_send(next_run) runs sharing one originMessageId and reports activeSameOriginRuns", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-b3-"), "b3.sqlite");
-		const gateB = deferred();
+		const gateB = Promise.withResolvers<void>();
 		let bIn = false;
 		let wAId = "";
 		let wBId = "";
@@ -751,7 +592,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
@@ -876,7 +717,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		}).runtime;
-		closers.push(() => rt2.close());
+		onTestFinished(() => rt2.close());
 		expect(rt2.getRun(sec.id, rOwn.runId)?.status).toBe("waiting_input");
 		const coord2 = new SecretaryCoordinator({
 			runtime: rt2,
@@ -1024,7 +865,7 @@ describe("M5 stale queued waiting-notice pruning, mixed outcomes, and real tool 
 			maxConcurrentRuns: 4,
 			maxChildConcurrentRuns: 3,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasFileWrite: true, hasCalculate: false },

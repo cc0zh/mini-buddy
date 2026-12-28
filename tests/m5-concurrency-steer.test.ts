@@ -1,146 +1,27 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { parseSecretaryArgs, resolveChildConcurrencyCap } from "../src/dev/secretary.ts";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools, SecretaryCoordinator } from "../src/secretary/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { getItems, getTurnOutputs, getUserTexts, isSecretaryReq, parseCalcValue } from "./helpers/requests.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
+import { waitFor as waitForCondition } from "./helpers/wait.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m5-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
+function waitFor<T>(fn: () => T | undefined | false, label: string, timeoutMs = 10_000) {
+	return waitForCondition(fn, label, timeoutMs);
 }
 
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	firstIndex: 1,
+	id: "custom",
+	modelId: "mock-m5",
+	apiKeyEnv: "__M5_TEST_KEY__",
+	key: "mock-key-only",
 });
-
-interface Deferred<T = void> {
-	promise: Promise<T>;
-	resolve: (v: T | PromiseLike<T>) => void;
-}
-function deferred<T = void>(): Deferred<T> {
-	let resolve!: (v: T | PromiseLike<T>) => void;
-	const promise = new Promise<T>((r) => {
-		resolve = r;
-	});
-	return { promise, resolve };
-}
-
-async function waitFor<T>(fn: () => T | undefined | false, label: string, timeoutMs = 10_000): Promise<T> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		const v = fn();
-		if (v) return v;
-		await new Promise((r) => setTimeout(r, 10));
-	}
-	throw new Error(`Timed out waiting for: ${label}`);
-}
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function getItems(body: Record<string, any>): any[] {
-	return Array.isArray(body.input) ? body.input : [];
-}
-
-function getUserTexts(body: Record<string, any>): string[] {
-	return getItems(body)
-		.filter((x) => x.role === "user")
-		.map((x) =>
-			typeof x.content === "string" ? x.content : (x.content ?? []).map((c: any) => c.text ?? "").join(""),
-		);
-}
-
-function getTurnOutputs(body: Record<string, any>): Array<{ call_id: string; output: string }> {
-	const items = getItems(body);
-	let lastUserIdx = -1;
-	for (let i = items.length - 1; i >= 0; i--) {
-		if (items[i].role === "user") {
-			lastUserIdx = i;
-			break;
-		}
-	}
-	return items
-		.slice(lastUserIdx + 1)
-		.filter((x) => x.type === "function_call_output")
-		.map((x) => ({ call_id: String(x.call_id), output: String(x.output ?? "") }));
-}
 
 function getWorkerTag(body: Record<string, any>): "A" | "B" | "C" | "?" {
 	const text = JSON.stringify(getItems(body));
@@ -148,54 +29,6 @@ function getWorkerTag(body: Record<string, any>): "A" | "B" | "C" | "?" {
 	if (text.includes("venue-b.txt")) return "B";
 	if (text.includes("venue-c.txt")) return "C";
 	return "?";
-}
-
-function isSecretaryReq(body: Record<string, any>): boolean {
-	return Array.isArray(body.tools) && body.tools.some((t: any) => t.name === "session_create");
-}
-
-function parseCalcValue(text: string): number {
-	const m = text.match(/=\s*(-?\d+(?:\.\d+)?)/) ?? text.match(/(-?\d+(?:\.\d+)?)/);
-	if (!m) throw new Error(`Cannot parse calc result: ${text}`);
-	return Number(m[1]);
-}
-
-async function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, seq: number) => Promise<void>,
-) {
-	let seq = 0;
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c) => chunks.push(c));
-		req.on("end", () => {
-			seq++;
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>;
-			void handler(body, res, seq).catch((err) => {
-				if (!res.writableEnded) {
-					res.writeHead(500, { "content-type": "application/json" });
-					res.end(JSON.stringify({ error: { message: String(err) } }));
-				}
-			});
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-	const env = { __M5_TEST_KEY__: "mock-key-only" };
-	const models = createModelRegistry({
-		env,
-		providers: [
-			createCustomOpenAIProvider({
-				id: "custom",
-				baseUrl,
-				modelId: "mock-m5",
-				api: "openai-responses",
-				apiKeyEnv: "__M5_TEST_KEY__",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "custom", modelId: "mock-m5" });
-	closers.push(() => new Promise<void>((r) => server.close(() => r())));
-	return { baseUrl, models, model: sel.model, authSource: sel.authSource };
 }
 
 function makeVenueDir(): string {
@@ -229,7 +62,7 @@ function spawnSecretaryCli(args: string[]) {
 			]);
 		}
 	};
-	closers.push(close);
+	onTestFinished(close);
 	return {
 		child,
 		getStdout: () => stdout,
@@ -244,9 +77,9 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 		const dataDir = makeVenueDir();
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-cli-"), "sec.sqlite");
 
-		const gateA = deferred();
-		const gateB = deferred();
-		const gateBoth = deferred();
+		const gateA = Promise.withResolvers<void>();
+		const gateB = Promise.withResolvers<void>();
+		const gateBoth = Promise.withResolvers<void>();
 		let aEntered = false;
 		let bEntered = false;
 		let cEntered = false;
@@ -515,7 +348,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 		expect(parseSecretaryArgs([]).maxConcurrentRuns).toBe(3);
 
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-cap-"), "cap.sqlite");
-		const gateW1 = deferred();
+		const gateW1 = Promise.withResolvers<void>();
 		let w1In = false;
 		let w2In = false;
 		const gw = await startGateway(async (body, res, seq) => {
@@ -547,7 +380,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 			maxConcurrentRuns: 2,
 			maxChildConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const root = runtime.createSession({ id: "root", role: "secretary" });
 		const w1 = runtime.createSession({ id: "w1", role: "worker", parentSessionId: root.id });
 		const w2 = runtime.createSession({ id: "w2", role: "worker", parentSessionId: root.id });
@@ -579,7 +412,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		}).runtime;
-		closers.push(() => rtSerial.close());
+		onTestFinished(() => rtSerial.close());
 		const sRoot = rtSerial.createSession({ id: "sr", role: "secretary" });
 		const sChild = rtSerial.createSession({ id: "sc", role: "worker", parentSessionId: sRoot.id });
 		const a = rtSerial.submit(sChild.id, "hello-child");
@@ -593,7 +426,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 
 	it("binds session_send(steer) to expected runId, rejects stale/cancelled/next_run misuse, surfaces activeRun & pendingApprovals, and marks discarded steers", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-bind-"), "bind.sqlite");
-		const gateW = deferred();
+		const gateW = Promise.withResolvers<void>();
 		let wIn = false;
 		const gw = await startGateway(async (body, res, seq) => {
 			const last = getUserTexts(body).at(-1) ?? "";
@@ -611,7 +444,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const sec = runtime.createSession({ id: "sec_bind", role: "secretary" });
 		const tools = createSecretaryTools({
 			runtime,
@@ -651,7 +484,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 		expect(runtime.listInputs(worker.id, r1.runId).map((i) => i.status)).toEqual(["discarded"]);
 
 		// Test `session_send` tool receipt for `next_run` + `runId` rejection + `session_list` activeRun!
-		const gateHold = deferred();
+		const gateHold = Promise.withResolvers<void>();
 		let holdIn = false;
 		const gw2 = await startGateway(async (body, res, seq) => {
 			if (isSecretaryReq(body)) {
@@ -713,7 +546,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 	it("never emits static isLatest:true, preserves live waiting_input despite queued next run, paginates past >100 stale events, and deduplicates across reopen", async () => {
 		const dbPath = path.join(makeTempDir("mini-buddy-m5-notice-"), "n.sqlite");
 		const seenNotices: string[] = [];
-		const gateSec = deferred();
+		const gateSec = Promise.withResolvers<void>();
 		let secBusy = false;
 		const gw = await startGateway(async (body, res, seq) => {
 			if (isSecretaryReq(body)) {
@@ -819,7 +652,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 			maxConcurrentRuns: 3,
 			maxChildConcurrentRuns: 2,
 		});
-		closers.push(() => reopened.runtime.close());
+		onTestFinished(() => reopened.runtime.close());
 		const coord2 = new SecretaryCoordinator({
 			runtime: reopened.runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },

@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type http from "node:http";
 import { PassThrough } from "node:stream";
 import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { formatSafeProviderError, parseDevChatArgs, runDevChat } from "../src/dev/chat.ts";
 import type { Agent, StreamFn } from "../src/engine/index.ts";
+import { startJsonGateway } from "./helpers/loopback.ts";
+
+const startDevGateway = startJsonGateway<{ messages?: Array<{ role: string; content: string }> }>;
 
 function runPnpmDevChat(args: readonly string[], env?: NodeJS.ProcessEnv): string {
 	if (process.platform === "win32") {
@@ -54,45 +56,6 @@ function createBufferWriter(): { stream: PassThrough; read: () => string; waitFo
 				waiters.push(check);
 			}),
 	};
-}
-
-const closers: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	while (closers.length > 0) {
-		await closers.pop()?.();
-	}
-});
-
-async function startDevGateway(
-	handler: (
-		body: { messages?: Array<{ role: string; content: string }> },
-		res: http.ServerResponse,
-		index: number,
-	) => void,
-): Promise<{ baseUrl: string; requests: Array<{ messages?: Array<{ role: string; content: string }> }> }> {
-	const requests: Array<{ messages?: Array<{ role: string; content: string }> }> = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
-				messages?: Array<{ role: string; content: string }>;
-			};
-			const idx = requests.length;
-			requests.push(parsed);
-			handler(parsed, res, idx);
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((resolve) => {
-				server.closeAllConnections?.();
-				server.close(() => resolve());
-			}),
-	);
-	return { baseUrl: `http://127.0.0.1:${port}/v1`, requests };
 }
 
 function writeChunk(res: http.ServerResponse, content: string, finishReason: string | null = null): void {

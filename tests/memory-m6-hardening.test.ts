@@ -1,10 +1,6 @@
-import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
 import { parseSecretaryArgs } from "../src/dev/secretary.ts";
 import {
@@ -13,149 +9,22 @@ import {
 	MemoryStore,
 	projectMemorySearchToolResult,
 } from "../src/memory/index.ts";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { createRedactor, openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses } from "./helpers/responses.ts";
+import { waitForSettled } from "./helpers/wait.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()!();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	id: "mock-m6h",
+	apiKeyEnv: "OPENAI_API_KEY",
+	key: "sk-local-fake",
+	contextWindow: 128_000,
+	maxTokens: 4_096,
 });
 
-function makeTempDir(prefix: string): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-function sse(res: http.ServerResponse, event: string, data: unknown) {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendToolCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-async function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void,
-	opts?: { contextWindow?: number; maxTokens?: number },
-) {
-	const requests: Array<Record<string, any>> = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const raw = Buffer.concat(chunks).toString("utf8");
-			const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	const provider = createCustomOpenAIProvider({
-		id: "mock-m6h",
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-		modelId: "mock-model",
-		api: "openai-responses",
-		apiKeyEnv: "OPENAI_API_KEY",
-		contextWindow: opts?.contextWindow ?? 128_000,
-		maxTokens: opts?.maxTokens ?? 4_096,
-	});
-	const models = createModelRegistry({ env: { OPENAI_API_KEY: "sk-local-fake" }, providers: [provider] });
-	const selected = await selectConfiguredModel(models, { provider: "mock-m6h", modelId: "mock-model" });
-	closers.push(
-		() =>
-			new Promise<void>((r) => {
-				server.closeAllConnections?.();
-				server.close(() => r());
-			}),
-	);
-	return { requests, models, model: selected.model, authSource: selected.authSource };
-}
-
-async function waitForSettled(runtime: any, coordinator: SecretaryCoordinator, secId: string, timeoutMs = 15_000) {
-	const start = Date.now();
-	while (Date.now() - start < timeoutMs) {
-		coordinator.deliverPending(secId);
-		const secRuns = runtime.listRuns(secId);
-		const workers = runtime.listSessions({ parentSessionId: secId, role: "worker" });
-		const allRuns = [...secRuns, ...workers.flatMap((w: any) => runtime.listRuns(w.id))];
-		const active = allRuns.some((r: any) => r.status === "queued" || r.status === "ready" || r.status === "running");
-		const undeliv = runtime.listUndeliveredChildEvents({
-			parentSessionId: secId,
-			types: ["run.completed", "run.failed", "run.cancelled", "run.waiting_input", "run.waiting_approval"],
-		});
-		if (!active && undeliv.length === 0) return;
-		await new Promise((r) => setTimeout(r, 20));
-	}
-	throw new Error("Timed out waiting for runtime to settle");
-}
+const { sendCalls: sendToolCalls, sendText } = responses(100, 20);
 
 describe("M6 hardening regressions", () => {
 	it("projects stale memory_search hits in old sessions (unsummarized and newly compacted) without mutating raw history", async () => {

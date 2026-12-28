@@ -1,11 +1,6 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools, SecretaryCoordinator } from "../src/secretary/index.ts";
 import {
@@ -18,180 +13,10 @@ import {
 	describeFileWriteApproval,
 	sha256BufferHex,
 } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-fops-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function getItems(body: Record<string, any>): any[] {
-	return Array.isArray(body.input) ? body.input : [];
-}
-
-function getHeaderText(body: Record<string, any>): string {
-	return JSON.stringify(body.instructions ?? "") + JSON.stringify(getItems(body).slice(0, 1));
-}
-
-function getLastUserText(body: Record<string, any>): string {
-	const items = getItems(body);
-	for (let i = items.length - 1; i >= 0; i--) {
-		const x = items[i];
-		if (x.role === "user") {
-			if (typeof x.content === "string") return x.content;
-			if (Array.isArray(x.content)) return x.content.map((c: any) => c.text ?? "").join("");
-		}
-	}
-	return "";
-}
-
-function getTurnToolOutputs(body: Record<string, any>): Array<{ call_id: string; output: string }> {
-	const items = getItems(body);
-	let lastUserIdx = -1;
-	for (let i = items.length - 1; i >= 0; i--) {
-		if (items[i].role === "user") {
-			lastUserIdx = i;
-			break;
-		}
-	}
-	return items
-		.slice(lastUserIdx + 1)
-		.filter((x) => x.type === "function_call_output")
-		.map((x) => ({
-			call_id: String(x.call_id),
-			output: typeof x.output === "string" ? x.output : JSON.stringify(x.output),
-		}));
-}
-
-function runNodeAsync(args: readonly string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
-	return new Promise((resolve) => {
-		const child = spawn(process.execPath, [...args], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (c: Buffer) => {
-			stdout += c.toString("utf8");
-		});
-		child.stderr.on("data", (c: Buffer) => {
-			stderr += c.toString("utf8");
-		});
-		child.on("close", (code) => resolve({ status: code, stdout, stderr }));
-	});
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((done) => {
-				server.closeAllConnections?.();
-				server.close(() => done());
-			}),
-	);
-	const baseUrl = `http://127.0.0.1:${port}/v1`;
-	const models = createModelRegistry({
-		env: { MOCK_KEY: "sk-local-mock" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "mock",
-				baseUrl,
-				modelId: "mock-model",
-				api: "openai-responses",
-				apiKeyEnv: "MOCK_KEY",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	return { baseUrl, requests, models, model: sel.model, authSource: sel.authSource };
-}
+import { startGateway } from "./helpers/gateway.ts";
+import { getHeaderText, getLastUserText, getTurnToolOutputs } from "./helpers/requests.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 	it("lists roots safely with read-only/read-write labels, hides sensitive files, bounds entries, and disambiguates collisions", async () => {
@@ -659,7 +484,7 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: {
@@ -786,7 +611,7 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => rt2.runtime.close());
+		onTestFinished(() => rt2.runtime.close());
 		expect(rt2.recovery.interruptedRuns).toBe(1);
 		expect(rt2.recovery.unknownToolExecutions).toBe(1);
 		const resumed = await rt2.runtime.resumeRun(w.id, run.runId);

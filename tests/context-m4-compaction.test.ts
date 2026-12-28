@@ -1,153 +1,23 @@
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { planIncrementalCompaction, validateCompactionResult } from "../src/context/index.ts";
-import {
-	createCustomOpenAIProvider,
-	createModelRegistry,
-	formatSafeProviderError,
-	SAFE_CONTEXT_OVERFLOW_ERRORS,
-	selectConfiguredModel,
-} from "../src/model/index.ts";
+import { formatSafeProviderError, SAFE_CONTEXT_OVERFLOW_ERRORS } from "../src/model/index.ts";
 import { HISTORY_READ_TOOL_NAME, openRuntime } from "../src/runtime/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses, sendHttpError } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mb-m4-compact-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	id: "mock-cmp",
+	apiKeyEnv: "OPENAI_API_KEY",
+	key: "sk-local-fake",
+	contextWindow: 128_000,
+	maxTokens: 4_096,
 });
 
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-function sendHttpError(res: http.ServerResponse, status: number, message: string) {
-	res.writeHead(status, { "content-type": "application/json" });
-	res.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }));
-}
-
-async function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, idx: number, raw: string) => void,
-	opts?: { contextWindow?: number; maxTokens?: number },
-) {
-	const requests: Array<{ body: Record<string, any>; raw: string }> = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const raw = Buffer.concat(chunks).toString("utf8");
-			const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
-			const idx = requests.length;
-			requests.push({ body, raw });
-			handler(body, res, idx, raw);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	const provider = createCustomOpenAIProvider({
-		id: "mock-cmp",
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-		modelId: "mock-model",
-		api: "openai-responses",
-		apiKeyEnv: "OPENAI_API_KEY",
-		contextWindow: opts?.contextWindow ?? 128_000,
-		maxTokens: opts?.maxTokens ?? 4_096,
-	});
-	const models = createModelRegistry({ env: { OPENAI_API_KEY: "sk-local-fake" }, providers: [provider] });
-	const selected = await selectConfiguredModel(models, { provider: "mock-cmp", modelId: "mock-model" });
-	closers.push(
-		() =>
-			new Promise<void>((r) => {
-				server.closeAllConnections?.();
-				server.close(() => r());
-			}),
-	);
-	return {
-		requests,
-		models,
-		model: selected.model,
-		authSource: selected.authSource,
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-	};
-}
+const { sendCalls, sendText } = responses(100, 20);
 
 function isSummaryRequest(body: Record<string, any>): boolean {
 	const tools = Array.isArray(body.tools) ? body.tools : [];
@@ -221,7 +91,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 	it("fails without compaction under explicit simulated gateway cap, then succeeds with two incremental compactions and model-initiated user-message recall", async () => {
 		const SIMULATED_MAX_CHARS = 5_200; // Explicit simulated receiving limit (NOT a real tokenizer claim!)
 		const EARLY_CODE = "ALPHA_LIMIT_9261";
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-compact-");
 		const dbPath = path.join(dir, "compact.sqlite");
 
 		let summaryCalls = 0;
@@ -281,7 +151,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 		});
 
 		// Phase 1: Prove simulated cap rejects raw long pure conversation when compaction is disabled!
-		const noFoldDir = makeTempDir();
+		const noFoldDir = makeTempDir("mb-m4-compact-");
 		const rtNo = openRuntime({
 			dbPath: path.join(noFoldDir, "no.sqlite"),
 			models: gw.models,
@@ -289,7 +159,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 			defaultAuthSource: gw.authSource,
 			contextStrategy: false,
 		}).runtime;
-		closers.push(() => rtNo.close());
+		onTestFinished(() => rtNo.close());
 		const sNo = rtNo.createSession({ id: "s_no", role: "secretary" });
 		for (let i = 1; i <= 7; i++) {
 			const r = rtNo.submit(
@@ -311,7 +181,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 			defaultAuthSource: gw.authSource,
 		});
 		let rtClosed = false;
-		closers.push(async () => {
+		onTestFinished(async () => {
 			if (!rtClosed) {
 				rtClosed = true;
 				await runtime.close();
@@ -363,7 +233,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		}).runtime;
-		closers.push(() => reopened.close());
+		onTestFinished(() => reopened.close());
 		reopened.configureSession(sec.id, { enableHistoryRead: true });
 		const follow = reopened.submit(sec.id, "请核对早期限制原话");
 		await reopened.waitForRun(sec.id, follow.runId);
@@ -377,7 +247,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 	}, 40_000);
 
 	it("enforces cross-session history isolation and skips summary on short tasks or failing/empty summaries", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-compact-");
 		const dbPath = path.join(dir, "guard.sqlite");
 		let sumCalls = 0;
 		const gw = await startGateway((body, res) => {
@@ -393,7 +263,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const sec = runtime.createSession({ id: "sec_g", role: "secretary", enableHistoryRead: true });
 		const wrk = runtime.createSession({
 			id: "wrk_g",
@@ -438,13 +308,13 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 		`);
 		raw.close();
 		const upgraded = openRuntime({ dbPath: migPath, defaultModel: gw.model }).runtime;
-		closers.push(() => upgraded.close());
+		onTestFinished(() => upgraded.close());
 		expect(upgraded.getSession("plain_v4")?.role).toBeUndefined();
 		expect(upgraded.getSessionSummary("plain_v4")).toBeUndefined();
 	});
 
 	it("does not bypass maxTurns or corrupt state when summary request fails with HTTP 500", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-compact-");
 		const dbPath = path.join(dir, "fail-sum.sqlite");
 		let sumCalls = 0;
 		const gw = await startGateway((body, res, _idx, raw) => {
@@ -463,7 +333,7 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const s = runtime.createSession({ id: "s_fail", role: "secretary", enableHistoryRead: true });
 		for (let i = 1; i <= 5; i++) {
 			const r = runtime.submit(s.id, `第${i}轮长文本：${"约束与背景内容。".repeat(90)}`, {
@@ -537,14 +407,14 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 		expect(plan!.coveredRefs.length).toBeLessThanOrEqual(12);
 		expect(plan!.coveredRefs.some((r) => r.ref === "msg:1" && r.role === "user")).toBe(true);
 
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-compact-");
 		const gw = await startGateway((_b, res) => sendText(res, "ok", "r"));
 		const { runtime } = openRuntime({
 			dbPath: path.join(dir, "think.sqlite"),
 			models: gw.models,
 			defaultModel: gw.model,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const s = runtime.createSession({ id: "s_think", role: "worker" });
 		const rawDb = new DatabaseSync(path.join(dir, "think.sqlite"));
 		rawDb

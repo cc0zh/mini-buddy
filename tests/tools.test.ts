@@ -1,8 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Agent, type AgentToolResult, type StreamFn } from "../src/engine/index.ts";
 import {
 	createCalculateTool,
@@ -10,21 +9,7 @@ import {
 	evaluateArithmetic,
 	resolveAllowedRoots,
 } from "../src/tools/index.ts";
-
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-tools-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(() => {
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop()!;
-		fs.rmSync(dir, { recursive: true, force: true });
-	}
-});
+import { makeTempDir } from "./helpers/resources.ts";
 
 function textOf(result: AgentToolResult<any>): string {
 	return result.content
@@ -40,7 +25,7 @@ describe("file_read tool", () => {
 		expect(res.isError).toBe(true);
 		expect(res.details.code).toBe("NO_ALLOWED_ROOTS");
 
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-tools-");
 		const filePath = path.join(dir, "file.txt");
 		fs.writeFileSync(filePath, "hello");
 		expect(() => resolveAllowedRoots([""])).toThrow();
@@ -52,7 +37,7 @@ describe("file_read tool", () => {
 	});
 
 	it("reads plain UTF-8 files, empty files, CRLF, Unicode, and line ranges accurately", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-");
 		fs.writeFileSync(path.join(root, "empty.txt"), "", "utf8");
 		fs.writeFileSync(path.join(root, "lines.txt"), "第一行\r\n第二行 🚀\r\nthird\nfourth\n", "utf8");
 		fs.writeFileSync(path.join(root, "no-eof-nl.txt"), "alpha\nbeta", "utf8");
@@ -107,7 +92,7 @@ describe("file_read tool", () => {
 	});
 
 	it("reports truncation cleanly for maxLines, maxOutputBytes (preserving UTF-8), and maxScanBytes", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-");
 		const manyLines = Array.from({ length: 10 }, (_, i) => `row-${i + 1}`).join("\n");
 		fs.writeFileSync(path.join(root, "many.txt"), manyLines, "utf8");
 		// Single line of 3-byte CJK chars to prove UTF-8 boundary truncation never emits U+FFFD
@@ -157,7 +142,7 @@ describe("file_read tool", () => {
 	});
 
 	it("regression: preserves lossless continuation, never jumps past partial lines, handles empty lines & non-string path", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-");
 		fs.writeFileSync(path.join(root, "hdr_long.txt"), `hdr\n${"a".repeat(200)}`, "utf8");
 		fs.writeFileSync(path.join(root, "hdr_long_l3.txt"), `hdr\n${"a".repeat(200)}\nline3\n`, "utf8");
 		fs.writeFileSync(path.join(root, "single_nl.txt"), "\n", "utf8");
@@ -236,7 +221,7 @@ describe("file_read tool", () => {
 	});
 
 	it("regression: rejects hard links pointing outside allowed root or to sensitive files while allowing normal files", async () => {
-		const base = makeTempDir();
+		const base = makeTempDir("mini-buddy-tools-");
 		const root = path.join(base, "allowed");
 		const outside = path.join(base, "outside");
 		fs.mkdirSync(root);
@@ -276,7 +261,7 @@ describe("file_read tool", () => {
 	});
 
 	it("handles multi-root disambiguation and rejects outside paths, Windows variants, links, and secrets", async () => {
-		const base = makeTempDir();
+		const base = makeTempDir("mini-buddy-tools-");
 		const rootA = path.join(base, "allowed");
 		const rootB = path.join(base, "allowed-sibling");
 		const outside = path.join(base, "outside");
@@ -374,7 +359,7 @@ describe("file_read tool", () => {
 	});
 
 	it("rejects binary files, invalid UTF-8, directories, missing files, and respects pre-aborted signals", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-");
 		fs.writeFileSync(path.join(root, "bin.dat"), Buffer.from([0x41, 0x00, 0x42]));
 		fs.writeFileSync(path.join(root, "bad-utf8.txt"), Buffer.from([0xff, 0xfe, 0x80]));
 		fs.mkdirSync(path.join(root, "subdir"));

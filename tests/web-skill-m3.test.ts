@@ -1,10 +1,6 @@
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import {
@@ -21,126 +17,9 @@ import {
 	validatePublicHttpUrl,
 	type WebFetchFn,
 } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-ws-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((done) => {
-				server.closeAllConnections?.();
-				server.close(() => done());
-			}),
-	);
-	const models = createModelRegistry({
-		env: { MOCK_KEY: "sk-local-mock" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "mock",
-				baseUrl: `http://127.0.0.1:${port}/v1`,
-				modelId: "mock-model",
-				api: "openai-responses",
-				apiKeyEnv: "MOCK_KEY",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	return { requests, models, model: sel.model, authSource: sel.authSource };
-}
+import { startGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 const publicDns = async () => ["93.184.216.34"];
 
@@ -390,7 +269,7 @@ describe("M3-3 web_fetch, web_search, and skill_read", () => {
 	])(
 		"grounds report in actual fetched page body (not snippet), handles failed source & ignores prompt injection ($label)",
 		async ({ uniqueFact }) => {
-			const dir = makeTempDir();
+			const dir = makeTempDir("mini-buddy-ws-");
 			const outDir = path.join(dir, "out");
 			fs.mkdirSync(outDir, { recursive: true });
 
@@ -531,7 +410,7 @@ describe("M3-3 web_fetch, web_search, and skill_read", () => {
 				defaultAuthSource: gw.authSource,
 				maxConcurrentRuns: 1,
 			});
-			closers.push(() => runtime.close());
+			onTestFinished(() => runtime.close());
 			const coord = new SecretaryCoordinator({
 				runtime,
 				capabilities: {
@@ -567,7 +446,7 @@ describe("M3-3 web_fetch, web_search, and skill_read", () => {
 			});
 			const sec = coord.ensureSecretarySession({ id: "sec_ws" });
 			coord.start();
-			closers.push(() => coord.stop());
+			onTestFinished(() => coord.stop());
 
 			coord.sendUserMessage(sec.id, "比较两个框架并生成报告");
 			const waitDeadline = Date.now() + 5_000;

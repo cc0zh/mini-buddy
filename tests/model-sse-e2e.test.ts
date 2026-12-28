@@ -1,8 +1,7 @@
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type http from "node:http";
 import type { AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Agent, type AgentEvent, runAgentLoop } from "../src/engine/index.ts";
 import {
 	createConversationAgent,
@@ -14,6 +13,32 @@ import {
 	listToolCapableModels,
 	selectConfiguredModel,
 } from "../src/model/index.ts";
+import { startLoopback } from "./helpers/loopback.ts";
+import { responses } from "./helpers/responses.ts";
+
+async function startLocalGateway(
+	handler: (req: RecordedRequest, res: http.ServerResponse, index: number, rawReq: http.IncomingMessage) => void,
+): Promise<LocalGateway> {
+	const requests: RecordedRequest[] = [];
+	const gateway = await startLoopback((rawReq, res, rawBody) => {
+		let parsedBody: unknown = rawBody;
+		try {
+			parsedBody = rawBody ? JSON.parse(rawBody) : undefined;
+		} catch {
+			// Keep raw body text when not JSON.
+		}
+		const record: RecordedRequest = {
+			method: rawReq.method ?? "GET",
+			url: rawReq.url ?? "/",
+			headers: rawReq.headers,
+			body: parsedBody,
+		};
+		const index = requests.length;
+		requests.push(record);
+		return handler(record, res, index, rawReq);
+	});
+	return { ...gateway, requests };
+}
 
 interface RecordedRequest {
 	method: string;
@@ -26,56 +51,6 @@ interface LocalGateway {
 	baseUrl: string;
 	requests: RecordedRequest[];
 	close: () => Promise<void>;
-}
-
-const openServers: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-	while (openServers.length > 0) {
-		const close = openServers.pop();
-		await close?.();
-	}
-});
-
-async function startLocalGateway(
-	handler: (req: RecordedRequest, res: http.ServerResponse, index: number, rawReq: http.IncomingMessage) => void,
-): Promise<LocalGateway> {
-	const requests: RecordedRequest[] = [];
-	const server = http.createServer((rawReq, res) => {
-		const chunks: Buffer[] = [];
-		rawReq.on("data", (chunk: Buffer) => chunks.push(chunk));
-		rawReq.on("end", () => {
-			const rawBody = Buffer.concat(chunks).toString("utf8");
-			let parsedBody: unknown = rawBody;
-			try {
-				parsedBody = rawBody ? JSON.parse(rawBody) : undefined;
-			} catch {
-				// Keep raw body text when not JSON.
-			}
-			const record: RecordedRequest = {
-				method: rawReq.method ?? "GET",
-				url: rawReq.url ?? "/",
-				headers: rawReq.headers,
-				body: parsedBody,
-			};
-			const index = requests.length;
-			requests.push(record);
-			handler(record, res, index, rawReq);
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const { port } = server.address() as AddressInfo;
-	const close = () =>
-		new Promise<void>((resolve) => {
-			server.closeAllConnections?.();
-			server.close(() => resolve());
-		});
-	openServers.push(close);
-	return {
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-		requests,
-		close,
-	};
 }
 
 function writeChatCompletionChunk(
@@ -267,49 +242,7 @@ describe("M1-B real pi-ai HTTP/SSE transport (local controllable gateway)", () =
 		const gateway = await startLocalGateway((req, res) => {
 			expect(req.url).toContain("/responses");
 			expect(req.headers.authorization).toBe(`Bearer ${dummyKey}`);
-			res.writeHead(200, { "content-type": "text/event-stream" });
-			const emitEvent = (event: string, data: Record<string, unknown>) => {
-				res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-			};
-			emitEvent("response.output_item.added", {
-				type: "response.output_item.added",
-				output_index: 0,
-				item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-			});
-			emitEvent("response.output_text.delta", {
-				type: "response.output_text.delta",
-				item_id: "msg_1",
-				output_index: 0,
-				content_index: 0,
-				delta: "响应A-",
-			});
-			emitEvent("response.output_text.delta", {
-				type: "response.output_text.delta",
-				item_id: "msg_1",
-				output_index: 0,
-				content_index: 0,
-				delta: "响应B",
-			});
-			emitEvent("response.output_item.done", {
-				type: "response.output_item.done",
-				output_index: 0,
-				item: {
-					id: "msg_1",
-					type: "message",
-					role: "assistant",
-					status: "completed",
-					content: [{ type: "output_text", text: "响应A-响应B", annotations: [] }],
-				},
-			});
-			emitEvent("response.completed", {
-				type: "response.completed",
-				response: {
-					id: "resp_1",
-					status: "completed",
-					usage: { input_tokens: 5, output_tokens: 4, total_tokens: 9 },
-				},
-			});
-			res.end();
+			responses(5, 4).sendText(res, ["响应A-", "响应B"], "resp_1");
 		});
 
 		const provider = createCustomOpenAIProvider({

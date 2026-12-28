@@ -1,140 +1,23 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { obj, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime, type Runtime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { createCalculateTool, createFileReadTool } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-sec-m3-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function getItems(body: Record<string, any>): any[] {
-	return Array.isArray(body.input) ? body.input : [];
-}
-
-function getHeaderText(body: Record<string, any>): string {
-	return JSON.stringify(body.instructions ?? "") + JSON.stringify(getItems(body).slice(0, 1));
-}
-
-function getToolNames(body: Record<string, any>): string[] {
-	return Array.isArray(body.tools) ? body.tools.map((t: any) => String(t.name)) : [];
-}
-
-function getLastUserText(body: Record<string, any>): string {
-	const items = getItems(body);
-	for (let i = items.length - 1; i >= 0; i--) {
-		const x = items[i];
-		if (x.role === "user") {
-			if (typeof x.content === "string") return x.content;
-			if (Array.isArray(x.content)) return x.content.map((c: any) => c.text ?? "").join("");
-		}
-	}
-	return "";
-}
-
-function getTurnToolOutputs(body: Record<string, any>): Array<{ call_id: string; output: string }> {
-	const items = getItems(body);
-	let lastUserIdx = -1;
-	for (let i = items.length - 1; i >= 0; i--) {
-		if (items[i].role === "user") {
-			lastUserIdx = i;
-			break;
-		}
-	}
-	return items
-		.slice(lastUserIdx + 1)
-		.filter((x) => x.type === "function_call_output")
-		.map((x) => ({
-			call_id: String(x.call_id),
-			output: typeof x.output === "string" ? x.output : JSON.stringify(x.output),
-		}));
-}
+import { startGateway } from "./helpers/gateway.ts";
+import {
+	getHeaderText,
+	getItems,
+	getLastUserText,
+	getToolNames,
+	getTurnToolOutputs,
+	parseCalcValue,
+} from "./helpers/requests.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 function parseQuote(text: string): { annual: number; setup: number; budget: number } {
 	const grab = (k: string) => {
@@ -143,50 +26,6 @@ function parseQuote(text: string): { annual: number; setup: number; budget: numb
 		return Number(m[1]);
 	};
 	return { annual: grab("annual_fee"), setup: grab("setup_fee"), budget: grab("budget") };
-}
-
-function parseCalcValue(text: string): number {
-	const m = text.match(/=\s*(-?\d+(?:\.\d+)?)/) ?? text.match(/(-?\d+(?:\.\d+)?)/);
-	if (!m) throw new Error(`Cannot parse calc result: ${text}`);
-	return Number(m[1]);
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((done) => {
-				server.closeAllConnections?.();
-				server.close(() => done());
-			}),
-	);
-	const baseUrl = `http://127.0.0.1:${port}/v1`;
-	const models = createModelRegistry({
-		env: { MOCK_KEY: "sk-local-mock" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "mock",
-				baseUrl,
-				modelId: "mock-model",
-				api: "openai-responses",
-				apiKeyEnv: "MOCK_KEY",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	return { baseUrl, requests, models, model: sel.model, authSource: sel.authSource };
 }
 
 /** Realistic stub gateway driven strictly by model request payloads & tool outputs. */
@@ -317,24 +156,6 @@ function makeQuoteDelegationHandler(opts: { quoteFileName?: string } = {}) {
 	};
 }
 
-function runNodeAsync(args: readonly string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
-	return new Promise((resolve) => {
-		const child = spawn(process.execPath, [...args], {
-			cwd: process.cwd(),
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (chunk: Buffer) => {
-			stdout += chunk.toString("utf8");
-		});
-		child.stderr.on("data", (chunk: Buffer) => {
-			stderr += chunk.toString("utf8");
-		});
-		child.on("close", (code) => resolve({ status: code, stdout, stderr }));
-	});
-}
-
 async function waitForSettled(runtime: Runtime, coordinator: SecretaryCoordinator, secretaryId: string) {
 	const deadline = Date.now() + 5_000;
 	let idle = 0;
@@ -379,7 +200,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 	])(
 		"completes delegation, verified review, and follow-up reuse under maxConcurrentRuns=1 ($label)",
 		async ({ content, p1, p2, expect1, expect2 }) => {
-			const dir = makeTempDir();
+			const dir = makeTempDir("mini-buddy-sec-m3-");
 			const docsDir = path.join(dir, "docs");
 			fs.mkdirSync(docsDir, { recursive: true });
 			fs.writeFileSync(path.join(docsDir, "quote.txt"), content, "utf8");
@@ -392,7 +213,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 				defaultAuthSource: gw.authSource,
 				maxConcurrentRuns: 1,
 			});
-			closers.push(() => runtime.close());
+			onTestFinished(() => runtime.close());
 
 			const coord = new SecretaryCoordinator({
 				runtime,
@@ -405,7 +226,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 			});
 			const sec = coord.ensureSecretarySession({ id: "sec_main" });
 			coord.start();
-			closers.push(() => coord.stop());
+			onTestFinished(() => coord.stop());
 
 			coord.sendUserMessage(sec.id, p1);
 			await waitForSettled(runtime, coord, sec.id);
@@ -462,7 +283,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 	);
 
 	it("runs public CLI entry src/dev/secretary.ts across 3 OS processes (prompt -> read-only status -> follow-up)", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-sec-m3-");
 		const docsDir = path.join(dir, "docs");
 		const dbPath = path.join(dir, "secretary.sqlite");
 		fs.mkdirSync(docsDir, { recursive: true });
@@ -511,7 +332,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 	});
 
 	it("forwards Worker ask_user through Secretary under maxConcurrentRuns=1 and forbids answering approvals", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-sec-m3-");
 		let seq = 0;
 		let workerAskId = "";
 		let workerId = "";
@@ -591,7 +412,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: true },
@@ -599,7 +420,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 		});
 		const sec = coord.ensureSecretarySession({ id: "sec_ask" });
 		coord.start();
-		closers.push(() => coord.stop());
+		onTestFinished(() => coord.stop());
 
 		coord.sendUserMessage(sec.id, "计算报价");
 		const deadline = Date.now() + 4_000;
@@ -636,7 +457,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 	});
 
 	it("handles approval separation, cross-session denial, stale suppression, stop, invalid file, and auto-round limits", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-sec-m3-");
 		const docsDir = path.join(dir, "docs");
 		fs.mkdirSync(docsDir, { recursive: true });
 		let seq = 0;
@@ -687,7 +508,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 
 		// Plain session must NOT be promoted by ensureSecretarySession.
 		runtime.createSession({ id: "plain_m2" });
@@ -707,7 +528,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 		const secB = coord.ensureSecretarySession({ id: "sec_b" });
 		// Invalid/missing file -> honest failure (never fake success).
 		coord.start();
-		closers.push(() => coord.stop());
+		onTestFinished(() => coord.stop());
 		coord.sendUserMessage(secA.id, "read missing");
 		await waitForSettled(runtime, coord, secA.id);
 		expect(runtime.listRuns(secA.id).at(-1)?.resultText).toBe("HONEST_FAILURE");
@@ -828,7 +649,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 	});
 
 	it("recovers crash-before-receipt on session_create & session_send without duplicating Worker or Run", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-sec-m3-");
 		const dbPath = path.join(dir, "crash.db");
 		const gw = await startGateway((_b, res) => sendText(res, "plain-ack", "r_crash"));
 		const { runtime } = openRuntime({
@@ -838,7 +659,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: true },
@@ -935,7 +756,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 		expect(parsed.noApiKey).toBe(true);
 		expect(parsed.maxConcurrentRuns).toBe(3);
 
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-sec-m3-");
 		const gw = await startGateway((_b, res) => sendText(res, "ok", "r_b"));
 		const { runtime } = openRuntime({
 			dbPath: path.join(dir, "b.db"),
@@ -943,7 +764,7 @@ describe("M3 secretary & single worker end-to-end", () => {
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },

@@ -1,129 +1,17 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { AgentTool } from "../src/engine/index.ts";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { openRuntime, type Runtime } from "../src/runtime/index.ts";
 import { createCalculateTool, createFileReadTool } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m2-1-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendToolCall(
-	res: http.ServerResponse,
-	callId: string,
-	name: string,
-	args: Record<string, unknown>,
-	id: string,
-) {
-	const raw = JSON.stringify(args);
-	const itemId = `fc_${callId}`;
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: "", status: "in_progress" },
-	});
-	sse(res, "response.function_call_arguments.delta", {
-		type: "response.function_call_arguments.delta",
-		item_id: itemId,
-		output_index: 0,
-		delta: raw,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: raw, status: "completed" },
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, id: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void,
-): Promise<{ baseUrl: string; requests: Record<string, any>[] }> {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	return new Promise((resolve) => {
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address() as AddressInfo;
-			closers.push(
-				() =>
-					new Promise<void>((done) => {
-						server.closeAllConnections?.();
-						server.close(() => done());
-					}),
-			);
-			resolve({ baseUrl: `http://127.0.0.1:${port}/v1`, requests });
-		});
-	});
-}
+import { startJsonGateway as startGateway } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendText, sendCall as sendToolCall } from "./helpers/responses.ts";
 
 function lastUserText(input: Array<Record<string, any>> | undefined): string {
 	const items = input ?? [];
@@ -131,14 +19,6 @@ function lastUserText(input: Array<Record<string, any>> | undefined): string {
 		if (items[i].role === "user") return JSON.stringify(items[i].content ?? "");
 	}
 	return "";
-}
-
-function deferred() {
-	let resolve!: () => void;
-	const promise = new Promise<void>((r) => {
-		resolve = r;
-	});
-	return { promise, resolve };
 }
 
 async function createRt(opts: {
@@ -171,7 +51,7 @@ async function createRt(opts: {
 		maxConcurrentRuns: opts.maxConcurrentRuns,
 		defaultLimits: opts.defaultLimits,
 	});
-	closers.push(() => opened.runtime.close());
+	onTestFinished(() => opened.runtime.close());
 	return opened;
 }
 
@@ -238,7 +118,7 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 	});
 
 	it("preserves exact toolCall/toolResult history across real process reopen and allows same toolCallId across runs", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-1-");
 		const docsDir = path.join(dir, "docs");
 		fs.mkdirSync(docsDir, { recursive: true });
 		fs.writeFileSync(
@@ -293,9 +173,9 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 	});
 
 	it("tracks steer accepted -> consumed -> sent_to_model, keeps queued work separate, and auto-advances queues", async () => {
-		const dir = makeTempDir();
-		const started = deferred();
-		const release = deferred();
+		const dir = makeTempDir("mini-buddy-m2-1-");
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 
 		const gw = await startGateway((body, res, idx) => {
 			const inputText = JSON.stringify(body.input ?? []);
@@ -360,7 +240,7 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 	});
 
 	it("does not run pre-existing queued work on open(), advances automatically after startPending(), and respects maxConcurrentRuns", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-1-");
 		const dbPath = path.join(dir, "q.sqlite");
 		const gw = await startGateway((body, res, idx) => {
 			sendText(res, `ans:${lastUserText(body.input)}`, `r_${idx}`);
@@ -397,12 +277,12 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 	});
 
 	it("isolates sessions, stops only targeted (sessionId, runId), discards cancelled steers, and handles interrupted head safely", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-1-");
 		const docsA = path.join(dir, "docsA");
 		fs.mkdirSync(docsA, { recursive: true });
 		fs.writeFileSync(path.join(docsA, "secret-a.txt"), "ONLY_FOR_A", "utf8");
-		const started = deferred();
-		const release = deferred();
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 
 		const gw = await startGateway((body, res, idx) => {
 			const latest = lastUserText(body.input);
@@ -495,7 +375,7 @@ describe("M2-1 Runtime — Cross-Process Continuation, Control, Isolation & Safe
 	});
 
 	it("scrubs secrets & raw HTTP 500 bodies from SQLite, recovers after error/limit, and validates public boundary inputs", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-1-");
 		const dbPath = path.join(dir, "sec.sqlite");
 		const fakeKey = "sk-m21-ultra-secret-token-999999";
 		const rawLeak = "RAW_INTERNAL_PROVIDER_DUMP_XYZ";

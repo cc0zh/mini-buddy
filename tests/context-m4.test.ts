@@ -1,11 +1,8 @@
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	createReadOnlyFoldStrategy,
 	extractToolResultMeta,
@@ -14,7 +11,6 @@ import {
 	parseToolResultRef,
 	sliceTextByCodePoints,
 } from "../src/context/index.ts";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { HISTORY_READ_TOOL_NAME, openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools, SecretaryCoordinator } from "../src/secretary/index.ts";
 import {
@@ -28,126 +24,17 @@ import {
 	createWebFetchTool,
 	describeFileWriteApproval,
 } from "../src/tools/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m4-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	id: "mock-m4",
+	apiKeyEnv: "OPENAI_API_KEY",
+	key: "sk-local-synthetic-only",
+	contextWindow: 128_000,
+	maxTokens: 4_096,
 });
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Array<Record<string, any>> = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const raw = Buffer.concat(chunks).toString("utf8");
-			const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	const baseUrl = `http://127.0.0.1:${port}/v1`;
-	const provider = createCustomOpenAIProvider({
-		id: "mock-m4",
-		baseUrl,
-		modelId: "mock-model",
-		api: "openai-responses",
-		apiKeyEnv: "OPENAI_API_KEY",
-		contextWindow: 128_000,
-		maxTokens: 4096,
-	});
-	const models = createModelRegistry({ env: { OPENAI_API_KEY: "sk-local-synthetic-only" }, providers: [provider] });
-	const selected = await selectConfiguredModel(models, { provider: "mock-m4", modelId: "mock-model" });
-	closers.push(
-		() =>
-			new Promise<void>((r) => {
-				server.closeAllConnections?.();
-				server.close(() => r());
-			}),
-	);
-	return { requests, models, model: selected.model, authSource: selected.authSource, baseUrl };
-}
 
 function makeLargePage(idx: number, earlyToken?: string): string {
 	const parts = [`<html><head><title>Doc ${idx}</title></head><body><h1>Synthetic Doc ${idx}</h1>`];
@@ -390,7 +277,7 @@ describe("M4 Context utilities & recall safety", () => {
 	});
 
 	it("enforces session-scoped recall, rejects bare toolCallId on cross-run duplicates, and preserves redaction", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m4-");
 		const dbPath = path.join(dir, "recall.sqlite");
 		const gw = await startGateway((_body, res) => sendText(res, "ok", "r"));
 		const { runtime } = openRuntime({
@@ -400,7 +287,7 @@ describe("M4 Context utilities & recall safety", () => {
 			defaultAuthSource: gw.authSource,
 			redactSecrets: ["SUPER_SECRET_TOKEN_XYZ"],
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 
 		const secA = runtime.createSession({ id: "sec_a", role: "secretary" });
 		const wrkA = runtime.createSession({ id: "wrk_a", role: "worker", parentSessionId: secA.id });
@@ -471,7 +358,7 @@ describe("M4 Context utilities & recall safety", () => {
 	});
 
 	it("keeps huge session_read strictly bounded, valid JSON, and intact after SQLite reopen", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m4-");
 		const dbPath = path.join(dir, "huge-sr.sqlite");
 		const gw = await startGateway((_body, res) => sendText(res, "ok", "r"));
 		const { runtime } = openRuntime({
@@ -481,7 +368,7 @@ describe("M4 Context utilities & recall safety", () => {
 			defaultAuthSource: gw.authSource,
 		});
 		let closed = false;
-		closers.push(async () => {
+		onTestFinished(async () => {
 			if (!closed) {
 				closed = true;
 				await runtime.close();
@@ -551,7 +438,7 @@ describe("M4 Context utilities & recall safety", () => {
 		await runtime.close();
 
 		const reopened = openRuntime({ dbPath, readOnly: true, defaultModel: gw.model });
-		closers.push(() => reopened.runtime.close());
+		onTestFinished(() => reopened.runtime.close());
 		const loaded = reopened.runtime.getHistory(sec.id).find((m) => m.id === saved.id)!;
 		const loadedText = ((loaded.message as ToolResultMessage).content[0] as any).text as string;
 		expect(() => JSON.parse(loadedText)).not.toThrow();
@@ -561,7 +448,7 @@ describe("M4 Context utilities & recall safety", () => {
 
 describe("M4 End-to-End: recall after folding & restart without re-fetching", () => {
 	async function runEarlyFactCase(earlyNum: string) {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m4-");
 		const docsDir = path.join(dir, "docs");
 		const outDir = path.join(dir, "out");
 		const dbPath = path.join(dir, "e2e.sqlite");

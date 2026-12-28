@@ -1,143 +1,25 @@
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createReadOnlyFoldStrategy, estimateRequestBudget } from "../src/context/index.ts";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools } from "../src/secretary/index.ts";
 import { createFileWriteTool, createWebFetchTool } from "../src/tools/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses, sendHttpError } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mb-m4-budget-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startGateway = responsesGateway({
+	id: "mock-budget",
+	apiKeyEnv: "OPENAI_API_KEY",
+	key: "sk-local-fake",
+	contextWindow: 128_000,
+	maxTokens: 4_096,
 });
 
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-function sendHttpError(res: http.ServerResponse, status: number, message: string) {
-	res.writeHead(status, { "content-type": "application/json" });
-	res.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }));
-}
-
-async function startGateway(
-	handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void,
-	opts?: { contextWindow?: number; maxTokens?: number },
-) {
-	const requests: Array<Record<string, any>> = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const raw = Buffer.concat(chunks).toString("utf8");
-			const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	const provider = createCustomOpenAIProvider({
-		id: "mock-budget",
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-		modelId: "mock-model",
-		api: "openai-responses",
-		apiKeyEnv: "OPENAI_API_KEY",
-		contextWindow: opts?.contextWindow ?? 128_000,
-		maxTokens: opts?.maxTokens ?? 4_096,
-	});
-	const models = createModelRegistry({ env: { OPENAI_API_KEY: "sk-local-fake" }, providers: [provider] });
-	const selected = await selectConfiguredModel(models, { provider: "mock-budget", modelId: "mock-model" });
-	closers.push(
-		() =>
-			new Promise<void>((r) => {
-				server.closeAllConnections?.();
-				server.close(() => r());
-			}),
-	);
-	return { requests, models, model: selected.model, authSource: selected.authSource };
-}
+const { sendCalls, sendText } = responses(100, 20);
 
 function makeAssistant(calls: Array<{ id: string; name: string }>, usageInput = 0, ts = 1): AssistantMessage {
 	return {
@@ -239,7 +121,7 @@ describe("M4 Recall reachability, pairing isolation, and JSON-escape safety", ()
 	});
 
 	it("keeps session_read recall JSON strictly bounded under heavy control-char escaping", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-budget-");
 		const dbPath = path.join(dir, "esc.sqlite");
 		const gw = await startGateway((_b, res) => sendText(res, "ok", "r"));
 		const { runtime } = openRuntime({
@@ -248,7 +130,7 @@ describe("M4 Recall reachability, pairing isolation, and JSON-escape safety", ()
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const sec = runtime.createSession({ id: "sec_e", role: "secretary" });
 		const wrk = runtime.createSession({ id: "wrk_e", role: "worker", parentSessionId: sec.id });
 		const rawDb = new DatabaseSync(dbPath);
@@ -334,7 +216,7 @@ describe("M4 Request total budget & progressive pressure folding", () => {
 
 describe("M4 Pre-redaction overflow detection & single controlled retry", () => {
 	it("retries once on real HTTP 400 overflow after prior file_write without re-executing side effects or leaking raw error", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-budget-");
 		const outDir = path.join(dir, "out");
 		const dbPath = path.join(dir, "ov-ok.sqlite");
 		fs.mkdirSync(outDir, { recursive: true });
@@ -393,7 +275,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const s = runtime.createSession({
 			id: "w_ov",
 			role: "worker",
@@ -417,7 +299,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 	});
 
 	it("stops after at most 1 retry when retry also overflows, never leaks raw error", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-budget-");
 		const dbPath = path.join(dir, "ov-twice.sqlite");
 		const secretLeak = "sk-twice-leak-112233";
 		let step = 0;
@@ -444,7 +326,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const s = runtime.createSession({ id: "w_ov2", role: "worker", tools: [fetchTool] });
 		const run = runtime.submit(s.id, "fetch");
 		await runtime.waitForRun(s.id, run.runId);
@@ -461,7 +343,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 
 	it("does NOT retry irreducible overflow, 429 rate limits, or aborted runs", async () => {
 		// Case A: irreducible (no foldable tool outputs)
-		const dirA = makeTempDir();
+		const dirA = makeTempDir("mb-m4-budget-");
 		const gwA = await startGateway((_b, res) =>
 			sendHttpError(res, 400, "Your input exceeds the context window of this model"),
 		);
@@ -471,7 +353,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 			defaultModel: gwA.model,
 			defaultAuthSource: gwA.authSource,
 		}).runtime;
-		closers.push(() => rtA.close());
+		onTestFinished(() => rtA.close());
 		const sA = rtA.createSession({ id: "s_a", role: "worker" });
 		const rA = rtA.submit(sA.id, "no tools here");
 		await rtA.waitForRun(sA.id, rA.runId);
@@ -480,7 +362,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 		expect(rtA.listEvents(sA.id, rA.runId).some((e) => e.type === "context.overflow_unrecoverable")).toBe(true);
 
 		// Case B: 429 rate limit must NOT trigger context overflow retry
-		const dirB = makeTempDir();
+		const dirB = makeTempDir("mb-m4-budget-");
 		let stepB = 0;
 		const gwB = await startGateway((_b, res) => {
 			stepB++;
@@ -504,7 +386,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 			defaultModel: gwB.model,
 			defaultAuthSource: gwB.authSource,
 		}).runtime;
-		closers.push(() => rtB.close());
+		onTestFinished(() => rtB.close());
 		const sB = rtB.createSession({ id: "s_b", role: "worker", tools: [fetchTool] });
 		const rB = rtB.submit(sB.id, "fetch");
 		await rtB.waitForRun(sB.id, rB.runId);
@@ -514,7 +396,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 		expect(rtB.getRun(sB.id, rB.runId)?.errorSummary).not.toContain("CONTEXT_OVERFLOW:");
 
 		// Case C: aborted/cancelled run must NOT trigger overflow retry
-		const dirC = makeTempDir();
+		const dirC = makeTempDir("mb-m4-budget-");
 		let stepC = 0;
 		const gwC = await startGateway((_b, res) => {
 			stepC++;
@@ -531,7 +413,7 @@ describe("M4 Pre-redaction overflow detection & single controlled retry", () => 
 			defaultModel: gwC.model,
 			defaultAuthSource: gwC.authSource,
 		}).runtime;
-		closers.push(() => rtC.close());
+		onTestFinished(() => rtC.close());
 		const sC = rtC.createSession({ id: "s_c", role: "worker", tools: [fetchTool] });
 		const rC = rtC.submit(sC.id, "fetch then cancel");
 		const stopOnSecondReq = new Promise<void>((resolve) => {

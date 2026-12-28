@@ -1,139 +1,15 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { openRuntime, type Runtime, RuntimeBusyError, type ToolBindingEntry } from "../src/runtime/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m2-3-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ callId: string; name: string; args: Record<string, unknown> }>,
-	id: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.callId}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: {
-				id: itemId,
-				type: "function_call",
-				call_id: c.callId,
-				name: c.name,
-				arguments: "",
-				status: "in_progress",
-			},
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: {
-				id: itemId,
-				type: "function_call",
-				call_id: c.callId,
-				name: c.name,
-				arguments: raw,
-				status: "completed",
-			},
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, id: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	return new Promise<{ baseUrl: string; requests: Record<string, any>[] }>((resolve) => {
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address() as AddressInfo;
-			closers.push(
-				() =>
-					new Promise<void>((done) => {
-						server.closeAllConnections?.();
-						server.close(() => done());
-					}),
-			);
-			resolve({ baseUrl: `http://127.0.0.1:${port}/v1`, requests });
-		});
-	});
-}
+import { startJsonGateway as startGateway } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 async function openTestRt(opts: {
 	dbPath: string;
@@ -163,7 +39,7 @@ async function openTestRt(opts: {
 		redactSecrets: ["sk-m2-3-local-fake-key-0003"],
 		defaultLimits: opts.defaultLimits,
 	});
-	closers.push(() => opened.runtime.close());
+	onTestFinished(() => opened.runtime.close());
 	return opened;
 }
 
@@ -298,7 +174,7 @@ runtime.close();
 
 describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QUERY/NEVER & Single-Owner Lock", () => {
 	it("Window 1: SIGKILL after intent write & before external effect -> count=0, blocked as UNKNOWN, resolved not_applied(retry) runs once", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "w1.sqlite");
 		const effectLog = path.join(dir, "effects.log");
 		const safeLog = path.join(dir, "safe.log");
@@ -308,7 +184,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 		const gw = await startGateway((body, res, idx) => {
 			const outputs = (body.input ?? []).filter((i: any) => i.type === "function_call_output");
 			if (outputs.length === 0) {
-				sendCalls(res, [{ callId: "c1", name: "once_op", args: { note: "w1" } }], `r_${idx}`);
+				sendCalls(res, [{ id: "c1", name: "once_op", args: { note: "w1" } }], `r_${idx}`);
 				return;
 			}
 			sendText(res, `FIN:${outputs[0].output}`, `r_${idx}`);
@@ -366,7 +242,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 	});
 
 	it("Window 2: SIGKILL after external effect & before receipt -> count=1, UNKNOWN blocks same session queue, other session works, reconcile prevents replay", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "w2.sqlite");
 		const effectLog = path.join(dir, "effects.log");
 		const safeLog = path.join(dir, "safe.log");
@@ -389,7 +265,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 				return;
 			}
 			if (outputs.length === 0) {
-				sendCalls(res, [{ callId: "c_once", name: "once_op", args: { note: "bill-2" } }], `r_${idx}`);
+				sendCalls(res, [{ id: "c_once", name: "once_op", args: { note: "bill-2" } }], `r_${idx}`);
 				return;
 			}
 			sendText(res, `FIN:${outputs[0].output}`, `r_${idx}`);
@@ -473,7 +349,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 	});
 
 	it("Window 3 & Parallel Partial Receipts: SIGKILL after receipt reuses safe_op without re-execution and blocks only once_op", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "w3.sqlite");
 		const effectLog = path.join(dir, "effects.log");
 		const safeLog = path.join(dir, "safe.log");
@@ -486,8 +362,8 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 				sendCalls(
 					res,
 					[
-						{ callId: "c_safe", name: "safe_op", args: { note: "s" } },
-						{ callId: "c_once", name: "once_op", args: { note: "n" } },
+						{ id: "c_safe", name: "safe_op", args: { note: "s" } },
+						{ id: "c_once", name: "once_op", args: { note: "n" } },
 					],
 					`rp_${idx}`,
 				);
@@ -559,7 +435,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 	});
 
 	it("handles SAFE retry (respecting permissions & budget) and QUERY probe (applied / not_applied / unknown)", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "sq.sqlite");
 		let queryExecs = 0;
 		let safeExecs = 0;
@@ -711,7 +587,7 @@ describe("M2-3 Runtime — Real SIGKILL Crash Windows, Partial Receipts, SAFE/QU
 	});
 
 	it("regression (Bug 1 & 2): SAFE SIGKILL recovery at maxToolCalls=1 reuses admitted slot, increments attempt=2, clears stale error_summary, and still enforces limits on new calls", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "bug12.sqlite");
 		const effectLog = path.join(dir, "eff.log");
 		const script = path.join(dir, "child-safe.ts");
@@ -742,11 +618,11 @@ await new Promise(() => {});
 			const lastUserIdx = items.map((i) => i.role).lastIndexOf("user");
 			const turnOuts = items.slice(lastUserIdx + 1).filter((i) => i.type === "function_call_output");
 			if (turnOuts.length === 0) {
-				sendCalls(res, [{ callId: `c_safe_${idx}`, name: "safe_op", args: { v: "1" } }], `r_${idx}`);
+				sendCalls(res, [{ id: `c_safe_${idx}`, name: "safe_op", args: { v: "1" } }], `r_${idx}`);
 				return;
 			}
 			if (tryExtraAfterRecovery && turnOuts.length === 1) {
-				sendCalls(res, [{ callId: `c_extra_${idx}`, name: "safe_op", args: { v: "2" } }], `r_${idx}`);
+				sendCalls(res, [{ id: `c_extra_${idx}`, name: "safe_op", args: { v: "2" } }], `r_${idx}`);
 				return;
 			}
 			sendText(res, `RECOVERED:${turnOuts[turnOuts.length - 1].output}`, `r_${idx}`);
@@ -806,7 +682,7 @@ await new Promise(() => {});
 	});
 
 	it("regression (Bug 1 parallel & QUERY): preserves exact toolCallsUsed=2 for parallel [done, intent] and retries QUERY not_applied at maxToolCalls=1", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "bug1par.sqlite");
 		let qRuns = 0;
 		let sRuns = 0;
@@ -965,7 +841,7 @@ await new Promise(() => {});
 	});
 
 	it("regression (Bug 3): await runtime.close() drains in-flight requests/tools cleanly with zero unhandledRejection and preserves recoverable interrupted state", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "bug3.sqlite");
 		let reqArrivedResolve!: () => void;
 		const reqArrived = new Promise<void>((resolve) => {
@@ -1014,7 +890,7 @@ await new Promise(() => {});
 	});
 
 	it("regression (Bug 3 tool in flight): close() waits for active tool to settle, preserves unknown outcome on error, and rejects zero unhandledRejection", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-3-");
 		const dbPath = path.join(dir, "bug3tool.sqlite");
 		let toolStarted!: () => void;
 		const startedP = new Promise<void>((r) => {
@@ -1030,7 +906,7 @@ await new Promise(() => {});
 
 		try {
 			const gw = await startGateway((_body, res, idx) => {
-				sendCalls(res, [{ callId: "ct", name: "slow_never", args: { v: "1" } }], `rt_${idx}`);
+				sendCalls(res, [{ id: "ct", name: "slow_never", args: { v: "1" } }], `rt_${idx}`);
 			});
 			const { runtime } = await openTestRt({ dbPath, baseUrl: gw.baseUrl });
 			runtime.createSession({

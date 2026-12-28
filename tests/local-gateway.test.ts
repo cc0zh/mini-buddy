@@ -1,0 +1,65 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { startJsonGateway, startLoopback } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses } from "./helpers/responses.ts";
+
+it("skips a Fetch-blocked allocation and releases it before serving an empty request", async () => {
+	let skipped: http.Server | undefined;
+	const address = vi.spyOn(http.Server.prototype, "address").mockImplementationOnce(function (this: http.Server) {
+		skipped = this;
+		return { address: "127.0.0.1", family: "IPv4", port: 10080 };
+	});
+	try {
+		const gw = await startJsonGateway((_, res) => responses(0, 0).sendText(res, ["", "甲", "🧭"], "r0"));
+		expect(skipped?.listening).toBe(false);
+		expect(new URL(gw.baseUrl).port).not.toBe("10080");
+		const res = await fetch(gw.baseUrl, { method: "POST" });
+		expect(gw.requests).toEqual([{}]);
+		const events = (await res.text())
+			.split("\n")
+			.filter((l) => l.startsWith("data: "))
+			.map((l) => JSON.parse(l.slice(6)));
+		expect(events.map((e) => e.type)).toEqual([
+			"response.output_item.added",
+			"response.output_text.delta",
+			"response.output_text.delta",
+			"response.output_text.delta",
+			"response.output_item.done",
+			"response.completed",
+		]);
+		expect(events.slice(1, 4).map((e) => e.delta)).toEqual(["", "甲", "🧭"]);
+		expect(events[4].item.content[0].text).toBe("甲🧭");
+		expect(events[5].response.usage).toEqual({ input_tokens: 0, output_tokens: 0, total_tokens: 0 });
+		await Promise.all([gw.close(), gw.close()]);
+	} finally {
+		address.mockRestore();
+	}
+});
+
+it("releases only the resources acquired by a failed setup", async () => {
+	const sibling = makeTempDir("mini-buddy-owner-");
+	let owned = "";
+	const listen = vi.spyOn(http.Server.prototype, "listen");
+	onTestFinished(() => {
+		const servers = [...listen.mock.contexts];
+		listen.mockRestore();
+		expect(servers.length).toBeGreaterThan(0);
+		for (const server of servers) expect(server).toMatchObject({ listening: false });
+		expect(fs.existsSync(owned)).toBe(false);
+		expect(fs.existsSync(sibling)).toBe(true);
+	});
+	async function setup() {
+		owned = makeTempDir("mini-buddy-owner-");
+		fs.writeFileSync(path.join(owned, "only-here"), "synthetic");
+		const gateway = await startLoopback((req, res, raw) => {
+			res.end(`${req.method} ${raw}`);
+		});
+		const reply = await fetch(gateway.baseUrl, { method: "POST", body: "  non-JSON\n" });
+		expect(await reply.text()).toBe("POST   non-JSON\n");
+		throw new Error("synthetic setup failure");
+	}
+	await expect(setup()).rejects.toThrow("synthetic setup failure");
+});

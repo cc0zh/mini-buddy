@@ -1,129 +1,18 @@
-import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime } from "../src/runtime/index.ts";
 import { createCalculateTool } from "../src/tools/index.ts";
+import { startGateway } from "./helpers/gateway.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-rt-m3-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCall(res: http.ServerResponse, callId: string, name: string, args: Record<string, unknown>, id: string) {
-	const raw = JSON.stringify(args);
-	const itemId = `fc_${callId}`;
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: "", status: "in_progress" },
-	});
-	sse(res, "response.function_call_arguments.delta", {
-		type: "response.function_call_arguments.delta",
-		item_id: itemId,
-		output_index: 0,
-		delta: raw,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: raw, status: "completed" },
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, id: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 } },
-	});
-	res.end();
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			handler(body, res, 0);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((done) => {
-				server.closeAllConnections?.();
-				server.close(() => done());
-			}),
-	);
-	const models = createModelRegistry({
-		env: { MOCK_KEY: "sk-local-mock" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "mock",
-				baseUrl: `http://127.0.0.1:${port}/v1`,
-				modelId: "mock-model",
-				api: "openai-responses",
-				apiKeyEnv: "MOCK_KEY",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	return { models, model: sel.model, authSource: sel.authSource };
-}
+const { sendCall, sendText } = responses(5, 5);
 
 describe("M3 runtime generic regressions", () => {
 	it("advances queued session runs when the active run suspends for waiting_input under maxConcurrentRuns=1", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-rt-m3-");
 		let seq = 0;
 		const { models, model, authSource } = await startGateway((body, res) => {
 			seq++;
@@ -145,7 +34,7 @@ describe("M3 runtime generic regressions", () => {
 			defaultAuthSource: authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 
 		let childId = "";
 		let childRunId = "";
@@ -181,7 +70,7 @@ describe("M3 runtime generic regressions", () => {
 	});
 
 	it("emits tool.completed exactly once per executed tool call", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-rt-m3-");
 		let seq = 0;
 		const { models, model, authSource } = await startGateway((body, res) => {
 			seq++;
@@ -199,7 +88,7 @@ describe("M3 runtime generic regressions", () => {
 			defaultAuthSource: authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 
 		const sess = runtime.createSession({ id: "s_single_evt", tools: [createCalculateTool()] });
 		const run = runtime.submit(sess.id, "calc 21*2");
@@ -212,7 +101,7 @@ describe("M3 runtime generic regressions", () => {
 	});
 
 	it("upgrades an existing M2 (v3) database cleanly without promoting plain sessions and stays readOnly-safe", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-rt-m3-");
 		const dbPath = path.join(dir, "legacy-v3.db");
 		// Seed a genuine M2 v3 schema DB with one plain session and one completed run.
 		const raw = new DatabaseSync(dbPath);
@@ -284,7 +173,7 @@ describe("M3 runtime generic regressions", () => {
 			defaultAuthSource: authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 
 		const legacy = runtime.getSession("legacy_1");
 		expect(legacy?.role).toBeUndefined();

@@ -1,11 +1,6 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools, SecretaryCoordinator } from "../src/secretary/index.ts";
 import {
@@ -22,183 +17,13 @@ import {
 	sha256BufferHex,
 	type WebFetchFn,
 } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-fix-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) {
-		try {
-			fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-		} catch {
-			// Windows brief handle release
-		}
-	}
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, respId: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function runNodeAsync(args: readonly string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
-	return new Promise((resolve) => {
-		const child = spawn(process.execPath, [...args], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (c: Buffer) => {
-			stdout += c.toString("utf8");
-		});
-		child.stderr.on("data", (c: Buffer) => {
-			stderr += c.toString("utf8");
-		});
-		child.on("close", (code) => resolve({ status: code, stdout, stderr }));
-	});
-}
-
-// WHATWG Fetch forbidden ports that fall inside Windows' 1024..15000 ephemeral TCP range.
-// Node 24 undici rejects requests to these with `TypeError: fetch failed (bad port)`.
-const FETCH_BAD_PORTS = new Set([
-	1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
-]);
-
-async function listenFetchSafeLoopback(server: http.Server): Promise<number> {
-	const skipped: http.Server[] = [];
-	try {
-		for (let i = 0; i < 32; i++) {
-			await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-			const { port } = server.address() as AddressInfo;
-			if (!FETCH_BAD_PORTS.has(port)) return port;
-			// Hold the bad port briefly so the OS does not hand it right back.
-			await new Promise<void>((r) => server.close(() => r()));
-			const blocker = http.createServer();
-			try {
-				await new Promise<void>((res, rej) => {
-					blocker.once("error", rej);
-					blocker.listen(port, "127.0.0.1", () => res());
-				});
-				skipped.push(blocker);
-			} catch {
-				// Another process already holds that port; safe to try again.
-			}
-		}
-		throw new Error("Unable to allocate a Fetch-allowed loopback port.");
-	} finally {
-		await Promise.all(skipped.map((s) => new Promise<void>((r) => s.close(() => r()))));
-	}
-}
-
-async function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	const port = await listenFetchSafeLoopback(server);
-	closers.push(
-		() =>
-			new Promise<void>((done) => {
-				server.closeAllConnections?.();
-				server.close(() => done());
-			}),
-	);
-	const baseUrl = `http://127.0.0.1:${port}/v1`;
-	const models = createModelRegistry({
-		env: { MOCK_KEY: "sk-local-mock" },
-		providers: [
-			createCustomOpenAIProvider({
-				id: "mock",
-				baseUrl,
-				modelId: "mock-model",
-				api: "openai-responses",
-				apiKeyEnv: "MOCK_KEY",
-			}),
-		],
-	});
-	const sel = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	return { baseUrl, requests, models, model: sel.model, authSource: sel.authSource };
-}
+import { startGateway } from "./helpers/gateway.ts";
+import { makeTempDir, runNodeAsync } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 describe("M3 independent acceptance fixes", () => {
 	it("Bug 1: rejects conflicting/duplicate/blank --approve/--deny CLI flags before any mutation or model call", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-fix-");
 		const outDir = path.join(dir, "out");
 		const dbPath = path.join(dir, "rt.db");
 		fs.mkdirSync(outDir, { recursive: true });
@@ -298,7 +123,7 @@ describe("M3 independent acceptance fixes", () => {
 	}, 30_000);
 
 	it("Bug 2: session_read exposes resolved approval outcomes and pre-execution blocks without leaking raw bodies", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-fix-");
 		const outDir = path.join(dir, "out");
 		fs.mkdirSync(outDir, { recursive: true });
 		const reportPath = path.join(outDir, "cost.md");
@@ -348,7 +173,7 @@ describe("M3 independent acceptance fixes", () => {
 			defaultAuthSource: gw.authSource,
 			maxConcurrentRuns: 1,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const workerTools = [
 			createFileReadTool({ allowedRoots: [outDir] }),
 			{
@@ -447,7 +272,7 @@ describe("M3 independent acceptance fixes", () => {
 	});
 
 	it("Bug 2b: public CLI approve after removing write tool reports status=approved with outcomeStatus=blocked_before_execution", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-fix-");
 		const outDir = path.join(dir, "out");
 		const dbPath = path.join(dir, "rt.db");
 		fs.mkdirSync(outDir, { recursive: true });
@@ -514,7 +339,7 @@ describe("M3 independent acceptance fixes", () => {
 
 		// Read back through Secretary's session_read tool on reopened read-only runtime.
 		const { runtime } = openRuntime({ dbPath, readOnly: true, defaultModel: gw.model });
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const secTools = createSecretaryTools({
 			runtime,
 			secretarySessionId: st1.secretary.sessionId,
@@ -537,7 +362,7 @@ describe("M3 independent acceptance fixes", () => {
 	}, 30_000);
 
 	it("Bug 3: file_list disambiguates same-basename roots accurately and marks nested writable subdirs inside read-only parents as read-write", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-fix-");
 		const teamANotes = path.join(root, "team-a", "notes");
 		const teamBNotes = path.join(root, "team-b", "notes");
 		const roParent = path.join(root, "ro-parent");

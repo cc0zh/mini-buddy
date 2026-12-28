@@ -1,141 +1,17 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { AgentTool } from "../src/engine/index.ts";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
 import { openRuntime, type Runtime, type ToolBindingEntry } from "../src/runtime/index.ts";
 import { createFileReadTool } from "../src/tools/index.ts";
-
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-m2-2-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ callId: string; name: string; args: Record<string, unknown> }>,
-	id: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.callId}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: {
-				id: itemId,
-				type: "function_call",
-				call_id: c.callId,
-				name: c.name,
-				arguments: "",
-				status: "in_progress",
-			},
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: {
-				id: itemId,
-				type: "function_call",
-				call_id: c.callId,
-				name: c.name,
-				arguments: raw,
-				status: "completed",
-			},
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function sendText(res: http.ServerResponse, text: string, id: string) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
-	});
-	res.end();
-}
-
-function startGateway(handler: (body: Record<string, any>, res: http.ServerResponse, idx: number) => void) {
-	const requests: Record<string, any>[] = [];
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, any>;
-			const idx = requests.length;
-			requests.push(body);
-			handler(body, res, idx);
-		});
-	});
-	return new Promise<{ baseUrl: string; requests: Record<string, any>[] }>((resolve) => {
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address() as AddressInfo;
-			closers.push(
-				() =>
-					new Promise<void>((done) => {
-						server.closeAllConnections?.();
-						server.close(() => done());
-					}),
-			);
-			resolve({ baseUrl: `http://127.0.0.1:${port}/v1`, requests });
-		});
-	});
-}
+import { startJsonGateway as startGateway } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { sendCalls, sendText } from "./helpers/responses.ts";
 
 async function openTestRt(opts: {
 	dbPath: string;
@@ -168,7 +44,7 @@ async function openTestRt(opts: {
 		now: opts.now,
 		defaultLimits: opts.defaultLimits,
 	});
-	closers.push(() => opened.runtime.close());
+	onTestFinished(() => opened.runtime.close());
 	return opened;
 }
 
@@ -201,25 +77,17 @@ function assertPairingPerRun(runtime: Runtime, sessionId: string): void {
 	}
 }
 
-function deferred() {
-	let resolve!: () => void;
-	const promise = new Promise<void>((r) => {
-		resolve = r;
-	});
-	return { promise, resolve };
-}
-
 describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Approval", () => {
 	for (const order of ["calc-first", "ask-first"] as const) {
 		it(`blocks guessed calc in ${order} order, keeps waiting slot free (maxConcurrentRuns=1), preserves unconsumed steer across reopen, and resumes with opposite answer`, async () => {
-			const dir = makeTempDir();
+			const dir = makeTempDir("mini-buddy-m2-2-");
 			const docsDir = path.join(dir, "docs");
 			fs.mkdirSync(docsDir, { recursive: true });
 			// Distinct synthetic numbers (basic_price=95, seats=4 -> 380) to prove answers come from real history.
 			fs.writeFileSync(path.join(docsDir, "quote.txt"), "basic_price=95\npro_price=210\nseats=4\n", "utf8");
 			const dbPath = path.join(dir, "rt.sqlite");
-			const readStarted = deferred();
-			const readRelease = deferred();
+			const readStarted = Promise.withResolvers<void>();
+			const readRelease = Promise.withResolvers<void>();
 			let readCount = 0;
 			let guessedCount = 0;
 			let chosenCount = 0;
@@ -248,7 +116,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 				const quoteOut = outputs.find((o) => String(o.output ?? "").includes("basic_price="));
 				if (!quoteOut) {
 					gwOrder.push("A1_read");
-					sendCalls(res, [{ callId: "c_read", name: "file_read", args: { path: "quote.txt" } }], `r_${idx}`);
+					sendCalls(res, [{ id: "c_read", name: "file_read", args: { path: "quote.txt" } }], `r_${idx}`);
 					return;
 				}
 				const askOut = outputs.find((o) => String(o.call_id) === "c_ask");
@@ -257,12 +125,12 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 					const batch =
 						order === "calc-first"
 							? [
-									{ callId: "c_guess", name: "calc_quote", args: { plan: "Pro", seats: "4" } },
-									{ callId: "c_ask", name: "ask_user", args: { question: "Basic or Pro?" } },
+									{ id: "c_guess", name: "calc_quote", args: { plan: "Pro", seats: "4" } },
+									{ id: "c_ask", name: "ask_user", args: { question: "Basic or Pro?" } },
 								]
 							: [
-									{ callId: "c_ask", name: "ask_user", args: { question: "Basic or Pro?" } },
-									{ callId: "c_guess", name: "calc_quote", args: { plan: "Pro", seats: "4" } },
+									{ id: "c_ask", name: "ask_user", args: { question: "Basic or Pro?" } },
+									{ id: "c_guess", name: "calc_quote", args: { plan: "Pro", seats: "4" } },
 								];
 					sendCalls(res, batch, `r_${idx}`);
 					return;
@@ -278,7 +146,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 					gwOrder.push("A1_calc_new");
 					sendCalls(
 						res,
-						[{ callId: "c_calc_new", name: "calc_quote", args: { plan: String(askOut.output), seats: "4" } }],
+						[{ id: "c_calc_new", name: "calc_quote", args: { plan: String(askOut.output), seats: "4" } }],
 						`r_${idx}`,
 					);
 					return;
@@ -384,7 +252,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 	}
 
 	it("keeps ordinary batches without ask_user/approval truly parallel", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-2-");
 		let inFlight = 0;
 		let maxInFlight = 0;
 		let aRes!: () => void;
@@ -405,8 +273,8 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 			sendCalls(
 				res,
 				[
-					{ callId: "pa", name: "par_a", args: { x: "1" } },
-					{ callId: "pb", name: "par_b", args: { x: "2" } },
+					{ id: "pa", name: "par_a", args: { x: "1" } },
+					{ id: "pb", name: "par_b", args: { x: "2" } },
 				],
 				`rp_${idx}`,
 			);
@@ -436,7 +304,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 	});
 
 	it("preserves remaining tool budget across suspend/rebuild and does not charge blocked siblings", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-2-");
 		let extraRan = 0;
 
 		const gw = await startGateway((body, res, idx) => {
@@ -446,15 +314,15 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 				sendCalls(
 					res,
 					[
-						{ callId: "cg", name: "extra", args: { x: "guess" } },
-						{ callId: "ca", name: "ask_user", args: { question: "Pick?" } },
+						{ id: "cg", name: "extra", args: { x: "guess" } },
+						{ id: "ca", name: "ask_user", args: { question: "Pick?" } },
 					],
 					`rb_${idx}`,
 				);
 				return;
 			}
 			if (!outputs.some((o: any) => o.call_id === "c_after")) {
-				sendCalls(res, [{ callId: "c_after", name: "extra", args: { x: "after" } }], `rb_${idx}`);
+				sendCalls(res, [{ id: "c_after", name: "extra", args: { x: "after" } }], `rb_${idx}`);
 				return;
 			}
 			sendText(res, "limit_handled", `rb_${idx}`);
@@ -492,13 +360,13 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 	});
 
 	it("stops a waiting run cleanly and unblocks queued work without leaking unanswered tool calls", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-2-");
 		const gw = await startGateway((body, res, idx) => {
 			const items = (body.input ?? []) as Array<Record<string, any>>;
 			const users = items.filter((i) => i.role === "user");
 			const latest = users.length > 0 ? JSON.stringify(users[users.length - 1].content) : "";
 			if (latest.includes("FIRST_WAIT")) {
-				sendCalls(res, [{ callId: "cw", name: "ask_user", args: { question: "wait?" } }], `rw_${idx}`);
+				sendCalls(res, [{ id: "cw", name: "ask_user", args: { question: "wait?" } }], `rw_${idx}`);
 				return;
 			}
 			sendText(res, "SECOND_CLEAN_OK", `rw_${idx}`);
@@ -523,7 +391,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 	});
 
 	it("enforces single-operation approval binding, resourceVersion/permission re-check, revoke, expiry, deny & cross-kind rejection", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mini-buddy-m2-2-");
 		let mockExecCount = 0;
 		let resourceVer = "v1";
 		let allowPerm = true;
@@ -534,7 +402,7 @@ describe("M2-2 Runtime — Waiting, Batch Preflight, Ready Resume & Single-Op Ap
 			const lastUserIdx = items.map((i) => i.role).lastIndexOf("user");
 			const turnOutputs = items.slice(lastUserIdx + 1).filter((i) => i.type === "function_call_output");
 			if (turnOutputs.length === 0) {
-				sendCalls(res, [{ callId: `c_act_${idx}`, name: "mock_commit", args: { target: "draft-1" } }], `ra_${idx}`);
+				sendCalls(res, [{ id: `c_act_${idx}`, name: "mock_commit", args: { target: "draft-1" } }], `ra_${idx}`);
 				return;
 			}
 			const last = turnOutputs[turnOutputs.length - 1];

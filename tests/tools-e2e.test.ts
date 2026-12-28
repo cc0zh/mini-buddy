@@ -1,12 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseDevChatArgs, runDevChat } from "../src/dev/chat.ts";
 import type { Agent } from "../src/engine/index.ts";
 import {
@@ -16,56 +15,29 @@ import {
 	DEFAULT_MAX_TURNS,
 	selectConfiguredModel,
 } from "../src/model/index.ts";
+import { startLoopback } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses, sendCall as writeResponsesToolCall } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void>> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mini-buddy-tools-e2e-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) {
-		await closers.pop()?.();
-	}
-	while (tempDirs.length > 0) {
-		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-	}
-});
-
-interface RecordedReq {
-	url: string;
-	body: Record<string, any>;
-}
+const { sendText: writeResponsesText } = responses(12, 6, "msg_final");
 
 async function startGateway(
 	handler: (req: RecordedReq, res: http.ServerResponse, index: number) => void,
 ): Promise<{ baseUrl: string; requests: RecordedReq[] }> {
 	const requests: RecordedReq[] = [];
-	const server = http.createServer((rawReq, res) => {
-		const chunks: Buffer[] = [];
-		rawReq.on("data", (c: Buffer) => chunks.push(c));
-		rawReq.on("end", () => {
-			const raw = Buffer.concat(chunks).toString("utf8");
-			const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
-			const rec: RecordedReq = { url: rawReq.url ?? "/", body };
-			const idx = requests.length;
-			requests.push(rec);
-			handler(rec, res, idx);
-		});
+	const gateway = await startLoopback((rawReq, res, raw) => {
+		const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
+		const rec: RecordedReq = { url: rawReq.url ?? "/", body };
+		const idx = requests.length;
+		requests.push(rec);
+		return handler(rec, res, idx);
 	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const { port } = server.address() as AddressInfo;
-	closers.push(
-		() =>
-			new Promise<void>((resolve) => {
-				server.closeAllConnections?.();
-				server.close(() => resolve());
-			}),
-	);
-	return { baseUrl: `http://127.0.0.1:${port}/v1`, requests };
+	return { ...gateway, requests };
+}
+
+interface RecordedReq {
+	url: string;
+	body: Record<string, any>;
 }
 
 function createBufferWriter(): { stream: PassThrough; read: () => string; waitFor: (needle: string) => Promise<void> } {
@@ -100,83 +72,6 @@ function createBufferWriter(): { stream: PassThrough; read: () => string; waitFo
 	};
 }
 
-function writeSseEvent(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function writeResponsesToolCall(
-	res: http.ServerResponse,
-	callId: string,
-	name: string,
-	args: Record<string, unknown>,
-	respId: string,
-): void {
-	const serialized = JSON.stringify(args);
-	const itemId = `fc_${callId}`;
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	writeSseEvent(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: "", status: "in_progress" },
-	});
-	writeSseEvent(res, "response.function_call_arguments.delta", {
-		type: "response.function_call_arguments.delta",
-		item_id: itemId,
-		output_index: 0,
-		delta: serialized,
-	});
-	writeSseEvent(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: { id: itemId, type: "function_call", call_id: callId, name, arguments: serialized, status: "completed" },
-	});
-	writeSseEvent(res, "response.completed", {
-		type: "response.completed",
-		response: {
-			id: respId,
-			status: "completed",
-			usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
-		},
-	});
-	res.end();
-}
-
-function writeResponsesText(res: http.ServerResponse, text: string, respId: string): void {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	writeSseEvent(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_final", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	writeSseEvent(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_final",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	writeSseEvent(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_final",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	writeSseEvent(res, "response.completed", {
-		type: "response.completed",
-		response: {
-			id: respId,
-			status: "completed",
-			usage: { input_tokens: 12, output_tokens: 6, total_tokens: 18 },
-		},
-	});
-	res.end();
-}
-
 function writeCompletionsChunk(
 	res: http.ServerResponse,
 	delta: Record<string, unknown>,
@@ -195,7 +90,7 @@ function writeCompletionsChunk(
 
 describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", () => {
 	it("drives file_read -> calculate -> final answer with call ID pairing over openai-responses", async () => {
-		const sandbox = makeTempDir();
+		const sandbox = makeTempDir("mini-buddy-tools-e2e-");
 		fs.writeFileSync(path.join(sandbox, "order.txt"), "item=widget\nunit_price=19.5\nqty=4\nshipping=7\n", "utf8");
 
 		const gw = await startGateway((req, res, idx) => {
@@ -279,7 +174,7 @@ describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", (
 	});
 
 	it("handles boundary denials, junction escape, bad arithmetic, and recovery over openai-completions", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-e2e-");
 		const sandbox = path.join(root, "sandbox");
 		const outside = path.join(root, "outside");
 		fs.mkdirSync(sandbox);
@@ -402,7 +297,7 @@ describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", (
 	});
 
 	it("aborts cleanly during tool execution without issuing another model request", async () => {
-		const sandbox = makeTempDir();
+		const sandbox = makeTempDir("mini-buddy-tools-e2e-");
 		fs.writeFileSync(path.join(sandbox, "a.txt"), "123\n", "utf8");
 
 		const gw = await startGateway((_req, res) => {
@@ -531,7 +426,7 @@ describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", (
 	});
 
 	it("regression: delivers mid-run steering message via Pi steer() and blocks outside hard links from model requests", async () => {
-		const root = makeTempDir();
+		const root = makeTempDir("mini-buddy-tools-e2e-");
 		const sandbox = path.join(root, "sandbox");
 		const outside = path.join(root, "outside");
 		fs.mkdirSync(sandbox);

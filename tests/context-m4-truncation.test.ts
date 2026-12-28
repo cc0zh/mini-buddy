@@ -1,71 +1,27 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import os from "node:os";
+import type http from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import {
-	createCustomOpenAIProvider,
-	createModelRegistry,
-	SAFE_CONTEXT_OVERFLOW_ERRORS,
-	selectConfiguredModel,
-} from "../src/model/index.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { SAFE_CONTEXT_OVERFLOW_ERRORS } from "../src/model/index.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { createFileWriteTool, describeFileWriteApproval } from "../src/tools/index.ts";
+import { responsesGateway } from "./helpers/gateway.ts";
+import { startJsonGateway } from "./helpers/loopback.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+import { responses, sse } from "./helpers/responses.ts";
 
-const closers: Array<() => Promise<void> | void> = [];
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix = "mb-m4-trunc-"): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
-afterEach(async () => {
-	while (closers.length > 0) await closers.pop()?.();
-	while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const startMock = responsesGateway({
+	contextWindow: 9_600,
+	maxTokens: 1_024,
+	apiKeyEnv: "__TRUNC_MOCK_KEY__",
+	key: "mock-key",
 });
 
-function sse(res: http.ServerResponse, event: string, data: Record<string, unknown>): void {
-	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
+const { sendCalls } = responses(100, 20);
 function sendCompletedText(res: http.ServerResponse, text: string, respId: string, inputTokens = 120) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	sse(res, "response.output_item.added", {
-		type: "response.output_item.added",
-		output_index: 0,
-		item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] },
-	});
-	sse(res, "response.output_text.delta", {
-		type: "response.output_text.delta",
-		item_id: "msg_1",
-		output_index: 0,
-		content_index: 0,
-		delta: text,
-	});
-	sse(res, "response.output_item.done", {
-		type: "response.output_item.done",
-		output_index: 0,
-		item: {
-			id: "msg_1",
-			type: "message",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations: [] }],
-		},
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: {
-			id: respId,
-			status: "completed",
-			usage: { input_tokens: inputTokens, output_tokens: 40, total_tokens: inputTokens + 40 },
-		},
-	});
-	res.end();
+	responses(inputTokens, 40).sendText(res, text, respId);
 }
 
 function sendIncompleteText(res: http.ServerResponse, text: string, respId: string, inputTokens = 120) {
@@ -157,71 +113,6 @@ function sendTruncatedToolCall(
 	res.end();
 }
 
-function sendCalls(
-	res: http.ServerResponse,
-	calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
-	respId: string,
-) {
-	res.writeHead(200, { "content-type": "text/event-stream" });
-	calls.forEach((c, idx) => {
-		const raw = JSON.stringify(c.args);
-		const itemId = `fc_${c.id}`;
-		sse(res, "response.output_item.added", {
-			type: "response.output_item.added",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: "", status: "in_progress" },
-		});
-		sse(res, "response.function_call_arguments.delta", {
-			type: "response.function_call_arguments.delta",
-			item_id: itemId,
-			output_index: idx,
-			delta: raw,
-		});
-		sse(res, "response.output_item.done", {
-			type: "response.output_item.done",
-			output_index: idx,
-			item: { id: itemId, type: "function_call", call_id: c.id, name: c.name, arguments: raw, status: "completed" },
-		});
-	});
-	sse(res, "response.completed", {
-		type: "response.completed",
-		response: { id: respId, status: "completed", usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
-	});
-	res.end();
-}
-
-async function startMock(
-	handler: (body: any, res: http.ServerResponse) => void,
-	opts: { contextWindow?: number; maxTokens?: number } = {},
-) {
-	const server = http.createServer((req, res) => {
-		const chunks: Buffer[] = [];
-		req.on("data", (c) => chunks.push(c));
-		req.on("end", () => {
-			const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-			handler(body, res);
-		});
-	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-	const port = (server.address() as { port: number }).port;
-	const keyEnv = "__TRUNC_MOCK_KEY__";
-	const env = { [keyEnv]: "mock-key" };
-	const provider = createCustomOpenAIProvider({
-		id: "mock",
-		baseUrl: `http://127.0.0.1:${port}/v1`,
-		modelId: "mock-model",
-		api: "openai-responses",
-		apiKeyEnv: keyEnv,
-		contextWindow: opts.contextWindow ?? 9_600,
-		maxTokens: opts.maxTokens ?? 1_024,
-	});
-	const models = createModelRegistry({ env, providers: [provider] });
-	const selected = await selectConfiguredModel(models, { provider: "mock", modelId: "mock-model" });
-	const closer = () => new Promise<void>((r) => server.close(() => r()));
-	closers.push(closer);
-	return { models, model: selected.model, authSource: selected.authSource, close: closer };
-}
-
 function isSummaryRequest(body: any): boolean {
 	const hasTools = Array.isArray(body?.tools) && body.tools.length > 0;
 	const raw = JSON.stringify(body?.input ?? []);
@@ -259,7 +150,7 @@ async function waitForSettled(runtime: any, coord: any, secretaryId: string, tim
 
 describe("M4 truncation safety: summary stopReason & plain reply output truncation", () => {
 	it("rejects non-empty shorter stopReason=length and abnormal toolUse summaries without advancing rev=0 or overwriting valid rev=1 (correction outside tag preview)", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-trunc-");
 		const dbPath = path.join(dir, "sum-trunc.sqlite");
 		const longPad = "项目背景补充：桌面端启动耗时、内存常驻控制、离线部署稳定性、日志脱敏与版本冲突恢复。".repeat(
 			120,
@@ -294,7 +185,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 				defaultModel: gw.model,
 				defaultAuthSource: gw.authSource,
 			});
-			closers.push(() => runtime.close());
+			onTestFinished(() => runtime.close());
 			runtime.createSession({
 				id: "s0",
 				role: "secretary",
@@ -382,7 +273,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 				defaultAuthSource: gw.authSource,
 			});
 			let activeApp = app;
-			closers.push(async () => {
+			onTestFinished(async () => {
 				await activeApp.runtime.close();
 			});
 			app.runtime.createSession({
@@ -467,7 +358,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 	});
 
 	it("marks non-empty and empty stopReason=length replies as failed with OUTPUT_TRUNCATED (distinct from overflow), preserves fragment, allows follow-up & keeps complete/cancel intact", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-trunc-");
 		let step = 0;
 		const gw = await startMock(
 			(_body, res) => {
@@ -484,7 +375,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		runtime.createSession({ id: "sp", role: "secretary", tools: [], model: gw.model, authSource: gw.authSource });
 
 		// 1. Non-empty truncated reply -> failed, NOT completed, NO retry
@@ -525,7 +416,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 	});
 
 	it("does not replay side-effecting writes or execute truncated tool calls on length stop, and reports Worker failure (not run.completed) to Secretary and session_read", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-trunc-");
 		const outDir = path.join(dir, "out");
 		fs.mkdirSync(outDir, { recursive: true });
 		let writeCount = 0;
@@ -591,7 +482,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		const coord = new SecretaryCoordinator({
 			runtime,
 			capabilities: {
@@ -622,8 +513,8 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 				runtime.decideApproval(ev.sessionId, String(ev.payload.askId), { approved: true });
 			}
 		});
-		closers.push(unsub);
-		closers.push(() => coord.stop());
+		onTestFinished(unsub);
+		onTestFinished(() => coord.stop());
 
 		coord.sendUserMessage(sec.id, "请让 Worker 写入报告并总结");
 		await waitForSettled(runtime, coord, sec.id);
@@ -663,13 +554,10 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 	});
 
 	it("CLI one-shot entry exits non-zero and labels truncated fragment clearly instead of reporting delivered", async () => {
-		const dir = makeTempDir();
-		const server = http.createServer((_req, res) => {
-			sendIncompleteText(res, "青岚三号最终结", "cli_trunc_1");
-		});
-		await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-		const port = (server.address() as { port: number }).port;
-		closers.push(() => new Promise<void>((r) => server.close(() => r())));
+		const dir = makeTempDir("mb-m4-trunc-");
+		const { baseUrl } = await startJsonGateway((_body, res) =>
+			sendIncompleteText(res, "青岚三号最终结", "cli_trunc_1"),
+		);
 
 		const res = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
 			const child = spawn(
@@ -679,7 +567,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 					"--db",
 					path.join(dir, "cli.sqlite"),
 					"--base-url",
-					`http://127.0.0.1:${port}/v1`,
+					baseUrl,
 					"--model",
 					"mock-model",
 					"--api",
@@ -709,7 +597,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 	});
 
 	it("skips compaction before network/turn charge when tiny window (1800) leaves <256 summary output tokens, and labels recalled user messages accurately", async () => {
-		const dir = makeTempDir();
+		const dir = makeTempDir("mb-m4-trunc-");
 		let summaryCalls = 0;
 		const gw = await startMock(
 			(body, res) => {
@@ -727,7 +615,7 @@ describe("M4 truncation safety: summary stopReason & plain reply output truncati
 			defaultModel: gw.model,
 			defaultAuthSource: gw.authSource,
 		});
-		closers.push(() => runtime.close());
+		onTestFinished(() => runtime.close());
 		runtime.createSession({
 			id: "s_tiny",
 			role: "secretary",
