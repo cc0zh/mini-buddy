@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type { DesktopConfig, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
 import { DesktopController } from "./controller.ts";
 import { TrayAndNotifier } from "./tray-notify.ts";
@@ -45,12 +46,14 @@ function requestFullQuit(): void {
 }
 
 function createWindow(ctrl: DesktopController): BrowserWindow {
+	const iconPath = path.join(resolveBundledResourcesRoot(), "icon.png");
 	const win = new BrowserWindow({
 		width: 1260,
 		height: 800,
 		minWidth: 720,
 		minHeight: 520,
 		title: "mini-buddy",
+		icon: iconPath,
 		backgroundColor: getWindowBackground(ctrl.getTheme()),
 		autoHideMenuBar: true,
 		webPreferences: {

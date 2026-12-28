@@ -26,6 +26,8 @@ function mapRecentRunStatusLabel(status: string): string {
 			return "待核对结果";
 		case "skipped_missed":
 			return "已跳过（错过时段）";
+		case "skipped_paused":
+			return "已跳过（已暂停）";
 		case "skipped_busy":
 			return "已跳过（上轮未完）";
 		case "cancelled":

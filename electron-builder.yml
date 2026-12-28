@@ -1,0 +1,33 @@
+appId: dev.minibuddy.desktop
+productName: mini-buddy
+directories:
+  output: release
+  buildResources: build
+asar: true
+npmRebuild: false
+publish: null
+electronVersion: "43.10.1"
+files:
+  - "dist/desktop/**/*"
+  - "!dist/desktop/resources/**/*"
+  - "!dist/desktop/**/*.map"
+  - "!node_modules/**/*"
+  - "package.json"
+extraResources:
+  - from: "dist/desktop/resources"
+    to: "mini-buddy"
+win:
+  target:
+    - dir
+    - zip
+    - nsis
+  icon: "build/icon.ico"
+  signExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
+  shortcutName: mini-buddy
+  deleteAppDataOnUninstall: false

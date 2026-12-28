@@ -10,7 +10,7 @@ const rootDir = path.resolve(__dirname, "../..");
 const outDir = path.join(rootDir, "dist/desktop");
 
 async function run() {
-	// Main process (ESM JS — native node:sqlite + pi-ai compatibility, external electron & node built-ins).
+	// Main process (self-contained ESM JS bundling pure-JS runtime deps so packaged app.asar needs zero pnpm symlinks).
 	await esbuild({
 		entryPoints: [path.join(__dirname, "main/index.ts")],
 		outfile: path.join(outDir, "main.mjs"),
@@ -19,14 +19,10 @@ async function run() {
 		format: "esm",
 		target: "node22",
 		sourcemap: true,
-		external: [
-			"electron",
-			"@earendil-works/pi-ai",
-			"@earendil-works/pi-mcp",
-			"@earendil-works/pi-schema",
-			"croner",
-			"node:*",
-		],
+		banner: {
+			js: 'import { createRequire as __mbCreateRequire } from "node:module"; const require = __mbCreateRequire(import.meta.url);',
+		},
+		external: ["electron", "node:*"],
 	});
 
 	// Preload (CJS — required by Electron sandboxed preload).
@@ -53,12 +49,17 @@ async function run() {
 		},
 	});
 
-	// Copy bundled read-only resources (built-in skills + built-in stdio MCP servers) next to main.mjs.
+	// Copy bundled read-only resources (built-in skills + built-in stdio MCP servers + notices + icon) next to main.mjs.
 	const srcResources = path.join(rootDir, "resources");
 	const dstResources = path.join(outDir, "resources");
 	if (fs.existsSync(srcResources)) {
 		fs.rmSync(dstResources, { recursive: true, force: true });
 		fs.cpSync(srcResources, dstResources, { recursive: true });
+	}
+	const iconPng = path.join(rootDir, "build", "icon.png");
+	if (fs.existsSync(iconPng)) {
+		fs.mkdirSync(dstResources, { recursive: true });
+		fs.copyFileSync(iconPng, path.join(dstResources, "icon.png"));
 	}
 }
 

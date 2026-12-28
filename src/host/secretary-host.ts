@@ -197,6 +197,7 @@ export interface OpenSecretaryHostOptions {
 	maxTurns?: number;
 	maxToolCalls?: number;
 	startScheduler?: boolean;
+	now?: () => number;
 	onNotify?: (event: ScheduleNotificationEvent) => boolean;
 	onDelivery?: (summary: {
 		suppressedLimit: Array<{ maxAutoRounds: number; childSessionId: string; childRunId: string }>;
@@ -285,6 +286,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 	});
 	const scheduler = new Scheduler(runtime.getDatabase(), {
+		...(opts.now ? { now: opts.now } : {}),
 		onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
 		onDispatchRun: (ctx) => {
 			const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
