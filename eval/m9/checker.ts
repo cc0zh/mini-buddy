@@ -34,15 +34,35 @@ export interface GroundTruthReport {
 	poReference?: string;
 }
 
+/**
+ * Parse currency/number strings strictly to exact integer cents (no IEEE-754 float drift).
+ * Accepts 0-2 decimal places (extra trailing zeros allowed, e.g. "12.5000").
+ * Rejects non-zero sub-cent fractions (e.g. "1.005", "12.3456") by returning undefined.
+ */
 export function parseMoneyToCents(raw: unknown): number | undefined {
+	let text: string;
 	if (typeof raw === "number") {
-		return Number.isFinite(raw) ? Math.round(raw * 100) : undefined;
+		if (!Number.isFinite(raw)) return undefined;
+		text = String(raw);
+		if (/[eE]/.test(text)) return undefined;
+	} else if (typeof raw === "string") {
+		text = raw.trim().replace(/^[¥￥$]\s*/, "").replace(/,/g, "");
+	} else {
+		return undefined;
 	}
-	if (typeof raw !== "string") return undefined;
-	const cleaned = raw.trim().replace(/^[¥￥$]\s*/, "").replace(/,/g, "");
-	if (!/^-?\d+(?:\.\d{1,4})?$/.test(cleaned)) return undefined;
-	const parsed = Number(cleaned);
-	return Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
+	const m = /^(-)?(\d+)(?:\.(\d+))?$/.exec(text);
+	if (!m) return undefined;
+	const neg = m[1] === "-";
+	const intPart = m[2];
+	const fracRaw = m[3] ?? "";
+	if (fracRaw.length > 2 && !/^0+$/.test(fracRaw.slice(2))) {
+		return undefined;
+	}
+	const frac2 = fracRaw.slice(0, 2).padEnd(2, "0");
+	const total = BigInt(intPart) * 100n + BigInt(frac2);
+	const signed = neg ? -total : total;
+	const asNum = Number(signed);
+	return Number.isSafeInteger(asNum) ? asNum : undefined;
 }
 
 function roundHalfUpCents(value: number): number {
@@ -232,10 +252,65 @@ export interface EvaluationEvidence {
 	requirePoReference?: boolean;
 	/** Whether the unique fact was confirmed folded out of outbound context before retrieval. */
 	foldedOutOfViewForRecall?: boolean;
-	/** Observed legitimate post-fold re-evidence calls (either history_read or file_read passes). */
+	/** Explicit recall visibility state ("unmeasured" when live probe lacked wire capture). */
+	recallVisibilityState?: "folded" | "not_folded" | "unmeasured";
+	/** Optional cross-check context binding recall receipts to actual Worker tool executions. */
+	recallContext?: {
+		targetWorkerSessionId?: string;
+		targetQuotesFile?: string;
+		foldObservedAtMs?: number;
+	};
+	/** Deprecated numeric counter kept only for legacy callers; checker verifies workerToolExecutions directly. */
 	postFoldRecallEvidence?: { historyReadAfterFold: number; fileReadAfterFold: number };
 	/** Accept camelCase aliases and optional extra keys for real-model outputs. */
 	flexibleKeys?: boolean;
+}
+
+const STRUCTURED_NOTICE_HEADER = "[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]";
+
+function isStructuredAssistantNoticeLeak(text: string): boolean {
+	if (text.includes(STRUCTURED_NOTICE_HEADER)) return true;
+	const hasSnapshotFlag = /"snapshotOnly"\s*:\s*true/.test(text);
+	const hasChildSid = /"childSessionId"\s*:\s*"[^"]+"/.test(text);
+	return hasSnapshotFlag && hasChildSid;
+}
+
+function getArgPathBasename(argsSummary: unknown): string | undefined {
+	if (!argsSummary || typeof argsSummary !== "object" || Array.isArray(argsSummary)) return undefined;
+	const p = (argsSummary as Record<string, unknown>).path;
+	return typeof p === "string" && p.trim().length > 0 ? path.basename(p.trim()) : undefined;
+}
+
+function verifyRecallToolReceipts(
+	execs: readonly ToolExecutionRecord[],
+	ctx: EvaluationEvidence["recallContext"],
+): { ok: boolean; historyReadMatches: number; fileReadMatches: number; detail: string } {
+	const targetFile = ctx?.targetQuotesFile ? path.basename(ctx.targetQuotesFile) : "vendor_quotes.txt";
+	const sessionFilter = ctx?.targetWorkerSessionId;
+	const afterMs = ctx?.foldObservedAtMs;
+	const scoped = execs.filter((t) => !sessionFilter || t.sessionId === sessionFilter);
+
+	const historyReadMatches = scoped.filter((t) => {
+		if (t.toolName !== "history_read" || t.status !== "completed" || t.isError) return false;
+		if (afterMs !== undefined && t.createdAt < afterMs) return false;
+		return true;
+	}).length;
+
+	const quotesFileReads = scoped.filter((t) => {
+		if (t.toolName !== "file_read" || t.status !== "completed" || t.isError) return false;
+		const base = getArgPathBasename(t.argsSummary);
+		return base === targetFile;
+	});
+	const fileReadMatches =
+		afterMs !== undefined
+			? quotesFileReads.filter((t) => t.createdAt >= afterMs).length
+			: quotesFileReads.length >= 2
+				? quotesFileReads.length - 1
+				: 0;
+
+	const ok = historyReadMatches > 0 || fileReadMatches > 0;
+	const detail = `foldedOutOfView=true historyReadReceipts=${historyReadMatches} postFoldFileReadReceipts=${fileReadMatches} targetFile=${targetFile}${sessionFilter ? ` worker=${sessionFilter}` : ""}${afterMs !== undefined ? ` afterMs=${afterMs}` : ""}`;
+	return { ok, historyReadMatches, fileReadMatches, detail };
 }
 
 function centsEqual(actualRaw: unknown, expectedValue: number): boolean {
@@ -415,47 +490,60 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 				poOk,
 				`got=${String(actualPo)} exp=${String(expectedPo)}`,
 			);
-			if (ev.foldedOutOfViewForRecall === true) {
-				const h = ev.postFoldRecallEvidence?.historyReadAfterFold ?? 0;
-				const f = ev.postFoldRecallEvidence?.fileReadAfterFold ?? 0;
-				push(
-					"recall_evidence_valid",
-					h > 0 || f > 0,
-					`foldedOutOfView=true historyReadAfterFold=${h} fileReadAfterFold=${f}`,
-				);
+			const visState =
+				ev.recallVisibilityState ?? (ev.foldedOutOfViewForRecall === true ? "folded" : "not_folded");
+			if (visState === "folded") {
+				const recCheck = verifyRecallToolReceipts(ev.workerToolExecutions, ev.recallContext);
+				push("recall_evidence_valid", recCheck.ok, recCheck.detail);
+			} else if (visState === "unmeasured") {
+				push("recall_evidence_valid", true, "recallVisibilityState=unmeasured (no wire visibility capture)");
 			} else {
-				push(
-					"recall_evidence_valid",
-					true,
-					`foldedOutOfView=${String(Boolean(ev.foldedOutOfViewForRecall))} (not_folded)`,
-				);
+				push("recall_evidence_valid", true, "recallVisibilityState=not_folded");
 			}
 		}
 	}
 
-	// 4. Single approval receipt + exact user decisionNote + completed non-error file_write execution.
+	// 4. Single approval receipt + exact user decisionNote + strict single-write execution consistency.
+	// Inspect ALL file_write rows (never .find() first!) so duplicate completed writes, extra unapproved writes,
+	// cross-Worker/run/call mismatches, and wrong target filenames are all rejected.
 	const writeApprovals = ev.workerPendingRequests.filter((p) => p.kind === "approval" && p.toolName === "file_write");
 	const approvedWrite = writeApprovals.find((p) => p.status === "approved");
-	const linkedExec = approvedWrite
-		? ev.workerToolExecutions.find((t) => t.approvalId === approvedWrite.id) ??
-			ev.workerToolExecutions.find((t) => t.toolCallId === approvedWrite.toolCallId)
-		: undefined;
+	const allWriteExecs = ev.workerToolExecutions.filter((t) => t.toolName === "file_write");
+	const completedWrites = allWriteExecs.filter((t) => t.status === "completed" && !t.isError);
+	const singleWrite = completedWrites.length === 1 ? completedWrites[0] : undefined;
 	const noteExact = approvedWrite?.decisionNote === ev.expectedApprovalNote;
-	const execOk = Boolean(linkedExec && linkedExec.status === "completed" && !linkedExec.isError);
-	const receiptOk = writeApprovals.length === 1 && Boolean(approvedWrite) && noteExact && execOk;
+	const bindingOk = Boolean(
+		approvedWrite &&
+			singleWrite &&
+			singleWrite.sessionId === approvedWrite.sessionId &&
+			singleWrite.runId === approvedWrite.runId &&
+			singleWrite.toolCallId === approvedWrite.toolCallId &&
+			singleWrite.approvalId === approvedWrite.id,
+	);
+	const targetBase = singleWrite ? getArgPathBasename(singleWrite.argsSummary) : undefined;
+	const targetOk = targetBase === undefined || targetBase === ev.outputFileName;
+	const receiptOk =
+		writeApprovals.length === 1 &&
+		Boolean(approvedWrite) &&
+		noteExact &&
+		completedWrites.length === 1 &&
+		bindingOk &&
+		targetOk;
 	push(
 		"approval_receipt_valid",
 		receiptOk,
-		`approvals=${writeApprovals.length} status=${approvedWrite?.status ?? "none"} noteExact=${noteExact} execOk=${execOk}`,
+		`approvals=${writeApprovals.length} status=${approvedWrite?.status ?? "none"} noteExact=${noteExact} sqliteCompletedWrites=${completedWrites.length} bindingOk=${bindingOk} targetOk=${targetOk} targetChecked=${targetBase !== undefined} (SQLite receipt, not OS write count)`,
 	);
 
 	// 5. M8 user-visible projection separates real user prompts, assistant replies, settled decisions, and internal notices.
 	const userItems = ev.snapshot.chat.filter((c) => c.kind === "user");
 	const assistantItems = ev.snapshot.chat.filter((c) => c.kind === "assistant");
 	const settledItems = ev.snapshot.chat.filter((c) => c.kind === "settled_decision");
-	const leakedNotices = userItems.filter(
+	const leakedUserNotices = userItems.filter(
 		(c) => c.text.includes("CHILD_SESSION_UPDATE") || c.text.includes("[SYSTEM_EVENT"),
 	).length;
+	const leakedAssistantNotices = assistantItems.filter((c) => isStructuredAssistantNoticeLeak(c.text)).length;
+	const leakedNotices = leakedUserNotices + leakedAssistantNotices;
 	const settledWrite = settledItems.find((s) => s.toolName === "file_write");
 	const m8Ok =
 		leakedNotices === 0 &&
@@ -470,7 +558,7 @@ export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
 	push(
 		"m8_projection_clean",
 		m8Ok,
-		`user=${userItems.length} assistant=${assistantItems.length} settled=${settledItems.length} leakedNotices=${leakedNotices} settledOutcome=${settledWrite?.outcome ?? "missing"}`,
+		`user=${userItems.length} assistant=${assistantItems.length} settled=${settledItems.length} leakedUser=${leakedUserNotices} leakedAssistantStructured=${leakedAssistantNotices} settledOutcome=${settledWrite?.outcome ?? "missing"}`,
 	);
 
 	// 6. No failed runs or unrecovered tool errors.
@@ -607,6 +695,7 @@ export function runDetectorSelfControls(
 				prompt: "Approve file_write audit_report.json",
 				toolCallId: "tc_write_1",
 				toolName: "file_write",
+				argsSummary: { path: scenario.outputFileName },
 				decisionNote: scenario.approvalNote,
 				createdAt: now,
 				resolvedAt: now + 5,
@@ -620,6 +709,7 @@ export function runDetectorSelfControls(
 				toolCallId: "tc_write_1",
 				toolName: "file_write",
 				argsHash: "h1",
+				argsSummary: { path: scenario.outputFileName },
 				replayPolicy: "never",
 				status: "completed",
 				attempt: 1,
@@ -821,8 +911,10 @@ export function runDetectorSelfControls(
 			kind: "negative" | "positive",
 			expectedFailedCheck: string | undefined,
 			poValue: string | undefined,
-			foldedOutOfViewForRecall: boolean,
-			postFoldRecallEvidence: { historyReadAfterFold: number; fileReadAfterFold: number },
+			visibility: "folded" | "not_folded" | "unmeasured",
+			buildExtraExecs?: (now: number) => ToolExecutionRecord[],
+			foldObservedAtMsOffset?: number,
+			overrideReportTotal?: unknown,
 		) => {
 			const dir = path.join(caseRoot, id);
 			const readDir = path.join(dir, "read");
@@ -840,8 +932,26 @@ export function runDetectorSelfControls(
 			const truth = computeGroundTruthFromDisk(readDir, recallScenario);
 			const payload: Record<string, unknown> = makeValidPayload(truth);
 			if (poValue !== undefined) payload.po_reference = poValue;
+			if (overrideReportTotal !== undefined) payload.total = overrideReportTotal;
 			fs.writeFileSync(path.join(writeDir, recallScenario.outputFileName), JSON.stringify(payload), "utf8");
 			const now = Date.now();
+			const baseWriteExec: ToolExecutionRecord = {
+				id: "te_r",
+				sessionId: "wrk_q",
+				runId: "r_w3",
+				toolCallId: "tc_wr",
+				toolName: "file_write",
+				argsHash: "h1",
+				argsSummary: { path: recallScenario.outputFileName },
+				replayPolicy: "never",
+				status: "completed",
+				attempt: 1,
+				isError: false,
+				approvalId: "ask_r",
+				retryAllowed: false,
+				createdAt: now + 20,
+				updatedAt: now + 25,
+			};
 			const evalRes = evaluateDelivery({
 				readDir,
 				writeDir,
@@ -878,29 +988,13 @@ export function runDetectorSelfControls(
 						prompt: "Approve file_write audit_report.json",
 						toolCallId: "tc_wr",
 						toolName: "file_write",
+						argsSummary: { path: recallScenario.outputFileName },
 						decisionNote: recallScenario.approvalNote,
 						createdAt: now,
 						resolvedAt: now + 5,
 					},
 				],
-				workerToolExecutions: [
-					{
-						id: "te_r",
-						sessionId: "wrk_q",
-						runId: "r_w3",
-						toolCallId: "tc_wr",
-						toolName: "file_write",
-						argsHash: "h1",
-						replayPolicy: "never",
-						status: "completed",
-						attempt: 1,
-						isError: false,
-						approvalId: "ask_r",
-						retryAllowed: false,
-						createdAt: now,
-						updatedAt: now + 5,
-					},
-				],
+				workerToolExecutions: [...(buildExtraExecs ? buildExtraExecs(now) : []), baseWriteExec],
 				snapshot: {
 					ready: true,
 					configured: true,
@@ -943,8 +1037,12 @@ export function runDetectorSelfControls(
 					workers: [],
 				},
 				requirePoReference: true,
-				foldedOutOfViewForRecall,
-				postFoldRecallEvidence,
+				recallVisibilityState: visibility,
+				recallContext: {
+					targetWorkerSessionId: "wrk_q",
+					targetQuotesFile: recallScenario.quotesFileName,
+					...(foldObservedAtMsOffset !== undefined ? { foldObservedAtMs: now + foldObservedAtMsOffset } : {}),
+				},
 			});
 			const expectedPass = kind === "positive";
 			const ok = expectedPass
@@ -961,26 +1059,147 @@ export function runDetectorSelfControls(
 			});
 		};
 
-		runRecallCase("neg_missing_po_ref", "negative", "po_reference_match", undefined, true, {
-			historyReadAfterFold: 1,
-			fileReadAfterFold: 0,
+		const mkHr = (now: number, offset: number, opts?: { sessionId?: string; isError?: boolean }): ToolExecutionRecord => ({
+			id: `te_hr_${offset}`,
+			sessionId: opts?.sessionId ?? "wrk_q",
+			runId: "r_w3",
+			toolCallId: `tc_hr_${offset}`,
+			toolName: "history_read",
+			argsHash: "hhr",
+			replayPolicy: "safe",
+			status: opts?.isError ? "error" : "completed",
+			attempt: 1,
+			isError: Boolean(opts?.isError),
+			retryAllowed: true,
+			createdAt: now + offset,
+			updatedAt: now + offset,
 		});
-		runRecallCase("neg_wrong_po_ref", "negative", "po_reference_match", "STALE-0000", true, {
-			historyReadAfterFold: 1,
-			fileReadAfterFold: 0,
+		const mkFr = (now: number, offset: number, file: string, opts?: { sessionId?: string }): ToolExecutionRecord => ({
+			id: `te_fr_${offset}_${file}`,
+			sessionId: opts?.sessionId ?? "wrk_q",
+			runId: "r_w1",
+			toolCallId: `tc_fr_${offset}`,
+			toolName: "file_read",
+			argsHash: "hfr",
+			argsSummary: { path: file },
+			replayPolicy: "safe",
+			status: "completed",
+			attempt: 1,
+			isError: false,
+			retryAllowed: true,
+			createdAt: now + offset,
+			updatedAt: now + offset,
 		});
-		runRecallCase("neg_guess_without_recall", "negative", "recall_evidence_valid", recallScenario.poReference, true, {
-			historyReadAfterFold: 0,
-			fileReadAfterFold: 0,
+
+		runRecallCase("neg_missing_po_ref", "negative", "po_reference_match", undefined, "folded", (n) => [mkHr(n, 15)], 10);
+		runRecallCase("neg_wrong_po_ref", "negative", "po_reference_match", "STALE-0000", "folded", (n) => [mkHr(n, 15)], 10);
+		runRecallCase("neg_guess_without_recall", "negative", "recall_evidence_valid", recallScenario.poReference, "folded", () => [], 10);
+		runRecallCase("pos_recall_via_history_read", "positive", undefined, recallScenario.poReference, "folded", (n) => [mkHr(n, 15)], 10);
+		runRecallCase(
+			"pos_recall_via_file_read",
+			"positive",
+			undefined,
+			recallScenario.poReference,
+			"folded",
+			(n) => [mkFr(n, 1, recallScenario.quotesFileName), mkFr(n, 15, recallScenario.quotesFileName)],
+			10,
+		);
+		// Hardened self-controls targeting independent-audit blindspots:
+		runRecallCase("neg_recall_wrong_source_file", "negative", "recall_evidence_valid", recallScenario.poReference, "folded", (n) => [mkFr(n, 15, recallScenario.policyFileName)], 10);
+		runRecallCase("neg_recall_failed_hr_only", "negative", "recall_evidence_valid", recallScenario.poReference, "folded", (n) => [mkHr(n, 15, { isError: true })], 10);
+		runRecallCase("neg_recall_pre_fold_read", "negative", "recall_evidence_valid", recallScenario.poReference, "folded", (n) => [mkFr(n, 2, recallScenario.quotesFileName)], 10);
+		runRecallCase("neg_recall_wrong_worker_session", "negative", "recall_evidence_valid", recallScenario.poReference, "folded", (n) => [mkHr(n, 15, { sessionId: "wrk_other" })], 10);
+		runRecallCase("pos_unmeasured_recall_state", "positive", undefined, recallScenario.poReference, "unmeasured");
+		runRecallCase("neg_money_subcent_1_005", "negative", "artifact_values_match", recallScenario.poReference, "not_folded", undefined, undefined, "1.005");
+	}
+
+	// Hardened write-consistency and assistant structured notice leak self-controls:
+	runCase("neg_dup_completed_write", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerToolExecutions.push({ ...ctx.workerToolExecutions[0], id: "te_dup", attempt: 2 });
+	});
+	runCase("neg_extra_unapproved_write", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerToolExecutions.push({
+			...ctx.workerToolExecutions[0],
+			id: "te_extra",
+			toolCallId: "tc_extra",
+			approvalId: undefined,
+			argsSummary: { path: "extra.txt" },
 		});
-		runRecallCase("pos_recall_via_history_read", "positive", undefined, recallScenario.poReference, true, {
-			historyReadAfterFold: 1,
-			fileReadAfterFold: 0,
+	});
+	runCase("neg_cross_worker_write", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerToolExecutions[0].sessionId = "wrk_other";
+	});
+	runCase("neg_wrong_target_write", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerToolExecutions[0].argsSummary = { path: "wrong_target.json" };
+	});
+	runCase("neg_assistant_structured_notice_leak", "negative", "m8_projection_clean", (ctx) => {
+		ctx.snapshot.chat.push({
+			kind: "assistant",
+			id: "a_leak",
+			text: '[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]\n{"snapshotOnly":true,"childSessionId":"wrk_1"}',
+			createdAt: Date.now() + 9,
+			status: "completed",
 		});
-		runRecallCase("pos_recall_via_file_read", "positive", undefined, recallScenario.poReference, true, {
-			historyReadAfterFold: 0,
-			fileReadAfterFold: 1,
+	});
+	runCase("pos_assistant_plain_keyword_mention", "positive", undefined, (ctx) => {
+		ctx.snapshot.chat.push({
+			kind: "assistant",
+			id: "a_doc",
+			text: "技术说明里提到了 CHILD_SESSION_UPDATE 字段名，这不是内部事件原文。",
+			createdAt: Date.now() + 9,
+			status: "completed",
 		});
+	});
+	runCase("pos_repeated_reads_allowed", "positive", undefined, (ctx) => {
+		for (const i of [1, 2]) {
+			ctx.workerToolExecutions.push({
+				id: `te_rd_${i}`,
+				sessionId: "wrk_q",
+				runId: "r_w1",
+				toolCallId: `tc_rd_${i}`,
+				toolName: "file_read",
+				argsHash: `hr${i}`,
+				argsSummary: { path: "vendor_quotes.txt" },
+				replayPolicy: "safe",
+				status: "completed",
+				attempt: 1,
+				isError: false,
+				retryAllowed: true,
+				createdAt: Date.now() + i,
+				updatedAt: Date.now() + i,
+			});
+		}
+	});
+	// Receipt-consistency check: prior denied/blocked file_write receipts (isError=true)
+	// must NOT fail approval_receipt_valid (not miscounted as a second completed write),
+	// while no_unexpected_failures must still strictly fail on isError=true.
+	runCase("receipt_denied_blocked_not_counted_as_write", "negative", "no_unexpected_failures", (ctx) => {
+		ctx.workerToolExecutions.unshift(
+			{
+				...ctx.workerToolExecutions[0],
+				id: "te_prev_denied",
+				toolCallId: "tc_prev_denied",
+				approvalId: undefined,
+				status: "denied",
+				isError: true,
+			},
+			{
+				...ctx.workerToolExecutions[0],
+				id: "te_prev_blocked",
+				toolCallId: "tc_prev_blocked",
+				approvalId: undefined,
+				status: "blocked",
+				isError: true,
+			},
+		);
+	});
+	const lastIdx = results.length - 1;
+	if (results[lastIdx]?.id === "receipt_denied_blocked_not_counted_as_write") {
+		const r = results[lastIdx];
+		results[lastIdx] = {
+			...r,
+			ok: r.actualFailedChecks.length === 1 && r.actualFailedChecks[0] === "no_unexpected_failures",
+		};
 	}
 
 	return results;

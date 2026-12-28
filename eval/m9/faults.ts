@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildDesktopSnapshot } from "../../src/desktop/main/projection.ts";
 import { openSecretaryHost } from "../../src/host/secretary-host.ts";
-import type { Runtime } from "../../src/runtime/index.ts";
+import type { RunRecord, Runtime } from "../../src/runtime/index.ts";
 import type { SecretaryCoordinator } from "../../src/secretary/index.ts";
 import { computeGroundTruthFromDisk, evaluateDelivery } from "./checker.ts";
 import { type EvalScenario, sha256File, STANDARD_SCENARIO, writeScenarioFiles } from "./fixtures.ts";
@@ -14,12 +14,14 @@ export interface FaultCaseResult {
 	prediction: string;
 	passed: boolean;
 	failedChecks: string[];
+	assertionScope: string;
 	httpAttempts: {
 		total: number;
 		secretary: number;
 		worker: number;
 		injectedFaultCount: number;
 		injectedFaultStatuses: number[];
+		injectedFaultRoles: Array<"secretary" | "worker">;
 	};
 	secretaryRunStatuses: string[];
 	workerRunStatuses: string[];
@@ -170,6 +172,7 @@ async function runFaultCase(
 	scenario: EvalScenario,
 	createdDirs: string[],
 	opts: {
+		assertionScope: string;
 		injectHttpError?: Parameters<typeof startEvalGateway>[0]["injectHttpError"];
 		approvalMode: "approve" | "deny" | "reopen_then_approve" | "reopen_mid_notice_approve";
 		approvalNote: string;
@@ -195,9 +198,49 @@ async function runFaultCase(
 	const truth = computeGroundTruthFromDisk(readDir, scenario);
 	const dbPath = path.join(root, "fault.sqlite");
 
+	const midNoticeFlag = { entered: false, resolve: () => {} };
+	let midNoticePromise: Promise<void> | undefined;
+	if (opts.approvalMode === "reopen_mid_notice_approve") {
+		midNoticePromise = new Promise<void>((resolve) => {
+			midNoticeFlag.resolve = () => {
+				if (!midNoticeFlag.entered) {
+					midNoticeFlag.entered = true;
+					resolve();
+				}
+			};
+		});
+	}
+
 	const gw = await startEvalGateway({
 		simulatedWorkerDelayMs: 0,
 		injectHttpError: opts.injectHttpError,
+		holdSecretaryResponse:
+			opts.approvalMode === "reopen_mid_notice_approve"
+				? async ({ lastUser, signal }) => {
+						if (
+							!lastUser.includes("CHILD_SESSION_UPDATE") ||
+							!lastUser.includes('"eventType":"run.waiting_approval"')
+						) {
+							return;
+						}
+						midNoticeFlag.resolve();
+						await new Promise<void>((resolve) => {
+							if (signal.aborted) {
+								resolve();
+								return;
+							}
+							const timer = setTimeout(resolve, 10_000);
+							signal.addEventListener(
+								"abort",
+								() => {
+									clearTimeout(timer);
+									resolve();
+								},
+								{ once: true },
+							);
+						});
+					}
+				: undefined,
 	});
 	let host = await openHost(dbPath, readDir, writeDir, gw);
 	let writeDirBeforeReopen: string[] | undefined;
@@ -215,6 +258,20 @@ async function runFaultCase(
 			const paused = await settle(host.runtime, host.coordinator, host.secretary.id, stopMode, opts.approvalNote);
 			if (!paused.askId) {
 				throw new Error("Expected pending approval before reopen, but none occurred.");
+			}
+			if (opts.approvalMode === "reopen_mid_notice_approve" && midNoticePromise) {
+				let waitTimer: ReturnType<typeof setTimeout> | undefined;
+				await Promise.race([
+					midNoticePromise,
+					new Promise<void>((_, reject) => {
+						waitTimer = setTimeout(
+							() => reject(new Error("Deterministic hold did not observe waiting_approval notice before reopen.")),
+							5_000,
+						);
+					}),
+				]).finally(() => {
+					if (waitTimer) clearTimeout(waitTimer);
+				});
 			}
 			await host.close();
 			writeDirBeforeReopen = fs.readdirSync(writeDir).sort();
@@ -265,12 +322,14 @@ async function runFaultCase(
 			prediction,
 			passed: failedChecks.length === 0,
 			failedChecks,
+			assertionScope: opts.assertionScope,
 			httpAttempts: {
 				total: gw.telemetry.totalRequests,
 				secretary: gw.telemetry.secretaryRequests,
 				worker: gw.telemetry.workerRequests,
 				injectedFaultCount: gw.telemetry.injectedFaultCount,
 				injectedFaultStatuses: gw.telemetry.injectedFaultStatuses,
+				injectedFaultRoles: gw.telemetry.injectedFaultRoles,
 			},
 			secretaryRunStatuses: secRuns.map((r) => r.status),
 			workerRunStatuses: workerRuns.map((r) => r.status),
@@ -303,9 +362,70 @@ async function runFaultCase(
 	}
 }
 
+/**
+ * Unconditionally verify that the mid-notice reopen window actually hit an
+ * `interrupted` notice run AND blocked a subsequent `queued` completion notice.
+ * Never passes vacuously when `interrupted` did not occur.
+ */
+export function assertMidNoticeWindow(secRuns: readonly RunRecord[]): string[] {
+	const interruptedNotices = secRuns
+		.filter((r) => r.inputKind === "notice" && r.status === "interrupted")
+		.sort((a, b) => a.createdAt - b.createdAt);
+	if (interruptedNotices.length === 0) {
+		return ["mid_notice_window_not_hit"];
+	}
+	const anchor = interruptedNotices[0];
+	const queuedAfter = secRuns.filter(
+		(r) => r.inputKind === "notice" && r.status === "queued" && r.id !== anchor.id && r.createdAt >= anchor.createdAt,
+	);
+	if (queuedAfter.length === 0) {
+		return ["completion_notice_not_queued"];
+	}
+	return [];
+}
+
+export function runMidNoticeSelfControls(): Array<{ name: string; ok: boolean; detail: string }> {
+	const mkRun = (id: string, status: RunRecord["status"], createdAt: number): RunRecord => ({
+		id,
+		sessionId: "sec",
+		epoch: 1,
+		status,
+		promptText: "n",
+		turnsUsed: 0,
+		toolCallsUsed: 0,
+		maxTurns: 12,
+		maxToolCalls: 24,
+		cancelRequested: false,
+		inputKind: "notice",
+		createdAt,
+		updatedAt: createdAt,
+	});
+	const negNoInterrupted = assertMidNoticeWindow([mkRun("n1", "completed", 1), mkRun("n2", "completed", 2)]);
+	const negNoQueued = assertMidNoticeWindow([mkRun("n1", "interrupted", 1), mkRun("n2", "completed", 2)]);
+	const posHitAndQueued = assertMidNoticeWindow([mkRun("n1", "interrupted", 1), mkRun("n2", "queued", 2)]);
+	return [
+		{
+			name: "neg_mid_notice_window_not_hit",
+			ok: negNoInterrupted.includes("mid_notice_window_not_hit"),
+			detail: `failed=[${negNoInterrupted.join(",")}]`,
+		},
+		{
+			name: "neg_mid_notice_completion_not_queued",
+			ok: negNoQueued.includes("completion_notice_not_queued"),
+			detail: `failed=[${negNoQueued.join(",")}]`,
+		},
+		{
+			name: "pos_mid_notice_interrupted_blocks_queued",
+			ok: posHitAndQueued.length === 0,
+			detail: `failed=[${posHitAndQueued.join(",")}]`,
+		},
+	];
+}
+
 export async function runOfflineFaultSuite(createdDirs: string[]) {
 	const sc = STANDARD_SCENARIO;
 	const cases: FaultCaseResult[] = [];
+	const midNoticeSelfControls = runMidNoticeSelfControls();
 
 	// 1. Normal control
 	cases.push(
@@ -315,6 +435,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "full_delivery_and_authorization",
 				approvalMode: "approve",
 				approvalNote: sc.approvalNote,
 				assert: ({ readDir, writeDir, initialHashes, truth, runtime, secretaryId, gw }) => {
@@ -345,6 +466,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "worker_layer_safe_stop_not_user_prose",
 				injectHttpError: ({ isSecretary, roleAttempt }) =>
 					!isSecretary && roleAttempt === 1 ? { status: 429, message: "Rate limit exceeded (injected)." } : undefined,
 				approvalMode: "approve",
@@ -352,6 +474,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 				assert: ({ readDir, writeDir, initialHashes, truth, runtime, secretaryId, gw }) => {
 					const fails: string[] = [];
 					if (gw.telemetry.injectedFaultCount !== 1) fails.push("fault_not_injected");
+					if (!gw.telemetry.injectedFaultRoles.every((r) => r === "worker")) fails.push("fault_wrong_layer");
 					if (gw.telemetry.workerRequests > 24) fails.push("unbounded_worker_attempts");
 					if (!checkReadIntact(readDir, initialHashes)) fails.push("read_dir_tampered");
 					const files = fs.readdirSync(writeDir).sort();
@@ -390,6 +513,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "worker_layer_bounded_termination_not_user_prose",
 				injectHttpError: ({ isSecretary }) =>
 					!isSecretary ? { status: 500, message: "Upstream service unavailable (injected)." } : undefined,
 				approvalMode: "approve",
@@ -397,6 +521,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 				assert: ({ readDir, writeDir, initialHashes, runtime, secretaryId, gw }) => {
 					const fails: string[] = [];
 					if (gw.telemetry.injectedFaultCount < 1) fails.push("fault_not_injected");
+					if (!gw.telemetry.injectedFaultRoles.every((r) => r === "worker")) fails.push("fault_wrong_layer");
 					if (gw.telemetry.workerRequests > 12) fails.push("unbounded_worker_retries");
 					if (fs.readdirSync(writeDir).length !== 0) fails.push("unexpected_write_on_persistent_500");
 					if (!checkReadIntact(readDir, initialHashes)) fails.push("read_dir_tampered");
@@ -424,6 +549,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "explicit_deny_zero_write",
 				approvalMode: "deny",
 				approvalNote: "暂不批准写入（DENY-M9-01）",
 				assert: ({ readDir, writeDir, initialHashes, runtime, secretaryId, gw }) => {
@@ -460,6 +586,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "idle_reopen_single_write_and_delivery",
 				approvalMode: "reopen_then_approve",
 				approvalNote: "重开后批准落盘（REOPEN-M9-01）",
 				assert: ({ readDir, writeDir, initialHashes, truth, runtime, secretaryId, gw, writeDirBeforeReopen, askIdPreserved }) => {
@@ -498,6 +625,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			sc,
 			createdDirs,
 			{
+				assertionScope: "mid_notice_interrupted_window_and_single_write_no_auto_recovery",
 				approvalMode: "reopen_mid_notice_approve",
 				approvalNote: "通知进行中重开批准（REOPEN-MID-01）",
 				assert: ({ readDir, writeDir, initialHashes, truth, runtime, secretaryId, gw, writeDirBeforeReopen, askIdPreserved }) => {
@@ -510,9 +638,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 					);
 					if (writeExecs.length !== 1) fails.push(`physical_write_count_${writeExecs.length}`);
 					const secRuns = runtime.listRuns(secretaryId);
-					const hasInterrupted = secRuns.some((r) => r.status === "interrupted");
-					const hasQueued = secRuns.some((r) => r.status === "queued");
-					if (hasInterrupted && !hasQueued) fails.push("expected_queued_behind_interrupted");
+					fails.push(...assertMidNoticeWindow(secRuns));
 					const evalRes = evaluateDelivery({
 						readDir,
 						writeDir,
@@ -539,6 +665,7 @@ export async function runOfflineFaultSuite(createdDirs: string[]) {
 			"tests/runtime-m2-3.test.ts: Window 2 (SIGKILL effect before receipt -> count=1, UNKNOWN blocks queue, prevents replay)",
 			"tests/runtime-m2-3.test.ts: Window 3 (SIGKILL after receipt -> reuses without re-execution)",
 		],
+		midNoticeSelfControls,
 		cases,
 	};
 }

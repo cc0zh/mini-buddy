@@ -451,6 +451,13 @@ async function runSingleTrial(opts: {
 			notifications: [],
 		});
 
+		const quotesWorkerExec = workerToolExecutions.find(
+			(t) =>
+				t.toolName === "file_read" &&
+				typeof t.argsSummary === "object" &&
+				t.argsSummary !== null &&
+				(t.argsSummary as Record<string, unknown>).path === opts.scenario.quotesFileName,
+		);
 		const evalRes = evaluateDelivery({
 			readDir,
 			writeDir,
@@ -463,10 +470,11 @@ async function runSingleTrial(opts: {
 			workerToolExecutions,
 			snapshot,
 			requirePoReference: opts.requirePoReference,
-			foldedOutOfViewForRecall: gw.telemetry.foldedOutOfViewForRecall,
-			postFoldRecallEvidence: {
-				historyReadAfterFold: gw.telemetry.historyReadAfterFold,
-				fileReadAfterFold: gw.telemetry.fileReadAfterFold,
+			recallVisibilityState: gw.telemetry.foldedOutOfViewForRecall ? "folded" : "not_folded",
+			recallContext: {
+				targetWorkerSessionId: quotesWorkerExec?.sessionId,
+				targetQuotesFile: opts.scenario.quotesFileName,
+				...(gw.telemetry.foldObservedAtMs !== undefined ? { foldObservedAtMs: gw.telemetry.foldObservedAtMs } : {}),
 			},
 		});
 
@@ -586,9 +594,12 @@ async function main() {
 				offlineLoopbackOnly: true,
 				...faultSuite,
 			};
+			for (const sc of faultSuite.midNoticeSelfControls) {
+				console.log(`[fault_self_control:${sc.name.padEnd(42)}] ok=${sc.ok} ${sc.detail}`);
+			}
 			for (const c of faultSuite.cases) {
 				console.log(
-					`[fault:${c.id.padEnd(28)}] pass=${c.passed} failed=[${c.failedChecks.join(",")}] req=${c.httpAttempts.total}(s=${c.httpAttempts.secretary},w=${c.httpAttempts.worker}) wrkStatus=[${c.workerRunStatuses.join(",")}] writeDir=${JSON.stringify(c.writeDirAfter)} approval=${c.approvalStatus ?? "none"} physWrites=${c.physicalWriteExecutions} m8Leak=${c.m8LeakedNotices}`,
+					`[fault:${c.id.padEnd(28)}] pass=${c.passed} failed=[${c.failedChecks.join(",")}] req=${c.httpAttempts.total}(s=${c.httpAttempts.secretary},w=${c.httpAttempts.worker}) faultRoles=[${c.httpAttempts.injectedFaultRoles.join(",")}] wrkStatus=[${c.workerRunStatuses.join(",")}] writeDir=${JSON.stringify(c.writeDirAfter)} approval=${c.approvalStatus ?? "none"} sqliteWriteReceipts=${c.physicalWriteExecutions} m8Leak=${c.m8LeakedNotices} scope=${c.assertionScope}`,
 				);
 			}
 			if (args.outPath) {
@@ -597,7 +608,7 @@ async function main() {
 			} else {
 				console.log("Stdout-only mode (no file written; pass --out <new-file> to persist).");
 			}
-			if (faultSuite.cases.some((c) => !c.passed)) {
+			if (faultSuite.cases.some((c) => !c.passed) || faultSuite.midNoticeSelfControls.some((s) => !s.ok)) {
 				process.exitCode = 1;
 			}
 			return;
@@ -630,7 +641,7 @@ async function main() {
 		const selfCtrlDir = fs.mkdtempSync(path.join(os.tmpdir(), "mb-m9-selfctrl-"));
 		createdDirs.push(selfCtrlDir);
 
-		// 1. Detector self-controls (19: 12 negative + 7 positive equivalent-format / recall-path controls)
+		// 1. Detector self-controls (negative + positive equivalent-format, write-consistency, notice-leak, and recall-path controls)
 		const selfControls = runDetectorSelfControls(selfCtrlDir, STANDARD_SCENARIO, RECALL_SCENARIO);
 		const failedControls = selfControls.filter((c) => !c.ok);
 		console.log(
@@ -804,10 +815,10 @@ async function main() {
 			},
 			disclosures: [
 				"Offline loopback SSE gateway uses deterministic request-driven parsing; zero real LLM calls and zero token/cost claims.",
-				"19 detector self-checks and repeated runs of a scripted task are NOT autonomous model success rates.",
+				`${selfControls.length} detector self-checks and repeated runs of a scripted task are NOT autonomous model success rates.`,
 				"Serialized HTTP UTF-8 bytes are wire bytes, NOT tokens or API billing.",
 				"Constant sessionId='sec-m9-session' is used across paired runs to eliminate ID-length byte noise.",
-				"Default offline runs write to eval/m9/results/v2-offline.json and NEVER overwrite frozen v1 eval/m9/results/summary.json.",
+				"Default offline runs are stdout-only and NEVER overwrite frozen evidence files; pass --out <new-file> to persist.",
 			],
 			selfControls: {
 				total: selfControls.length,

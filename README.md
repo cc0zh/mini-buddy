@@ -34,19 +34,22 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     node src/dev/runtime-demo.ts answer --dir ($d + "-wait") --ask <askId> --text Basic
     ```
   - **Known limits**: single-writer process only (no multi-process simultaneous DB writes), no automatic replay of `UNKNOWN` side effects (must call `resolveUnknown` + `resumeRun` or `stopRun`).
-- **M8 Desktop First Increment (`src/host/secretary-host.ts`, `src/desktop/`)**:
+- **M8 Desktop Application (`src/host/secretary-host.ts`, `src/desktop/`, `src/mcp/`)**:
   - Electron + React + TypeScript desktop workspace reusing the single `Runtime`, single SQLite, and shared Secretary/Worker assembly (`src/host/secretary-host.ts`). Main process holds all authority and projects bounded redacted view models (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP, no generic IPC or arbitrary file reads).
-  - Supports minimal connection setup (loopback OpenAI-compatible URL with keyless mode, or env var name — never writes/echoes raw API keys), authorized read-only/read-write directories, multi-conversation switching (`新对话` / recent list), redacted ephemeral streaming preview, distinct Question & Approval cards (with Diff preview & external-edit version conflict blocking), balanced document-first right preview panel (expandable, Markdown/tables/checklists/Diff), follow-up edits to the same task, light/dark/system themes, and clean lock release on close.
-  - **Build & run locally on Windows**:
+  - Supports minimal connection setup (loopback OpenAI-compatible URL with keyless mode, or env var name — never writes/echoes raw API keys), authorized read-only/read-write directories, multi-conversation switching (`新对话` / recent list), redacted ephemeral streaming preview, distinct Question & Approval cards (with Diff preview & external-edit version conflict blocking), balanced document-first right preview panel (expandable, Markdown/tables/checklists/Diff), follow-up edits to the same task, light/dark/system themes, system tray notifications (`tray-notify.ts`), built-in trusted MCP management (`src/mcp/manager.ts`), Memory & Schedules views, interrupted-run recovery controls (`b110c51`: explicit resume or skip of a blocking `interrupted` run), and local unsigned Windows packaging (`package:win`).
+  - **Build, test & package locally on Windows**:
     ```powershell
     pnpm install
     pnpm run desktop:build
     pnpm run desktop:dev
     # Run desktop unit tests & real Electron GUI E2E:
-    pnpm exec vitest run tests/desktop-core.test.ts
+    pnpm exec vitest run tests/desktop-core.test.ts tests/desktop-recovery.test.ts
     pnpm run test:desktop
+    node tests/desktop/run-recovery-e2e.mjs
+    # Local unsigned Windows artifacts (NSIS installer, ZIP, win-unpacked):
+    pnpm run package:win
     ```
-    *Note*: First increment ships no system tray, MCP, memory/schedule management pages, or installer packaging; closing the last window exits cleanly and releases `${dbPath}.lock`.
+    *Note*: Local Windows builds are unsigned candidates (no auto-updater or external publishing). Closing the window may keep the app running in the tray; exiting cleanly releases `${dbPath}.lock`. Pure CLI (`dev:secretary`) remains tray-less and does not register OS scheduled tasks.
 - **M3 Secretary & Single Worker (`src/secretary/`, `src/tools/`, `src/dev/secretary.ts`)**:
   - Two-layer independent Sessions reusing the same Runtime, Pi loop, and SQLite (`SCHEMA_VERSION = 4`, safe upgrade from v3 without auto-promoting plain sessions).
   - Secretary holds coordination tools only (`session_create`, `session_list`, `session_read`, `session_send`, `session_stop`, `session_answer`); Workers hold only host-granted execution tools and cannot delegate or expand scope.
@@ -77,7 +80,7 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - Self-managed tables (`schedules`, `schedule_runs`, `schedule_mutations`) inside the single SQLite DB, isolated by `owner_session_id` and `revision` CAS. Automated `run` chains carry a structured `trigger_chain_id` on `runs` so each trigger occurrence and its delegated Worker follow-ups share an independent `maxAutoRounds` quota without starving normal chat or subsequent cycles, while staying `inputKind: "notice"` (no memory writes, no schedule mutations, no approval bypass).
   - Quiet scheduled checks (`schedule_report(outcome="quiet")`) are rejected if any child Worker in the chain is failed/interrupted/cancelled/waiting, suppressed from user-visible stdout/stderr and excluded from normal user-turn model history; forgetting `schedule_report` settles as `uncertain` (never silently `quiet`) with a visible `[SCHEDULE_FAILED]` alert.
   - **Lifecycle, missed, overlap & cancel semantics**:
-    - Only interactive `dev:secretary` enables live timers (`scheduler.start()`); `--status`, `--schedules`, opening the DB, and `--schedule-add/pause/resume/cancel` never start timers, and read-only commands create no `.lock` and run 0 model calls. Exiting the CLI or sleeping the host does not promise on-time delivery; no OS scheduled tasks or system tray are registered (left to M8).
+    - Only interactive `dev:secretary` enables live timers (`scheduler.start()`); `--status`, `--schedules`, opening the DB, and `--schedule-add/pause/resume/cancel` never start timers, and read-only commands create no `.lock` and run 0 model calls. Exiting the pure CLI or sleeping the host does not promise on-time delivery; the CLI itself registers no OS scheduled tasks or system tray (tray notifications live in the desktop app `src/desktop/main/tray-notify.ts`).
     - **Once `notify`** missed while offline catches up once with `[REMINDER · 延迟补发]` showing the original planned time and timezone. **Once `run`** missed past the grace window (60s) is skipped visibly (`skipped_missed`, never blindly replayed).
     - **Cron `notify` / `run`** skips missed backlogs (recording bounded `skipped_missed` count) and advances to the next strictly future slot; normal slight timer lateness (`<= 60s`) fires normally.
     - **Overlap**: if a prior `run` occurrence or any child Worker in its chain is still active/waiting, the overlapping cron slot records `skipped_busy` and advances without piling up queued runs.
@@ -116,7 +119,7 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
   - **Self-scoped `history_read(ref, offset, maxChars)`**: available to both Workers and Secretaries strictly scoped to their own `sessionId` (`user`/`assistant`/`toolResult` text only; never exposes `system` messages, `thinking` blocks, or cross-session data). Paginates safely by Unicode code points (emoji-safe).
   - **Replaceable read-only folding (`src/context/`)**: hooks Pi's `transformContext` with request-level budget tiers (`normal` -> `pressure` -> `tight` -> `over_budget_irreducible`), distinguishing `usage_anchored` vs `local_estimate` and `model` vs `fallback` window. Protects system prefix, user messages/corrections, tool pairs, errors, approvals, writes, and recent `history_read` results.
   - **Pre-redaction overflow detection + single controlled retry + incremental compaction**: detects `isContextOverflow` before redaction (allowlisted local `SAFE_CONTEXT_OVERFLOW_ERRORS` only; prevents provider prefix spoofing), retries once without restarting the Run or replaying tools, and triggers bounded no-tool incremental summaries persisted in `session_summaries` only when folding alone cannot fit. `--status` shows non-secret `summary: { revision, coveredUpToMessageId, sourceModel }`.
-- **M5 Multi-Worker Increment (in progress on `feat/m5-multi-worker`)**:
+- **M5 Multi-Worker Coordination (`src/runtime/`, `src/secretary/`, `src/dev/secretary.ts`)**:
   - `RuntimeOptions.maxChildConcurrentRuns`: optional generic cap on concurrent active runs across child sessions (`parentSessionId !== undefined`), always bounded by `maxConcurrentRuns` across `submit`, `resumeRun`, `answer`, `decideApproval`, `revokeApproval`, and `pumpQueues` (root sessions dispatch first).
   - `dev:secretary` defaults to `--max-concurrent 3` (at most 2 concurrent Workers, 1 slot reserved for the main Secretary chat; explicit `N > 1` reserves 1 main slot and caps Workers at `N - 1`; `N = 1` stays serial with queueing and no deadlock).
   - `session_list` surfaces `activeRun` (when distinct from `latestRun`) and `pendingApprovals`; `session_send` requires explicit `runId` when `mode="steer"` (rejects unbound or switched/cancelled targets with `not_accepted`, never silently falling back to `next_run`) and warns when `next_run` queues behind an active run.
@@ -140,9 +143,9 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     ```
   - REPL commands: `/memory`, `/memory-delete <key>`.
   - **Known limits**: distinguishing a one-off exception from a lasting preference inside a genuine user turn remains a semantic judgment for the model; an old session's raw history/summary may still contain previously discussed text after `memory_delete`.
-- **M9 Portfolio & Offline Evaluation**: see [docs/portfolio-m9.md](docs/portfolio-m9.md) (resume summary, 5-min demo path, 30-min deep-dive Q&A) and [eval/m9/README.md](eval/m9/README.md) (reproducible offline single-factor controls & fault matrix; default `node eval/m9/run.ts` stays offline and stdout-only).
-- **Deferred (remaining M5/M6 real-model checks and later)**:
-  - Further M5/M6 live-provider checks (including real Magpie verification, out-of-order notice stress), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
+- **M9 Portfolio & Offline Evaluation**: see [docs/portfolio-m9.md](docs/portfolio-m9.md) (resume summary, 5-min demo plan, 30-min deep-dive Q&A) and [eval/m9/README.md](eval/m9/README.md) (reproducible offline single-factor controls & fault matrix; default `node eval/m9/run.ts` stays offline and stdout-only).
+- **Remaining / deferred checks**:
+  - Broader multi-task real-model benchmarks (current live Magpie probe is `n=1`/condition only), out-of-order notice stress, signed installer/release distribution, and post-mainline M6 memory redesign.
 
 ## Requirements
 

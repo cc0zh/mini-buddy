@@ -19,7 +19,17 @@ node eval/m9/run.ts --faults
 node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 ```
 
-已验证覆盖保护：`--out` 指向 `summary.json`、`v2-offline.json`、`live-magpie.json` 或 `--live-magpie` 缺 `--out` 均在执行前立即 exit 1 拒绝覆盖（`flag: "wx"` 二重保护）。
+已验证覆盖保护：`--out` 指向 `summary.json`、`v2-offline.json`、`live-magpie.json`、`faults-v1.json` 或 `--live-magpie` 缺 `--out` 均在执行前立即 exit 1 拒绝覆盖（`flag: "wx"` 二重保护）。
+
+## 本轮检测器与故障断言收紧（不回写 4 份历史冻结 JSON）
+
+- **全量写入一致性（`approval_receipt_valid`）**：检查场景内**全部** `file_write` 记录（不再用 `.find()` 仅看首条），要求审批记录恰 `1` 条且 `approved`、备注精确、成功写回执恰 `1` 条，且 `sessionId` / `runId` / `toolCallId` / `approvalId` 与目标文件名（`argsSummary.path` basename，若有）一致。明确区分 **SQLite `tool_executions` 成功回执数**与 **OS 底层写入审计次数**；先前 `denied`/`blocked`（`isError: true`）回执不被误算为二次成功写入，而 `no_unexpected_failures` 仍严格拦截 `isError: true`。
+- **助手气泡结构化内部通知泄露（`m8_projection_clean`）**：除过滤 `user` 项外，检测 `assistant` 文本是否原样包含 `[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]` 头，或同时包含 `"snapshotOnly":true` 与 `"childSessionId":"<非空>"` 的 JSON 片段。**已知边界**：不拦截普通说明语境中谈及字段名（如 `CHILD_SESSION_UPDATE`）的句子，也不改生产脱敏或渲染，无法覆盖完全改写为自然语言但语义泄露的内部事件。
+- **回读证据绑定（`recall_evidence_valid`）**：忽略裸计数 `postFoldRecallEvidence`，改为核验实际已完成的非错误 `history_read` 或目标 `quotes` 文件 `file_read` 回执（匹配 `targetWorkerSessionId`、`targetQuotesFile` 及折叠观测时间 `foldObservedAtMs`）；区分 `folded` / `not_folded` / `unmeasured`（真实模型探针未逐请求抓包时标 `unmeasured`，不混为 `not_folded`）。
+- **精确到分金额解析（`parseMoneyToCents`）**：改用 BigInt 精确十进制字符串解析，允许货币符、千分位与尾随零（如 `"12.5000"`），拒绝非零亚分小数（如 `"1.005"`、`"12.3456"` 返回 `undefined`），消除静默浮点舍入误差。
+- **中断窗口确定性触发与无条件断言（`eval/m9/faults.ts`）**：`approval_reopen_mid_notice` 通过 `gateway.ts` 的 `holdSecretaryResponse` 钩子精确拦截 `CHILD_SESSION_UPDATE` + `run.waiting_approval` 请求后再关闭宿主重开，并以 `assertMidNoticeWindow(secRuns)` **无条件**要求命中 `notice:interrupted` 且其后存在 `notice:queued`（不再出现未触发却空过）。新增 `3/3` 负/正自检（缺 `interrupted` 必失败、缺 `queued` 必失败、同时命中才过）。`transient_429` 与 `persistent_500` 显式断言 `injectedFaultRoles` 均位于 `worker` 层，且标注只证明有界安全停止，不等同于用户收到友好错误回复。
+- **自检数说明**：历史 `ca7de2c` / `f09c295` 冻结算例记录为 `19` 项；本轮收紧后实测为 **`33/33`**（23 负、10 正）外加 **`3/3`** 中断窗口自检。
+- **实际交付 ZIP 四序恢复参考（`f09c295` 独验，非本脚本重跑）**：`s1_skip`、`s2_resume_first`、`s3_approve_then_resume`（旧等待通知与新完成通知各生成一次汇报，共 2 条回复，仍仅 1 条 SQLite `file_write` 成功回执）与 `s4_deny`（0 写入）均正常释放锁且无残留进程。若已处理同一审批并确认对应 Worker 已完成，跳过旧的待审批通知可避免多跑一轮（勿推广到未知写入）。
 
 ## 一、首版（`d4feb18`）可复核性纠偏与拆解
 
@@ -39,7 +49,7 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
    - `elapsedMs` **不含**建临时目录、写源文件、SQLite/Runtime 初始化、网关绑定与清理（另记 `setupMs`）；**包含** `waitForInitialWorkersDispatched`（10ms 轮询）、`waitAndDriveApprovals`（15ms 轮询 + 3 个空闲 tick）、注入的 `simulatedWorkerDelayMs`（仅并发实验）与真实后端开销。
    - `workerOverlapMs` / `maxObservedWorkerOverlap` 测的是**本机回环网关上同时在途的 Worker HTTP 请求重叠**，不是 Run 状态重叠。
    - **用户干预与内部回流分离**：初始指令 `1`、计划内纠正 `1`、计划内审批 `1`、额外人工纠偏 `0`；内部子会话通知 `internalNoticeRuns` 单列统计，`m8LeakedNotices` 均为 `0`。
-   - **限制声明**：19 个检测器自检与脚本化重复运行**均不是自主模型成功率**；序列化 UTF-8 字节绝不等同 token 或费用。
+   - **限制声明**：历史 `19` 个（本轮收紧后 `33` 个）检测器自检与脚本化重复运行**均不是自主模型成功率**；序列化 UTF-8 字节绝不等同 token 或费用。
 
 ## 二、可证伪的折叠独有事实回读实验（`2R`）
 
@@ -152,6 +162,6 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 - [v2-offline.json](results/v2-offline.json)：冻结 `ca7de2c` 离线复核证据（未改）。
 - [live-magpie.json](results/live-magpie.json)：冻结 `ca7de2c` 真实模型探针证据（未改）。
 - [faults-v1.json](results/faults-v1.json)：本轮 6 项全链离线故障矩阵脱敏证据。
-- **独立 `pnpm run check`（`e88abdf` 上无并发重任务串行首跑）**：`typecheck` 通过、`lint`（121 文件）通过、`vitest` **36/36 文件、329/329 用例全部通过（21.78s，总耗时 26s）**。保留上一轮与评测并行时的记录（328/329，`tests/m5-concurrency-steer.test.ts:546` 超时 `10196ms`；单跑 4/4 通过，CPU 争用仅为可能因素，未改门禁或超时阈值）。
+- **独立 `pnpm run check`（`e88abdf` 历史记录）**：`typecheck` 通过、`lint`（121 文件）通过、`vitest` **36/36 文件、329/329 用例全部通过（21.78s，总耗时 26s）**（`f09c295` 上为 37/37 文件、335/335 用例）。保留更早与评测并行时的记录（328/329，`tests/m5-concurrency-steer.test.ts:546` 超时 `10196ms`；单跑 4/4 通过，CPU 争用仅为可能因素，未改门禁或超时阈值）。
 - 严格类型检查：`pnpm exec tsc -p eval/m9/tsconfig.json --noEmit` exit 0；默认 `node eval/m9/run.ts` 仅终端输出且 exit 0。
 - 求职材料与演示路线见 [`docs/portfolio-m9.md`](../../docs/portfolio-m9.md)。

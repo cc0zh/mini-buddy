@@ -406,7 +406,7 @@ async function runSingleLiveMagpie(
 		workerToolExecutions,
 		snapshot,
 		requirePoReference: true,
-		foldedOutOfViewForRecall: false, // For real LLM, verify fact & report real recall tool counts separately.
+		recallVisibilityState: "unmeasured", // Live probe has no wire visibility capture per turn; never label as not_folded.
 		flexibleKeys: true,
 	});
 

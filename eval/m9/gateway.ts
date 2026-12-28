@@ -29,10 +29,12 @@ export interface GatewayTelemetry {
 	workerIntervals: Array<{ role: string; startMs: number; endMs: number; requestBytes: number; folded: boolean }>;
 	/** Observed strictly on the wire during `requirePoReference` synthesis turns. */
 	foldedOutOfViewForRecall: boolean;
+	foldObservedAtMs?: number;
 	historyReadAfterFold: number;
 	fileReadAfterFold: number;
 	injectedFaultCount: number;
 	injectedFaultStatuses: number[];
+	injectedFaultRoles: Array<"secretary" | "worker">;
 	errors: string[];
 }
 
@@ -370,6 +372,12 @@ export async function startEvalGateway(opts: {
 		seq: number;
 		roleAttempt: number;
 	}) => { status: number; message: string } | undefined;
+	holdSecretaryResponse?: (ctx: {
+		body: Record<string, any>;
+		lastUser: string;
+		seq: number;
+		signal: AbortSignal;
+	}) => Promise<void>;
 }): Promise<EvalGatewayHandle> {
 	const requirePoRef = Boolean(opts.requirePoReference);
 	const recallStrategy = opts.recallStrategy ?? "history_read";
@@ -398,6 +406,7 @@ export async function startEvalGateway(opts: {
 		fileReadAfterFold: 0,
 		injectedFaultCount: 0,
 		injectedFaultStatuses: [],
+		injectedFaultRoles: [],
 		errors: [],
 	};
 	let activeWorkers = 0;
@@ -485,11 +494,30 @@ export async function startEvalGateway(opts: {
 				if (fault) {
 					telemetry.injectedFaultCount++;
 					telemetry.injectedFaultStatuses.push(fault.status);
+					telemetry.injectedFaultRoles.push(isSec ? "secretary" : "worker");
 					const payload = JSON.stringify({ error: { message: fault.message, type: "server_error" } });
 					telemetry.totalResponseUtf8Bytes += Buffer.byteLength(payload, "utf8");
 					res.writeHead(fault.status, { "content-type": "application/json" });
 					res.end(payload);
 					return;
+				}
+
+				if (isSec && opts.holdSecretaryResponse) {
+					const userTexts = getUserTexts(body);
+					const lastUser = userTexts[userTexts.length - 1] ?? "";
+					const ac = new AbortController();
+					const onResClose = () => {
+						if (!res.writableEnded) ac.abort();
+					};
+					res.on("close", onResClose);
+					try {
+						await opts.holdSecretaryResponse({ body, lastUser, seq, signal: ac.signal });
+					} finally {
+						res.off("close", onResClose);
+					}
+					if (ac.signal.aborted || res.destroyed || res.writableEnded) {
+						return;
+					}
 				}
 
 				let respBytes = 0;
@@ -752,6 +780,9 @@ export async function startEvalGateway(opts: {
 					const foldedRef = extractFoldedQuotesRef(body);
 					if (foldedRef) {
 						telemetry.foldedOutOfViewForRecall = true;
+						if (telemetry.foldObservedAtMs === undefined) {
+							telemetry.foldObservedAtMs = Date.now();
+						}
 						if (recallStrategy === "history_read") {
 							telemetry.historyReadAfterFold++;
 							return writer.sendCalls(
