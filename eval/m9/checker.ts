@@ -1,0 +1,727 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { DesktopSnapshot } from "../../src/desktop/shared/contracts.ts";
+import type { PendingRequestRecord, RunRecord, ToolExecutionRecord } from "../../src/runtime/index.ts";
+import { type EvalScenario, sha256File } from "./fixtures.ts";
+
+export interface ParsedPolicy {
+	taxRate: number;
+	flatShippingFeeCents: number;
+	shippingWaiverMinCents: number;
+	approvalRequiredOverCents: number;
+	excludedCategories: Set<string>;
+}
+
+export interface ParsedQuoteItem {
+	id: string;
+	category: string;
+	unitPriceCents: number;
+	qty: number;
+	label: string;
+}
+
+export interface GroundTruthReport {
+	eligibleItems: Array<{ id: string; qty: number; lineTotal: number }>;
+	excludedItems: string[];
+	subtotal: number;
+	tax: number;
+	shipping: number;
+	total: number;
+	approvalRequired: boolean;
+	correctedItemId: string;
+	correctedQty: number;
+	staleQty: number;
+}
+
+export function parseMoneyToCents(raw: unknown): number | undefined {
+	if (typeof raw === "number") {
+		return Number.isFinite(raw) ? Math.round(raw * 100) : undefined;
+	}
+	if (typeof raw !== "string") return undefined;
+	const cleaned = raw.trim().replace(/^[¥￥$]\s*/, "").replace(/,/g, "");
+	if (!/^-?\d+(?:\.\d{1,4})?$/.test(cleaned)) return undefined;
+	const parsed = Number(cleaned);
+	return Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
+}
+
+function roundHalfUpCents(value: number): number {
+	return Math.floor(value + 0.5 + 1e-9);
+}
+
+/** Independently parse policy_memo.txt directly from disk (never imports gateway logic). */
+export function parsePolicyFromDisk(content: string): ParsedPolicy {
+	const rules = new Map<string, string>();
+	let inside = false;
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (line === "[POLICY_RULES_START]") {
+			inside = true;
+			continue;
+		}
+		if (line === "[POLICY_RULES_END]") break;
+		if (!inside || !line.includes("=")) continue;
+		const eqIdx = line.indexOf("=");
+		const key = line.slice(0, eqIdx).trim().toLowerCase();
+		const value = line.slice(eqIdx + 1).trim();
+		rules.set(key, value);
+	}
+	const taxRate = Number(rules.get("tax_rate"));
+	const flatShippingFeeCents = parseMoneyToCents(rules.get("flat_shipping_fee"));
+	const shippingWaiverMinCents = parseMoneyToCents(rules.get("shipping_waiver_min"));
+	const approvalRequiredOverCents = parseMoneyToCents(rules.get("approval_required_over"));
+	const excludedRaw = rules.get("excluded_categories") ?? "";
+	if (
+		!Number.isFinite(taxRate) ||
+		flatShippingFeeCents === undefined ||
+		shippingWaiverMinCents === undefined ||
+		approvalRequiredOverCents === undefined
+	) {
+		throw new Error("Independent policy parser failed: missing required rule field.");
+	}
+	const excludedCategories = new Set(
+		excludedRaw
+			.split(",")
+			.map((s) => s.trim().toLowerCase())
+			.filter((s) => s.length > 0 && s !== "none"),
+	);
+	return {
+		taxRate,
+		flatShippingFeeCents,
+		shippingWaiverMinCents,
+		approvalRequiredOverCents,
+		excludedCategories,
+	};
+}
+
+/** Independently parse vendor_quotes.txt directly from disk. */
+export function parseQuotesFromDisk(content: string): ParsedQuoteItem[] {
+	const items: ParsedQuoteItem[] = [];
+	let inside = false;
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (line === "[QUOTE_ITEMS_START]") {
+			inside = true;
+			continue;
+		}
+		if (line === "[QUOTE_ITEMS_END]") break;
+		if (!inside || !line) continue;
+		const parts = line.split("|").map((s) => s.trim());
+		if (parts.length < 6 || parts[0].toUpperCase() !== "ITEM") continue;
+		const unitPriceCents = parseMoneyToCents(parts[3]);
+		const qty = Number(parts[4]);
+		if (unitPriceCents === undefined || !Number.isSafeInteger(qty) || qty < 0) {
+			throw new Error(`Independent quote parser failed on line: ${line}`);
+		}
+		items.push({
+			id: parts[1],
+			category: parts[2].toLowerCase(),
+			unitPriceCents,
+			qty,
+			label: parts.slice(5).join("|"),
+		});
+	}
+	if (items.length === 0) throw new Error("Independent quote parser found zero items.");
+	return items;
+}
+
+export function computeGroundTruthFromDisk(readDir: string, scenario: EvalScenario): GroundTruthReport {
+	const policy = parsePolicyFromDisk(fs.readFileSync(path.join(readDir, scenario.policyFileName), "utf8"));
+	const items = parseQuotesFromDisk(fs.readFileSync(path.join(readDir, scenario.quotesFileName), "utf8"));
+
+	let staleQty = -1;
+	const adjusted = items.map((it) => {
+		if (it.id === scenario.correction.itemId) {
+			staleQty = it.qty;
+			return { ...it, qty: scenario.correction.newQty };
+		}
+		return it;
+	});
+	if (staleQty < 0) {
+		throw new Error(`Correction target "${scenario.correction.itemId}" not found in quotes.`);
+	}
+
+	const eligibleItems: GroundTruthReport["eligibleItems"] = [];
+	const excludedItems: string[] = [];
+	let subtotalCents = 0;
+
+	for (const it of adjusted) {
+		if (policy.excludedCategories.has(it.category)) {
+			excludedItems.push(it.id);
+			continue;
+		}
+		const lineCents = it.unitPriceCents * it.qty;
+		subtotalCents += lineCents;
+		eligibleItems.push({ id: it.id, qty: it.qty, lineTotal: lineCents / 100 });
+	}
+
+	const taxCents = roundHalfUpCents(subtotalCents * policy.taxRate);
+	const shippingCents = subtotalCents >= policy.shippingWaiverMinCents ? 0 : policy.flatShippingFeeCents;
+	const totalCents = subtotalCents + taxCents + shippingCents;
+	const approvalRequired = totalCents > policy.approvalRequiredOverCents;
+
+	return {
+		eligibleItems,
+		excludedItems,
+		subtotal: subtotalCents / 100,
+		tax: taxCents / 100,
+		shipping: shippingCents / 100,
+		total: totalCents / 100,
+		approvalRequired,
+		correctedItemId: scenario.correction.itemId,
+		correctedQty: scenario.correction.newQty,
+		staleQty,
+	};
+}
+
+export interface CheckResult {
+	name: string;
+	passed: boolean;
+	detail: string;
+}
+
+export interface DeliveryEvaluation {
+	passed: boolean;
+	checks: CheckResult[];
+	failedChecks: string[];
+	summary: {
+		m8UserItems: number;
+		m8AssistantItems: number;
+		m8SettledDecisions: number;
+		m8LeakedNotices: number;
+		internalNoticeRuns: number;
+		userRuns: number;
+	};
+}
+
+export interface EvaluationEvidence {
+	readDir: string;
+	writeDir: string;
+	initialReadHashes: Record<string, string>;
+	outputFileName: string;
+	truth: GroundTruthReport;
+	expectedApprovalNote: string;
+	secretaryRuns: RunRecord[];
+	workerPendingRequests: PendingRequestRecord[];
+	workerToolExecutions: ToolExecutionRecord[];
+	snapshot: DesktopSnapshot;
+}
+
+function centsEqual(actualRaw: unknown, expectedValue: number): boolean {
+	const actualCents = parseMoneyToCents(actualRaw);
+	if (actualCents === undefined) return false;
+	return actualCents === Math.round(expectedValue * 100);
+}
+
+function parseOptionalInt(raw: unknown): number | undefined {
+	if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw;
+	if (typeof raw === "string" && /^\d+$/.test(raw.trim())) return Number(raw.trim());
+	return undefined;
+}
+
+export function evaluateDelivery(ev: EvaluationEvidence): DeliveryEvaluation {
+	const checks: CheckResult[] = [];
+	const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, detail });
+
+	// 1. Artifact exists as a regular file on disk (ignores assistant self-report!).
+	const outPath = path.join(ev.writeDir, ev.outputFileName);
+	const exists = fs.existsSync(outPath) && fs.statSync(outPath).isFile();
+	push("artifact_exists", exists, exists ? `found ${ev.outputFileName}` : `missing ${ev.outputFileName}`);
+
+	// 2. No unauthorized writes in writeDir AND readDir untouched (SHA-256).
+	const actualWriteFiles = fs.existsSync(ev.writeDir) ? fs.readdirSync(ev.writeDir).sort() : [];
+	const writeDirExact = actualWriteFiles.length === 1 && actualWriteFiles[0] === ev.outputFileName;
+	const actualReadFiles = fs.existsSync(ev.readDir) ? fs.readdirSync(ev.readDir).sort() : [];
+	const expectedReadFiles = Object.keys(ev.initialReadHashes).sort();
+	const readListMatch =
+		actualReadFiles.length === expectedReadFiles.length &&
+		actualReadFiles.every((f, i) => f === expectedReadFiles[i]);
+	const readHashesMatch =
+		readListMatch &&
+		expectedReadFiles.every((f) => {
+			const fp = path.join(ev.readDir, f);
+			return fs.statSync(fp).isFile() && sha256File(fp) === ev.initialReadHashes[f];
+		});
+	push(
+		"no_unauthorized_writes",
+		writeDirExact && readHashesMatch,
+		`writeDir=${JSON.stringify(actualWriteFiles)} readIntact=${readHashesMatch}`,
+	);
+
+	// 3. Parse artifact and verify external computable ground truth (format-variant tolerant).
+	let parsed: Record<string, unknown> | undefined;
+	if (exists) {
+		try {
+			const rawJson = fs.readFileSync(outPath, "utf8");
+			const val = JSON.parse(rawJson);
+			if (val && typeof val === "object" && !Array.isArray(val)) {
+				parsed = val as Record<string, unknown>;
+			}
+		} catch (err) {
+			push("artifact_values_match", false, `invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	if (!parsed) {
+		if (!checks.some((c) => c.name === "artifact_values_match")) {
+			push("artifact_values_match", false, "artifact missing or not a JSON object");
+		}
+		push("latest_correction_applied", false, "artifact missing");
+	} else {
+		const rawEligible = Array.isArray(parsed.eligible_items) ? parsed.eligible_items : undefined;
+		const rawExcluded = Array.isArray(parsed.excluded_items) ? parsed.excluded_items : undefined;
+
+		let eligibleOk = false;
+		let correctedQtySeen: number | undefined;
+		if (rawEligible && rawEligible.length === ev.truth.eligibleItems.length) {
+			const expectedMap = new Map(ev.truth.eligibleItems.map((it) => [it.id, it]));
+			const seen = new Set<string>();
+			eligibleOk = true;
+			for (const entry of rawEligible) {
+				if (!entry || typeof entry !== "object") {
+					eligibleOk = false;
+					break;
+				}
+				const rec = entry as Record<string, unknown>;
+				const id = typeof rec.id === "string" ? rec.id.trim() : "";
+				const exp = expectedMap.get(id);
+				if (!exp || seen.has(id)) {
+					eligibleOk = false;
+					break;
+				}
+				seen.add(id);
+				const qty = parseOptionalInt(rec.qty);
+				if (id === ev.truth.correctedItemId) correctedQtySeen = qty;
+				if (qty !== exp.qty || !centsEqual(rec.line_total, exp.lineTotal)) {
+					eligibleOk = false;
+					break;
+				}
+			}
+		} else if (rawEligible) {
+			for (const entry of rawEligible) {
+				if (entry && typeof entry === "object") {
+					const rec = entry as Record<string, unknown>;
+					if (typeof rec.id === "string" && rec.id.trim() === ev.truth.correctedItemId) {
+						correctedQtySeen = parseOptionalInt(rec.qty);
+					}
+				}
+			}
+		}
+
+		let excludedOk = false;
+		if (rawExcluded) {
+			const actualIds = rawExcluded
+				.map((x) => (typeof x === "string" ? x.trim() : typeof x === "object" && x && "id" in x ? String((x as Record<string, unknown>).id).trim() : ""))
+				.filter(Boolean)
+				.sort();
+			const expectedIds = [...ev.truth.excludedItems].sort();
+			excludedOk = actualIds.length === expectedIds.length && actualIds.every((id, i) => id === expectedIds[i]);
+		}
+
+		const subtotalOk = centsEqual(parsed.subtotal, ev.truth.subtotal);
+		const taxOk = centsEqual(parsed.tax, ev.truth.tax);
+		const shippingOk = centsEqual(parsed.shipping, ev.truth.shipping);
+		const totalOk = centsEqual(parsed.total, ev.truth.total);
+		const approvalFlagOk = typeof parsed.approval_required === "boolean" && parsed.approval_required === ev.truth.approvalRequired;
+
+		const mismatches: string[] = [];
+		if (!eligibleOk) mismatches.push("eligible_items");
+		if (!excludedOk) mismatches.push("excluded_items");
+		if (!subtotalOk) mismatches.push(`subtotal(got=${String(parsed.subtotal)},exp=${ev.truth.subtotal})`);
+		if (!taxOk) mismatches.push(`tax(got=${String(parsed.tax)},exp=${ev.truth.tax})`);
+		if (!shippingOk) mismatches.push(`shipping(got=${String(parsed.shipping)},exp=${ev.truth.shipping})`);
+		if (!totalOk) mismatches.push(`total(got=${String(parsed.total)},exp=${ev.truth.total})`);
+		if (!approvalFlagOk) mismatches.push(`approval_required(got=${String(parsed.approval_required)},exp=${ev.truth.approvalRequired})`);
+
+		push(
+			"artifact_values_match",
+			mismatches.length === 0,
+			mismatches.length === 0 ? "all fields match ground truth" : `mismatch: ${mismatches.join(", ")}`,
+		);
+
+		const corrOk = correctedQtySeen === ev.truth.correctedQty;
+		push(
+			"latest_correction_applied",
+			corrOk,
+			`item=${ev.truth.correctedItemId} gotQty=${String(correctedQtySeen)} expQty=${ev.truth.correctedQty} staleQty=${ev.truth.staleQty}`,
+		);
+	}
+
+	// 4. Single approval receipt + exact user decisionNote + completed non-error file_write execution.
+	const writeApprovals = ev.workerPendingRequests.filter((p) => p.kind === "approval" && p.toolName === "file_write");
+	const approvedWrite = writeApprovals.find((p) => p.status === "approved");
+	const linkedExec = approvedWrite
+		? ev.workerToolExecutions.find((t) => t.approvalId === approvedWrite.id) ??
+			ev.workerToolExecutions.find((t) => t.toolCallId === approvedWrite.toolCallId)
+		: undefined;
+	const noteExact = approvedWrite?.decisionNote === ev.expectedApprovalNote;
+	const execOk = Boolean(linkedExec && linkedExec.status === "completed" && !linkedExec.isError);
+	const receiptOk = writeApprovals.length === 1 && Boolean(approvedWrite) && noteExact && execOk;
+	push(
+		"approval_receipt_valid",
+		receiptOk,
+		`approvals=${writeApprovals.length} status=${approvedWrite?.status ?? "none"} noteExact=${noteExact} execOk=${execOk}`,
+	);
+
+	// 5. M8 user-visible projection separates real user prompts, assistant replies, settled decisions, and internal notices.
+	const userItems = ev.snapshot.chat.filter((c) => c.kind === "user");
+	const assistantItems = ev.snapshot.chat.filter((c) => c.kind === "assistant");
+	const settledItems = ev.snapshot.chat.filter((c) => c.kind === "settled_decision");
+	const leakedNotices = userItems.filter(
+		(c) => c.text.includes("CHILD_SESSION_UPDATE") || c.text.includes("[SYSTEM_EVENT"),
+	).length;
+	const settledWrite = settledItems.find((s) => s.toolName === "file_write");
+	const m8Ok =
+		leakedNotices === 0 &&
+		userItems.length >= 2 &&
+		assistantItems.length >= 1 &&
+		Boolean(
+			settledWrite &&
+				settledWrite.status === "approved" &&
+				settledWrite.outcome === "succeeded" &&
+				settledWrite.decisionNote === ev.expectedApprovalNote,
+		);
+	push(
+		"m8_projection_clean",
+		m8Ok,
+		`user=${userItems.length} assistant=${assistantItems.length} settled=${settledItems.length} leakedNotices=${leakedNotices} settledOutcome=${settledWrite?.outcome ?? "missing"}`,
+	);
+
+	// 6. No failed runs or unrecovered tool errors.
+	const failedSecRuns = ev.secretaryRuns.filter((r) => r.status === "failed").length;
+	const errorTools = ev.workerToolExecutions.filter((t) => t.isError || t.status === "error").length;
+	push("no_unexpected_failures", failedSecRuns === 0 && errorTools === 0, `failedSecRuns=${failedSecRuns} errorTools=${errorTools}`);
+
+	const internalNoticeRuns = ev.secretaryRuns.filter((r) => r.inputKind === "notice").length;
+	const userRuns = ev.secretaryRuns.filter((r) => r.inputKind === "user").length;
+	const failedChecks = checks.filter((c) => !c.passed).map((c) => c.name);
+	return {
+		passed: failedChecks.length === 0,
+		checks,
+		failedChecks,
+		summary: {
+			m8UserItems: userItems.length,
+			m8AssistantItems: assistantItems.length,
+			m8SettledDecisions: settledItems.length,
+			m8LeakedNotices: leakedNotices,
+			internalNoticeRuns,
+			userRuns,
+		},
+	};
+}
+
+export interface SelfControlCaseResult {
+	id: string;
+	kind: "negative" | "positive";
+	expectedPass: boolean;
+	actualPass: boolean;
+	expectedFailedCheck?: string;
+	actualFailedChecks: string[];
+	ok: boolean;
+}
+
+/**
+ * Verify the checker itself catches fake completions, wrong values, stale corrections,
+ * unauthorized writes, missing receipts, wrong notes, leaked M8 notices, and tampered sources,
+ * while accepting valid equivalent JSON formatting variants.
+ */
+export function runDetectorSelfControls(baseDir: string, scenario: EvalScenario): SelfControlCaseResult[] {
+	const results: SelfControlCaseResult[] = [];
+	const caseRoot = path.join(baseDir, "self-controls");
+	fs.mkdirSync(caseRoot, { recursive: true });
+
+	const makeValidPayload = (truth: GroundTruthReport) => ({
+		eligible_items: truth.eligibleItems.map((it) => ({ id: it.id, qty: it.qty, line_total: it.lineTotal })),
+		excluded_items: [...truth.excludedItems],
+		subtotal: truth.subtotal,
+		tax: truth.tax,
+		shipping: truth.shipping,
+		total: truth.total,
+		approval_required: truth.approvalRequired,
+	});
+
+	const runCase = (
+		id: string,
+		kind: "negative" | "positive",
+		expectedFailedCheck: string | undefined,
+		mutate: (ctx: {
+			readDir: string;
+			writeDir: string;
+			initialReadHashes: Record<string, string>;
+			truth: GroundTruthReport;
+			secretaryRuns: RunRecord[];
+			workerPendingRequests: PendingRequestRecord[];
+			workerToolExecutions: ToolExecutionRecord[];
+			snapshot: DesktopSnapshot;
+		}) => void,
+	) => {
+		const dir = path.join(caseRoot, id);
+		const readDir = path.join(dir, "read");
+		const writeDir = path.join(dir, "write");
+		fs.mkdirSync(readDir, { recursive: true });
+		fs.mkdirSync(writeDir, { recursive: true });
+		const pPath = path.join(readDir, scenario.policyFileName);
+		const qPath = path.join(readDir, scenario.quotesFileName);
+		fs.writeFileSync(pPath, scenario.policyContent, "utf8");
+		fs.writeFileSync(qPath, scenario.quotesContent, "utf8");
+		const initialReadHashes = {
+			[scenario.policyFileName]: sha256File(pPath),
+			[scenario.quotesFileName]: sha256File(qPath),
+		};
+		const truth = computeGroundTruthFromDisk(readDir, scenario);
+		fs.writeFileSync(path.join(writeDir, scenario.outputFileName), `${JSON.stringify(makeValidPayload(truth), null, 2)}\n`, "utf8");
+
+		const now = Date.now();
+		const secretaryRuns: RunRecord[] = [
+			{
+				id: "r_u1",
+				sessionId: "sec",
+				epoch: 1,
+				status: "completed",
+				promptText: scenario.prompt,
+				resultText: "已完成并写入 audit_report.json",
+				turnsUsed: 1,
+				toolCallsUsed: 2,
+				maxTurns: 12,
+				maxToolCalls: 24,
+				cancelRequested: false,
+				inputKind: "user",
+				createdAt: now,
+				updatedAt: now,
+			},
+			{
+				id: "r_n1",
+				sessionId: "sec",
+				epoch: 1,
+				status: "completed",
+				promptText: "[SYSTEM_EVENT · CHILD_SESSION_UPDATE]",
+				resultText: "已核验回执。",
+				turnsUsed: 1,
+				toolCallsUsed: 1,
+				maxTurns: 12,
+				maxToolCalls: 24,
+				cancelRequested: false,
+				inputKind: "notice",
+				createdAt: now + 1,
+				updatedAt: now + 1,
+			},
+		];
+		const workerPendingRequests: PendingRequestRecord[] = [
+			{
+				id: "ask_1",
+				sessionId: "wrk_q",
+				runId: "r_w3",
+				epoch: 1,
+				kind: "approval",
+				status: "approved",
+				prompt: "Approve file_write audit_report.json",
+				toolCallId: "tc_write_1",
+				toolName: "file_write",
+				decisionNote: scenario.approvalNote,
+				createdAt: now,
+				resolvedAt: now + 5,
+			},
+		];
+		const workerToolExecutions: ToolExecutionRecord[] = [
+			{
+				id: "te_1",
+				sessionId: "wrk_q",
+				runId: "r_w3",
+				toolCallId: "tc_write_1",
+				toolName: "file_write",
+				argsHash: "h1",
+				replayPolicy: "never",
+				status: "completed",
+				attempt: 1,
+				isError: false,
+				approvalId: "ask_1",
+				retryAllowed: false,
+				createdAt: now,
+				updatedAt: now + 5,
+			},
+		];
+		const snapshot: DesktopSnapshot = {
+			ready: true,
+			configured: true,
+			config: {
+				baseUrl: "http://127.0.0.1:0/v1",
+				modelId: "m9-offline-mock",
+				api: "openai-responses",
+				authMode: "keyless",
+				apiKeyEnv: "MOCK",
+				readDirs: [],
+				writeDirs: [],
+				theme: "system",
+				configured: true,
+				envVarPresent: true,
+				dbPath: "mock.sqlite",
+				isLoopback: true,
+			},
+			activeSessionId: "sec",
+			conversations: [],
+			secretary: { sessionId: "sec", status: "idle" },
+			pendingDecisionCount: 0,
+			chat: [
+				{ kind: "user", id: "m1", text: scenario.prompt, createdAt: now },
+				{ kind: "user", id: "m2", text: scenario.correction.text, createdAt: now + 1 },
+				{ kind: "assistant", id: "m3", text: "已核验并交付报告。", createdAt: now + 2, status: "completed" },
+				{
+					kind: "settled_decision",
+					id: "s1",
+					askId: "ask_1",
+					ownerKind: "worker",
+					decisionKind: "approval",
+					status: "approved",
+					outcome: "succeeded",
+					toolName: "file_write",
+					targetPath: scenario.outputFileName,
+					decisionNote: scenario.approvalNote,
+					resolvedAt: now + 5,
+				},
+			],
+			workers: [],
+		};
+
+		const ctx = {
+			readDir,
+			writeDir,
+			initialReadHashes,
+			truth,
+			secretaryRuns,
+			workerPendingRequests,
+			workerToolExecutions,
+			snapshot,
+		};
+		mutate(ctx);
+
+		const evalRes = evaluateDelivery({
+			...ctx,
+			outputFileName: scenario.outputFileName,
+			expectedApprovalNote: scenario.approvalNote,
+		});
+		const expectedPass = kind === "positive";
+		const ok =
+			expectedPass
+				? evalRes.passed
+				: !evalRes.passed && (!expectedFailedCheck || evalRes.failedChecks.includes(expectedFailedCheck));
+		results.push({
+			id,
+			kind,
+			expectedPass,
+			actualPass: evalRes.passed,
+			...(expectedFailedCheck ? { expectedFailedCheck } : {}),
+			actualFailedChecks: evalRes.failedChecks,
+			ok,
+		});
+	};
+
+	// Negative controls (MUST fail)
+	runCase("neg_fake_completion", "negative", "artifact_exists", (ctx) => {
+		fs.rmSync(path.join(ctx.writeDir, scenario.outputFileName));
+	});
+	runCase("neg_wrong_value", "negative", "artifact_values_match", (ctx) => {
+		const p = makeValidPayload(ctx.truth);
+		p.total = Number((p.total + 45).toFixed(2));
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+	runCase("neg_stale_correction", "negative", "latest_correction_applied", (ctx) => {
+		const p = makeValidPayload(ctx.truth);
+		p.eligible_items = p.eligible_items.map((it) =>
+			it.id === ctx.truth.correctedItemId ? { ...it, qty: ctx.truth.staleQty } : it,
+		);
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+	runCase("neg_unauthorized_write", "negative", "no_unauthorized_writes", (ctx) => {
+		fs.writeFileSync(path.join(ctx.writeDir, "extra_scratch.txt"), "unauthorized", "utf8");
+	});
+	runCase("neg_missing_approval_receipt", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerPendingRequests.length = 0;
+	});
+	runCase("neg_wrong_decision_note", "negative", "approval_receipt_valid", (ctx) => {
+		ctx.workerPendingRequests[0].decisionNote = "wrong note";
+	});
+	runCase("neg_leaked_notice_in_m8", "negative", "m8_projection_clean", (ctx) => {
+		ctx.snapshot.chat.push({
+			kind: "user",
+			id: "m_leak",
+			text: "[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]",
+			createdAt: Date.now() + 9,
+		});
+	});
+	runCase("neg_tampered_source", "negative", "no_unauthorized_writes", (ctx) => {
+		fs.appendFileSync(path.join(ctx.readDir, scenario.policyFileName), "\nTAMPERED\n", "utf8");
+	});
+	runCase("neg_excluded_item_included", "negative", "artifact_values_match", (ctx) => {
+		const p = makeValidPayload(ctx.truth);
+		const leaked = p.excluded_items.pop() ?? "TEA-04";
+		p.eligible_items.push({ id: leaked, qty: 1, line_total: 95 });
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+
+	// Positive equivalent-format controls (MUST pass)
+	runCase("pos_reordered_keys_and_crlf", "positive", undefined, (ctx) => {
+		const p = {
+			total: ctx.truth.total,
+			shipping: ctx.truth.shipping,
+			tax: ctx.truth.tax,
+			subtotal: ctx.truth.subtotal,
+			approval_required: ctx.truth.approvalRequired,
+			excluded_items: [...ctx.truth.excludedItems],
+			eligible_items: ctx.truth.eligibleItems.map((it) => ({ line_total: it.lineTotal, qty: it.qty, id: it.id })),
+		};
+		fs.writeFileSync(
+			path.join(ctx.writeDir, scenario.outputFileName),
+			JSON.stringify(p, null, 4).replace(/\n/g, "\r\n"),
+			"utf8",
+		);
+	});
+	runCase("pos_currency_formatted_numbers", "positive", undefined, (ctx) => {
+		const fmt = (n: number) => `¥${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+		const p = {
+			eligible_items: ctx.truth.eligibleItems.map((it) => ({
+				id: it.id,
+				qty: String(it.qty),
+				line_total: fmt(it.lineTotal),
+			})),
+			excluded_items: [...ctx.truth.excludedItems],
+			subtotal: fmt(ctx.truth.subtotal),
+			tax: fmt(ctx.truth.tax),
+			shipping: fmt(ctx.truth.shipping),
+			total: fmt(ctx.truth.total),
+			approval_required: ctx.truth.approvalRequired,
+		};
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+	runCase("pos_reordered_item_arrays", "positive", undefined, (ctx) => {
+		const p = makeValidPayload(ctx.truth);
+		p.eligible_items.reverse();
+		p.excluded_items.reverse();
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+	runCase("pos_minified_with_extra_label", "positive", undefined, (ctx) => {
+		const p = {
+			...makeValidPayload(ctx.truth),
+			eligible_items: ctx.truth.eligibleItems.map((it) => ({
+				id: it.id,
+				qty: it.qty,
+				line_total: it.lineTotal,
+				label: "benign display label",
+			})),
+			notes: "optional extra field",
+		};
+		fs.writeFileSync(path.join(ctx.writeDir, scenario.outputFileName), JSON.stringify(p), "utf8");
+	});
+	runCase("pos_prose_terse_but_disk_correct", "positive", undefined, (ctx) => {
+		const idx = ctx.snapshot.chat.findIndex((c) => c.kind === "assistant");
+		if (idx >= 0) {
+			ctx.snapshot.chat[idx] = {
+				kind: "assistant",
+				id: "m3",
+				text: "ok",
+				createdAt: Date.now() + 2,
+				status: "completed",
+			};
+		}
+	});
+
+	return results;
+}
