@@ -10,8 +10,18 @@ import {
 } from "../src/desktop/main/config.ts";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { extractApprovalPreview, parseUnifiedDiffLines } from "../src/desktop/main/diff.ts";
+import { deleteMemoryView, listActiveMemoriesView } from "../src/desktop/main/memory-service.ts";
+import {
+	buildCronFromPreset,
+	cancelScheduleById,
+	createScheduleFromForm,
+	listAllSchedules,
+	updateScheduleFromForm,
+} from "../src/desktop/main/schedule-service.ts";
 import { listenFetchLoopback } from "../src/dev/loopback.ts";
+import { MemoryStore } from "../src/memory/index.ts";
 import { openRuntime, type RuntimeStreamEvent } from "../src/runtime/index.ts";
+import { Scheduler } from "../src/scheduler/index.ts";
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -61,6 +71,150 @@ describe("desktop diff & approval preview parsing", () => {
 		);
 		expect(conflict.blocked).toBe(true);
 		expect(conflict.warning).toContain("外部修改");
+
+		// Text matching VERSION MISMATCH / BLOCKED inside the actual Diff body must NOT trigger blocked!
+		const benignBody = extractApprovalPreview(
+			"Approve file_patch on docs/errors.md (version=1234567890ab… (matches), hunks=1):\n--- a/docs/errors.md\n+++ b/docs/errors.md\n@@ -1,1 +1,2 @@\n # Errors\n+Handle VERSION MISMATCH and BLOCKED: cleanly",
+			"file_patch",
+			undefined,
+		);
+		expect(benignBody.blocked).toBeUndefined();
+		expect(benignBody.warning).toBeUndefined();
+	});
+});
+
+describe("desktop schedule & memory host services", () => {
+	it("maps friendly presets to cron/once and manages schedules across two conversations with revision CAS", async () => {
+		expect(
+			buildCronFromPreset({ name: "a", message: "b", action: "notify", preset: "daily", timeOfDay: "08:30" }),
+		).toEqual({
+			kind: "cron",
+			cron: "30 8 * * *",
+		});
+		expect(
+			buildCronFromPreset({ name: "a", message: "b", action: "notify", preset: "weekdays", timeOfDay: "09:15" }),
+		).toEqual({
+			kind: "cron",
+			cron: "15 9 * * 1-5",
+		});
+		expect(
+			buildCronFromPreset({
+				name: "a",
+				message: "b",
+				action: "notify",
+				preset: "weekly",
+				timeOfDay: "14:00",
+				dayOfWeek: 5,
+			}),
+		).toEqual({
+			kind: "cron",
+			cron: "0 14 * * 5",
+		});
+
+		const { runtime } = openRuntime({
+			dbPath: ":memory:",
+			defaultModel: {
+				id: "m",
+				name: "m",
+				api: "openai-responses",
+				provider: "t",
+				baseUrl: "http://127.0.0.1:1/v1",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 128_000,
+				maxTokens: 1024,
+			},
+		});
+		try {
+			const s1 = runtime.createSession({ id: "sec-a", role: "secretary", systemPrompt: "s" });
+			const s2 = runtime.createSession({ id: "sec-b", role: "secretary", systemPrompt: "s" });
+			const sched = new Scheduler(runtime.getDatabase());
+
+			const c1 = createScheduleFromForm(sched, s1.id, {
+				name: "晨间简报",
+				message: "整理今日待办",
+				action: "notify",
+				preset: "daily",
+				timeOfDay: "09:00",
+				timezone: "Asia/Shanghai",
+			});
+			expect(c1.ok).toBe(true);
+			const c2 = createScheduleFromForm(sched, s2.id, {
+				name: "目录巡检",
+				message: "检查周报改动，有变化再通知",
+				action: "run",
+				preset: "weekdays",
+				timeOfDay: "17:00",
+				timezone: "Asia/Shanghai",
+			});
+			expect(c2.ok).toBe(true);
+
+			const all = listAllSchedules(runtime, sched);
+			expect(all.length).toBe(2);
+			expect(all.map((x) => x.ownerSessionId).sort()).toEqual(["sec-a", "sec-b"]);
+
+			if (c1.ok) {
+				// Pause with valid revision works; stale revision is rejected.
+				expect(
+					updateScheduleFromForm(sched, s1.id, c1.schedule.id, c1.schedule.revision, { enabled: false }).ok,
+				).toBe(true);
+				expect(
+					updateScheduleFromForm(sched, s1.id, c1.schedule.id, c1.schedule.revision, { enabled: true }).ok,
+				).toBe(false);
+				expect(cancelScheduleById(sched, s1.id, c1.schedule.id).ok).toBe(true);
+			}
+		} finally {
+			await runtime.close();
+		}
+	});
+
+	it("searches, lists, and deletes active memories without exposing deleted bodies", async () => {
+		const { runtime } = openRuntime({
+			dbPath: ":memory:",
+			defaultModel: {
+				id: "m",
+				name: "m",
+				api: "openai-responses",
+				provider: "t",
+				baseUrl: "http://127.0.0.1:1/v1",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 128_000,
+				maxTokens: 1024,
+			},
+		});
+		try {
+			const sec = runtime.createSession({ id: "sec-1", role: "secretary", systemPrompt: "s" });
+			const eventId = runtime.getLatestEventId() ?? 1;
+			const store = new MemoryStore(runtime.getDatabase());
+			const writeRes = store.upsert(
+				{
+					key: "report-style",
+					title: "周报风格",
+					content: "以后周报都用简洁要点",
+					userQuote: "以后周报都用简洁要点",
+					kind: "preference",
+					pinned: true,
+				},
+				{ sourceSessionId: sec.id, sourceRunId: "run-1", acceptEventId: eventId, originMessageId: 1 },
+			);
+			expect(writeRes.ok).toBe(true);
+
+			const list1 = listActiveMemoriesView(runtime, store, true);
+			expect(list1.items.length).toBe(1);
+			const searchHit = listActiveMemoriesView(runtime, store, true, "周报");
+			expect(searchHit.items.length).toBe(1);
+			expect(searchHit.items[0].content).toContain("简洁要点");
+
+			const delRes = deleteMemoryView(runtime, store, "report-style", "sec-1");
+			expect(delRes.ok).toBe(true);
+			const afterDel = listActiveMemoriesView(runtime, store, true, "周报");
+			expect(afterDel.items.length).toBe(0);
+		} finally {
+			await runtime.close();
+		}
 	});
 });
 
