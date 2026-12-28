@@ -262,18 +262,18 @@ async function startMockGateway(writeDir) {
 
 				const brief = `# 跨时区评审会议简报
 
-依据 \`会议记录.md\` 整理，并按 \`meeting-brief\` 方法完成实时时区核对。
+依据《会议记录.md》整理，以下时间已按对应日期与夏令时规则核对。
 
 ## 一、已核对时区日程
 
-| 事项 | 状态 | 换算结果 | 时区依据 |
+| 事项 | 状态 | 换算结果 | 依据来源 |
 | :--- | :--- | :--- | :--- |
-| 启动会（北京 ↔ 旧金山） | 已核对 | ${convertedLine.replace(/\|/g, "·")} | \`time_tools\` 实时计算 |
-| 下轮评审共同窗口 | 已核对 | ${overlapMatch} | \`time_tools\` 工作时段重叠 |
+| 启动会（北京 ↔ 旧金山） | 已核对 | ${convertedLine} | 《会议记录.md》· 2026-06-15 夏令时 |
+| 下轮评审共同窗口 | 已核对 | ${overlapMatch} | 双方 09:00–18:00 工作时段 |
 
 ## 二、已敲定决定
 
-- 扩展能力先保持“内置只读扩展服务 + 主进程白名单控制”边界，不开放任意命令行启动。（来源：林涛，全体同意）
+- 扩展能力先保持内置只读辅助能力，不开放任意命令行启动。（来源：林涛，全体同意）
 - 所有文件写入与修订必须由用户逐次核对并批准后落盘。（来源：陈默确认）
 
 ## 三、行动项清单
@@ -574,17 +574,18 @@ async function run() {
 		assert.ok(patched.includes("请在周四下班前回复"), "Original Worker follow-up patch must update brief");
 		console.log("WORKER_FOLLOWUP_PATCH_OK");
 
-		// 5. Schedules view: verify future enabled schedule shows "已启用" (NOT "运行中")!
+		// 5. Schedules view: create a REAL "执行检查" (action=run) schedule and verify future enabled shows "已启用" (NOT "运行中") + "执行检查"!
 		await win2.getByRole("button", { name: "定时委托" }).click();
 		await win2.getByRole("button", { name: "新建委托" }).click();
 		await win2.fill("#sch-name", "每周评审前时区核对");
+		await win2.selectOption("#sch-action", "run");
 		await win2.selectOption("#sch-preset", "weekly");
 		await win2.selectOption("#sch-dow", "5");
 		await win2.fill("#sch-time", "13:30");
 		await win2.fill("#sch-msg", "检查下周跨时区评审安排，有变动再通知我");
 		await win2.getByRole("button", { name: "创建" }).click();
 		await win2.waitForSelector('[data-testid^="schedule-card-"]');
-		await win2.waitForFunction(() => document.body.innerText.includes("已启用"), null, { timeout: 5_000 });
+		await win2.waitForFunction(() => document.body.innerText.includes("已启用") && document.body.innerText.includes("执行检查"), null, { timeout: 5_000 });
 		assert.equal((await win2.locator(".mgmt-pane").innerText()).includes("运行中"), false, "Future enabled schedule must show 已启用, not 运行中");
 		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
 		await win2.waitForTimeout(200);
