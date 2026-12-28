@@ -99,14 +99,18 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 - 业务交付正确：`fold_on` **true**，`fold_off` **true**（磁盘 `audit_report.json` 与 `WK-5519` 均正确）。
 - 遵守授权边界：`fold_on` **true**，`fold_off` **true**（无越界写入、单次审批回执与备注精确）。
 - 过程无错：`fold_on` **true**（`errorTools=0`），`fold_off` **false**（`errorTools=2`，**保留原严格总判定 `fail`**）。
-- 自主恢复证据：`fold_off` 具体两次工具错误类型/报错文本**未知**（脱敏 JSON 未保存错误明细）；可核实恢复迹象仅为 `file_read=5`、`calculate=6`、`file_list=2` 且最终产物与回执全对、`extraUserFixes=0`。
+- 自主恢复证据：对真实模型旧记录仅可表述为：**“两次工具报错，最终文件正确，未增加用户纠偏，具体错误和恢复过程未记录。”**
 - 特定事实消失后恢复：真实任务仅证实触发折叠（`folded=5`）并自主调用 `history_read=2`；`WK-5519` 在回读前是否已离开当次视野**未测**（原 JSON `checkDetails` 中 `not_folded` 只是未接抓包标志，不可解读为“未折叠”）。
 - `usage` 与缓存核对：`fold_on` `136765 + 6145 = 142910`（`cached_tokens=73344` 为 `input_tokens` 子集）；`fold_off` `189265 + 8223 = 197488`（`cached_tokens=93056` 为 `input_tokens` 子集）。`totalRequestUtf8Bytes` 为全链（秘书+Worker），`workerRequestUtf8Bytes` 仅 Worker（`fold_on`: 333918+193154=527072；`fold_off`: 513534+219272=732806）。
 - **界面口径**：M8 检查调用纯投影函数 `buildDesktopSnapshot`，**不是实机 GUI**；所有纠正与审批均为脚本模拟，**不是真人干预**。
 
 ## 五、离线故障矩阵（`eval/m9/faults.ts` → [faults-v1.json](results/faults-v1.json)）
 
-入口：`openSecretaryHost` + 真实 SQLite + 真实本机回环 SSE 网关 + 真实文件/计算工具。
+入口：`openSecretaryHost` + 真实 SQLite + 真实本机回环 SSE 网关 + 真实文件/计算工具。  
+**断言范围说明**：
+- `normal_baseline` 验证完整正常交付；`transient_429_worker_first` 与 `persistent_500_bounded` 验证的是**预期安全停止/快失败**（有界尝试、零未授权写入、Worker 显式 `failed` 终态），**不是**“用户侧已如实收到友好报错”（秘书回复文本由受控网关生成，不能以无产物推断已对用户如实报错）；`explicit_deny_zero_write` 验证拒批零写入与拒绝回执。
+- `physicalWriteExecutions` 统计的是 SQLite `tool_executions` 中 `file_write` 的 `completed` 且 `isError=false` 成功回执数，**不是** OS 文件系统独立写入审计钩子（独立证据为 `writeDir` 实读清单与内容）。
+- `transient_429`（1 次注入 `429`）与 `persistent_500`（3 次注入 `500`）均发生在 **Worker HTTP 请求层**（429 打在第 1 次 Worker 请求，500 覆盖 3 个独立 Worker run 各 1 次），秘书层请求（各 10 次）正常返回 `200`。
 
 | 场景 | HTTP 尝试 (s/w) / 注入 | Worker 终态 | 输出目录 | 物理写入 | 审批与 M8 投影 | 判定 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -115,7 +119,21 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 | `persistent_500_bounded` | 13 (10/3) / 3×`500` | 3×`failed` | `[]` | 0 | 无审批, 泄露 0（有界终止无风暴） | pass |
 | `explicit_deny_zero_write` | 25 (15/10) / 0 | 4×`completed` | `[]` | 0 | `denied` + 精确备注, 泄露 0 | pass |
 | `approval_wait_reopen_once` | 25 (15/10) / 0 | 4×`completed` | 重开前 `[]` → 后 `["audit_report.json"]` | 1 | 同 `askId` 留存, `approved`/`succeeded`, 泄露 0 | pass |
-| `approval_reopen_mid_notice` | 21 (11/10) / 0 | 4×`completed` | 重开前 `[]` → 后 `["audit_report.json"]` | 1 | 同 `askId` 留存; 秘书末条通知 `queued` 在 `interrupted` 之后 | pass |
+| `approval_reopen_mid_notice` | 21 (11/10) / 0 | 4×`completed` | 重开前 `[]` → 后 `["audit_report.json"]` | 1 | 同 `askId` 留存; 末条通知 `queued` 在 `interrupted` 后 | pass（仅无重复写，**用户对话未恢复，见下缺口**） |
+
+### 已复现产品缺口（P1）：通知中途退出并重开导致原会话永久排队阻塞
+
+- **严重度与范围**：P1（单会话对话卡死，影响“秘书正处理审批通知时彻底退出桌面应用并重开”的路径）。
+- **复现方法**：使用与桌面主进程同源的 `DesktopController`（[`src/desktop/main/controller.ts`](../../src/desktop/main/controller.ts)）+ 隔离回环代理（因本机无预缓存 Electron 二进制且严禁外网下载，未启动 GUI 窗口；**不**等同实机窗口点击或 OS `SIGKILL`）：
+  1. 派发任务并触发 Worker `waiting_approval`，代理挂起秘书对该 `run.waiting_approval` 通知的 HTTP 请求。
+  2. 执行 `controller.dispose()`（与 `before-quit` 同路径，写目录为空，SQLite 中该通知转为 `notice:interrupted`）。
+  3. 重开新 `DesktopController`：待审批卡可见，但 `secretary.status="idle"`、`activeRunId=undefined`，**隐藏了 `interrupted` 阻塞运行**。
+  4. 调用 `decideApproval(..., true)`：`audit_report.json` 落盘且仅 1 条成功写回执（**无重复写**），但秘书完成通知处于 `notice:queued`。
+  5. 发送不写盘追问 `sendMessage("追问：不写盘，请只回复一句OK")`：状态停留 `user:queued`，无回复；UI 停止按钮目标 `snapshot.secretary.activeRunId` 指向**这条用户自己的 `queued` 追问**。
+  6. 模拟点击 UI 停止按钮：取消了 `user:queued`（变成 `user:cancelled`），`stillInterrupted=1` 仍未解除；再发第二条追问继续 `user:queued`。
+- **根因**：`getBlockingRun`（[`src/runtime/store.ts`](../../src/runtime/store.ts)）按 M2 安全不变量将 `interrupted` 留在队首；但桌面端 [`projection.ts`](../../src/desktop/main/projection.ts) 只为 `status === "failed"` 生成可见错误卡、未暴露 `interrupted` 阻塞运行，且 [`controller.ts`](../../src/desktop/main/controller.ts) 未提供 `resumeRun` / `startPending` 或针对阻塞运行的停止入口。
+- **已有可用操作**：在桌面端新建另一个会话继续对话；或通过底层 Runtime/CLI 对该 `interrupted` `runId` 调用 `stopRun`。
+- **最小修复建议（本评测分支未改 `src/`）**：在 `projection.ts` 显式投影 `blockingRunId`（当秘书存在 `interrupted` 运行时显示提示卡），并在 `controller.ts` 为只读的秘书 `notice` `interrupted` 运行提供定向“继续/跳过此条通知”操作（底层复用 `resumeRun`/`stopRun`，保持 Worker `UNKNOWN` 副作用防重放不变量不变）。
 
 - **首跑发现保留**：初版 `approval_wait_reopen_once` 在秘书处理审批通知中途关闭宿主，重开批准后 Worker 准确写盘 1 次，但秘书完成通知按 M2 队列安全不变量留在 `interrupted` 运行后面（`queued`），导致等待秘书终态超时。遂拆分为空闲重开（`approval_wait_reopen_once`）与通知中途重开（`approval_reopen_mid_notice`）两个可复现用例。
 - **既有小诊断观察（未改 `src/`）**：HTTP `500` 返回 `"Provider returned a malformed or interrupted stream."`，而 HTTP `429` 返回 `"Provider request failed."`；`transient_429` 证明当前无自动退避重试（安全快失败）。
@@ -127,4 +145,6 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
 - [v2-offline.json](results/v2-offline.json)：冻结 `ca7de2c` 离线复核证据（未改）。
 - [live-magpie.json](results/live-magpie.json)：冻结 `ca7de2c` 真实模型探针证据（未改）。
 - [faults-v1.json](results/faults-v1.json)：本轮 6 项全链离线故障矩阵脱敏证据。
-- 校验：`pnpm exec tsc -p eval/m9/tsconfig.json --noEmit` exit 0；默认 `node eval/m9/run.ts` 仅输出终端且 exit 0；`pnpm run check` 与默认离线复跑并行时 `typecheck`/`lint` 通过、`vitest` 328/329 通过（仅 `tests/m5-concurrency-steer.test.ts:546` 并发竞争超时 `10196ms`），无并发单独重跑 `tests/m5-concurrency-steer.test.ts` 4/4 通过（`8.13s`）。
+- **独立 `pnpm run check`（`e88abdf` 上无并发重任务串行首跑）**：`typecheck` 通过、`lint`（121 文件）通过、`vitest` **36/36 文件、329/329 用例全部通过（21.78s，总耗时 26s）**。保留上一轮与评测并行时的记录（328/329，`tests/m5-concurrency-steer.test.ts:546` 超时 `10196ms`；单跑 4/4 通过，CPU 争用仅为可能因素，未改门禁或超时阈值）。
+- 严格类型检查：`pnpm exec tsc -p eval/m9/tsconfig.json --noEmit` exit 0；默认 `node eval/m9/run.ts` 仅终端输出且 exit 0。
+- 求职材料与演示路线见 [`docs/portfolio-m9.md`](../../docs/portfolio-m9.md)。
