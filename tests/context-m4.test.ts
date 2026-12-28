@@ -528,9 +528,10 @@ describe("M4 Context utilities & recall safety", () => {
 			secretarySessionId: sec.id,
 			workerSystemPrompt: "w",
 			createWorkerBinding: () => ({ tools: [] }),
+			maxResponseChars: 8_000,
 		});
 		const sr = secTools.find((t) => t.tool.name === "session_read")!;
-		const out = await sr.tool.execute("sr_huge", { sessionId: wrk.id, maxResponseChars: 8_000 });
+		const out = await sr.tool.execute("sr_huge", { sessionId: wrk.id });
 		const rawJson = (out.content[0] as any).text as string;
 		expect(rawJson.length).toBeLessThanOrEqual(8_000);
 		const parsed = JSON.parse(rawJson);

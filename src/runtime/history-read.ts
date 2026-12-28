@@ -198,15 +198,13 @@ export function createHistoryReadTool(options: {
 	) => ToolResultRecallResponse;
 }): RuntimeToolSpec {
 	const parameters = obj({
-		ref: opt(str({ minLength: 1, description: '稳定工具结果引用，格式 "msg:<id>"（推荐，取自折叠占位符）。' })),
-		runId: opt(str({ minLength: 1, description: "与 toolCallId 成对使用以定位唯一工具结果。" })),
-		toolCallId: opt(str({ minLength: 1, description: "不能单独使用（跨 Run 可重用），必须与 runId 成对传入。" })),
-		offset: opt(int({ minimum: 0, description: "可选：按 Unicode 码点偏移分页读取（默认 0，不拆分 emoji）。" })),
+		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"（取自折叠占位符）。' }),
+		offset: opt(int({ minimum: 0, description: "码点偏移（默认 0）。" })),
 		maxChars: opt(
 			int({
 				minimum: 1,
 				maximum: MAX_HISTORY_READ_MAX_CHARS,
-				description: `可选：单页最大码点数（默认 ${DEFAULT_HISTORY_READ_MAX_CHARS}，上限 ${MAX_HISTORY_READ_MAX_CHARS}）。`,
+				description: `单页最大码点数（默认 ${DEFAULT_HISTORY_READ_MAX_CHARS}，上限 ${MAX_HISTORY_READ_MAX_CHARS}）。`,
 			}),
 		),
 	});
@@ -216,13 +214,12 @@ export function createHistoryReadTool(options: {
 		tool: {
 			name: HISTORY_READ_TOOL_NAME,
 			label: "Read Own History Result",
-			description:
-				'按稳定引用 ref="msg:<id>" 或 (runId, toolCallId) 分页回读本会话已落盘且脱敏的历史工具结果（仅限自身会话，无法访问其他会话或未脱敏数据）。',
+			description: '按 ref="msg:<id>" 分页回读本会话已脱敏的历史工具结果。',
 			parameters,
 			execute: async (_toolCallId, params) => {
 				const res = options.readToolResult(
 					options.sessionId,
-					{ ref: params.ref, runId: params.runId, toolCallId: params.toolCallId },
+					{ ref: params.ref },
 					{ offset: params.offset, maxChars: params.maxChars },
 				);
 				if (!res.ok) {
