@@ -145,12 +145,16 @@ export class SecretaryCoordinator {
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
+			enableHistoryRead: false,
 		});
 
 		// Rebind owned workers strictly with current authorized execution tools (zero session_*).
 		const workers = this.runtime.listSessions({ parentSessionId: session.id, role: "worker" });
 		for (const worker of workers) {
-			this.runtime.configureSession(worker.id, this.createWorkerBinding());
+			this.runtime.configureSession(worker.id, {
+				...this.createWorkerBinding(),
+				enableHistoryRead: true,
+			});
 		}
 
 		return session;

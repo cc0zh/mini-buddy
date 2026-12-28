@@ -1139,6 +1139,31 @@ export class RuntimeStore {
 	}
 
 	/**
+	 * Strictly session-scoped lookup for a persisted `toolResult` row.
+	 * Never crosses sessions and never accepts a bare `toolCallId` without `runId`.
+	 */
+	getToolResultMessage(
+		sessionId: string,
+		query: { messageId?: number; runId?: string; toolCallId?: string },
+	): StoredMessageRecord | undefined {
+		if (query.messageId !== undefined) {
+			const row = this.db
+				.prepare("SELECT * FROM messages WHERE session_id = ? AND id = ? AND role = 'toolResult' LIMIT 1")
+				.get(sessionId, query.messageId) as Record<string, any> | undefined;
+			return row ? mapMessage(row) : undefined;
+		}
+		if (query.runId && query.toolCallId) {
+			const row = this.db
+				.prepare(
+					"SELECT * FROM messages WHERE session_id = ? AND run_id = ? AND tool_call_id = ? AND role = 'toolResult' LIMIT 1",
+				)
+				.get(sessionId, query.runId, query.toolCallId) as Record<string, any> | undefined;
+			return row ? mapMessage(row) : undefined;
+		}
+		return undefined;
+	}
+
+	/**
 	 * Atomically consume an approval grant (if `expectedApprovalArgsHash` is set) AND write
 	 * the durable `tool_executions` intent row in ONE short transaction (no crash gap!).
 	 */

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMessage } from "@earendil-works/pi-ai";
+import {
+	type ContextStrategy,
+	createReadOnlyFoldStrategy,
+	formatToolResultRef,
+	type ToolResultRefInfo,
+} from "../context/index.ts";
 import type { Agent, AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "../engine/index.ts";
 import {
 	type AgentExecutionLimits,
@@ -9,6 +15,15 @@ import {
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
+import {
+	buildToolResultRecallView,
+	createHistoryReadTool,
+	HISTORY_READ_TOOL_NAME,
+	normalizeRecallQuery,
+	type ToolResultRecallPaging,
+	type ToolResultRecallQuery,
+	type ToolResultRecallResponse,
+} from "./history-read.ts";
 import { acquireOwnerLock, type OwnerLockHandle } from "./owner-lock.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import { RuntimeStore } from "./store.ts";
@@ -56,6 +71,8 @@ interface ResolvedBinding {
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
 	questionTtlMs?: number;
+	enableHistoryRead?: boolean;
+	contextStrategy?: ContextStrategy | false;
 }
 
 interface PendingSteer {
@@ -164,6 +181,7 @@ export class Runtime {
 	private readonly defaultQuestionTtlMs?: number;
 	private readonly defaultApprovalTtlMs?: number;
 	private readonly maxConcurrentRuns: number;
+	private readonly defaultContextStrategy: ContextStrategy | undefined;
 
 	private readonly bindings = new Map<string, ResolvedBinding>();
 	private readonly activatedSessions = new Set<string>();
@@ -186,6 +204,8 @@ export class Runtime {
 		this.defaultLimits = options.defaultLimits;
 		this.defaultQuestionTtlMs = options.defaultQuestionTtlMs;
 		this.defaultApprovalTtlMs = options.defaultApprovalTtlMs;
+		this.defaultContextStrategy =
+			options.contextStrategy === false ? undefined : (options.contextStrategy ?? createReadOnlyFoldStrategy());
 		const cap = options.maxConcurrentRuns ?? 4;
 		if (!Number.isSafeInteger(cap) || cap <= 0) {
 			throw new Error(`Invalid maxConcurrentRuns: expected positive integer, got ${cap}.`);
@@ -383,6 +403,8 @@ export class Runtime {
 			streamFn: options.streamFn ?? this.defaultStreamFn,
 			fetch: options.fetch ?? this.defaultFetch,
 			questionTtlMs: options.questionTtlMs ?? this.defaultQuestionTtlMs,
+			enableHistoryRead: options.enableHistoryRead,
+			contextStrategy: options.contextStrategy,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -402,6 +424,8 @@ export class Runtime {
 			streamFn: binding.streamFn ?? prev.streamFn,
 			fetch: binding.fetch ?? prev.fetch,
 			questionTtlMs: binding.questionTtlMs ?? prev.questionTtlMs,
+			enableHistoryRead: binding.enableHistoryRead ?? prev.enableHistoryRead,
+			contextStrategy: binding.contextStrategy !== undefined ? binding.contextStrategy : prev.contextStrategy,
 		});
 	}
 
@@ -443,6 +467,34 @@ export class Runtime {
 	getHistory(sessionId: string): StoredMessageRecord[] {
 		this.assertOpen();
 		return this.store.listMessages(sessionId);
+	}
+
+	/**
+	 * Strictly session-scoped, paginated recall of an already-persisted (sanitized) `toolResult`.
+	 * Requires stable `ref: "msg:<id>"` or composite `(runId, toolCallId)` — never bare `toolCallId`.
+	 */
+	readStoredToolResult(
+		sessionId: string,
+		query: ToolResultRecallQuery,
+		paging: ToolResultRecallPaging = {},
+	): ToolResultRecallResponse {
+		this.assertOpen();
+		const normalized = normalizeRecallQuery(query);
+		if (!normalized.ok) {
+			return { ok: false, code: "INVALID_REF", error: normalized.error };
+		}
+		const record = this.store.getToolResultMessage(sessionId, normalized);
+		if (!record) {
+			return {
+				ok: false,
+				code: "NOT_FOUND_OR_DENIED",
+				error: "Tool result not found in the authorized session scope.",
+			};
+		}
+		return {
+			ok: true,
+			view: buildToolResultRecallView(record, paging, this.redactor),
+		};
 	}
 
 	getRun(sessionId: string, runId: string): RunRecord | undefined {
@@ -1521,10 +1573,35 @@ export class Runtime {
 		return true;
 	}
 
+	private resolveContextStrategy(binding: ResolvedBinding): ContextStrategy | undefined {
+		if (binding.contextStrategy === false) return undefined;
+		return binding.contextStrategy ?? this.defaultContextStrategy;
+	}
+
+	private shouldIncludeHistoryRead(session: SessionRecord, binding: ResolvedBinding): boolean {
+		if (binding.enableHistoryRead === true) return true;
+		if (binding.enableHistoryRead === false) return false;
+		if (session.role === "secretary") return false;
+		return this.resolveContextStrategy(binding) !== undefined;
+	}
+
 	private buildWrappedTools(ctx: ActiveRunContext, binding: ResolvedBinding): AgentTool<any>[] {
 		const specs = [...binding.tools];
 		if (!specs.some((s) => s.tool.name === ASK_USER_TOOL_NAME)) {
 			specs.push({ tool: createAskUserTool() });
+		}
+		const session = this.store.getSession(ctx.sessionId);
+		if (
+			session &&
+			this.shouldIncludeHistoryRead(session, binding) &&
+			!specs.some((s) => s.tool.name === HISTORY_READ_TOOL_NAME)
+		) {
+			specs.push(
+				createHistoryReadTool({
+					sessionId: ctx.sessionId,
+					readToolResult: (sid, query, paging) => this.readStoredToolResult(sid, query, paging),
+				}),
+			);
 		}
 		return specs.map((spec) => ({
 			...spec.tool,
@@ -1720,7 +1797,22 @@ export class Runtime {
 	private launchRun(run: RunRecord, kind: "prompt" | "continue"): void {
 		const binding = this.getBinding(run.sessionId);
 		const session = this.store.getSession(run.sessionId)!;
-		const history = this.store.listMessages(run.sessionId).map((m) => m.message);
+		const historyRows = this.store.listMessages(run.sessionId);
+		const history = historyRows.map((m) => m.message);
+		const refByMessageObj = new WeakMap<AgentMessage, ToolResultRefInfo>();
+		const registerHistoryRows = (rows: readonly StoredMessageRecord[]) => {
+			for (const row of rows) {
+				if (row.role === "toolResult") {
+					refByMessageObj.set(row.message, {
+						ref: formatToolResultRef(row.id),
+						messageId: row.id,
+						...(row.runId ? { runId: row.runId } : {}),
+						...(row.toolCallId ? { toolCallId: row.toolCallId } : {}),
+					});
+				}
+			}
+		};
+		registerHistoryRows(historyRows);
 
 		const remTurns = run.maxTurns - run.turnsUsed;
 		const remToolCalls = run.maxToolCalls - run.toolCallsUsed;
@@ -1801,6 +1893,24 @@ export class Runtime {
 		agent.sessionId = run.sessionId;
 		if (history.length > 0) agent.state.messages = history;
 		ctx.agent = agent;
+
+		const contextStrategy = this.resolveContextStrategy(binding);
+		const canRecall =
+			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
+			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
+		if (contextStrategy) {
+			agent.transformContext = async (messages, signal) => {
+				if (signal?.aborted) return messages;
+				const transformed = contextStrategy.transform({
+					sessionId: ctx.sessionId,
+					role: session.role,
+					messages,
+					canRecall,
+					resolveToolResultRef: (msg) => refByMessageObj.get(msg),
+				});
+				return transformed.messages;
+			};
+		}
 
 		// Wrap prepareRequest: mark consumed steers `sent_to_model` and persist `turns_used`.
 		const origPrepareRequest = agent.prepareRequest;
@@ -1945,7 +2055,13 @@ export class Runtime {
 				if (ctx.suspend && msg.toolCallId === ctx.suspend.toolCallId) {
 					return;
 				}
-				this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
+				const stored = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
+				refByMessageObj.set(msg, {
+					ref: formatToolResultRef(stored.id),
+					messageId: stored.id,
+					...(stored.runId ? { runId: stored.runId } : {}),
+					...(stored.toolCallId ? { toolCallId: stored.toolCallId } : {}),
+				});
 				return;
 			}
 
@@ -1967,8 +2083,9 @@ export class Runtime {
 						ctx.lastErrorMessage = "Transcript has unpaired tool calls; refusing to continue.";
 						return;
 					}
-					const freshHistory = this.store.listMessages(ctx.sessionId).map((m) => m.message);
-					agent.state.messages = freshHistory;
+					const freshRows = this.store.listMessages(ctx.sessionId);
+					registerHistoryRows(freshRows);
+					agent.state.messages = freshRows.map((m) => m.message);
 					// Re-inject persisted unconsumed `accepted` steers via Pi's native steer() queue!
 					const unconsumed = this.store.rebindAcceptedInputsEpoch(ctx.sessionId, ctx.runId, ctx.epoch);
 					for (const inp of unconsumed) {

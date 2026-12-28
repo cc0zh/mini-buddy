@@ -1,0 +1,92 @@
+import type { AgentMessage } from "../engine/index.ts";
+
+/**
+ * Distinct measurement units for context sizing.
+ * Never conflate UTF-8 bytes, UTF-16 code units (`string.length`),
+ * `pi-ai` heuristic token estimates (`chars / 3.5`), and real provider usage.
+ */
+export interface TextMetrics {
+	utf8Bytes: number;
+	chars: number;
+	piAiEstTokens: number;
+}
+
+export interface ToolResultRefInfo {
+	/** Stable canonical reference string: `msg:<sqlite_messages_id>`. */
+	ref: string;
+	messageId: number;
+	runId?: string;
+	toolCallId?: string;
+}
+
+export interface ToolResultSourceMeta {
+	contentTrust: "untrusted_external_web" | "tool_output";
+	originalTruncated?: boolean;
+	persistedTruncated?: boolean;
+	legacyTruncatedJson?: boolean;
+	fields: Record<string, string | number | boolean>;
+}
+
+export interface ContextFoldPolicy {
+	/** Enable or disable folding while keeping the strategy wired. Defaults to `true`. */
+	enabled?: boolean;
+	/** Number of most recent tool-result groups kept verbatim. Defaults to `2`. */
+	keepRecentToolTurns?: number;
+	/**
+	 * Number of most recent `history_read` tool results kept verbatim
+	 * (in addition to `keepRecentToolTurns`) so recalled content is never
+	 * folded before the model finishes using it. Defaults to `2`.
+	 */
+	keepRecentHistoryReads?: number;
+	/** Only fold read-only tool results strictly longer than this character count. Defaults to `1_200`. */
+	foldThresholdChars?: number;
+	/**
+	 * Allowlist of read-only, recallable tool names eligible for folding.
+	 * Write/patch/approval/ask/delegation tools are never folded by default.
+	 */
+	eligibleTools?: readonly string[];
+}
+
+export interface ContextTransformInput {
+	sessionId: string;
+	role?: string;
+	messages: readonly AgentMessage[];
+	/**
+	 * Resolve a persisted canonical reference for a `toolResult` message.
+	 * Fail-safe: when `undefined` is returned, the result MUST NOT be folded.
+	 */
+	resolveToolResultRef: (message: AgentMessage) => ToolResultRefInfo | undefined;
+	/**
+	 * Optional check indicating whether the current session actually has a tool
+	 * capable of recalling folded results (e.g. `history_read` for Worker or
+	 * `session_read` for Secretary). When false, folding is skipped so the model
+	 * is never stranded without recall.
+	 */
+	canRecall?: boolean;
+}
+
+export interface ContextTransformStats {
+	foldedCount: number;
+	protectedCount: number;
+	missingRefCount: number;
+	legacyTruncatedJsonCount: number;
+	originalChars: number;
+	transformedChars: number;
+	originalUtf8Bytes: number;
+	transformedUtf8Bytes: number;
+}
+
+export interface ContextTransformResult {
+	messages: AgentMessage[];
+	stats: ContextTransformStats;
+}
+
+/**
+ * Replaceable Context module contract consumed by `Runtime`.
+ * Implementations transform ONLY the outbound model view for the current turn
+ * and MUST NOT mutate the input messages or persisted Runtime history.
+ */
+export interface ContextStrategy {
+	readonly name: string;
+	transform(input: ContextTransformInput): ContextTransformResult;
+}

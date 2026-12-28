@@ -1,4 +1,14 @@
 export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from "./ask-gate.ts";
+export {
+	createHistoryReadTool,
+	DEFAULT_HISTORY_READ_MAX_CHARS,
+	HISTORY_READ_TOOL_NAME,
+	MAX_HISTORY_READ_MAX_CHARS,
+	type ToolResultRecallPaging,
+	type ToolResultRecallQuery,
+	type ToolResultRecallResponse,
+	type ToolResultRecallView,
+} from "./history-read.ts";
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
 export { openRuntime, Runtime } from "./runtime.ts";

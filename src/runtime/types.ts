@@ -1,4 +1,5 @@
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
+import type { ContextStrategy } from "../context/index.ts";
 import type { AgentMessage, AgentTool, AgentToolResult, StreamFn } from "../engine/index.ts";
 import type { AgentExecutionLimits } from "../model/index.ts";
 
@@ -237,6 +238,10 @@ export interface SessionExecutionBinding {
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
 	questionTtlMs?: number;
+	/** Explicitly enable or disable the self-scoped `history_read` recall tool for this session. */
+	enableHistoryRead?: boolean;
+	/** Optional per-session Context strategy override (`false` disables folding). */
+	contextStrategy?: ContextStrategy | false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {
@@ -344,6 +349,11 @@ export interface RuntimeOptions {
 	defaultApprovalTtlMs?: number;
 	maxConcurrentRuns?: number;
 	redactSecrets?: readonly string[];
+	/**
+	 * Optional Context strategy applied right before model calls via Pi's `transformContext` hook.
+	 * Defaults to `createReadOnlyFoldStrategy()`. Pass `false` to send raw unbounded history (e.g. baseline comparisons).
+	 */
+	contextStrategy?: ContextStrategy | false;
 	now?: () => number;
 }
 
