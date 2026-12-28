@@ -1,4 +1,6 @@
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
@@ -70,6 +72,8 @@ export interface WebSearchProvider {
 		maxResults: number,
 		ctx: {
 			signal?: AbortSignal;
+			maxResponseBytes: number;
+			resolveHost: HostResolver;
 			fetchText: (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<SafeFetchResult>;
 		},
 	): Promise<{ ok: true; items: WebSearchResultItem[] } | { ok: false; code: string; message: string }>;
@@ -138,6 +142,40 @@ function isNonPublicIpv4(octets: [number, number, number, number]): boolean {
 	return false;
 }
 
+function expandIpv6ToBigInt(rawIp: string): bigint | undefined {
+	let ip = rawIp.trim().toLowerCase();
+	// Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1, ::127.0.0.1, 64:ff9b::127.0.0.1) to two hex groups.
+	const lastColon = ip.lastIndexOf(":");
+	if (lastColon !== -1 && ip.includes(".")) {
+		const v4 = parseIpv4Octets(ip.slice(lastColon + 1));
+		if (!v4) return undefined;
+		const hi = ((v4[0] << 8) | v4[1]).toString(16);
+		const lo = ((v4[2] << 8) | v4[3]).toString(16);
+		ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+	}
+	const halves = ip.split("::");
+	if (halves.length > 2) return undefined;
+	const left = halves[0] ? halves[0].split(":").filter((g) => g.length > 0) : [];
+	const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter((g) => g.length > 0) : [];
+	const missing = 8 - left.length - right.length;
+	if ((halves.length === 1 && left.length !== 8) || (halves.length === 2 && missing < 1)) return undefined;
+	const groups = halves.length === 2 ? [...left, ...Array<string>(missing).fill("0"), ...right] : left;
+	if (groups.length !== 8) return undefined;
+	let value = 0n;
+	for (const g of groups) {
+		if (!/^[0-9a-f]{1,4}$/.test(g)) return undefined;
+		value = (value << 16n) | BigInt(Number.parseInt(g, 16));
+	}
+	return value;
+}
+
+function inIpv6Prefix(value: bigint, prefixHex: string, bits: number): boolean {
+	const prefix = expandIpv6ToBigInt(prefixHex);
+	if (prefix === undefined) return true;
+	const shift = BigInt(128 - bits);
+	return value >> shift === prefix >> shift;
+}
+
 export function isNonPublicIp(rawIp: string): boolean {
 	const ip = rawIp
 		.trim()
@@ -150,25 +188,17 @@ export function isNonPublicIp(rawIp: string): boolean {
 		return oct ? isNonPublicIpv4(oct) : true;
 	}
 	if (family === 6) {
-		if (ip === "::" || ip === "::1" || ip === "0:0:0:0:0:0:0:0" || ip === "0:0:0:0:0:0:0:1") return true;
-		// IPv4-mapped IPv6 address (::ffff:a.b.c.d or ::ffff:xxxx:xxxx)
-		if (ip.startsWith("::ffff:")) {
-			const tail = ip.slice("::ffff:".length);
-			const v4 = parseIpv4Octets(tail);
-			if (v4) return isNonPublicIpv4(v4);
-			const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-			if (hexMatch) {
-				const hi = Number.parseInt(hexMatch[1], 16);
-				const lo = Number.parseInt(hexMatch[2], 16);
-				return isNonPublicIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
-			}
-			return true;
-		}
-		const firstGroup = Number.parseInt(ip.split(":")[0] || "0", 16);
-		if ((firstGroup & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-		if ((firstGroup & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-		if ((firstGroup & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-		if (ip.startsWith("2001:db8:") || ip.startsWith("2001:0db8:")) return true; // documentation
+		const value = expandIpv6ToBigInt(ip);
+		if (value === undefined) return true;
+		// Allow ONLY Global Unicast (2000::/3), and exclude every special/reserved/transition prefix conservatively.
+		if (!inIpv6Prefix(value, "2000::", 3)) return true; // covers ::/96, ::1, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 100::/64, fc00::/7, fe80::/10, fec0::/10, ff00::/8
+		if (inIpv6Prefix(value, "2001::", 32)) return true; // Teredo
+		if (inIpv6Prefix(value, "2001:2::", 48)) return true; // Benchmarking (RFC 5180)
+		if (inIpv6Prefix(value, "2001:10::", 28)) return true; // ORCHID
+		if (inIpv6Prefix(value, "2001:20::", 28)) return true; // ORCHIDv2
+		if (inIpv6Prefix(value, "2001:db8::", 32)) return true; // Documentation (RFC 3849)
+		if (inIpv6Prefix(value, "2002::", 16)) return true; // 6to4
+		if (inIpv6Prefix(value, "3fff::", 20)) return true; // Documentation (RFC 9637)
 		return false;
 	}
 	return true;
@@ -179,10 +209,96 @@ const defaultResolveHost: HostResolver = async (hostname: string) => {
 	return records.map((r) => r.address);
 };
 
+/**
+ * Node HTTP(S) transport pinned to pre-validated IP addresses via custom `lookup`.
+ * Prevents DNS rebinding TOCTOU while keeping the original hostname for TLS SNI and cert verification.
+ */
+function createPinnedNodeFetch(pinnedAddresses: readonly string[]): WebFetchFn {
+	const entries = pinnedAddresses.map((address) => ({ address, family: net.isIP(address) || 4 }));
+	const pinnedLookup = (
+		_hostname: string,
+		options: { all?: boolean },
+		callback: (err: NodeJS.ErrnoException | null, address: any, family?: number) => void,
+	) => {
+		if (entries.length === 0) {
+			callback(new Error("No validated IP addresses available."), "");
+			return;
+		}
+		if (options?.all) {
+			callback(null, entries);
+			return;
+		}
+		callback(null, entries[0].address, entries[0].family);
+	};
+
+	return (rawUrl, init) =>
+		new Promise<Response>((resolve, reject) => {
+			const url = new URL(rawUrl);
+			const mod = url.protocol === "https:" ? https : http;
+			const headers: Record<string, string> = {};
+			if (init.headers) {
+				const h = new Headers(init.headers);
+				h.forEach((v, k) => {
+					headers[k] = v;
+				});
+			}
+			const req = mod.request(
+				url,
+				{
+					method: init.method ?? "GET",
+					headers,
+					lookup: pinnedLookup as any,
+				},
+				(res) => {
+					const status = res.statusCode ?? 500;
+					const resHeaders = new Headers();
+					for (const [k, v] of Object.entries(res.headers)) {
+						if (v === undefined) continue;
+						if (Array.isArray(v)) {
+							for (const item of v) resHeaders.append(k, item);
+						} else {
+							resHeaders.set(k, v);
+						}
+					}
+					const body =
+						status === 204 || status === 304 || (status >= 300 && status < 400)
+							? null
+							: new ReadableStream<Uint8Array>({
+									start(controller) {
+										res.on("data", (chunk: Buffer) => controller.enqueue(chunk));
+										res.on("end", () => controller.close());
+										res.on("error", (err) => controller.error(err));
+									},
+									cancel() {
+										res.destroy();
+									},
+								});
+					resolve(new Response(body, { status, headers: resHeaders }));
+				},
+			);
+			const onAbort = () => {
+				req.destroy(init.signal?.reason instanceof Error ? init.signal.reason : new Error("Request aborted."));
+			};
+			if (init.signal) {
+				if (init.signal.aborted) {
+					onAbort();
+					return;
+				}
+				init.signal.addEventListener("abort", onAbort, { once: true });
+				req.on("close", () => init.signal?.removeEventListener("abort", onAbort));
+			}
+			req.on("error", reject);
+			if (init.body !== undefined && init.body !== null) {
+				req.write(init.body as any);
+			}
+			req.end();
+		});
+}
+
 export async function validatePublicHttpUrl(
 	rawUrl: string,
 	options: { allowedDomains?: readonly string[]; resolveHost?: HostResolver } = {},
-): Promise<{ ok: true; url: URL } | { ok: false; code: string; message: string }> {
+): Promise<{ ok: true; url: URL; addresses: readonly string[] } | { ok: false; code: string; message: string }> {
 	if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) {
 		return { ok: false, code: "INVALID_URL", message: "URL must be a non-empty string." };
 	}
@@ -235,7 +351,7 @@ export async function validatePublicHttpUrl(
 				message: `IP address "${hostname}" is private, loopback, or reserved.`,
 			};
 		}
-		return { ok: true, url: parsed };
+		return { ok: true, url: parsed, addresses: [hostname] };
 	}
 
 	const resolver = options.resolveHost ?? defaultResolveHost;
@@ -257,7 +373,7 @@ export async function validatePublicHttpUrl(
 			};
 		}
 	}
-	return { ok: true, url: parsed };
+	return { ok: true, url: parsed, addresses };
 }
 
 function isSupportedTextContentType(contentType: string): boolean {
@@ -320,7 +436,7 @@ async function safeFetchText(
 		timeoutMs: number;
 		maxRedirects: number;
 		maxResponseBytes: number;
-		fetchFn: WebFetchFn;
+		fetchFn?: WebFetchFn;
 		resolveHost: HostResolver;
 		headers: Record<string, string>;
 		signal?: AbortSignal;
@@ -351,7 +467,9 @@ async function safeFetchText(
 
 		let response: Response;
 		try {
-			response = await options.fetchFn(check.url.href, {
+			// Production requests pin the socket to the exact validated IP(s) via custom lookup.
+			const transport = options.fetchFn ?? createPinnedNodeFetch(check.addresses);
+			response = await transport(check.url.href, {
 				method: "GET",
 				redirect: "manual",
 				signal: combinedSignal,
@@ -543,7 +661,7 @@ export function createWebFetchTool(options: WebNetworkOptions): AgentTool<any, W
 	const maxRedirects = options.maxRedirects ?? DEFAULT_WEB_MAX_REDIRECTS;
 	const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_WEB_MAX_RESPONSE_BYTES;
 	const maxTextChars = options.maxTextChars ?? DEFAULT_WEB_MAX_TEXT_CHARS;
-	const fetchFn = options.fetch ?? globalThis.fetch;
+	const fetchFn = options.fetch;
 	const resolveHost = options.resolveHost ?? defaultResolveHost;
 
 	const parameters = obj({
@@ -712,7 +830,7 @@ export function createBraveSearchProvider(
 export function createTavilySearchProvider(
 	apiKeyEnv = "TAVILY_API_KEY",
 	env: NodeJS.ProcessEnv = process.env,
-	fetchFn: WebFetchFn = globalThis.fetch,
+	fetchFn?: WebFetchFn,
 	timeoutMs = DEFAULT_WEB_TIMEOUT_MS,
 ): WebSearchProvider {
 	return {
@@ -726,11 +844,17 @@ export function createTavilySearchProvider(
 					message: `Missing Tavily API key env var (${apiKeyEnv}).`,
 				};
 			}
+			const endpoint = "https://api.tavily.com/search";
+			const checked = await validatePublicHttpUrl(endpoint, { resolveHost: ctx.resolveHost });
+			if (!checked.ok) {
+				return { ok: false, code: checked.code, message: checked.message };
+			}
 			try {
 				const signal = ctx.signal
 					? AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)])
 					: AbortSignal.timeout(timeoutMs);
-				const res = await fetchFn("https://api.tavily.com/search", {
+				const transport = fetchFn ?? createPinnedNodeFetch(checked.addresses);
+				const res = await transport(checked.url.href, {
 					method: "POST",
 					redirect: "error",
 					signal,
@@ -739,9 +863,18 @@ export function createTavilySearchProvider(
 					body: JSON.stringify({ api_key: key, query, max_results: maxResults }),
 				});
 				if (!res.ok) {
+					await res.body?.cancel().catch(() => {});
 					return { ok: false, code: "HTTP_ERROR", message: `Tavily returned HTTP ${res.status}.` };
 				}
-				const parsed = (await res.json()) as {
+				const bounded = await readBoundedResponseText(res, ctx.maxResponseBytes);
+				if (bounded.truncated) {
+					return {
+						ok: false,
+						code: "BODY_TOO_LARGE",
+						message: `Tavily response exceeded maximum allowed size (${ctx.maxResponseBytes} bytes).`,
+					};
+				}
+				const parsed = JSON.parse(bounded.text) as {
 					results?: Array<{ title?: string; url?: string; content?: string }>;
 				};
 				const items: WebSearchResultItem[] = (parsed.results ?? [])
@@ -786,7 +919,7 @@ export function createWebSearchTool(options: WebSearchToolOptions): AgentTool<an
 	const timeoutMs = options.timeoutMs ?? DEFAULT_WEB_TIMEOUT_MS;
 	const maxRedirects = options.maxRedirects ?? DEFAULT_WEB_MAX_REDIRECTS;
 	const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_WEB_MAX_RESPONSE_BYTES;
-	const fetchFn = options.fetch ?? globalThis.fetch;
+	const fetchFn = options.fetch;
 	const resolveHost = options.resolveHost ?? defaultResolveHost;
 	const defaultMaxResults = Math.max(
 		1,
@@ -841,6 +974,8 @@ export function createWebSearchTool(options: WebSearchToolOptions): AgentTool<an
 			// Note: search endpoint itself must bypass the user's result-domain allowlist, while results are filtered by allowedDomains.
 			const outcome = await options.provider.search(q, cap, {
 				signal,
+				maxResponseBytes,
+				resolveHost,
 				fetchText: (url, headers, sig) =>
 					safeFetchText(url, {
 						allowedDomains: [],

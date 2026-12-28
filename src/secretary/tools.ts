@@ -284,35 +284,102 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 
 				const history = runtime.getHistory(worker.id);
 				const msgById = new Map(history.map((m) => [m.id, m]));
+				const readResultMeta = (resultMessageId: number | undefined): { code?: string; summary?: string } => {
+					if (resultMessageId === undefined) return {};
+					const m = msgById.get(resultMessageId);
+					if (!m || m.role !== "toolResult") return {};
+					const tr = m.message as ToolResultMessage;
+					const detailsObj =
+						typeof tr.details === "object" && tr.details !== null
+							? (tr.details as Record<string, unknown>)
+							: undefined;
+					const code = typeof detailsObj?.code === "string" ? detailsObj.code : undefined;
+					return {
+						...(code ? { code } : {}),
+						summary: truncate(extractMessageText(tr), maxPreview),
+					};
+				};
+
 				const executions = runtime.getToolExecutions(worker.id, params.runId).map((t) => {
-					let resultPreview: string | undefined;
-					if (t.resultMessageId !== undefined) {
-						const m = msgById.get(t.resultMessageId);
-						if (m && m.role === "toolResult") {
-							resultPreview = truncate(extractMessageText(m.message as ToolResultMessage), maxPreview);
-						}
-					}
+					const meta = readResultMeta(t.resultMessageId);
+					const outcomeStatus =
+						t.status === "completed"
+							? "succeeded"
+							: t.status === "error"
+								? "failed"
+								: t.status === "blocked"
+									? "blocked_before_execution"
+									: t.status === "denied"
+										? "denied"
+										: t.status === "unknown"
+											? "unknown"
+											: "in_flight";
 					return {
 						runId: t.runId,
 						toolCallId: t.toolCallId,
 						toolName: t.toolName,
 						status: t.status,
+						outcomeStatus,
 						attempt: t.attempt,
 						isError: t.isError,
+						...(t.approvalId ? { approvalId: t.approvalId } : {}),
+						...(meta.code ? { resultCode: meta.code } : {}),
 						argsSummary: t.argsSummary,
-						...(resultPreview !== undefined ? { resultPreview } : {}),
+						...(meta.summary !== undefined ? { resultPreview: meta.summary } : {}),
 						...(t.errorSummary ? { errorSummary: truncate(t.errorSummary, 300) } : {}),
 					};
 				});
 
-				const pending = runtime.getPendingRequests(worker.id, false).map((p) => ({
-					askId: p.id,
-					runId: p.runId,
-					kind: p.kind,
-					status: p.status,
-					prompt: truncate(p.prompt, 500),
-					canAnswerWithSessionAnswer: p.kind === "question" && p.status === "pending",
-				}));
+				const allRequests = runtime
+					.getPendingRequests(worker.id, true)
+					.filter((p) => (params.runId ? p.runId === params.runId : true));
+				const pending = allRequests
+					.filter((p) => p.status === "pending")
+					.map((p) => ({
+						askId: p.id,
+						runId: p.runId,
+						kind: p.kind,
+						status: p.status,
+						prompt: truncate(p.prompt, 500),
+						canAnswerWithSessionAnswer: p.kind === "question" && p.status === "pending",
+					}));
+				const approvalOutcomes = allRequests
+					.filter((p) => p.status !== "pending")
+					.slice(-20)
+					.map((p) => {
+						const linkedExec = executions.find(
+							(t) => t.approvalId === p.id || (t.runId === p.runId && t.toolCallId === p.toolCallId),
+						);
+						const meta = readResultMeta(p.resultMessageId);
+						const resultCode = meta.code ?? linkedExec?.resultCode;
+						const resultSummary = truncate(
+							meta.summary ?? linkedExec?.errorSummary ?? linkedExec?.resultPreview,
+							300,
+						);
+						const outcomeStatus =
+							p.status === "denied"
+								? "denied"
+								: p.status === "revoked"
+									? "revoked"
+									: p.status === "expired"
+										? "expired"
+										: p.status === "cancelled"
+											? "cancelled"
+											: (linkedExec?.outcomeStatus ?? p.status);
+						return {
+							askId: p.id,
+							runId: p.runId,
+							kind: p.kind,
+							status: p.status,
+							outcomeStatus,
+							toolCallId: p.toolCallId,
+							toolName: p.toolName,
+							...(p.decisionNote ? { decisionNote: truncate(p.decisionNote, 300) } : {}),
+							...(p.resolvedAt !== undefined ? { resolvedAt: p.resolvedAt } : {}),
+							...(resultCode ? { resultCode } : {}),
+							...(resultSummary ? { resultSummary } : {}),
+						};
+					});
 
 				const inputs = runtime.listInputs(worker.id, params.runId).map((inp) => ({
 					inputId: inp.id,
@@ -357,6 +424,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					runs,
 					toolExecutions: executions,
 					pendingRequests: pending,
+					approvalOutcomes,
 					steerInputs: inputs,
 					...(messages !== undefined ? { recentMessages: messages } : {}),
 				});

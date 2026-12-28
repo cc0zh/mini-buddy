@@ -222,7 +222,6 @@ export interface FileListToolOptions {
 export function createFileListTool(options: FileListToolOptions): AgentTool<any, FileListDetails> {
 	const readOnlyResolved = resolveAllowedRoots(options.readRoots);
 	const writeResolved = resolveAllowedRoots(options.writeRoots ?? []);
-	const writeKeys = new Set(writeResolved.map(compareKey));
 	const allRoots: string[] = [];
 	const seen = new Set<string>();
 	for (const r of [...readOnlyResolved, ...writeResolved]) {
@@ -271,14 +270,28 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 				targetDirs.push(auth.target.realPath);
 			}
 
-			const rawEntries: FileListEntry[] = [];
+			const findMostSpecificRoot = (
+				target: string,
+				roots: readonly string[],
+				allowRootSelf: boolean,
+			): string | undefined => {
+				let best: string | undefined;
+				for (const root of roots) {
+					const matched = findMatchingRoot(target, [root], allowRootSelf);
+					if (matched && (!best || matched.length > best.length)) {
+						best = matched;
+					}
+				}
+				return best;
+			};
+
+			const internalEntries: Array<FileListEntry & { actualPath: string }> = [];
+			const seenRealPaths = new Set<string>();
 			let truncated = false;
 			for (const dir of targetDirs) {
 				if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-				const root = findMatchingRoot(dir, allRoots, true);
-				if (!root) continue;
-				const access: "read-only" | "read-write" = writeKeys.has(compareKey(root)) ? "read-write" : "read-only";
-				const rootLabel = path.basename(root);
+				const dirRoot = findMostSpecificRoot(dir, allRoots, true);
+				if (!dirRoot) continue;
 				let dirents: Dirent[];
 				try {
 					dirents = await fs.readdir(dir, { withFileTypes: true });
@@ -296,9 +309,15 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 					} catch {
 						continue;
 					}
-					if (!findMatchingRoot(realEntry, allRoots, false)) continue;
-					const relReal = path.relative(root, realEntry);
+					const entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
+					if (!entryRoot) continue;
+					const relReal = path.relative(entryRoot, realEntry);
 					if (isSensitiveRelativePath(relReal)) continue;
+
+					// Deduplicate when a nested writable root is also traversed directly as a root dir.
+					const realKey = compareKey(realEntry);
+					if (seenRealPaths.has(realKey)) continue;
+					seenRealPaths.add(realKey);
 
 					let kind: "file" | "dir";
 					let sizeBytes: number | undefined;
@@ -315,35 +334,38 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 					} catch {
 						continue;
 					}
-					if (rawEntries.length >= cap) {
+					if (internalEntries.length >= cap) {
 						truncated = true;
 						break;
 					}
-					rawEntries.push({
-						path: toDisplayRelativePath(path.join(dir, d.name), root),
+					// Access label matches actual write authorization: inside ANY granted write root (including root itself for dir).
+					const isWritable = findMostSpecificRoot(realEntry, writeResolved, kind === "dir") !== undefined;
+					const access: "read-only" | "read-write" = isWritable ? "read-write" : "read-only";
+					const displayRoot = findMostSpecificRoot(realEntry, allRoots, kind === "dir") ?? dirRoot;
+					const rootLabel = path.basename(displayRoot);
+					const displayPath = toDisplayRelativePath(realEntry, displayRoot) || path.basename(realEntry);
+					internalEntries.push({
+						path: displayPath,
 						rootLabel,
 						access,
 						kind,
+						actualPath: realEntry,
 						...(sizeBytes !== undefined ? { sizeBytes } : {}),
 					});
 				}
 				if (truncated) break;
 			}
 
-			// Flag colliding relative paths across multiple roots with explicit absolute path for disambiguation.
+			// Flag colliding relative paths across multiple roots with each entry's OWN exact real absolute path.
 			const counts = new Map<string, number>();
-			for (const e of rawEntries) {
+			for (const e of internalEntries) {
 				const k = compareKey(e.path);
 				counts.set(k, (counts.get(k) ?? 0) + 1);
 			}
-			for (const e of rawEntries) {
-				if ((counts.get(compareKey(e.path)) ?? 0) > 1) {
-					const matchingRoot = allRoots.find((r) => path.basename(r) === e.rootLabel);
-					if (matchingRoot) {
-						e.disambiguatePath = path.resolve(matchingRoot, e.path);
-					}
-				}
-			}
+			const rawEntries: FileListEntry[] = internalEntries.map(({ actualPath, ...e }) => ({
+				...e,
+				...((counts.get(compareKey(e.path)) ?? 0) > 1 ? { disambiguatePath: actualPath } : {}),
+			}));
 
 			const header = `[file_list] entries=${rawEntries.length} truncated=${truncated}`;
 			const lines = rawEntries.map((e) => {

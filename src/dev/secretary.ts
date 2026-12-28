@@ -90,6 +90,16 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		}
 		return val;
 	};
+	const takeNonBlankValue = (idx: number, flag: string): string => {
+		const val = takeValue(idx, flag).trim();
+		if (val.length === 0) {
+			throw new Error(`Value for ${flag} must not be empty or whitespace-only.`);
+		}
+		return val;
+	};
+	const seenApprove = { count: 0 };
+	const seenDeny = { count: 0 };
+	const seenAsk = { count: 0 };
 	const takePosInt = (idx: number, flag: string): number => {
 		const raw = takeValue(idx, flag);
 		const num = Number(raw);
@@ -144,16 +154,28 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 				opts.enableCalculate = true;
 				break;
 			case "--approve":
-				opts.approveAskId = takeValue(i++, arg).trim();
+				seenApprove.count++;
+				if (seenApprove.count > 1) {
+					throw new Error("Duplicate --approve flag is not allowed.");
+				}
+				opts.approveAskId = takeNonBlankValue(i++, arg);
 				break;
 			case "--deny":
-				opts.denyAskId = takeValue(i++, arg).trim();
+				seenDeny.count++;
+				if (seenDeny.count > 1) {
+					throw new Error("Duplicate --deny flag is not allowed.");
+				}
+				opts.denyAskId = takeNonBlankValue(i++, arg);
 				break;
 			case "--note":
 				opts.decisionNote = takeValue(i++, arg);
 				break;
 			case "--ask":
-				opts.answerAskId = takeValue(i++, arg).trim();
+				seenAsk.count++;
+				if (seenAsk.count > 1) {
+					throw new Error("Duplicate --ask flag is not allowed.");
+				}
+				opts.answerAskId = takeNonBlankValue(i++, arg);
 				break;
 			case "--text":
 				opts.answerText = takeValue(i++, arg);
@@ -205,6 +227,20 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			default:
 				throw new Error(`Unknown option: ${arg}`);
 		}
+	}
+	if (opts.approveAskId && opts.denyAskId) {
+		throw new Error("Conflicting flags: --approve and --deny cannot be specified together.");
+	}
+	const actionCount =
+		(opts.approveAskId ? 1 : 0) +
+		(opts.denyAskId ? 1 : 0) +
+		(opts.answerAskId ? 1 : 0) +
+		(opts.prompt !== undefined ? 1 : 0) +
+		(opts.status ? 1 : 0);
+	if (actionCount > 1) {
+		throw new Error(
+			"Conflicting action flags: specify only one of --approve, --deny, --ask, --prompt, or --status per invocation.",
+		);
 	}
 	return opts;
 }
@@ -537,6 +573,11 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			return undefined;
 		};
 
+		if (Boolean(opts.approveAskId) === Boolean(opts.denyAskId) && (opts.approveAskId || opts.denyAskId)) {
+			console.error("Conflicting flags: --approve and --deny cannot be specified together.");
+			process.exitCode = 1;
+			return;
+		}
 		if (opts.approveAskId || opts.denyAskId) {
 			const askId = (opts.approveAskId ?? opts.denyAskId)!;
 			const approved = Boolean(opts.approveAskId);
