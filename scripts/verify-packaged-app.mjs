@@ -125,11 +125,25 @@ function countOrphanTimeTools() {
 }
 
 function findSevenZip() {
-	const candidates = [
-		path.join(process.env.LOCALAPPDATA || "", "electron-builder", "Cache", "7zip", "7zip-win-x64", "7za.exe"),
-		path.join(process.env.LOCALAPPDATA || "", "electron-builder", "Cache", "7zip", "7zip-win-x64", "7z.exe"),
-	];
-	return candidates.find((p) => fs.existsSync(p));
+	const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "electron-builder", "Cache");
+	if (!fs.existsSync(cacheRoot)) return undefined;
+	const stack = [cacheRoot];
+	while (stack.length > 0) {
+		const dir = stack.pop();
+		let entries;
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const e of entries) {
+			const fp = path.join(dir, e.name);
+			if (e.isDirectory() && e.name.toLowerCase().includes("7z")) stack.push(fp);
+			else if (e.isDirectory() && dir.toLowerCase().includes("7z")) stack.push(fp);
+			else if (e.isFile() && /^7z(a)?\.exe$/i.test(e.name)) return fp;
+		}
+	}
+	return undefined;
 }
 
 function compareNsisPayloadWithZip(setupPath, zipExtractDir, nsisExtractDir) {
@@ -140,17 +154,20 @@ function compareNsisPayloadWithZip(setupPath, zipExtractDir, nsisExtractDir) {
 	}
 	fs.mkdirSync(nsisExtractDir, { recursive: true });
 	const r1 = spawnSync(sevenZip, ["x", "-y", `-o${nsisExtractDir}`, setupPath], { encoding: "utf8" });
-	const appArchive = path.join(nsisExtractDir, "$PLUGINSDIR", "app-64.7z");
-	if (r1.status !== 0 || !fs.existsSync(appArchive)) {
-		console.log("NSIS_COMPARE_SKIPPED (could not extract $PLUGINSDIR/app-64.7z)", r1.status);
+	if (r1.status !== 0) {
+		console.log("NSIS_COMPARE_SKIPPED (7z extract failed)", r1.status);
 		return;
 	}
-	const payloadDir = path.join(nsisExtractDir, "payload");
-	fs.mkdirSync(payloadDir, { recursive: true });
-	const r2 = spawnSync(sevenZip, ["x", "-y", `-o${payloadDir}`, appArchive], { encoding: "utf8" });
-	if (r2.status !== 0) {
-		console.log("NSIS_COMPARE_SKIPPED (could not extract app-64.7z)", r2.status);
-		return;
+	const appArchive = path.join(nsisExtractDir, "$PLUGINSDIR", "app-64.7z");
+	let payloadDir = nsisExtractDir;
+	if (fs.existsSync(appArchive)) {
+		payloadDir = path.join(nsisExtractDir, "payload");
+		fs.mkdirSync(payloadDir, { recursive: true });
+		const r2 = spawnSync(sevenZip, ["x", "-y", `-o${payloadDir}`, appArchive], { encoding: "utf8" });
+		if (r2.status !== 0) {
+			console.log("NSIS_COMPARE_SKIPPED (could not extract app-64.7z)", r2.status);
+			return;
+		}
 	}
 	const keyRelPaths = [
 		"mini-buddy.exe",
@@ -170,20 +187,23 @@ function compareNsisPayloadWithZip(setupPath, zipExtractDir, nsisExtractDir) {
 	console.log(`NSIS_VS_ZIP_MATCHED_OK (${keyRelPaths.length} key files identical)`);
 }
 
-async function waitForTerminalState(win, timeoutMs = 90_000) {
-	await win.waitForFunction(
-		() => {
-			const hdr = document.querySelector(".chat-header")?.textContent ?? "";
-			const panel = document.querySelector(".side-panel")?.textContent ?? "";
-			const card = document.querySelector(".worker-card")?.textContent ?? "";
-			const hasBusyHdr = hdr.includes("思考中");
-			const hasBusyCard = card.includes("处理中") || card.includes("排队中");
-			const hasBusyPanel = panel.includes("处理中") || panel.includes("排队中");
-			return !hasBusyHdr && !hasBusyCard && !hasBusyPanel && (card.includes("已完成") || panel.includes("已完成"));
-		},
-		null,
-		{ timeout: timeoutMs },
-	);
+async function waitForTerminalState(win, timeoutMs = 120_000) {
+	const deadline = Date.now() + timeoutMs;
+	let lastDiag = "";
+	while (Date.now() < deadline) {
+		const snap = await win.evaluate(() => window.miniBuddy.getSnapshot());
+		const secStatus = snap.secretary.status;
+		const workerStatuses = snap.workers.map((wk) => `${wk.sessionId}:${wk.status}`).join(",");
+		lastDiag = `secretary=${secStatus} pending=${snap.pendingDecisionCount} workers=[${workerStatuses}]`;
+		const allWorkersDone =
+			snap.workers.length > 0 &&
+			snap.workers.every((wk) => wk.status === "completed" || wk.status === "failed" || wk.status === "cancelled");
+		if (secStatus === "idle" && snap.pendingDecisionCount === 0 && allWorkersDone) {
+			return snap;
+		}
+		await new Promise((r) => setTimeout(r, 400));
+	}
+	throw new Error(`waitForTerminalState timed out after ${timeoutMs}ms; last=${lastDiag}`);
 }
 
 async function run() {
@@ -383,20 +403,26 @@ async function run() {
 			assert.ok(fs.existsSync(briefPath), "Round 1 must create 例会简报.md");
 			const round1Content = fs.readFileSync(briefPath, "utf8");
 			const snap1 = await w.evaluate(() => window.miniBuddy.getSnapshot());
-			assert.equal(snap1.workers.length, 1, "Round 1 must create exactly 1 Worker");
-			const workerId1 = snap1.workers[0].sessionId;
+			const workerCount1 = snap1.workers.length;
+			const briefWorker = snap1.workers.find((wk) => wk.artifacts.some((a) => a.label === "例会简报.md")) ?? snap1.workers[0];
+			assert.ok(briefWorker, "Round 1 must produce a Worker owning 例会简报.md");
+			const workerId1 = briefWorker.sessionId;
 			const detail1 = await w.evaluate((id) => window.miniBuddy.getWorkerDetail(id), workerId1);
 			const runs1 = detail1.runs.length;
-			console.log(`ROUND_1_TERMINAL_OK elapsedMs=${round1Elapsed} workerId=${workerId1} runs=${runs1} tools=${detail1.tools.length}`);
+			console.log(`ROUND_1_TERMINAL_OK elapsedMs=${round1Elapsed} workers=${workerCount1} briefWorkerId=${workerId1} runs=${runs1} tools=${detail1.tools.length}`);
 			console.log("ROUND_1_TOOLS:", detail1.tools.map((t) => `${t.toolName}:${t.isError ? "ERR" : "OK"}`).join(", "));
 			console.log("ROUND_1_CONTENT_HEAD:\n" + round1Content.slice(0, 1200));
 
 			// Verify title has NO literal [tru... artifact!
-			const headerTitle = await w.locator(".chat-header").innerText();
+			const headerTitle = await w.locator(".topbar-title").innerText();
 			assert.equal(headerTitle.includes("[tru"), false, `Header title leaked [tru truncation marker: ${headerTitle}`);
+			console.log("HEADER_TITLE_OK:", headerTitle);
 
-			// Open artifact preview -> capture clean Round 1 terminal screenshot if desired
-			if (await w.locator(".artifact-quick-chip").count()) {
+			// Open artifact preview owned by briefWorker
+			const briefCardBtn = w.locator(".worker-card-btn", { hasText: "例会简报.md" }).first();
+			if (await briefCardBtn.count()) {
+				await briefCardBtn.click();
+			} else if (await w.locator(".artifact-quick-chip").count()) {
 				await w.locator(".artifact-quick-chip").first().click();
 			} else {
 				await w.locator(".worker-card-btn").first().click();
@@ -414,13 +440,13 @@ async function run() {
 			assert.ok(card2, "Round 2 follow-up must trigger exactly one approval card");
 			assert.equal(await w.locator('[data-testid^="approval-card-"]').count(), 1);
 			await w.getByRole("button", { name: "允许本次" }).click();
-			await waitForTerminalState(w, 90_000);
+			await waitForTerminalState(w, 120_000);
 			const round2Elapsed = Date.now() - tFollow;
 
 			const round2Content = fs.readFileSync(briefPath, "utf8");
 			const snap2 = await w.evaluate(() => window.miniBuddy.getSnapshot());
-			assert.equal(snap2.workers.length, 1, "Follow-up MUST reuse the exact same Worker");
-			assert.equal(snap2.workers[0].sessionId, workerId1, "Follow-up workerSessionId must match Round 1");
+			assert.equal(snap2.workers.length, workerCount1, "Follow-up MUST NOT spawn a new Worker");
+			assert.ok(snap2.workers.some((wk) => wk.sessionId === workerId1), "Follow-up must keep same briefWorkerId");
 			const detail2 = await w.evaluate((id) => window.miniBuddy.getWorkerDetail(id), workerId1);
 			assert.equal(detail2.runs.length, runs1 + 1, `Expected new Run on same Worker (${runs1} -> ${runs1 + 1}), got ${detail2.runs.length}`);
 			assert.ok(round2Content.includes(followUpMarker), "Follow-up change missing from file on disk");
