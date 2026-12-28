@@ -61,29 +61,31 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 					)}
 				</div>
 				<div className="decision-footer">
-					<input
-						type="text"
-						className="note-input"
-						placeholder="选择一项，或直接输入你的回答"
-						value={answerText}
-						disabled={busy}
-						onChange={(e) => setAnswerText(e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-								e.preventDefault();
-								void submitAnswer(answerText);
-							}
-						}}
-					/>
-					<button
-						type="button"
-						className="btn btn-primary"
-						disabled={busy || !answerText.trim()}
-						onClick={() => void submitAnswer(answerText)}
-					>
-						<Check size={14} />
-						<span>提交回答</span>
-					</button>
+					<div className="decision-footer-actions">
+						<input
+							type="text"
+							className="note-input"
+							placeholder="选择一项，或直接输入你的回答"
+							value={answerText}
+							disabled={busy}
+							onChange={(e) => setAnswerText(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+									e.preventDefault();
+									void submitAnswer(answerText);
+								}
+							}}
+						/>
+						<button
+							type="button"
+							className="btn btn-primary"
+							disabled={busy || !answerText.trim()}
+							onClick={() => void submitAnswer(answerText)}
+						>
+							<Check size={14} />
+							<span>提交回答</span>
+						</button>
+					</div>
 				</div>
 			</section>
 		);
@@ -139,28 +141,41 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 				{card.isTruncated && <div className="field-hint">内容较长已按上限截断展示，确认前可核对目标路径。</div>}
 			</div>
 			<div className="decision-footer">
-				<input
-					type="text"
-					className="note-input"
-					placeholder="可选备注（说明拒绝原因或修改意见）"
-					value={note}
-					disabled={busy}
-					onChange={(e) => setNote(e.target.value)}
-				/>
-				<button type="button" className="btn btn-danger" disabled={busy} onClick={() => void handleDecision(false)}>
-					<X size={14} />
-					<span>拒绝</span>
-				</button>
-				<button
-					type="button"
-					className="btn btn-primary"
-					disabled={busy || Boolean(card.blocked)}
-					title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : undefined}
-					onClick={() => void handleDecision(true)}
-				>
-					<Check size={14} />
-					<span>允许本次</span>
-				</button>
+				{card.targetPath && (
+					<div className="decision-footer-target" title={card.targetPath}>
+						<span>{formatActionTitle(card.toolName)}：</span>
+						<strong>{card.targetPath.split(/[\\/]/).pop() || card.targetPath}</strong>
+					</div>
+				)}
+				<div className="decision-footer-actions">
+					<input
+						type="text"
+						className="note-input"
+						placeholder="可选备注（说明拒绝原因或修改意见）"
+						value={note}
+						disabled={busy}
+						onChange={(e) => setNote(e.target.value)}
+					/>
+					<button
+						type="button"
+						className="btn btn-danger"
+						disabled={busy}
+						onClick={() => void handleDecision(false)}
+					>
+						<X size={14} />
+						<span>拒绝</span>
+					</button>
+					<button
+						type="button"
+						className="btn btn-primary"
+						disabled={busy || Boolean(card.blocked)}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : undefined}
+						onClick={() => void handleDecision(true)}
+					>
+						<Check size={14} />
+						<span>允许本次</span>
+					</button>
+				</div>
 			</div>
 		</section>
 	);
@@ -176,17 +191,31 @@ const SETTLED_LABEL: Record<string, string> = {
 };
 
 export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) {
-	const ok = item.status === "approved" || item.status === "answered";
+	const failedOutcome = item.status === "approved" && item.outcome === "failed";
+	const ok = (item.status === "approved" && !failedOutcome) || item.status === "answered";
 	const Icon = ok ? CheckCircle2 : XCircle;
-	const label = SETTLED_LABEL[item.status] ?? item.status;
+	const label =
+		item.status === "approved"
+			? item.outcome === "succeeded"
+				? "已允许 · 已执行"
+				: item.outcome === "failed"
+					? "已允许 · 未执行成功"
+					: item.outcome === "pending_exec"
+						? "已允许 · 执行中"
+						: "已允许"
+			: (SETTLED_LABEL[item.status] ?? item.status);
 	const what =
 		item.decisionKind === "question"
 			? item.responseText || "已完成问答"
 			: `${formatActionTitle(item.toolName)}${item.targetPath ? ` ${item.targetPath}` : ""}`;
 
 	return (
-		<div className="settled-row" data-testid={`settled-decision-${item.askId}`}>
-			<Icon size={14} className={ok ? "settled-icon-ok" : "settled-icon-muted"} style={{ flexShrink: 0 }} />
+		<div className={`settled-row${failedOutcome ? " failed" : ""}`} data-testid={`settled-decision-${item.askId}`}>
+			<Icon
+				size={14}
+				className={failedOutcome ? "settled-icon-fail" : ok ? "settled-icon-ok" : "settled-icon-muted"}
+				style={{ flexShrink: 0 }}
+			/>
 			<span className="settled-badge">{label}</span>
 			<span className="settled-text" title={what}>
 				{what}
