@@ -33,9 +33,30 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     node src/dev/runtime-demo.ts wait-start --dir ($d + "-wait")
     node src/dev/runtime-demo.ts answer --dir ($d + "-wait") --ask <askId> --text Basic
     ```
-  - **Known limits**: single-writer process only (no multi-process simultaneous DB writes), no automatic replay of `UNKNOWN` side effects (must call `resolveUnknown` + `resumeRun` or `stopRun`), no production write/network tools, and no Secretary/Worker delegation (M3+).
-- **Deferred (M3 and later)**:
-  - Secretary/Worker delegation, context compaction (M4), memory (M6), scheduler (M7), desktop UI (M8), and dedicated evaluation suite (M9).
+  - **Known limits**: single-writer process only (no multi-process simultaneous DB writes), no automatic replay of `UNKNOWN` side effects (must call `resolveUnknown` + `resumeRun` or `stopRun`).
+- **M3 Secretary & Single Worker (`src/secretary/`, `src/tools/`, `src/dev/secretary.ts`)**:
+  - Two-layer independent Sessions reusing the same Runtime, Pi loop, and SQLite (`SCHEMA_VERSION = 4`, safe upgrade from v3 without auto-promoting plain sessions).
+  - Secretary holds coordination tools only (`session_create`, `session_list`, `session_read`, `session_send`, `session_stop`, `session_answer`); Workers hold only host-granted execution tools and cannot delegate or expand scope.
+  - Non-blocking delegation with `sourceEventId` idempotent event delivery, stale-run filtering, `inputKind: "notice"` separation, and `maxAutoRounds` bound.
+  - Worker tools (all opt-in, disabled by default unless granted outside the model):
+    - `--allow-dir <dir>`: read-only `file_list` + `file_read` (returns SHA-256 `version`) + `calculate`.
+    - `--allow-write-dir <dir>`: separate writable root for create-only `file_write` and single-file Codex `*** Update File:` `file_patch` (adapted from MIT `J3n5en/EnsoCode` `v0.3.11`; see `src/tools/apply-patch/UPSTREAM.md`). Both require explicit user approval (`--approve`/`--deny`) and use `replay: "never"`.
+    - `--enable-web` (optional `--allow-domain <host>`, `--search-provider auto|bing-rss|brave|tavily|none`, `--search-api-key-env <ENV>`): read-only `web_fetch` (strict SSRF checks on every hop, redirect/timeout/byte caps, untrusted framing) + pluggable `web_search`. Default `auto` picks `BRAVE_API_KEY`/`TAVILY_API_KEY` if set, otherwise keyless `bing-rss` (region-dependent public RSS endpoint; may change availability or rate-limit). Requests never attach cookies, secrets, local paths, or session history.
+    - `--skill-dir <dir>`: explicit host-trusted skill directory for `skill_read` (exposes only `name`/`description` by default; never executes scripts, never registers skills from data/write dirs, never expands permissions). Example skill: `examples/skills/source-verification/SKILL.md`.
+  - **User consent vs. dev examples**:
+    - Requires explicit user flags/approval: granting `--allow-dir`, `--allow-write-dir`, `--enable-web`, `--allow-domain`, `--skill-dir`, and approving every `file_write`/`file_patch` via `--approve <askId>` (or REPL `/approve <askId>`). Ordinary `session_answer` or web/file content cannot authorize writes.
+    - Dev example (synthetic temp dir only):
+      ```powershell
+      $d = Join-Path ([IO.Path]::GetTempPath()) "mini-buddy-m3-demo"
+      New-Item -ItemType Directory -Path "$d\out" -Force | Out-Null
+      $env:OPENAI_API_KEY = "<your-key>"
+      pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --prompt "比较两个 TypeScript Agent 框架，基于官方资料给出区别、适用条件和可核查出处，生成 Markdown 报告"
+      # Inspect printed diff/askId, then approve explicitly:
+      pnpm run dev:secretary --db "$d\rt.sqlite" --allow-write-dir "$d\out" --enable-web --skill-dir examples/skills --provider openai --approve <askId>
+      ```
+    - Read-only inspection (0 model/tool calls): `pnpm run dev:secretary --db "$d\rt.sqlite" --status`.
+- **Deferred (M4 and later)**:
+  - Context compaction (M4), multi-Worker coordination (M5), memory (M6), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
 
 ## Requirements
 

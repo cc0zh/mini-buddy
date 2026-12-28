@@ -19,7 +19,13 @@ import {
 	createFilePatchVersionGetter,
 	createFileReadTool,
 	createFileWriteTool,
+	createSkillReadTool,
+	createWebFetchTool,
+	createWebSearchTool,
 	describeFileWriteApproval,
+	loadTrustedSkillCatalog,
+	resolveWebSearchProvider,
+	type WebSearchProviderKind,
 } from "../tools/index.ts";
 
 export interface SecretaryCliOptions {
@@ -27,7 +33,12 @@ export interface SecretaryCliOptions {
 	sessionId: string;
 	allowDirs: string[];
 	allowWriteDirs: string[];
+	skillDirs: string[];
 	enableCalculate: boolean;
+	enableWeb: boolean;
+	allowDomains: string[];
+	searchProvider: WebSearchProviderKind;
+	searchApiKeyEnv?: string;
 	provider?: string;
 	modelId?: string;
 	baseUrl?: string;
@@ -55,7 +66,11 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		sessionId: "secretary-main",
 		allowDirs: [],
 		allowWriteDirs: [],
+		skillDirs: [],
 		enableCalculate: false,
+		enableWeb: false,
+		allowDomains: [],
+		searchProvider: "auto",
 		api: "openai-responses",
 		apiKeyEnv: "OPENAI_API_KEY",
 		noApiKey: false,
@@ -104,6 +119,26 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			case "--allow-write-dir":
 				opts.allowWriteDirs.push(path.resolve(takeValue(i++, arg)));
 				opts.enableCalculate = true;
+				break;
+			case "--skill-dir":
+				opts.skillDirs.push(path.resolve(takeValue(i++, arg)));
+				break;
+			case "--enable-web":
+				opts.enableWeb = true;
+				break;
+			case "--allow-domain":
+				opts.allowDomains.push(takeValue(i++, arg));
+				break;
+			case "--search-provider": {
+				const sp = takeValue(i++, arg);
+				if (sp !== "auto" && sp !== "bing-rss" && sp !== "brave" && sp !== "tavily" && sp !== "none") {
+					throw new Error(`Invalid --search-provider "${sp}". Expected auto|bing-rss|brave|tavily|none.`);
+				}
+				opts.searchProvider = sp;
+				break;
+			}
+			case "--search-api-key-env":
+				opts.searchApiKeyEnv = takeValue(i++, arg);
 				break;
 			case "--enable-calculate":
 				opts.enableCalculate = true;
@@ -182,6 +217,11 @@ Options:
   --session-id <id>        Secretary session id (default: secretary-main)
   --allow-dir <dir>        Grant read-only directory to Workers (repeatable; also enables calculate)
   --allow-write-dir <dir>  Grant separate writable directory for file_write/file_patch (refuses overwrite)
+  --skill-dir <dir>        Register explicit host-trusted skill directory for skill_read (repeatable)
+  --enable-web             Enable read-only public web_fetch and web_search for Workers
+  --allow-domain <host>    Restrict web_fetch and web_search results to domain/subdomains (repeatable)
+  --search-provider <id>   auto (default) | bing-rss | brave | tavily | none
+  --search-api-key-env <n> Optional env var name for brave/tavily API key
   --enable-calculate       Enable restricted calculate tool for Workers
   --approve <askId>        User approval for a pending Worker write/patch request
   --deny <askId>           User denial for a pending Worker write/patch request
@@ -375,6 +415,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 	});
 
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
+	const skillCatalog = opts.skillDirs.length > 0 ? await loadTrustedSkillCatalog(opts.skillDirs) : [];
+	const searchProvider = opts.enableWeb
+		? resolveWebSearchProvider(opts.searchProvider, { apiKeyEnv: opts.searchApiKeyEnv })
+		: undefined;
 	const createWorkerBinding = (): SessionExecutionBinding => {
 		const tools = [];
 		if (allReadRoots.length > 0) {
@@ -399,6 +443,17 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		if (opts.enableCalculate) {
 			tools.push(createCalculateTool());
 		}
+		if (opts.enableWeb) {
+			tools.push(createWebFetchTool({ enabled: true, allowedDomains: opts.allowDomains }));
+			if (searchProvider) {
+				tools.push(
+					createWebSearchTool({ enabled: true, allowedDomains: opts.allowDomains, provider: searchProvider }),
+				);
+			}
+		}
+		if (skillCatalog.length > 0) {
+			tools.push(createSkillReadTool(skillCatalog));
+		}
 		return {
 			tools,
 			model: modelBundle.model,
@@ -415,8 +470,13 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			hasFileWrite: opts.allowWriteDirs.length > 0,
 			hasFilePatch: opts.allowWriteDirs.length > 0,
 			hasCalculate: opts.enableCalculate,
+			hasWebSearch: opts.enableWeb && searchProvider !== undefined,
+			hasWebFetch: opts.enableWeb,
+			searchProviderId: searchProvider?.id,
+			allowedDomains: opts.allowDomains,
 			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
 			writableRootLabels: opts.allowWriteDirs.map((d) => path.basename(d)),
+			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
 		},
 		createWorkerBinding,
 		secretaryBinding: {

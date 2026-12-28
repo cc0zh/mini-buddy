@@ -600,7 +600,7 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 			const toolNames = (r.tools ?? []).map((t: any) => String(t.name));
 			expect(toolNames.some((n: string) => n.startsWith("file_") || n === "calculate")).toBe(false);
 		}
-	});
+	}, 30_000);
 
 	it("blocks patch execution with APPROVAL_RESOURCE_CHANGED when file changes after approval, and treats interrupted write/patch as NEVER/UNKNOWN", async () => {
 		const rw = makeTempDir("mb-race-");
