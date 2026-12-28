@@ -1,6 +1,7 @@
 export {
 	DEFAULT_MAX_AUTO_ROUNDS,
 	type DeliveryAttemptSummary,
+	deletePersonalMemory,
 	SecretaryCoordinator,
 	type SecretaryCoordinatorOptions,
 } from "./coordinator.ts";

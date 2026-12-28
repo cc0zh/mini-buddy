@@ -2,6 +2,7 @@ import {
 	buildMemoryViewMessage,
 	createMemoryTools,
 	type MemoryStore,
+	type MemoryUserEvidence,
 	type MemoryViewBudget,
 	type MemoryWriteAuthority,
 	projectMemorySearchToolResult,
@@ -21,6 +22,19 @@ import {
 	syncSecretaryMemoryPrompt,
 } from "./prompts.ts";
 import { createSecretaryTools } from "./tools.ts";
+
+/** Both local entry points run synchronously under the Runtime's single-writer lock. */
+export function deletePersonalMemory(runtime: Runtime, store: MemoryStore, key: string, sessionId = "cli:user") {
+	return store.delete(
+		{ key },
+		{
+			sourceSessionId: sessionId,
+			sourceRunId: "cli:memory-delete",
+			acceptEventId: runtime.getLatestEventId(),
+			originMessageId: runtime.getLatestMessageId(),
+		},
+	);
+}
 
 export const DEFAULT_MAX_AUTO_ROUNDS = 6;
 
@@ -125,7 +139,6 @@ export class SecretaryCoordinator {
 				allowed: false,
 				code: "MEMORY_ROLE_FORBIDDEN",
 				reason: "Only the owning secretary session may mutate personal memory.",
-				userTexts: [],
 			};
 		}
 		const session = this.runtime.getSession(execCtx.sessionId);
@@ -134,7 +147,6 @@ export class SecretaryCoordinator {
 				allowed: false,
 				code: "MEMORY_ROLE_FORBIDDEN",
 				reason: "Workers and non-secretary sessions cannot mutate personal memory.",
-				userTexts: [],
 			};
 		}
 		const run = this.runtime.getRun(execCtx.sessionId, execCtx.runId);
@@ -143,7 +155,6 @@ export class SecretaryCoordinator {
 				allowed: false,
 				code: "RUN_NOT_FOUND",
 				reason: `Run "${execCtx.runId}" not found.`,
-				userTexts: [],
 			};
 		}
 		if (run.inputKind !== "user") {
@@ -151,39 +162,54 @@ export class SecretaryCoordinator {
 				allowed: false,
 				code: "NOTICE_RUN_FORBIDDEN",
 				reason: "System notice runs cannot create, update, or delete personal memory.",
-				userTexts: [],
 			};
 		}
-		const userTexts: string[] = [];
-		if (run.promptText.trim()) {
-			userTexts.push(run.promptText);
+		const { sessionId, runId } = execCtx;
+		const source = { sourceSessionId: sessionId, sourceRunId: runId };
+		const evidence: MemoryUserEvidence[] = [];
+		const acceptEventId = this.runtime.getRunAcceptEventId(sessionId, runId);
+		if (run.promptText.trim() && acceptEventId !== undefined) {
+			evidence.push({
+				...source,
+				sourceKind: "prompt",
+				text: run.promptText,
+				acceptEventId,
+				originMessageId: this.runtime.getLastUserMessageId(sessionId, runId),
+			});
 		}
-		for (const input of this.runtime.listInputs(execCtx.sessionId, execCtx.runId)) {
-			if (input.status === "sent_to_model" && input.text.trim()) {
-				userTexts.push(input.text);
+		// Delivery determines eligibility, never order. Join by ID, including when texts repeat.
+		const steers = new Map(
+			this.runtime
+				.listInputs(sessionId, runId)
+				.filter((input) => input.status === "sent_to_model")
+				.map((input) => [input.id, input]),
+		);
+		const answers = new Map(
+			this.runtime
+				.getPendingRequests(sessionId, true)
+				.filter((req) => req.runId === runId && req.kind === "question" && req.status === "answered")
+				.map((req) => [req.id, req]),
+		);
+		if (steers.size || answers.size) {
+			for (const { id, type, payload } of this.runtime.listEvents(sessionId, runId)) {
+				if (type === "input.accepted" && typeof payload.inputId === "string") {
+					const input = steers.get(payload.inputId);
+					if (input) evidence.push({ ...source, sourceKind: "steer", text: input.text, acceptEventId: id });
+				}
+				if (type === "ask.answered" && typeof payload.askId === "string") {
+					const answer = answers.get(payload.askId);
+					if (answer?.responseText)
+						evidence.push({
+							...source,
+							sourceKind: "answer",
+							text: answer.responseText,
+							originMessageId: answer.resultMessageId,
+							acceptEventId: id,
+						});
+				}
 			}
 		}
-		for (const req of this.runtime.getPendingRequests(execCtx.sessionId, true)) {
-			if (
-				req.runId === execCtx.runId &&
-				req.kind === "question" &&
-				req.status === "answered" &&
-				req.responseText?.trim()
-			) {
-				userTexts.push(req.responseText);
-			}
-		}
-		const originMessageId =
-			this.runtime.getLastUserMessageId(execCtx.sessionId, execCtx.runId) ?? run.originMessageId;
-		const acceptEventId = this.runtime.getRunAcceptEventId(execCtx.sessionId, execCtx.runId);
-		return {
-			allowed: true,
-			userTexts,
-			sourceSessionId: execCtx.sessionId,
-			sourceRunId: execCtx.runId,
-			originMessageId,
-			acceptEventId,
-		};
+		return { allowed: true, evidence };
 	}
 
 	/**

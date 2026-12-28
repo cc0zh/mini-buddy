@@ -1,0 +1,273 @@
+import { collapseWhitespace, isZeroWidthChar, stripZeroWidth } from "./text.ts";
+import type { MemoryUserEvidence } from "./types.ts";
+
+const SURROUNDING_QUOTES_RE = /^["'`“”‘’「」『』《》〈〉\s]+|["'`“”‘’「」『』《》〈〉\s]+$/g;
+
+/**
+ * Normalize text for verifying that a `userQuote` evidence string appears verbatim
+ * inside one of the current run's genuine user messages (case/whitespace/quote-wrapper insensitive).
+ */
+export function normalizeEvidenceText(text: string): string {
+	return collapseWhitespace(stripZeroWidth(text).replace(SURROUNDING_QUOTES_RE, "")).toLowerCase();
+}
+
+export function isValidEvidenceQuoteLength(normalized: string): boolean {
+	if (!normalized) return false;
+	const hasCjk = /[\u4e00-\u9fff]/.test(normalized);
+	return hasCjk ? Array.from(normalized).length >= 2 : normalized.length >= 4;
+}
+
+export function hasDirectUserEvidence(userQuote: string, genuineUserTexts: readonly string[]): boolean {
+	return extractVerbatimUserSlice(userQuote, genuineUserTexts) !== undefined;
+}
+
+function buildNormalizedIndexMap(src: string): { norm: string; origStarts: number[]; origEnds: number[] } {
+	let norm = "";
+	const origStarts: number[] = [];
+	const origEnds: number[] = [];
+	let pendingSpaceStart = -1;
+	let pendingSpaceEnd = -1;
+	let i = 0;
+	while (i < src.length) {
+		const cp = src.codePointAt(i)!;
+		const charLen = cp > 0xffff ? 2 : 1;
+		const ch = src.slice(i, i + charLen);
+		i += charLen;
+		if (isZeroWidthChar(ch)) continue;
+		if (/\s/.test(ch)) {
+			if (norm.length > 0) {
+				if (pendingSpaceStart < 0) pendingSpaceStart = i - charLen;
+				pendingSpaceEnd = i;
+			}
+			continue;
+		}
+		if (pendingSpaceStart >= 0) {
+			norm += " ";
+			origStarts.push(pendingSpaceStart);
+			origEnds.push(pendingSpaceEnd);
+			pendingSpaceStart = -1;
+			pendingSpaceEnd = -1;
+		}
+		const lower = ch.toLowerCase();
+		norm += lower;
+		for (let unit = 0; unit < lower.length; unit++) {
+			origStarts.push(i - charLen);
+			origEnds.push(i);
+		}
+	}
+	return { norm, origStarts, origEnds };
+}
+
+function collapseCjkSpacesWithMap(norm: string): { collapsed: string; normIdx: number[] } {
+	let collapsed = "";
+	const normIdx: number[] = [];
+	for (let i = 0; i < norm.length; i++) {
+		const ch = norm[i];
+		if (
+			ch === " " &&
+			i > 0 &&
+			i + 1 < norm.length &&
+			/[\u4e00-\u9fff]/.test(norm[i - 1]) &&
+			/[\u4e00-\u9fff]/.test(norm[i + 1])
+		) {
+			continue;
+		}
+		collapsed += ch;
+		normIdx.push(i);
+	}
+	return { collapsed, normIdx };
+}
+
+/**
+ * Extract the exact verbatim substring from the genuine user message(s) matching `userQuote`
+ * (tolerating whitespace/case/surrounding quote wrappers during lookup, while ALWAYS returning
+ * the original characters from `genuineUserTexts`, never the model-supplied string).
+ */
+export function extractVerbatimUserSlice(userQuote: string, genuineUserTexts: readonly string[]): string | undefined {
+	const needle = normalizeEvidenceText(userQuote);
+	if (!isValidEvidenceQuoteLength(needle)) return undefined;
+	const needleNoCjkSpace = collapseCjkSpacesWithMap(needle).collapsed;
+
+	for (const src of genuineUserTexts) {
+		if (!src) continue;
+		const { norm, origStarts, origEnds } = buildNormalizedIndexMap(src);
+		const pos = norm.indexOf(needle);
+		if (pos >= 0) {
+			const start = origStarts[pos];
+			const end = origEnds[pos + needle.length - 1];
+			const sliced = src.slice(start, end).trim();
+			if (sliced) return sliced;
+		}
+		if (needleNoCjkSpace !== needle || /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(norm)) {
+			const { collapsed, normIdx } = collapseCjkSpacesWithMap(norm);
+			const pos2 = collapsed.indexOf(needleNoCjkSpace);
+			if (pos2 >= 0) {
+				const nStart = normIdx[pos2];
+				const nEnd = normIdx[pos2 + needleNoCjkSpace.length - 1];
+				const sliced = src.slice(origStarts[nStart], origEnds[nEnd]).trim();
+				if (sliced) return sliced;
+			}
+		}
+	}
+	return undefined;
+}
+
+const CLAUSE_BREAK = /[。！!；;？?，,\n]+|然后|但是|不过|同时/;
+const NEGATE_WRITE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:记住?|保存|存入|写入|改|覆盖|更新)/;
+const NEGATE_DELETE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:删|忘|清空|移除|去掉)/;
+const TEMPORARY = /这一?[次回趟单轮份场]|本次|此次|单次|临时|暂且|暂时|先按|先用/;
+const LASTING =
+	/以后|今后|往后|长期|默认|永久|一律|每次|一直|平时|通常|习惯|偏好是|喜欢|记住|记下|记得|牢记|存入记忆|写入记忆/;
+const FORGET = /忘(?:记|掉)|不再记|别再记/;
+const REMOVE = /删|清空|移除|去掉|撤销|取消|作废/;
+const MEMORY_OBJECT = /记忆|偏好|习惯|规则|默认设置/;
+
+function clauses(text: string): string[] {
+	return stripZeroWidth(text).split(CLAUSE_BREAK).map(normalizeEvidenceText).filter(Boolean);
+}
+
+export function isNegatedMemoryIntent(
+	action: "write" | "delete",
+	userQuote: string,
+	genuineUserTexts: readonly string[],
+): boolean {
+	const negative = action === "write" ? NEGATE_WRITE : NEGATE_DELETE;
+	const parts = clauses(userQuote);
+	return genuineUserTexts.some((text) => {
+		const context = clauses(text);
+		return (
+			context.some((c) => negative.test(c) && parts.some((part) => c.includes(part))) ||
+			(action === "write" &&
+				context.length === 2 &&
+				context.some((c) => negative.test(c)) &&
+				!context.some((c) => !negative.test(c) && LASTING.test(c)))
+		);
+	});
+}
+
+// A search hit, a task instruction or an isolated delete verb cannot authorize a mutation.
+// Bind the action to the cited clause. Only an explicit list introduction may scope multiple items.
+export function checkMemoryActionIntent(
+	action: "write" | "delete",
+	groundedQuote: string,
+	genuineUserTexts: readonly string[],
+) {
+	if (isNegatedMemoryIntent(action, groundedQuote, genuineUserTexts)) {
+		return denied("USER_NEGATION_DETECTED", "The user prohibited this change.");
+	}
+	const parts = clauses(groundedQuote);
+	const matches = genuineUserTexts.flatMap((text) => {
+		const context = clauses(text);
+		return context.flatMap((_, index) => {
+			if (!parts.length || !parts.every((part, offset) => context[index + offset]?.includes(part))) return [];
+			const scope = context.slice(index, index + parts.length);
+			const list =
+				!NEGATE_WRITE.test(context[0]) && /记住|记下/.test(context[0]) && /[件项条点]事?[：:]/.test(context[0]);
+			const lead = /^(?:请|帮我)?(?:记住|记下|以后|今后|往后)[：:]?$/.test(context[index - 1] ?? "");
+			return [
+				{
+					scope,
+					introduced: list || lead,
+					once: TEMPORARY.test(context[index - 1] ?? "") && !LASTING.test(scope[0]),
+				},
+			];
+		});
+	});
+	if (action === "delete") {
+		if (
+			matches.length &&
+			matches.every(
+				({ scope }) =>
+					scope.length === 1 && (FORGET.test(scope[0]) || (REMOVE.test(scope[0]) && MEMORY_OBJECT.test(scope[0]))),
+			)
+		) {
+			return { ok: true } as const;
+		}
+		return denied("USER_DELETE_EVIDENCE_MISSING", "Cite a single explicit request to forget this memory.");
+	}
+	if (matches.some(({ scope, once }) => once || scope.some((c) => TEMPORARY.test(c)))) {
+		return denied("USER_ONE_OFF_INTENT", "Apply this instruction only to the current task.");
+	}
+	if (
+		!matches.length ||
+		!matches.every(({ scope, introduced }) => {
+			if (scope.some((c) => FORGET.test(c) || REMOVE.test(c))) return false;
+			return introduced || LASTING.test(scope[0]) || (/改成|改为/.test(scope[0]) && /优先|偏好|规则/.test(scope[0]));
+		})
+	) {
+		return denied(
+			"USER_EVIDENCE_TARGET_MISMATCH",
+			"The quoted instruction does not establish a lasting preference or fact.",
+		);
+	}
+	return { ok: true } as const;
+}
+
+function denied<T extends string>(code: T, reason: string) {
+	return {
+		ok: false,
+		code,
+		error: `${reason} Preserve existing memory and clarify with ask_user if necessary.`,
+	} as const;
+}
+
+// ICU words, independent of FTS n-grams, token caps, ranking and query expansion.
+const words = new Intl.Segmenter("zh", { granularity: "word" });
+const NON_TOPIC = new Set(
+	"以后 今后 往后 长期 默认 永久 一律 每次 一直 平时 通常 习惯 喜欢 记住 记下 记得 保存 写进 存入 写入 改为 改成 改掉 更新 覆盖 忘掉 忘记 删除 删掉 清空 移除 去掉 撤销 作废 不再 别再 偏好 规则 记忆 重新 设置 之前 原来 刚才 关于 排序 优先 时间".split(
+		" ",
+	),
+);
+
+function topicTerms(text: string): Set<string> {
+	const terms = new Set<string>();
+	let singles = "";
+	for (const { segment, isWordLike } of words.segment(normalizeEvidenceText(text))) {
+		if (isWordLike && segment.length === 1) {
+			singles += segment;
+			if (singles.length >= 2) terms.add(singles.slice(-2));
+		} else {
+			singles = "";
+			if (isWordLike && !NON_TOPIC.has(segment)) terms.add(segment);
+		}
+	}
+	return terms;
+}
+
+export function hasSubstantiveEvidenceOverlap(targetText: string, genuineUserTexts: readonly string[]): boolean {
+	const target = topicTerms(targetText);
+	return genuineUserTexts.some((src) => [...topicTerms(src)].some((term) => target.has(term)));
+}
+
+export function hasSubstantiveTargetContent(text: string): boolean {
+	return topicTerms(text).size > 0;
+}
+
+/** The acceptance event identifies both the source and its position in the shared SQLite log. */
+export function resolveMemoryEvidence(
+	action: "write" | "delete",
+	userQuote: string,
+	evidence: readonly MemoryUserEvidence[],
+) {
+	if (!userQuote.trim()) return denied("USER_EVIDENCE_MISSING", "Cite the user's exact words.");
+	let chosen: MemoryUserEvidence | undefined;
+	let groundedText = "";
+	for (const entry of evidence) {
+		const slice = extractVerbatimUserSlice(userQuote, [entry.text]);
+		if (slice && (!chosen || entry.acceptEventId > chosen.acceptEventId)) {
+			chosen = entry;
+			groundedText = slice;
+		}
+	}
+	if (!chosen) return denied("USER_EVIDENCE_MISMATCH", "Quote a genuine user input from this run.");
+	const intent = checkMemoryActionIntent(action, groundedText, [chosen.text]);
+	if (!intent.ok) return intent;
+	const negative = action === "write" ? NEGATE_WRITE : NEGATE_DELETE;
+	for (const other of evidence) {
+		if (other.acceptEventId <= chosen.acceptEventId) continue;
+		if (clauses(other.text).some((c) => negative.test(c) && hasSubstantiveEvidenceOverlap(groundedText, [c]))) {
+			return denied("USER_NEGATION_DETECTED", "A newer user input prohibits this change.");
+		}
+	}
+	return { ok: true, evidence: chosen, groundedText } as const;
+}

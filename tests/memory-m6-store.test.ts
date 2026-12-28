@@ -1,13 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	buildMemoryViewMessage,
+	checkMemoryActionIntent,
 	hasDirectUserEvidence,
+	hasSubstantiveEvidenceOverlap,
 	MEMORY_VIEW_HEADER,
 	MemoryStore,
 	renderMemoryViewText,
 	tokenizeBilingual,
 } from "../src/memory/index.ts";
+import * as search from "../src/memory/tokenizer.ts";
 import { createRedactor } from "../src/runtime/index.ts";
 
 function makeStore(opts?: { redactSecrets?: string[]; now?: () => number }) {
@@ -21,6 +24,49 @@ function makeStore(opts?: { redactSecrets?: string[]; now?: () => number }) {
 }
 
 describe("M6 MemoryStore, tokenizer, view, and evidence helpers", () => {
+	it("keeps mutation decisions independent when retrieval no longer matches any token", () => {
+		const { store, db } = makeStore();
+		const text = "默认会议纪要按部门排列";
+		const query = vi.spyOn(search, "uniqueQueryTokens");
+		try {
+			store.upsert({ key: "pref/minutes", title: "纪要", content: text }, {});
+			expect(store.search("会议")).toHaveLength(1);
+			query.mockReturnValue([]);
+			expect(store.search("会议")).toHaveLength(0);
+			query.mockClear();
+			expect(hasSubstantiveEvidenceOverlap(text, ["今后会议纪要优先列日期"])).toBe(true);
+			expect(hasSubstantiveEvidenceOverlap(text, ["忘记周报偏好"])).toBe(false);
+			expect(checkMemoryActionIntent("delete", "会议纪要", ["忘记会议纪要偏好"])).toEqual({ ok: true });
+			expect(checkMemoryActionIntent("write", "会议纪要", ["这次会议纪要按日期排列"]).ok).toBe(false);
+			expect(query).not.toHaveBeenCalled();
+		} finally {
+			query.mockRestore();
+			db.close();
+		}
+	});
+
+	it("protects newer writes, deletes and repeated deletes even for one run and inverted message order", () => {
+		const { store, db } = makeStore();
+		const data = { key: "pref/tea", title: "茶饮", content: "默认无糖" };
+		const stamp = (acceptEventId: number) => ({
+			sourceRunId: "same",
+			acceptEventId,
+			originMessageId: 1000 - acceptEventId,
+		});
+		try {
+			expect(store.upsert(data, stamp(15)).ok).toBe(true);
+			expect(store.delete(data, stamp(14))).toMatchObject({ code: "STALE_SOURCE_ORDER" });
+			expect(store.delete(data, stamp(16))).toMatchObject({ status: "deleted" });
+			expect(store.upsert(data, stamp(16))).toMatchObject({ code: "STALE_SOURCE_ORDER" });
+			expect(store.delete(data, stamp(18))).toMatchObject({ status: "already_deleted", version: 2 });
+			expect(store.upsert(data, stamp(17))).toMatchObject({ code: "STALE_SOURCE_ORDER" });
+			expect(store.upsert({ ...data, expectedVersion: 1 }, stamp(19))).toMatchObject({ code: "VERSION_CONFLICT" });
+			expect(store.upsert(data, stamp(19))).toMatchObject({ action: "restored" });
+		} finally {
+			db.close();
+		}
+	});
+
 	it("handles continuous CJK 2-grams, mixed CN/EN identifiers, distractors, and FTS5 injection safely", () => {
 		const { db, store } = makeStore();
 		try {

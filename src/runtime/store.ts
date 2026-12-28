@@ -689,7 +689,7 @@ export class RuntimeStore {
 	getRunAcceptEventId(sessionId: string, runId: string): number | undefined {
 		const row = this.db
 			.prepare(
-				"SELECT id FROM events WHERE session_id = ? AND run_id = ? AND type IN ('run.queued', 'run.started') ORDER BY id ASC LIMIT 1",
+				"SELECT id FROM events WHERE session_id = ? AND run_id = ? AND (type = 'run.queued' OR (type = 'run.started' AND COALESCE(json_extract(payload_json, '$.kind'), 'prompt') = 'prompt')) ORDER BY id ASC LIMIT 1",
 			)
 			.get(sessionId, runId) as { id: number } | undefined;
 		return row?.id;

@@ -1,15 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
+import { clipCodePoints, getEffectiveMemoryText, getEffectiveMemoryTitle } from "./text.ts";
 import { buildSafeFtsQuery, tokenizeForIndex, uniqueQueryTokens } from "./tokenizer.ts";
 import type {
 	MemoryConflictInfo,
 	MemoryDeleteInput,
 	MemoryDeleteResult,
 	MemoryKind,
+	MemoryOrderStamp,
 	MemoryRecord,
 	MemorySearchHit,
 	MemoryStoreOptions,
 	MemorySummaryItem,
-	MemoryWriteAuthority,
 	MemoryWriteInput,
 	MemoryWriteResult,
 } from "./types.ts";
@@ -82,12 +83,6 @@ interface RawMemoryRow {
 	deleted_at: number | null;
 }
 
-function truncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
-	const chars = Array.from(text);
-	if (chars.length <= maxChars) return { text, truncated: false };
-	return { text: `${chars.slice(0, Math.max(0, maxChars)).join("")}…`, truncated: true };
-}
-
 export function normalizeMemoryKey(raw: string): string | undefined {
 	const key = raw.trim().toLowerCase().replace(/\\/g, "/");
 	if (!key || key.length > MAX_KEY_LENGTH || key.includes("..") || !KEY_RE.test(key)) {
@@ -107,9 +102,9 @@ function mapActiveRecord(row: RawMemoryRow): MemoryRecord {
 	return {
 		key: row.key,
 		kind: row.kind,
-		title: row.title,
-		content: row.content,
-		keywords: row.keywords,
+		title: getEffectiveMemoryTitle({ title: row.title, userQuote: row.user_quote }, 40),
+		content: getEffectiveMemoryText({ content: row.content, userQuote: row.user_quote }),
+		keywords: row.user_quote ? "" : row.keywords,
 		...(row.user_quote ? { userQuote: row.user_quote } : {}),
 		pinned: Boolean(row.pinned),
 		version: Number(row.version),
@@ -121,21 +116,49 @@ function mapActiveRecord(row: RawMemoryRow): MemoryRecord {
 	};
 }
 
-function authoritativeText(row: Pick<RawMemoryRow, "content" | "user_quote">): string {
-	return row.user_quote ? row.user_quote : row.content;
-}
-
 function toConflictInfo(row: RawMemoryRow): MemoryConflictInfo {
 	return {
 		key: row.key,
 		status: row.status,
 		version: Number(row.version),
-		...(row.status === "active" && row.title ? { title: row.title } : {}),
+		...(row.status === "active" && row.title
+			? { title: getEffectiveMemoryTitle({ title: row.title, userQuote: row.user_quote }, 40) }
+			: {}),
 		...(row.last_origin_message_id !== null ? { lastOriginMessageId: Number(row.last_origin_message_id) } : {}),
 		...(row.last_accept_event_id !== null && row.last_accept_event_id !== undefined
 			? { lastAcceptEventId: Number(row.last_accept_event_id) }
 			: {}),
 	};
+}
+
+// Compare positions only within one sequence. Restoring needs strictly newer evidence,
+// even in the same Run. A legacy row can have just the message position.
+function staleMutation(row: RawMemoryRow, stamp: MemoryOrderStamp, action: "write" | "delete") {
+	const restoring = action === "write" && row.status === "deleted";
+	const useEvents = row.last_accept_event_id != null && stamp.acceptEventId !== undefined;
+	const previous = useEvents ? row.last_accept_event_id : row.last_origin_message_id;
+	const incoming = useEvents ? stamp.acceptEventId : stamp.originMessageId;
+	if (previous == null && row.last_accept_event_id == null) return;
+	if (incoming !== undefined && previous != null && (incoming > previous || (!restoring && incoming === previous)))
+		return;
+	// Allow the original administrative delete API to clear legacy rows without advancing their marker.
+	if (
+		action === "delete" &&
+		stamp.acceptEventId === undefined &&
+		stamp.originMessageId === undefined &&
+		row.last_accept_event_id == null
+	)
+		return;
+	return {
+		ok: false,
+		code: "STALE_SOURCE_ORDER",
+		error: `Cannot establish a sufficiently recent user input for "${row.key}".`,
+		current: toConflictInfo(row),
+	} as const;
+}
+
+function advancePosition(previous: number | null | undefined, incoming: number | undefined) {
+	return incoming === undefined ? (previous ?? null) : Math.max(previous ?? 0, incoming);
 }
 
 function isRedactedEmpty(text: string): boolean {
@@ -235,7 +258,7 @@ export class MemoryStore {
 					.prepare("SELECT key, content, user_quote FROM memories WHERE status = 'active'")
 					.all() as unknown as Array<Pick<RawMemoryRow, "key" | "content" | "user_quote">>;
 				for (const r of activeRows) {
-					this.syncFtsIndex(r.key, authoritativeText(r));
+					this.syncFtsIndex(r.key, getEffectiveMemoryText({ content: r.content, userQuote: r.user_quote }));
 				}
 				this.db
 					.prepare(
@@ -310,7 +333,7 @@ export class MemoryStore {
 
 		const scored: Array<{ item: MemorySummaryItem; overlap: number; rank: number }> = [];
 		for (const row of rows) {
-			const effective = authoritativeText(row);
+			const effective = getEffectiveMemoryText({ content: row.content, userQuote: row.user_quote });
 			const tokenSet = new Set(uniqueQueryTokens(effective));
 			let overlap = 0;
 			for (const tok of q.tokens) {
@@ -323,10 +346,10 @@ export class MemoryStore {
 				item: {
 					key: row.key,
 					kind: row.kind,
-					title: row.user_quote ? truncateCodePoints(row.user_quote, 40).text : row.title,
+					title: getEffectiveMemoryTitle({ title: row.title, userQuote: row.user_quote }, 40),
 					pinned: Boolean(row.pinned),
 					version: Number(row.version),
-					preview: truncateCodePoints(effective, 100).text,
+					preview: clipCodePoints(effective, 100).text,
 					updatedAt: Number(row.updated_at),
 				},
 			});
@@ -335,10 +358,7 @@ export class MemoryStore {
 		return scored.slice(0, 3).map((s) => s.item);
 	}
 
-	upsert(
-		input: MemoryWriteInput,
-		authority: Pick<MemoryWriteAuthority, "sourceSessionId" | "sourceRunId" | "originMessageId" | "acceptEventId">,
-	): MemoryWriteResult {
+	upsert(input: MemoryWriteInput, authority: MemoryOrderStamp): MemoryWriteResult {
 		if (this.readOnly) throw new Error("MemoryStore is read-only.");
 		const key = normalizeMemoryKey(input.key);
 		if (!key) {
@@ -422,34 +442,8 @@ export class MemoryStore {
 				}
 			}
 
-			const hasAcceptPair =
-				existing !== undefined &&
-				existing.last_accept_event_id !== null &&
-				existing.last_accept_event_id !== undefined &&
-				authority.acceptEventId !== undefined;
-			const isStaleOrder = hasAcceptPair
-				? authority.acceptEventId! < Number(existing.last_accept_event_id) ||
-					(existing.status === "deleted" &&
-						existing.source_run_id !== authority.sourceRunId &&
-						authority.acceptEventId! <= Number(existing.last_accept_event_id))
-				: existing !== undefined &&
-					existing.last_origin_message_id !== null &&
-					authority.originMessageId !== undefined &&
-					(authority.originMessageId < Number(existing.last_origin_message_id) ||
-						(existing.status === "deleted" &&
-							existing.source_run_id !== authority.sourceRunId &&
-							authority.originMessageId <= Number(existing.last_origin_message_id)));
-			if (isStaleOrder && existing) {
-				const reason = hasAcceptPair
-					? `incoming acceptEventId=${authority.acceptEventId} does not supersede state at acceptEventId=${existing.last_accept_event_id}`
-					: `incoming originMessageId=${authority.originMessageId} does not supersede state at originMessageId=${existing.last_origin_message_id}`;
-				return {
-					ok: false,
-					code: "STALE_SOURCE_ORDER",
-					error: `Rejected stale write to "${key}": ${reason}.`,
-					current: toConflictInfo(existing),
-				};
-			}
+			const stale = existing && staleMutation(existing, authority, "write");
+			if (stale) return stale;
 
 			const action: "created" | "updated" | "restored" = !existing
 				? "created"
@@ -457,20 +451,10 @@ export class MemoryStore {
 					? "restored"
 					: "updated";
 			const nextVersion = existing ? Number(existing.version) + 1 : 1;
-			const nextLastOrigin =
-				authority.originMessageId !== undefined
-					? Math.max(authority.originMessageId, existing?.last_origin_message_id ?? 0)
-					: (existing?.last_origin_message_id ?? null);
-			const prevLastAccept =
-				existing?.last_accept_event_id !== null && existing?.last_accept_event_id !== undefined
-					? Number(existing.last_accept_event_id)
-					: undefined;
-			const nextLastAccept =
-				authority.acceptEventId !== undefined
-					? Math.max(authority.acceptEventId, prevLastAccept ?? 0)
-					: (prevLastAccept ?? null);
+			const nextLastOrigin = advancePosition(existing?.last_origin_message_id, authority.originMessageId);
+			const nextLastAccept = advancePosition(existing?.last_accept_event_id, authority.acceptEventId);
 			const createdAt = existing ? Number(existing.created_at) : ts;
-			const indexText = safeUserQuote || safeContent;
+			const indexText = getEffectiveMemoryText({ content: safeContent, userQuote: safeUserQuote });
 
 			// Look for similar active topics when introducing a new/restored key so rewording can consolidate.
 			const similarExisting = action !== "updated" ? this.findSimilarActive(key, indexText) : [];
@@ -535,10 +519,7 @@ export class MemoryStore {
 	 * and removes its FTS index entry, retaining only the minimal version/order marker
 	 * so stale/replayed writes cannot resurrect it. Explicit newer user writes may restore it.
 	 */
-	delete(
-		input: MemoryDeleteInput,
-		authority: Pick<MemoryWriteAuthority, "sourceSessionId" | "sourceRunId" | "originMessageId" | "acceptEventId">,
-	): MemoryDeleteResult {
+	delete(input: MemoryDeleteInput, authority: MemoryOrderStamp): MemoryDeleteResult {
 		if (this.readOnly) throw new Error("MemoryStore is read-only.");
 		const key = normalizeMemoryKey(input.key);
 		if (!key) {
@@ -578,44 +559,19 @@ export class MemoryStore {
 				return { ok: true, status: "not_found", key };
 			}
 
-			const hasAcceptPair =
-				existing.last_accept_event_id !== null &&
-				existing.last_accept_event_id !== undefined &&
-				authority.acceptEventId !== undefined;
-			const isStaleDelete = hasAcceptPair
-				? authority.acceptEventId! < Number(existing.last_accept_event_id)
-				: existing.last_origin_message_id !== null &&
-					authority.originMessageId !== undefined &&
-					authority.originMessageId < Number(existing.last_origin_message_id);
-			if (isStaleDelete) {
-				const reason = hasAcceptPair
-					? `incoming acceptEventId=${authority.acceptEventId} precedes newer state acceptEventId=${existing.last_accept_event_id}`
-					: `incoming originMessageId=${authority.originMessageId} precedes newer state originMessageId=${existing.last_origin_message_id}`;
-				return {
-					ok: false,
-					code: "STALE_SOURCE_ORDER",
-					error: `Rejected stale delete of "${key}": ${reason}.`,
-					current: toConflictInfo(existing),
-				};
-			}
-
-			if (existing.status === "deleted") {
-				return { ok: true, status: "already_deleted", key, version: Number(existing.version) };
-			}
+			const stale = staleMutation(existing, authority, "delete");
+			if (stale) return stale;
 
 			const nextVersion = Number(existing.version) + 1;
-			const nextLastOrigin =
-				authority.originMessageId !== undefined
-					? Math.max(authority.originMessageId, existing.last_origin_message_id ?? 0)
-					: existing.last_origin_message_id;
-			const prevLastAccept =
-				existing.last_accept_event_id !== null && existing.last_accept_event_id !== undefined
-					? Number(existing.last_accept_event_id)
-					: undefined;
-			const nextLastAccept =
-				authority.acceptEventId !== undefined
-					? Math.max(authority.acceptEventId, prevLastAccept ?? 0)
-					: (prevLastAccept ?? null);
+			const nextLastOrigin = advancePosition(existing?.last_origin_message_id, authority.originMessageId);
+			const nextLastAccept = advancePosition(existing?.last_accept_event_id, authority.acceptEventId);
+			if (existing.status === "deleted") {
+				// A repeated direct delete also fences requests accepted since the first delete.
+				this.db
+					.prepare("UPDATE memories SET last_origin_message_id = ?, last_accept_event_id = ? WHERE key = ?")
+					.run(nextLastOrigin, nextLastAccept, key);
+				return { ok: true, status: "already_deleted", key, version: existing.version };
+			}
 
 			this.db
 				.prepare(
@@ -680,7 +636,8 @@ export class MemoryStore {
 		// Re-verify every candidate strictly against authoritative content so stale/poisoned FTS rows
 		// (even on un-migrated readOnly DBs) never surface hits from model-generated metadata.
 		const verifiedAnd = andRows.filter((row) => {
-			const tokenSet = new Set(uniqueQueryTokens(authoritativeText(row)));
+			const effective = getEffectiveMemoryText({ content: row.content, userQuote: row.user_quote });
+			const tokenSet = new Set(uniqueQueryTokens(effective));
 			return q.tokens.every((tok) => tokenSet.has(tok));
 		});
 		if (verifiedAnd.length > 0 || q.tokens.length < 2) {
@@ -703,7 +660,8 @@ export class MemoryStore {
 
 		const filtered: Array<{ row: RawMemoryRow; coverage: number; rank: number }> = [];
 		for (const row of orRows) {
-			const tokenSet = new Set(uniqueQueryTokens(authoritativeText(row)));
+			const effective = getEffectiveMemoryText({ content: row.content, userQuote: row.user_quote });
+			const tokenSet = new Set(uniqueQueryTokens(effective));
 			let coverage = 0;
 			for (const tok of q.tokens) {
 				if (tokenSet.has(tok)) coverage++;
@@ -719,9 +677,9 @@ export class MemoryStore {
 
 function toSearchHit(row: RawMemoryRow, matchMode: "all" | "partial"): MemorySearchHit {
 	// Prefer verbatim user_quote on legacy rows so ungrounded model prose is never returned as an effective rule.
-	const authoritativeContent = authoritativeText(row);
-	const authoritativeTitle = row.user_quote ? truncateCodePoints(row.user_quote, 40).text : row.title;
-	const sliced = truncateCodePoints(authoritativeContent, MAX_SEARCH_CONTENT_CHARS);
+	const authoritativeContent = getEffectiveMemoryText({ content: row.content, userQuote: row.user_quote });
+	const authoritativeTitle = getEffectiveMemoryTitle({ title: row.title, userQuote: row.user_quote }, 40);
+	const sliced = clipCodePoints(authoritativeContent, MAX_SEARCH_CONTENT_CHARS);
 	return {
 		key: row.key,
 		kind: row.kind,

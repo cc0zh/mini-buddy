@@ -1,5 +1,6 @@
 export type MemoryKind = "preference" | "fact";
 export type MemoryStatus = "active" | "deleted";
+export type MemoryEvidenceSourceKind = "prompt" | "steer" | "answer";
 
 export interface MemoryRecord {
 	key: string;
@@ -41,16 +42,32 @@ export interface MemorySearchHit {
 	matchMode: "all" | "partial";
 }
 
-export interface MemoryWriteAuthority {
-	allowed: boolean;
-	code?: "MEMORY_ROLE_FORBIDDEN" | "NOTICE_RUN_FORBIDDEN" | "SESSION_NOT_FOUND" | "RUN_NOT_FOUND";
-	reason?: string;
-	userTexts: readonly string[];
+export interface MemoryOrderStamp {
 	sourceSessionId?: string;
 	sourceRunId?: string;
 	originMessageId?: number;
 	acceptEventId?: number;
 }
+
+export interface MemoryUserEvidence extends MemoryOrderStamp {
+	sourceSessionId: string;
+	sourceRunId: string;
+	acceptEventId: number;
+	text: string;
+	sourceKind: MemoryEvidenceSourceKind;
+}
+
+export type MemoryWriteAuthority =
+	| {
+			allowed: false;
+			code: "MEMORY_ROLE_FORBIDDEN" | "NOTICE_RUN_FORBIDDEN" | "SESSION_NOT_FOUND" | "RUN_NOT_FOUND";
+			reason: string;
+	  }
+	| {
+			allowed: true;
+			/** Coupled genuine user inputs for this run: text, provenance, and acceptance order per item. */
+			evidence: readonly MemoryUserEvidence[];
+	  };
 
 export interface MemoryWriteInput {
 	key: string;

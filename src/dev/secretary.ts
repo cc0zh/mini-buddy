@@ -11,7 +11,7 @@ import {
 	selectConfiguredModel,
 } from "../model/index.ts";
 import { openRuntime, type Runtime, type SessionExecutionBinding } from "../runtime/index.ts";
-import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, deletePersonalMemory, SecretaryCoordinator } from "../secretary/index.ts";
 import {
 	createCalculateTool,
 	createFileListTool,
@@ -509,15 +509,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			const memStore = new MemoryStore(runtime.getDatabase(), {
 				redactText: (t, max) => runtime.getRedactor().text(t, max),
 			});
-			const res = memStore.delete(
-				{ key: opts.memoryDeleteKey },
-				{
-					sourceSessionId: "cli:user",
-					sourceRunId: "cli:memory-delete",
-					originMessageId: runtime.getLatestMessageId(),
-					acceptEventId: runtime.getLatestEventId(),
-				},
-			);
+			const res = deletePersonalMemory(runtime, memStore, opts.memoryDeleteKey);
 			console.log(JSON.stringify(res, null, 2));
 			if (!res.ok) process.exitCode = 1;
 		} finally {
@@ -797,19 +789,7 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 					);
 					continue;
 				}
-				console.log(
-					JSON.stringify(
-						memoryStore.delete(
-							{ key },
-							{
-								sourceSessionId: secretary.id,
-								sourceRunId: "cli:memory-delete",
-								originMessageId: runtime.getLatestMessageId(),
-								acceptEventId: runtime.getLatestEventId(),
-							},
-						),
-					),
-				);
+				console.log(JSON.stringify(deletePersonalMemory(runtime, memoryStore, key, secretary.id)));
 				continue;
 			}
 			if (line === "/workers") {

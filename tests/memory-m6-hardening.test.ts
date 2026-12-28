@@ -741,7 +741,7 @@ describe("M6 hardening regressions", () => {
 									key: "pref/after_v1",
 									title: "旧改报价",
 									content: "基于 v1 滞后写入。",
-									userQuote: "旧改报价",
+									userQuote: "以后报价先列含税总价",
 								},
 							},
 						],
@@ -829,7 +829,7 @@ describe("M6 hardening regressions", () => {
 				{ sourceSessionId: secC.id, sourceRunId: "seed-v1", originMessageId: 1 },
 			);
 			expect(seeded.ok).toBe(true);
-			coordinator.sendUserMessage(secD.id, "SESSION_D_STARTED_AFTER_V1 旧改报价。");
+			coordinator.sendUserMessage(secD.id, "SESSION_D_STARTED_AFTER_V1 以后报价先列含税总价。");
 			await dHoldEntered;
 			coordinator.sendUserMessage(secE.id, "SESSION_E_DELETE_AFTER_V1 删除报价规则。");
 			await waitForSettled(runtime, coordinator, secE.id);

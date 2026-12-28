@@ -1,12 +1,16 @@
-export { MemoryStore, normalizeMemoryKey } from "./store.ts";
 export {
-	buildSafeFtsQuery,
 	checkMemoryActionIntent,
 	extractVerbatimUserSlice,
 	hasDirectUserEvidence,
 	hasSubstantiveEvidenceOverlap,
+	hasSubstantiveTargetContent,
 	isNegatedMemoryIntent,
 	normalizeEvidenceText,
+	resolveMemoryEvidence,
+} from "./evidence.ts";
+export { MemoryStore, normalizeMemoryKey } from "./store.ts";
+export {
+	buildSafeFtsQuery,
 	type SafeFtsQuery,
 	tokenizeBilingual,
 	tokenizeForIndex,
@@ -17,13 +21,16 @@ export type {
 	MemoryConflictInfo,
 	MemoryDeleteInput,
 	MemoryDeleteResult,
+	MemoryEvidenceSourceKind,
 	MemoryKind,
+	MemoryOrderStamp,
 	MemoryRecord,
 	MemorySearchHit,
 	MemoryStatus,
 	MemoryStoreOptions,
 	MemorySummaryItem,
 	MemoryToolOptions,
+	MemoryUserEvidence,
 	MemoryViewBudget,
 	MemoryWriteAuthority,
 	MemoryWriteInput,

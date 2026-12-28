@@ -11,6 +11,7 @@ import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel 
 import { openRuntime } from "../src/runtime/index.ts";
 import {
 	buildSecretarySystemPrompt,
+	deletePersonalMemory,
 	SECRETARY_MEMORY_PROMPT_HEADER,
 	SecretaryCoordinator,
 	syncSecretaryMemoryPrompt,
@@ -287,15 +288,7 @@ describe("M6 independent acceptance fixes", () => {
 			const delEventBarrier = runtime.getLatestEventId();
 			expect(typeof delBarrier).toBe("number");
 			expect(typeof delEventBarrier).toBe("number");
-			const delRes = store.delete(
-				{ key: "pref/repl_race" },
-				{
-					sourceSessionId: sec.id,
-					sourceRunId: "cli:memory-delete",
-					originMessageId: delBarrier,
-					acceptEventId: delEventBarrier,
-				},
-			);
+			const delRes = deletePersonalMemory(runtime, store, "pref/repl_race", sec.id);
 			expect(delRes).toEqual({ ok: true, status: "deleted", key: "pref/repl_race", version: 2 });
 			// Repeat delete is idempotent
 			expect(
@@ -502,15 +495,7 @@ describe("M6 independent acceptance fixes", () => {
 			expect(typeof acceptB).toBe("number");
 
 			// Direct /memory-delete runs BEFORE B ever starts or gets a message ID
-			const delRes = store.delete(
-				{ key: "pref/salad" },
-				{
-					sourceSessionId: sec.id,
-					sourceRunId: "cli:memory-delete",
-					originMessageId: rt.runtime.getLatestMessageId(),
-					acceptEventId: rt.runtime.getLatestEventId(),
-				},
-			);
+			const delRes = deletePersonalMemory(rt.runtime, store, "pref/salad", sec.id);
 			expect(delRes).toEqual({ ok: true, status: "deleted", key: "pref/salad", version: 2 });
 
 			// Release hold -> queued B runs, creates its messages row, calls memory_write (NO expectedVersion) -> MUST be blocked!

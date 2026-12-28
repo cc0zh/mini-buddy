@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
 import { MEMORY_VIEW_HEADER, MemoryStore } from "../src/memory/index.ts";
@@ -172,6 +174,80 @@ function extractWorkerSessionId(inputJson: string): string {
 }
 
 describe("M6 Personal Memory end-to-end across sessions, restarts, and security boundaries", () => {
+	it("restores from the public --ask entry across file SQLite reopens using the advertised two-field schema", async () => {
+		const dbPath = path.join(makeTempDir("mini-buddy-m6-cli-"), "answers.sqlite");
+		const key = "pref/minutes";
+		const initial = "以后会议纪要按日期排列";
+		const answer = "重新记住会议纪要默认按部门排列";
+		const gw = await startGateway((_body, res, idx) => {
+			const calls = [
+				{ id: "c_first", name: "memory_write", args: { key, userQuote: initial } },
+				{ id: "c_question", name: "ask_user", args: { question: "需要更改会议纪要偏好吗？" } },
+				{ id: "c_restore", name: "memory_write", args: { key, userQuote: answer } },
+				{ id: "c_search", name: "memory_search", args: { query: "部门" } },
+			];
+			if (idx < calls.length) sendToolCalls(res, [calls[idx]], `r_${idx}`);
+			else sendText(res, "完成", "r_done");
+		});
+		const cli = async (...args: string[]) =>
+			(
+				await promisify(execFile)(process.execPath, [
+					"src/dev/secretary.ts",
+					"--db",
+					dbPath,
+					"--session-id",
+					"sec-answers",
+					"--no-api-key",
+					"--base-url",
+					gw.baseUrl,
+					"--model",
+					"mock-model",
+					...args,
+				])
+			).stdout;
+		await cli("--prompt", initial);
+		const schema = gw.requests[0].tools.find((t: any) => t.name === "memory_write").parameters;
+		expect(schema.required.sort()).toEqual(["key", "userQuote"]);
+		expect(Object.keys(schema.properties).sort()).toEqual(["expectedVersion", "key", "kind", "pinned", "userQuote"]);
+		const db = new DatabaseSync(dbPath, { readOnly: true });
+		try {
+			const pending = db
+				.prepare("SELECT id, run_id FROM pending_requests WHERE kind='question' AND status='pending'")
+				.get()!;
+			expect(JSON.parse(await cli("--memory-delete", key))).toEqual({
+				ok: true,
+				status: "deleted",
+				key,
+				version: 2,
+			});
+			expect(gw.requests).toHaveLength(2);
+			await cli("--ask", String(pending.id), "--text", `${answer}。`);
+			const row = db.prepare("SELECT * FROM memories WHERE key=?").get(key);
+			const evt = db.prepare("SELECT id FROM events WHERE run_id=? AND type='ask.answered'").get(pending.run_id)!;
+			const result = db.prepare("SELECT result_message_id FROM pending_requests WHERE id=?").get(pending.id)!;
+			expect(row).toMatchObject({
+				version: 3,
+				content: answer,
+				source_run_id: pending.run_id,
+				last_accept_event_id: evt.id,
+				origin_message_id: result.result_message_id,
+			});
+			expect(new MemoryStore(db, { readOnly: true }).search("部门")).toMatchObject([{ key, content: answer }]);
+			const view = gw.requests[4].input;
+			expect(view.find((item: any) => JSON.stringify(item).includes(MEMORY_VIEW_HEADER))).toBeDefined();
+			expect(JSON.stringify(view.find((item: any) => JSON.stringify(item).includes(MEMORY_VIEW_HEADER)))).toContain(
+				answer,
+			);
+			expect(
+				JSON.parse(
+					view.find((item: any) => item.type === "function_call_output" && item.call_id === "c_search").output,
+				).hits,
+			).toMatchObject([{ key, content: answer }]);
+		} finally {
+			db.close();
+		}
+	});
+
 	it("drives real cross-session delegation & output changes: remember -> exception -> update -> delete -> disable/re-enable", async () => {
 		const tmp = makeTempDir("mini-buddy-m6-e2e-");
 		const dbPath = path.join(tmp, "shared.sqlite");
