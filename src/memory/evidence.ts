@@ -113,6 +113,8 @@ export function extractVerbatimUserSlice(userQuote: string, genuineUserTexts: re
 }
 
 const CLAUSE_BREAK = /[。！!；;？?，,、\n]+|然后|但(?:是)?|不过|同时|并(?!不)且?|而/;
+// Keep the terminator of the source clause even when the model stops quoting before it.
+const QUESTION = /[？?]|[吗么呢][。！!…\s]*$|请问|是否|(\p{Script=Han})不\1|什么|怎么|如何|哪[种个]/u;
 const NEGATE_WRITE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:记住?|保存|存入|写入|改|覆盖|更新)/;
 const NEGATE_DELETE = /(?:别|不要|不用|勿|暂不|先不|无需|不必).*?(?:删|忘|清空|移除|去掉)/;
 const TEMPORARY = /这一?[次回趟单轮份场]|本次|此次|单次|临时|暂且|暂时|先按|先用/;
@@ -164,10 +166,19 @@ function inspectExpression(action: "write" | "delete", quote: string, text: stri
 	if (at < 0 || !quote || text.indexOf(quote, at + 1) !== -1) return mismatch;
 	const left = stripZeroWidth(text.slice(0, at)).split(CLAUSE_BREAK);
 	const before = left.pop()!;
-	const after = stripZeroWidth(text.slice(at + quote.length)).split(CLAUSE_BREAK)[0];
+	const previous = left.at(-1)?.trim() ?? "";
+	const tail = /[。！!；;？?\n]$/.test(quote) ? "" : stripZeroWidth(text.slice(at + quote.length));
+	const boundary = CLAUSE_BREAK.exec(tail);
+	const after = tail.slice(0, boundary?.index);
 	const expression = stripZeroWidth(before + quote + after);
 	// Treat quoted material as data. Only the enclosing request can authorize its use.
 	const outside = expression.replace(QUOTED, " ");
+	// A detached confirmation still qualifies this clause. Questions about another
+	// subject in the next clause must not veto an independent instruction.
+	const confirmation = /^[，,]\s*(?:对|是|好|行)?[吗么呢]/.test(tail.slice(after.length));
+	if (QUESTION.test(outside) || /[？?]/.test(boundary?.[0] ?? "") || confirmation || previous === "请问") {
+		return denied("USER_EVIDENCE_TARGET_MISMATCH", "A question does not authorize a memory change.");
+	}
 	const parts = clauses(quote);
 	if (action === "delete") {
 		const command = (s: string) => FORGET.test(s) || (REMOVE.test(s) && MEMORY_OBJECT.test(outside));
@@ -182,7 +193,6 @@ function inspectExpression(action: "write" | "delete", quote: string, text: stri
 		}
 		return { ok: true } as const;
 	}
-	const previous = left.at(-1)?.trim() ?? "";
 	if (TEMPORARY.test(expression) || (TEMPORARY.test(previous) && !LASTING.test(expression))) {
 		return denied("USER_ONE_OFF_INTENT", "Apply this instruction only to the current task.");
 	}

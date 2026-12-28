@@ -424,7 +424,9 @@ async function verifyReopened(dbPath: string, key: string, query: string, versio
 		const run = app.coordinator.sendUserMessage(app.sec.id, "核实当前设置");
 		await waitForRunStatus(app.runtime, app.sec.id, run.runId, ["completed", "failed"]);
 		expect(app.runtime.getRun(app.sec.id, run.runId)?.status).toBe("completed");
-		expect(app.store.getKeyState(key)).toEqual({ status: content ? "active" : "deleted", version });
+		expect(app.store.getKeyState(key)).toEqual(
+			version ? { status: content ? "active" : "deleted", version } : undefined,
+		);
 		expect(app.store.getByKey(key)?.content).toBe(content);
 		expect(app.store.search(query).map((hit) => hit.content)).toEqual(content ? [content] : []);
 		if (content) {
@@ -576,4 +578,68 @@ it.each([
 	}
 	await verifyReopened(dbPath, "pref/travel", "行程单", 1, "行程单排序默认按日期");
 	await verifyReopened(dbPath, "pref/weekly", "周报", 2);
+});
+
+const alarm = "以后闹钟默认轻声响铃";
+const lights = "以后台灯默认暖光";
+it.each([
+	// The same mistaken mutation with both a shortened locator and the entire question.
+	["write", "闹钟默认静音吗？", "闹钟默认静音", false],
+	["write", "闹钟默认静音吗？", "闹钟默认静音吗？", false],
+	["delete", "要删除闹钟偏好吗？", "删除闹钟偏好", false],
+	["delete", "要删除闹钟偏好吗？", "要删除闹钟偏好吗？", false],
+	["write", "台灯默认白光?", "台灯默认白光", false],
+	["write", "台灯默认白光吗，闹钟别改", "台灯默认白光", false],
+	["delete", "删除台灯偏好，对吗？", "删除台灯偏好", false],
+	["write", "请问，台灯默认白光", "台灯默认白光", false],
+	["write", "台灯默认白光吗", "台灯默认白光", false],
+	["delete", "是否要忘掉台灯偏好", "忘掉台灯偏好", false],
+	["delete", "台灯偏好要不要删除", "台灯偏好要不要删除", false],
+	["write", "台灯默认是什么颜色", "台灯默认是什么颜色", false],
+	["write", "闹钟默认静音？台灯默认白光。", "台灯默认白光", true],
+	["write", "请记住台灯默认不闪烁。闹钟几点响？", "台灯默认不闪烁", true],
+	["delete", "台灯默认白光吗？请忘掉闹钟偏好。", "忘掉闹钟偏好", true],
+	["delete", "删除台灯偏好！闹钟呢？", "删除台灯偏好", true],
+	["write", "台灯默认白光。闹钟静音吗？", "台灯默认白光。", true],
+	["write", "台灯默认白光 ？ 闹钟保持原样。", "台灯默认白光", false],
+	["delete", "请忘记台灯偏好？", "请忘记台灯偏好", false],
+	["new", "台灯默认白光吗？", "台灯默认白光", false],
+	["restore", "台灯默认白光？", "台灯默认白光", false],
+] as const)("checks the user's expression before %s: %s (locator %s)", async (operation, text, userQuote, allowed) => {
+	const dbPath = path.join(makeTempDir(), "questions.sqlite");
+	const [key, query, prior] = userQuote.includes("台灯")
+		? ["pref/lamp", "台灯", lights]
+		: ["pref/alarm", "闹钟", alarm];
+	const name = operation === "delete" ? "memory_delete" : "memory_write";
+	let receipt: unknown;
+	const app = createHarness(
+		makeControlledStream((ctx, idx) => {
+			if (!idx)
+				return makeAssistantMessage(
+					[{ type: "toolCall", id: "attempt", name, arguments: { key, userQuote } }],
+					"toolUse",
+				);
+			for (const msg of ctx.messages)
+				if (msg.role === "toolResult" && msg.toolCallId === "attempt") receipt = msg.details;
+			return done();
+		}),
+		dbPath,
+	);
+	try {
+		if (operation !== "new")
+			expect(app.store.upsert({ key, title: query, content: prior }, { acceptEventId: 0 })).toMatchObject({
+				action: "created",
+			});
+		if (operation === "restore")
+			expect(deletePersonalMemory(app.runtime, app.store, key)).toMatchObject({ status: "deleted", version: 2 });
+		const { runId } = app.coordinator.sendUserMessage(app.sec.id, text);
+		await waitForRunStatus(app.runtime, app.sec.id, runId, ["completed", "failed"]);
+		expect(app.runtime.getRun(app.sec.id, runId)?.status).toBe("completed");
+	} finally {
+		await app.close();
+	}
+	expect.soft(receipt).toMatchObject({ ok: allowed });
+	if (operation === "new") await verifyReopened(dbPath, key, query, 0);
+	else if (operation === "restore" || (allowed && operation === "delete")) await verifyReopened(dbPath, key, query, 2);
+	else await verifyReopened(dbPath, key, query, allowed ? 2 : 1, allowed ? userQuote : prior);
 });
