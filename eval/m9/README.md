@@ -133,7 +133,14 @@ node eval/m9/run.ts --live-magpie --out eval/m9/results/live-new.json
   6. 模拟点击 UI 停止按钮：取消了 `user:queued`（变成 `user:cancelled`），`stillInterrupted=1` 仍未解除；再发第二条追问继续 `user:queued`。
 - **根因**：`getBlockingRun`（[`src/runtime/store.ts`](../../src/runtime/store.ts)）按 M2 安全不变量将 `interrupted` 留在队首；但桌面端 [`projection.ts`](../../src/desktop/main/projection.ts) 只为 `status === "failed"` 生成可见错误卡、未暴露 `interrupted` 阻塞运行，且 [`controller.ts`](../../src/desktop/main/controller.ts) 未提供 `resumeRun` / `startPending` 或针对阻塞运行的停止入口。
 - **已有可用操作**：在桌面端新建另一个会话继续对话；或通过底层 Runtime/CLI 对该 `interrupted` `runId` 调用 `stopRun`。
-- **最小修复建议（本评测分支未改 `src/`）**：在 `projection.ts` 显式投影 `blockingRunId`（当秘书存在 `interrupted` 运行时显示提示卡），并在 `controller.ts` 为只读的秘书 `notice` `interrupted` 运行提供定向“继续/跳过此条通知”操作（底层复用 `resumeRun`/`stopRun`，保持 Worker `UNKNOWN` 副作用防重放不变量不变）。
+- **已修复对比（`6f5eb14`/`6478f89` 旧版 vs `b110c51` 修复版，同源 `DesktopController` 复测）**：
+  - 底层行为不变：`openSecretaryHost` 本身仍把 `interrupted` 留在队首（**非自动恢复**），保障 M2 安全不变量。
+  - 修复版（`b110c51`）桌面端显式投影 `secretary.status="interrupted"` 与 `blockingRun`（含 `queuedAfterCount`、`unknownToolCount`），提供定向 `resumeInterruptedRun`（遇 `UNKNOWN` 工具拒绝继续）与 `skipInterruptedRun`。
+  - 复测结果（均审批前 `writeDir=[]`、审批后仅 1 条 SQLite `file_write` 成功回执、非 OS 独立写入计数、报告数值精确匹配真值、`cancelledUserRuns=0`、新建/切回会话均 `ok=true`）：
+    - `skipInterruptedRun`：取消队首 `interrupted` 通知，排队的完成通知与 `"追问：不写盘，请只回复一句OK"` 均变为 `completed`，`finalStatus="idle"`。
+    - `resumeInterruptedRun`：继续队首 `interrupted` 通知（`status="resumed"`），排队的完成通知与追问均变为 `completed`，`finalStatus="idle"`。
+  - 桌面真实 GUI 回归命令（自包含，无需旧库路径）：`node tests/desktop/run-recovery-e2e.mjs`。
+  - **历史证据保护**：[faults-v1.json](results/faults-v1.json) 系旧基线 `ca7de2c`/`6f5eb14` 下的冻结记录，不重写历史或迎合新结果；同理，历史 `v1`（[summary.json](results/summary.json)）、`v2`（[v2-offline.json](results/v2-offline.json)）与 `2R` 回读反例口径保持独立不混用。
 
 - **首跑发现保留**：初版 `approval_wait_reopen_once` 在秘书处理审批通知中途关闭宿主，重开批准后 Worker 准确写盘 1 次，但秘书完成通知按 M2 队列安全不变量留在 `interrupted` 运行后面（`queued`），导致等待秘书终态超时。遂拆分为空闲重开（`approval_wait_reopen_once`）与通知中途重开（`approval_reopen_mid_notice`）两个可复现用例。
 - **既有小诊断观察（未改 `src/`）**：HTTP `500` 返回 `"Provider returned a malformed or interrupted stream."`，而 HTTP `429` 返回 `"Provider request failed."`；`transient_429` 证明当前无自动退避重试（安全快失败）。

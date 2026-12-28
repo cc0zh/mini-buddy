@@ -140,6 +140,7 @@ Minimal TypeScript foundation for **M1-A** (vendored Pi `1.12.0` execution kerne
     ```
   - REPL commands: `/memory`, `/memory-delete <key>`.
   - **Known limits**: distinguishing a one-off exception from a lasting preference inside a genuine user turn remains a semantic judgment for the model; an old session's raw history/summary may still contain previously discussed text after `memory_delete`.
+- **M9 Portfolio & Offline Evaluation**: see [docs/portfolio-m9.md](docs/portfolio-m9.md) (resume summary, 5-min demo path, 30-min deep-dive Q&A) and [eval/m9/README.md](eval/m9/README.md) (reproducible offline single-factor controls & fault matrix; default `node eval/m9/run.ts` stays offline and stdout-only).
 - **Deferred (remaining M5/M6 real-model checks and later)**:
   - Further M5/M6 live-provider checks (including real Magpie verification, out-of-order notice stress), scheduler (M7), desktop UI & MCP (M8), and dedicated evaluation suite (M9).
 
