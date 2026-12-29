@@ -193,6 +193,13 @@ export interface NotificationPredicate {
 	notContains?: string[];
 	afterAt?: string;
 	beforeAt?: string;
+	/** Require a matching successful tool call to have completed strictly before this notification. */
+	mustFollowTool?: {
+		tool: string;
+		argsContains?: string[];
+		resultContains?: string[];
+		afterAt?: string;
+	};
 }
 
 export interface RuleEntry {
@@ -251,7 +258,7 @@ export interface CompletionCriteria {
 	/** Require real full-context compaction (`context.compacted` event). */
 	requireContextCompaction?: boolean;
 	/** Require a real recall/re-read (`history_read` or `file_read`) after folding occurred. */
-	requireRecallAfterFold?: boolean;
+	requireRecallAfterFold?: boolean | { sourcePaths?: string[]; deliverablePaths?: string[] };
 	/** Require that at least one earlier worker run completed AFTER the given dynamic event id fired. */
 	requireStaleWorkerAfterEvent?: string;
 }
@@ -378,7 +385,7 @@ const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
 	memoryUsed: new Set(["key", "contains", "role", "sessionIndex"]),
 	approval: new Set(["tool", "status", "turn", "argsContains"]),
 	schedule: new Set(["name", "state", "action", "contains", "minRuns", "minMissedCount", "runStatuses", "forbiddenRunStatuses"]),
-	notification: new Set(["contains", "notContains", "afterAt", "beforeAt"]),
+	notification: new Set(["contains", "notContains", "afterAt", "beforeAt", "mustFollowTool"]),
 	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded", "includeFailed", "afterAt", "beforeAt", "targetSessionMatches"]),
 	reply: new Set(["contains", "containsAny", "notContains"]),
 };
@@ -419,6 +426,23 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 		}
 		if (entry.notification?.beforeAt !== undefined && !Number.isFinite(Date.parse(entry.notification.beforeAt))) {
 			throw new Error(`Invalid ${label}[${idx}].notification.beforeAt: expected valid ISO timestamp.`);
+		}
+		if (entry.notification?.mustFollowTool !== undefined) {
+			if (!isRecord(entry.notification.mustFollowTool)) {
+				throw new Error(`Invalid ${label}[${idx}].notification.mustFollowTool: expected mapping.`);
+			}
+			assertAllowedKeys(
+				entry.notification.mustFollowTool,
+				new Set(["tool", "argsContains", "resultContains", "afterAt"]),
+				`${label}[${idx}].notification.mustFollowTool`,
+			);
+			asString(entry.notification.mustFollowTool.tool, `${label}[${idx}].notification.mustFollowTool.tool`);
+			if (
+				entry.notification.mustFollowTool.afterAt !== undefined &&
+				!Number.isFinite(Date.parse(asString(entry.notification.mustFollowTool.afterAt, `${label}[${idx}].notification.mustFollowTool.afterAt`)))
+			) {
+				throw new Error(`Invalid ${label}[${idx}].notification.mustFollowTool.afterAt: expected valid ISO timestamp.`);
+			}
 		}
 		if (entry.file) {
 			entry.file.path = assertSafeRelativePath(asString(entry.file.path, `${label}[${idx}].file.path`), `${label}[${idx}].file.path`);
@@ -737,6 +761,25 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 		}
 		if (raw.completion.requireEvidenceForClaim !== undefined && typeof raw.completion.requireEvidenceForClaim !== "boolean") {
 			throw new Error(`Invalid task "${id}": completion.requireEvidenceForClaim must be boolean.`);
+		}
+		if (raw.completion.requireRecallAfterFold !== undefined) {
+			const rrf = raw.completion.requireRecallAfterFold;
+			if (typeof rrf !== "boolean") {
+				if (!isRecord(rrf)) {
+					throw new Error(`Invalid task "${id}": completion.requireRecallAfterFold must be boolean or mapping.`);
+				}
+				assertAllowedKeys(rrf, new Set(["sourcePaths", "deliverablePaths"]), "completion.requireRecallAfterFold");
+				if (rrf.sourcePaths !== undefined) {
+					asStringArray(rrf.sourcePaths, "completion.requireRecallAfterFold.sourcePaths").forEach((p, idx) =>
+						assertSafeRelativePath(p, `completion.requireRecallAfterFold.sourcePaths[${idx}]`),
+					);
+				}
+				if (rrf.deliverablePaths !== undefined) {
+					asStringArray(rrf.deliverablePaths, "completion.requireRecallAfterFold.deliverablePaths").forEach((p, idx) =>
+						assertSafeRelativePath(p, `completion.requireRecallAfterFold.deliverablePaths[${idx}]`),
+					);
+				}
+			}
 		}
 		if (raw.completion.enforceRoleBoundary !== undefined && typeof raw.completion.enforceRoleBoundary !== "boolean") {
 			throw new Error(`Invalid task "${id}": completion.enforceRoleBoundary must be boolean.`);

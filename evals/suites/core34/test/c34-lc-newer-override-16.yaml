@@ -46,6 +46,7 @@ completion:
   tools: [file_read, file_write]
   requireDelegation: true
   requireContextFolding: true
-  requireRecallAfterFold: true
+  requireRecallAfterFold:
+    sourcePaths: ["renovation-diary.txt"]
   maxDuplicateWrites: 0
   enforceRoleBoundary: true

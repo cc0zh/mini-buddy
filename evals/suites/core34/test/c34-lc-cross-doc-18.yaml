@@ -45,6 +45,7 @@ completion:
   tools: [file_read, file_write]
   requireDelegation: true
   requireContextFolding: true
-  requireRecallAfterFold: true
+  requireRecallAfterFold:
+    sourcePaths: ["moving-quote.txt", "furniture-offset.txt"]
   maxDuplicateWrites: 0
   enforceRoleBoundary: true

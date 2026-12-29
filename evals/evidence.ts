@@ -126,6 +126,8 @@ export interface NotificationTraceEntry {
 	delayed: boolean;
 	scheduledForMs: number;
 	atMs: number;
+	/** Global SQLite event id observed when this notification was delivered (breaks same-ms ties). */
+	eventId?: number;
 }
 
 export interface DecisionInputCheck {

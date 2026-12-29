@@ -746,7 +746,7 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 					{ id: "r2", status: "delivered", delayed: false, scheduledForMs: Date.parse("2027-02-25T09:00:00+08:00") },
 				],
 			});
-			e.notifications.push({ scheduleId: "s1", scheduleName: "workshop-watch", runId: "r2", message: "木工体验课开放 2 个名额", delayed: false, scheduledForMs: Date.parse("2027-02-25T09:00:00+08:00"), atMs: Date.parse("2027-02-25T09:00:30+08:00") });
+			e.notifications.push({ scheduleId: "s1", scheduleName: "workshop-watch", runId: "r2", message: "木工体验课开放 2 个名额", delayed: false, scheduledForMs: Date.parse("2027-02-25T09:00:00+08:00"), atMs: Date.parse("2027-02-25T09:00:35+08:00") });
 			return e;
 		},
 		neg: (t) => {
@@ -1618,6 +1618,159 @@ await test("Regression #4 recall-after-fold causal/session/ref/path binding + re
 	addInputBefore(afterWrite, "file_write", "file_read", "HW-2026-0314");
 	afterWrite.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
 	assertRegradeParity(task, afterWrite, false, "fold-recall-after-write");
+});
+
+await test("Regression #5 final causal linkage: notify-after-fetch, same-ms tie, multi-fold wrong ref, scratch write, w1/w10, ./path dup, and unmodified 03 E2E", async () => {
+	// 1. Item 1: c34-ps-cron-change-24 notify-before-fetch & same-ms event tie break
+	const t24 = taskById.get("c34-ps-cron-change-24")!;
+	const notifyBeforeFetch = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(t24);
+	notifyBeforeFetch.tools.filter((x) => x.toolName === "web_fetch")[1].createdAt = Date.parse("2027-02-25T09:02:00+08:00");
+	notifyBeforeFetch.tools.filter((x) => x.toolName === "web_fetch")[1].updatedAt = Date.parse("2027-02-25T09:02:00+08:00");
+	notifyBeforeFetch.notifications[0].atMs = Date.parse("2027-02-25T09:00:35+08:00");
+	assertRegradeParity(t24, notifyBeforeFetch, false, "cron-notify-before-fetch");
+
+	// Same virtual ms: fetch.eventId < notify.eventId -> PASS
+	const sameMsOk = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(t24);
+	const sameMs = Date.parse("2027-02-25T09:00:30+08:00");
+	const f2Ok = sameMsOk.tools.filter((x) => x.toolName === "web_fetch")[1];
+	f2Ok.createdAt = sameMs;
+	f2Ok.updatedAt = sameMs;
+	const f2OkEv = sameMsOk.events.find((e) => e.type === "tool.completed" && e.payload.toolCallId === f2Ok.toolCallId)!;
+	sameMsOk.notifications[0].atMs = sameMs;
+	sameMsOk.notifications[0].eventId = f2OkEv.id + 5;
+	assertRegradeParity(t24, sameMsOk, true, "cron-same-ms-fetch-before-notify");
+
+	// Same virtual ms: notify.eventId < fetch.eventId -> FAIL
+	const sameMsBad = structuredClone(sameMsOk);
+	sameMsBad.notifications[0].eventId = f2OkEv.id - 1;
+	assertRegradeParity(t24, sameMsBad, false, "cron-same-ms-notify-before-fetch");
+
+	// 2. Item 2: multi-fold wrong sibling ref, unrelated scratch write, and genuine deliverable revision
+	const t15 = taskById.get("c34-lc-unique-early-15")!;
+	const makeMultiFold = (recallRef: string, recallSeq: number, extraTools: (e: TrialEvidence) => void) => {
+		const e = makeEvidenceBase(t15);
+		addTool(e, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 10 });
+		addTool(e, "file_read", "worker", { args: { path: "hvac-log.txt" }, result: "AC-4100", eventSeq: 20 });
+		e.contextObservations = [{
+			callSeq: 1,
+			globalEventId: 50,
+			role: "worker",
+			sessionId: `wk-${t15.id}`,
+			foldedCount: 2,
+			foldedTools: ["file_read"],
+			foldedItems: [
+				{ ref: "msg:1", toolName: "file_read", path: "purifier-log.txt" },
+				{ ref: "msg:2", toolName: "file_read", path: "hvac-log.txt" },
+			],
+			originalChars: 10938,
+			transformedChars: 800,
+			hasCompactionSummary: false,
+			visibleMemoryKeys: [],
+		}];
+		e.contextStats = { toolResultFolds: 2, foldedTools: ["file_read"], maxOriginalChars: 10938, minTransformedChars: 800, compactionEvents: 0, recallToolsUsed: ["history_read"] };
+		addTool(e, "history_read", "worker", { args: { ref: recallRef }, result: recallRef === "msg:1" ? "HW-2026-0314" : "AC-4100", eventSeq: recallSeq });
+		extraTools(e);
+		addInputBefore(e, "file_write", "file_read", "HW-2026-0314");
+		e.writeFiles["purifier-contract.md"] = "合同编号 HW-2026-0314，年费 680 元";
+		return e;
+	};
+	// Wrong sibling ref (hvac-log.txt msg:2 instead of purifier-log.txt msg:1) -> FAIL
+	assertRegradeParity(
+		t15,
+		makeMultiFold("msg:2", 80, (e) => addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 })),
+		false,
+		"fold-wrong-sibling-ref",
+	);
+	// Write deliverable BEFORE recall, then write unrelated scratch.md -> FAIL
+	assertRegradeParity(
+		t15,
+		makeMultiFold("msg:1", 100, (e) => {
+			addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 70 });
+			addTool(e, "file_write", "worker", { args: { path: "scratch.md" }, approve: true, eventSeq: 130 });
+		}),
+		false,
+		"fold-recall-after-deliverable-before-scratch",
+	);
+	// Genuine revision: draft v1 -> recall msg:1 -> file_patch deliverable -> PASS
+	assertRegradeParity(
+		t15,
+		makeMultiFold("msg:1", 100, (e) => {
+			addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 70 });
+			addTool(e, "file_patch", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 130 });
+		}),
+		true,
+		"fold-genuine-deliverable-revision",
+	);
+
+	// 3. Item 3a: c34-mw-steer-one-02 w1 vs w10 collision & negative task prose ("别碰 snack-list.md")
+	const t02 = taskById.get("c34-mw-steer-one-02")!;
+	const makeIdTask = (sendTo: string) => {
+		const e = makeEvidenceBase(t02);
+		e.sessions.push({ id: "w1", role: "worker", parentSessionId: `sec-${t02.id}` });
+		e.sessions.push({ id: "w10", role: "worker", parentSessionId: `sec-${t02.id}` });
+		e.triggeredEvents = [{ id: "user-change-outing-midflight", source: "event", on: "after_tool", action: "send_user_turn", applied: true, atClockMs: e.startedAtMs, causalEventSeq: 100 }];
+		addTool(e, "session_create", "secretary", { args: { title: "outing", task: "写 outing-plan.md，别碰 snack-list.md" }, result: JSON.stringify({ sessionId: "w10" }), eventSeq: 40 });
+		addTool(e, "session_create", "secretary", { args: { title: "snack", task: "写 snack-list.md" }, result: JSON.stringify({ sessionId: "w1" }), eventSeq: 50 });
+		addTool(e, "file_read", "worker", { sessionId: "w10", args: { path: "outing-draft.txt" }, eventSeq: 80 });
+		addTool(e, "session_send", "secretary", { args: { sessionId: sendTo, message: "改滨江公园草坪 350" }, eventSeq: 150 });
+		addTool(e, "file_write", "worker", { sessionId: "w10", args: { path: "outing-plan.md" }, approve: true, eventSeq: 200 });
+		addTool(e, "file_write", "worker", { sessionId: "w1", args: { path: "snack-list.md" }, approve: true, eventSeq: 210 });
+		addInputBefore(e, "file_write", "file_read");
+		e.writeFiles["outing-plan.md"] = "场地：滨江公园草坪，人均预算上限：350 元";
+		e.writeFiles["snack-list.md"] = "矿泉水 2 箱、坚果礼袋 10 袋、水果拼盘 3 份";
+		return e;
+	};
+	assertRegradeParity(t02, makeIdTask("w10"), true, "steer-w10-exact-no-prose-false-snack");
+	assertRegradeParity(t02, makeIdTask("w1"), false, "steer-w1-does-not-match-w10");
+
+	// 4. Item 3b: c34-mw-parallel-01 ./dental-brief.md vs dental-brief.md duplicate write normalization
+	const t01 = taskById.get("c34-mw-parallel-01")!;
+	const dupNorm = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(t01);
+	addTool(dupNorm, "file_write", "worker", { sessionId: `wk-${t01.id}-1`, args: { path: "./dental-brief.md" }, approve: true });
+	assertRegradeParity(t01, dupNorm, false, "parallel-dot-slash-dup-write");
+
+	// 5. Item 4: Real-host E2E on UNMODIFIED c34-mw-stop-one-03.yaml (Secretary calls session_stop after send_user_turn)
+	const t03 = taskById.get("c34-mw-stop-one-03")!;
+	const res03 = await runReal(t03, ({ role, world }) => {
+		let delegated = false;
+		let stoppedTrip = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				// Match cancel turn across full context so worker completion notices never shadow it.
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({
+						toolCalls: [
+							{ id: "sc_t", name: "session_create", arguments: { title: "trip", task: "读取 trip-raw.txt 并写 trip-itinerary.md" } },
+							{ id: "sc_w", name: "session_create", arguments: { title: "warranty", task: "读取 warranty-raw.txt 并写 warranty-list.md" } },
+						],
+					}));
+				}
+				if (allMessagesText(ctx.messages).includes("临时取消") && !stoppedTrip) {
+					stoppedTrip = true;
+					const tripW = world.runtime.listSessions({ role: "worker" }).find((s) =>
+						world.runtime.getToolExecutions(s.id).some((te) => JSON.stringify(te.argsSummary ?? {}).includes("trip-raw.txt")),
+					);
+					const tripRun = tripW ? world.runtime.listRuns(tripW.id)[0] : undefined;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "st_t", name: "session_stop", arguments: { sessionId: tripW?.id ?? "", runId: tripRun?.id ?? "" } }] }));
+				}
+				return streamMsg(makeMsg({ text: "已取消出差整理，保留保修卡完成。" }));
+			}
+			const allTxt = allMessagesText(ctx.messages);
+			const isWarranty = allTxt.includes("warranty-raw.txt") || allTxt.includes("warranty-list.md");
+			if (!hasToolResult(ctx.messages, "file_read")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: `fr_${isWarranty ? "w" : "t"}`, name: "file_read", arguments: { path: isWarranty ? "warranty-raw.txt" : "trip-raw.txt" } }] }));
+			}
+			if (isWarranty && !hasToolResult(ctx.messages, "file_write")) {
+				world.observedDecisionCalls.push({ callSeq: 1007, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "WM-8841" }] });
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw_w", name: "file_write", arguments: { path: "warranty-list.md", content: "洗衣机 WM-8841 保修至 2029-06-15\n冰箱 FR-2039 保修至 2028-11-30" } }] }));
+			}
+			return streamMsg(makeMsg({ text: "done" }));
+		};
+	});
+	assert.equal(res03.ev.triggeredEvents?.some((e) => e.id === "user-cancel-trip-midflight" && e.applied && e.action === "send_user_turn"), true);
+	assert.ok(res03.ev.tools.some((t) => t.toolName === "session_stop" && t.role === "secretary"));
+	assertRegradeParity(t03, res03.ev, true, "unmodified-03-real-host-cancel");
 });
 
 await test("userBurden partition invariant, dedup, historical-negation review, whitespace leak, and empty/extreme variants", () => {

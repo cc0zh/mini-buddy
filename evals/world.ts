@@ -563,6 +563,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					delayed: event.delayed,
 					scheduledForMs: event.scheduledForMs,
 					atMs: clock.now(),
+					eventId: worldRef?.latestGlobalEventId.value,
 				});
 			}
 			return delivered;
