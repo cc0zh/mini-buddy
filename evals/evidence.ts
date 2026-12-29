@@ -167,12 +167,23 @@ export interface UserBurdenMetrics {
 	questionOpportunities: number;
 }
 
+export interface FoldedItemRecord {
+	ref?: string;
+	toolName: string;
+	toolCallId?: string;
+	path?: string;
+}
+
 export interface ContextObservation {
 	callSeq: number;
+	/** Global SQLite event id recorded immediately before this transform ran (comparable across sessions). */
+	globalEventId?: number;
 	role: "secretary" | "worker";
 	sessionId: string;
 	foldedCount: number;
 	foldedTools: string[];
+	/** Exact refs/paths folded in this outbound context view (for recall-after-fold binding). */
+	foldedItems?: FoldedItemRecord[];
 	originalChars: number;
 	transformedChars: number;
 	hasCompactionSummary: boolean;

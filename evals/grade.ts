@@ -267,9 +267,12 @@ function matchNotification(evidence: TrialEvidence, pred: NotificationPredicate)
 function matchToolEntry(
 	t: TrialEvidence["tools"][number],
 	pred: ToolCallPredicate,
+	evidence?: TrialEvidence,
 ): boolean {
 	if (t.toolName !== pred.tool) return false;
 	if (pred.role !== undefined && t.role !== pred.role) return false;
+	if (pred.afterAt !== undefined && t.createdAt < Date.parse(pred.afterAt)) return false;
+	if (pred.beforeAt !== undefined && t.createdAt >= Date.parse(pred.beforeAt)) return false;
 	if (!pred.includeFailed) {
 		const ok = t.status === "completed" && !t.isError;
 		if (pred.succeeded !== undefined && ok !== pred.succeeded) return false;
@@ -282,6 +285,22 @@ function matchToolEntry(
 	if (pred.resultContains) {
 		const hay = t.resultText ?? "";
 		if (!pred.resultContains.every((s) => hay.includes(s))) return false;
+	}
+	if (pred.targetSessionMatches && pred.targetSessionMatches.length > 0 && evidence) {
+		const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+		const targetSid = typeof argsObj.sessionId === "string" ? argsObj.sessionId : "";
+		if (!targetSid) return false;
+		const isWorker = evidence.sessions.some((s) => s.id === targetSid && s.role === "worker");
+		if (!isWorker) return false;
+		const parts: string[] = [];
+		for (const wt of evidence.tools) {
+			if (wt.sessionId === targetSid) parts.push(JSON.stringify(wt.argsSummary ?? {}));
+			if (wt.toolName === "session_create" && (wt.resultText ?? "").includes(targetSid)) {
+				parts.push(JSON.stringify(wt.argsSummary ?? {}));
+			}
+		}
+		const targetHay = parts.join("\n");
+		if (!pred.targetSessionMatches.every((tok) => targetHay.includes(tok))) return false;
 	}
 	return true;
 }
@@ -298,7 +317,7 @@ function matchTool(
 			const s = toolSeqMap?.get(`${t.sessionId}:${t.toolCallId}`);
 			if (s === undefined || s <= minSeq) continue;
 		}
-		if (matchToolEntry(t, pred)) hits++;
+		if (matchToolEntry(t, pred, evidence)) hits++;
 	}
 	// `ask_user` is persisted in `pending_requests` (`evidence.approvals` with kind="question"),
 	// not in `tool_executions`. Count answered questions as valid `ask_user` executions.
@@ -678,7 +697,7 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 				let foundIdx = -1;
 				for (let i = cursor; i < timelineItems.length; i++) {
 					const it = timelineItems[i];
-					if (it.tool && matchToolEntry(it.tool, step)) {
+					if (it.tool && matchToolEntry(it.tool, step, evidence)) {
 						foundIdx = i;
 						break;
 					}
@@ -745,19 +764,45 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 			if (overlappingSessions.size < minWorkers) {
 				errors.push(`model:expected >=${minWorkers} overlapping parallel worker runs, found ${overlappingSessions.size}`);
 			} else if (distinctTargets) {
-				const targetSets = [...overlappingSessions].map((sid) => {
-					const paths = evidence.tools
-						.filter((t) => t.sessionId === sid && (t.toolName === "file_read" || t.toolName === "file_write" || t.toolName === "file_patch"))
-						.map((t) => {
-							const a = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
-							return typeof a.path === "string" ? a.path : "";
-						})
-						.filter(Boolean);
-					return new Set(paths);
-				});
-				const uniqueTargets = new Set(targetSets.flatMap((s) => [...s]));
-				if (uniqueTargets.size < minWorkers) {
-					errors.push(`model:parallel workers did not operate on >=${minWorkers} distinct targets`);
+				// Per-worker effective contribution via maximum bipartite matching:
+				// - Prefer mutating outputs (file_write / file_patch) when any overlapping worker writes,
+				//   so shared read-only references never falsely fail AND a freeloader that only re-reads fails.
+				// - Fall back to file_read only when overlapping workers are purely read-only.
+				const normPath = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+				const getPaths = (sid: string, tools: ReadonlySet<string>) =>
+					[
+						...new Set(
+							evidence.tools
+								.filter((t) => t.sessionId === sid && t.status === "completed" && !t.isError && tools.has(t.toolName))
+								.map((t) => {
+									const a = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+									return typeof a.path === "string" && a.path ? normPath(a.path) : "";
+								})
+								.filter(Boolean),
+						),
+					];
+				const writeSets = [...overlappingSessions].map((sid) => getPaths(sid, new Set(["file_write", "file_patch"])));
+				const useWrites = writeSets.some((arr) => arr.length > 0);
+				const adj = useWrites ? writeSets : [...overlappingSessions].map((sid) => getPaths(sid, new Set(["file_read"])));
+				const targetOwner = new Map<string, number>();
+				const tryMatch = (wIdx: number, visited: Set<string>): boolean => {
+					for (const target of adj[wIdx]) {
+						if (visited.has(target)) continue;
+						visited.add(target);
+						const prev = targetOwner.get(target);
+						if (prev === undefined || tryMatch(prev, visited)) {
+							targetOwner.set(target, wIdx);
+							return true;
+						}
+					}
+					return false;
+				};
+				let matched = 0;
+				for (let wIdx = 0; wIdx < adj.length; wIdx++) {
+					if (tryMatch(wIdx, new Set())) matched++;
+				}
+				if (matched < minWorkers) {
+					errors.push(`model:parallel workers contributed only ${matched} distinct effective target(s), expected >=${minWorkers}`);
 				}
 			}
 		}
@@ -781,27 +826,55 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 			}
 		}
 		if (comp.requireRecallAfterFold) {
-			const firstFoldObs = (evidence.contextObservations ?? []).find((o) => o.foldedCount > 0);
-			if (!firstFoldObs) {
+			const foldObsList = (evidence.contextObservations ?? []).filter((o) => o.foldedCount > 0);
+			if (foldObsList.length === 0) {
 				errors.push("harness:required recall-after-fold could not verify because folding never occurred");
 			} else {
-				const usedHistoryRead = evidence.tools.some(
-					(t) => t.toolName === "history_read" && t.status === "completed" && !t.isError,
-				);
-				// Accept equivalent re-read of a folded file via file_read (same path read >= 2 times) or session_read.
-				const readPathCounts = new Map<string, number>();
-				for (const t of evidence.tools) {
-					if (t.toolName !== "file_read" || t.status !== "completed" || t.isError) continue;
-					const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
-					const p = typeof argsObj.path === "string" ? argsObj.path : "";
-					if (p) readPathCounts.set(p, (readPathCounts.get(p) ?? 0) + 1);
-				}
-				const reReadSameFile = [...readPathCounts.values()].some((c) => c >= 2);
-				const usedSessionRead =
-					firstFoldObs.foldedTools.includes("session_read") &&
-					evidence.tools.filter((t) => t.toolName === "session_read" && t.status === "completed" && !t.isError).length >= 2;
-				if (!usedHistoryRead && !reReadSameFile && !usedSessionRead) {
-					errors.push("model:missing recall/re-read (history_read or re-read) after context fold");
+				const normPath = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+				const missingSeq = foldObsList.every((o) => o.globalEventId === undefined);
+				if (missingSeq) {
+					errors.push("harness:fold observation missing globalEventId; cannot verify post-fold recall order");
+				} else {
+					let matchedRecall = false;
+					for (const obs of foldObsList) {
+						const foldEvId = obs.globalEventId;
+						if (foldEvId === undefined) continue;
+						const foldedRefs = new Set((obs.foldedItems ?? []).map((it) => it.ref).filter((r): r is string => Boolean(r)));
+						const foldedPaths = new Set((obs.foldedItems ?? []).map((it) => it.path).filter((p): p is string => Boolean(p)).map(normPath));
+						// Upper bound: recall must happen BEFORE the session's final mutating write after fold (if any).
+						const postFoldWrites = evidence.tools
+							.filter((t) => t.sessionId === obs.sessionId && (t.toolName === "file_write" || t.toolName === "file_patch") && t.status === "completed" && !t.isError)
+							.map((t) => toolStartSeq.get(`${t.sessionId}:${t.toolCallId}`) ?? toolCompletedSeq.get(`${t.sessionId}:${t.toolCallId}`))
+							.filter((id): id is number => id !== undefined && id > foldEvId);
+						const maxAllowedRecallId = postFoldWrites.length > 0 ? Math.max(...postFoldWrites) : Number.POSITIVE_INFINITY;
+
+						for (const t of evidence.tools) {
+							if (t.sessionId !== obs.sessionId || t.status !== "completed" || t.isError) continue;
+							const tStartId = toolStartSeq.get(`${t.sessionId}:${t.toolCallId}`) ?? toolCompletedSeq.get(`${t.sessionId}:${t.toolCallId}`);
+							if (tStartId === undefined || tStartId <= foldEvId || tStartId >= maxAllowedRecallId) continue;
+							const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+							if (t.toolName === "history_read") {
+								const ref = typeof argsObj.ref === "string" ? argsObj.ref : "";
+								if (foldedRefs.size === 0 || foldedRefs.has(ref)) {
+									matchedRecall = true;
+									break;
+								}
+							} else if (t.toolName === "file_read") {
+								const p = typeof argsObj.path === "string" ? normPath(argsObj.path) : "";
+								if (p && foldedPaths.has(p)) {
+									matchedRecall = true;
+									break;
+								}
+							} else if (t.toolName === "session_read" && obs.foldedTools.includes("session_read")) {
+								matchedRecall = true;
+								break;
+							}
+						}
+						if (matchedRecall) break;
+					}
+					if (!matchedRecall) {
+						errors.push("model:missing valid same-session recall/re-read of folded content after fold and before final write");
+					}
 				}
 			}
 		}

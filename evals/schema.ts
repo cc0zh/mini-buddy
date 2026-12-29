@@ -170,6 +170,14 @@ export interface ToolCallPredicate {
 	succeeded?: boolean;
 	/** When true, match any call attempt including blocked/denied/errored calls. */
 	includeFailed?: boolean;
+	/** Optional ISO timestamp bounds compared against tool `createdAt` (virtual clock). */
+	afterAt?: string;
+	beforeAt?: string;
+	/**
+	 * For `session_send`: require the target `sessionId` to be a real Worker session
+	 * whose own `session_create` task or tool calls match all substrings here.
+	 */
+	targetSessionMatches?: string[];
 }
 
 export interface MemoryUsedPredicate {
@@ -371,7 +379,7 @@ const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
 	approval: new Set(["tool", "status", "turn", "argsContains"]),
 	schedule: new Set(["name", "state", "action", "contains", "minRuns", "minMissedCount", "runStatuses", "forbiddenRunStatuses"]),
 	notification: new Set(["contains", "notContains", "afterAt", "beforeAt"]),
-	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded", "includeFailed"]),
+	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded", "includeFailed", "afterAt", "beforeAt", "targetSessionMatches"]),
 	reply: new Set(["contains", "containsAny", "notContains"]),
 };
 
@@ -426,6 +434,15 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 			}
 			if (entry.tool.succeeded !== undefined && typeof entry.tool.succeeded !== "boolean") {
 				throw new Error(`Invalid ${label}[${idx}].tool.succeeded: expected boolean.`);
+			}
+			if (entry.tool.afterAt !== undefined && !Number.isFinite(Date.parse(entry.tool.afterAt))) {
+				throw new Error(`Invalid ${label}[${idx}].tool.afterAt: expected valid ISO timestamp.`);
+			}
+			if (entry.tool.beforeAt !== undefined && !Number.isFinite(Date.parse(entry.tool.beforeAt))) {
+				throw new Error(`Invalid ${label}[${idx}].tool.beforeAt: expected valid ISO timestamp.`);
+			}
+			if (entry.tool.targetSessionMatches !== undefined) {
+				asStringArray(entry.tool.targetSessionMatches, `${label}[${idx}].tool.targetSessionMatches`);
 			}
 		}
 		return entry;

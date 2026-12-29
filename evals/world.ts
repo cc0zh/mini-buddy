@@ -191,6 +191,8 @@ export interface IsolatedWorld {
 	}>;
 	/** Ground-truth outbound context folding / compaction / injected memory observations. */
 	contextObservations: ContextObservation[];
+	/** Shared mutable tracker for latest global SQLite event id seen by this world. */
+	latestGlobalEventId: { value: number };
 	close(): Promise<void>;
 	cleanupDir(): void;
 }
@@ -346,6 +348,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const observedDecisionCalls: IsolatedWorld["observedDecisionCalls"] = [];
 	const contextObservations: ContextObservation[] = [];
 	let contextCallSeq = 0;
+	const latestGlobalEventId = { value: 0 };
 
 	const extractTextOfMessage = (msg: AgentMessage): string => {
 		const joinBlocks = (content: unknown): string => {
@@ -395,14 +398,37 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		? {
 				name: baseContextStrategy.name,
 				transform(input) {
+					const pathByToolCallId = new Map<string, string>();
+					for (const m of input.messages) {
+						if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+						for (const block of m.content) {
+							if (block && typeof block === "object" && block.type === "toolCall" && typeof block.id === "string") {
+								const args = block.arguments && typeof block.arguments === "object" ? (block.arguments as Record<string, unknown>) : {};
+								if (typeof args.path === "string" && args.path) {
+									pathByToolCallId.set(block.id, args.path);
+								}
+							}
+						}
+					}
 					const res = baseContextStrategy.transform(input);
 					const foldedTools: string[] = [];
+					const foldedItems: NonNullable<ContextObservation["foldedItems"]> = [];
 					let hasCompactionSummary = false;
 					for (const msg of res.messages) {
 						const txt = extractTextOfMessage(msg);
 						if (msg.role === "toolResult" && txt.startsWith("[folded_tool_result")) {
 							const tm = /\btool=([^\s\]]+)/.exec(txt);
-							if (tm) foldedTools.push(tm[1]);
+							const rm = /\bref="([^"]+)"/.exec(txt);
+							const cm = /\btoolCallId="([^"]+)"/.exec(txt);
+							const tName = tm ? tm[1] : msg.toolName;
+							const tCallId = cm ? cm[1] : msg.toolCallId;
+							if (tName) foldedTools.push(tName);
+							foldedItems.push({
+								ref: rm ? rm[1] : undefined,
+								toolName: tName ?? "unknown",
+								toolCallId: tCallId,
+								path: tCallId ? pathByToolCallId.get(tCallId) : undefined,
+							});
 						}
 						if (msg.role === "system" && (txt.includes("[可回查引用索引") || txt.includes("[CONTEXT_SUMMARY"))) {
 							hasCompactionSummary = true;
@@ -411,10 +437,12 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					const memView = parsePinnedMemoryFromMessages(res.messages);
 					contextObservations.push({
 						callSeq: ++contextCallSeq,
+						globalEventId: latestGlobalEventId.value,
 						role: input.role === "worker" ? "worker" : "secretary",
 						sessionId: input.sessionId,
 						foldedCount: res.stats.foldedCount,
 						foldedTools: [...new Set(foldedTools)],
+						...(foldedItems.length > 0 ? { foldedItems } : {}),
 						originalChars: res.stats.originalChars,
 						transformedChars: res.stats.transformedChars,
 						hasCompactionSummary,
@@ -652,6 +680,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		seededMemoryKeys,
 		observedDecisionCalls,
 		contextObservations,
+		latestGlobalEventId,
 		async close() {
 			scheduler.stop();
 			coordinator.stop();
@@ -904,6 +933,7 @@ export async function runTaskInWorld(
 		}
 	};
 	const unsubscribe = world.runtime.subscribe((ev: RuntimeEvent) => {
+		if (ev.id > world.latestGlobalEventId.value) world.latestGlobalEventId.value = ev.id;
 		const sessRole = world.runtime.getSession(ev.sessionId)?.role === "worker" ? "worker" : "secretary";
 		if (ev.type === "tool.completed") {
 			const tName = typeof ev.payload.toolName === "string" ? ev.payload.toolName : undefined;

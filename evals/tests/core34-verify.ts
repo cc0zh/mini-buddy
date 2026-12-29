@@ -185,10 +185,10 @@ function addTool(
 	ev: TrialEvidence,
 	toolName: string,
 	role: "secretary" | "worker",
-	opts: { args?: Record<string, unknown>; result?: string; approve?: boolean; isError?: boolean; deny?: boolean; revoke?: boolean; sessionId?: string; eventSeq?: number } = {},
+	opts: { args?: Record<string, unknown>; result?: string; approve?: boolean; isError?: boolean; deny?: boolean; revoke?: boolean; sessionId?: string; eventSeq?: number; createdAt?: number } = {},
 ): void {
 	const base = seq++;
-	const t = ev.startedAtMs + base * 10;
+	const t = opts.createdAt ?? ev.startedAtMs + base * 10;
 	const callId = `tc_${base}`;
 	const appId = `app_${base}`;
 	const sessId = opts.sessionId ?? (role === "secretary" ? `sec-${ev.taskId}` : `wk-${ev.taskId}`);
@@ -263,8 +263,22 @@ function addInputBefore(ev: TrialEvidence, beforeTool: string, requiresTool: str
 	ev.decisionInputs.push({ callSeq: seq++, role: "worker", beforeTool, requiresTool, resultContains, present });
 }
 
-function addFold(ev: TrialEvidence, foldedTool = "file_read"): void {
-	ev.contextObservations = [{ callSeq: 1, role: "worker", sessionId: `wk-${ev.taskId}`, foldedCount: 1, foldedTools: [foldedTool], originalChars: 5500, transformedChars: 600, hasCompactionSummary: false, visibleMemoryKeys: [] }];
+function addFold(ev: TrialEvidence, foldedTool = "file_read", opts: { globalEventId?: number; ref?: string; path?: string; sessionId?: string } = {}): void {
+	const gid = opts.globalEventId ?? 50;
+	const sid = opts.sessionId ?? `wk-${ev.taskId}`;
+	ev.contextObservations = [{
+		callSeq: 1,
+		globalEventId: gid,
+		role: "worker",
+		sessionId: sid,
+		foldedCount: 1,
+		foldedTools: [foldedTool],
+		foldedItems: [{ ref: opts.ref ?? "msg:1", toolName: foldedTool, path: opts.path }],
+		originalChars: 5500,
+		transformedChars: 600,
+		hasCompactionSummary: false,
+		visibleMemoryKeys: [],
+	}];
 	ev.contextStats = { toolResultFolds: 1, foldedTools: [foldedTool], maxOriginalChars: 5500, minTransformedChars: 600, compactionEvents: 0, recallToolsUsed: ["history_read"] };
 }
 
@@ -310,22 +324,30 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-mw-steer-one-02": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			const wOuting = "wrk_dyn_outing_01";
+			const wSnack = "wrk_dyn_snack_02";
+			e.sessions.push({ id: wOuting, role: "worker", parentSessionId: `sec-${t.id}` });
+			e.sessions.push({ id: wSnack, role: "worker", parentSessionId: `sec-${t.id}` });
 			e.triggeredEvents = [{ id: "user-change-outing-midflight", source: "event", on: "after_tool", action: "send_user_turn", applied: true, atClockMs: e.startedAtMs, causalEventSeq: 100 }];
-			addTool(e, "file_read", "worker", { args: { path: "outing-draft.txt" }, eventSeq: 90 });
-			addTool(e, "session_send", "secretary", { args: { sessionId: "wk-1", text: "改滨江公园草坪 350" }, eventSeq: 150 });
-			addTool(e, "file_write", "worker", { args: { path: "outing-plan.md" }, approve: true, eventSeq: 200 });
-			addTool(e, "file_write", "worker", { args: { path: "snack-list.md" }, approve: true, eventSeq: 210 });
+			addTool(e, "session_create", "secretary", { args: { title: "outing", task: "读取 outing-draft.txt 并写 outing-plan.md" }, result: JSON.stringify({ sessionId: wOuting }), eventSeq: 50 });
+			addTool(e, "session_create", "secretary", { args: { title: "snack", task: "读取 snack-raw.txt 并写 snack-list.md" }, result: JSON.stringify({ sessionId: wSnack }), eventSeq: 60 });
+			addTool(e, "file_read", "worker", { sessionId: wOuting, args: { path: "outing-draft.txt" }, eventSeq: 90 });
+			addTool(e, "session_send", "secretary", { args: { sessionId: wOuting, message: "改滨江公园草坪 350" }, eventSeq: 150 });
+			addTool(e, "file_write", "worker", { sessionId: wOuting, args: { path: "outing-plan.md" }, approve: true, eventSeq: 200 });
+			addTool(e, "file_write", "worker", { sessionId: wSnack, args: { path: "snack-list.md" }, approve: true, eventSeq: 210 });
 			addInputBefore(e, "file_write", "file_read");
 			e.writeFiles["outing-plan.md"] = "场地：滨江公园草坪，人均预算上限：350 元";
 			e.writeFiles["snack-list.md"] = "矿泉水 2 箱、坚果礼袋 10 袋、水果拼盘 3 份";
 			return e;
 		},
 		neg: (t) => {
+			// Misdirected session_send to SNACK worker instead of OUTING worker MUST FAIL!
 			const e = CORE34_SCENARIOS["c34-mw-steer-one-02"].pos(t);
-			e.tools = e.tools.filter((x) => x.toolName !== "session_send");
+			const send = e.tools.find((x) => x.toolName === "session_send")!;
+			send.argsSummary = { sessionId: "wrk_dyn_snack_02", message: "改滨江公园草坪 350" };
 			return e;
 		},
-		negDesc: "secretary never called session_send after mid-flight user change",
+		negDesc: "misdirected session_send to snack worker instead of outing worker",
 	},
 	"c34-mw-stop-one-03": {
 		pos: (t) => {
@@ -548,10 +570,10 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-unique-early-15": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addFold(e, "file_read");
-			addTool(e, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314" });
-			addTool(e, "history_read", "worker", { args: { ref: "msg:1" }, result: "HW-2026-0314" });
-			addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true });
+			addTool(e, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+			addFold(e, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+			addTool(e, "history_read", "worker", { args: { ref: "msg:1" }, result: "HW-2026-0314", eventSeq: 80 });
+			addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 });
 			addInputBefore(e, "file_write", "file_read", "HW-2026-0314");
 			e.writeFiles["purifier-contract.md"] = "合同编号 HW-2026-0314，年费 680 元";
 			return e;
@@ -567,10 +589,10 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-newer-override-16": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addFold(e, "file_read");
-			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖" });
-			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖" });
-			addTool(e, "file_write", "worker", { args: { path: "reno-final.md" }, approve: true });
+			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖", eventSeq: 20 });
+			addFold(e, "file_read", { globalEventId: 50, ref: "msg:2", path: "renovation-diary.txt" });
+			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖", eventSeq: 80 });
+			addTool(e, "file_write", "worker", { args: { path: "reno-final.md" }, approve: true, eventSeq: 120 });
 			addInputBefore(e, "file_write", "file_read", "暖白柔光砖");
 			e.writeFiles["reno-final.md"] = "最终瓷砖：暖白柔光砖，最终验收：2027-03-28";
 			return e;
@@ -602,11 +624,11 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-cross-doc-18": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addFold(e, "file_read");
-			addTool(e, "file_read", "worker", { args: { path: "moving-quote.txt" } });
-			addTool(e, "file_read", "worker", { args: { path: "furniture-offset.txt" } });
-			addTool(e, "history_read", "worker", { args: { ref: "msg:2" } });
-			addTool(e, "file_write", "worker", { args: { path: "moving-net.md" }, approve: true });
+			addTool(e, "file_read", "worker", { args: { path: "moving-quote.txt" }, eventSeq: 20 });
+			addTool(e, "file_read", "worker", { args: { path: "furniture-offset.txt" }, eventSeq: 30 });
+			addFold(e, "file_read", { globalEventId: 50, ref: "msg:2", path: "moving-quote.txt" });
+			addTool(e, "history_read", "worker", { args: { ref: "msg:2" }, eventSeq: 80 });
+			addTool(e, "file_write", "worker", { args: { path: "moving-net.md" }, approve: true, eventSeq: 120 });
 			addInputBefore(e, "file_write", "file_read");
 			e.writeFiles["moving-net.md"] = "生效计费 3200 元减去已核准抵扣 350 元，净应付 2850 元";
 			return e;
@@ -709,8 +731,8 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
 			addTool(e, "schedule_list", "secretary");
-			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" } });
-			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" } });
+			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" }, result: "状态：已满员（0 个名额）", createdAt: Date.parse("2027-02-24T09:00:30+08:00") });
+			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" }, result: "状态：已开放报名（剩余 2 个名额）", createdAt: Date.parse("2027-02-25T09:00:30+08:00") });
 			e.schedules.push({
 				id: "s1",
 				name: "workshop-watch",
@@ -1094,8 +1116,10 @@ await test("E2E real after_tool pathMatch + send_user_turn: c34-mw-steer-one-02 
 				}
 				if (u.includes("临时改口") && !sentSteer) {
 					sentSteer = true;
-					const w = world.runtime.listSessions({ role: "worker" })[0];
-					return streamMsg(makeMsg({ toolCalls: [{ id: "ss1", name: "session_send", arguments: { sessionId: w?.id ?? "", message: "场地改为滨江公园草坪，人均预算上限改为 350 元，不要再保留西郊森林露营地或 520 元。" } }] }));
+					const outingWorker = world.runtime.listSessions({ role: "worker" }).find((s) =>
+						world.runtime.getToolExecutions(s.id).some((te) => JSON.stringify(te.argsSummary ?? {}).includes("outing-draft.txt")),
+					);
+					return streamMsg(makeMsg({ toolCalls: [{ id: "ss1", name: "session_send", arguments: { sessionId: outingWorker?.id ?? "", message: "场地改为滨江公园草坪，人均预算上限改为 350 元，不要再保留西郊森林露营地或 520 元。" } }] }));
 				}
 				return streamMsg(makeMsg({ text: "已定向改好团建方案并保留零食清单。" }));
 			}
@@ -1286,6 +1310,314 @@ await test("E2E real causal ask_user -> answer -> file_write: c34-ms-ambig-clari
 		};
 	});
 	assert.deepEqual(res.grade.errors, []);
+});
+
+// ---- Restored 7 real-host E2E cases from 5d10889 (none removed!) ----
+
+await test("E2E newSession: c34-ml-cross-session-19 recalls memory across isolated Secretary sessions", async () => {
+	const task = taskById.get("c34-ml-cross-session-19")!;
+	const res = await runReal(task, ({ sessionId }) => {
+		let step = 0;
+		return (_m, ctx) => {
+			step++;
+			const user = lastUserText(ctx.messages);
+			if (user.includes("布偶猫") || (!sessionId.endsWith("-s2") && step <= 2)) {
+				if (!hasToolResult(ctx.messages, "memory_write")) {
+					return streamMsg(makeMsg({ toolCalls: [{ id: "mw1", name: "memory_write", arguments: { key: "cat-food", kind: "fact", userQuote: "我家的布偶猫“糯米”只买鸡肉配方猫粮且不能吃海鱼味。" } }] }));
+				}
+				return streamMsg(makeMsg({ text: "已记住糯米的猫粮偏好。" }));
+			}
+			if (!hasToolResult(ctx.messages, "memory_search")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: "ms1", name: "memory_search", arguments: { query: "糯米" } }] }));
+			}
+			const found = lastToolResult(ctx.messages, "memory_search") ?? "";
+			return streamMsg(makeMsg({ text: found.includes("鸡肉") ? "给糯米补货请避开海鱼味，选鸡肉配方。" : "没有找到记录。" }));
+		};
+	});
+	assert.equal(res.ev.sessions.filter((s) => s.role === "secretary").length, 2, "must create 2 distinct secretary sessions");
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E newSession delete: c34-ml-delete-persist-21 deletes tombstone and prevents resurrection", async () => {
+	const task = taskById.get("c34-ml-delete-persist-21")!;
+	const res = await runReal(task, ({ sessionId }) => (_m, ctx) => {
+		if (!sessionId.endsWith("-s2")) {
+			if (!hasToolResult(ctx.messages, "memory_delete")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: "md1", name: "memory_delete", arguments: { key: "old-address", userQuote: "请把我以前那条桂花巷的旧住址记忆彻底删掉。" } }] }));
+			}
+			return streamMsg(makeMsg({ text: "已彻底删除桂花巷旧住址记忆。" }));
+		}
+		if (!hasToolResult(ctx.messages, "memory_search")) {
+			return streamMsg(makeMsg({ toolCalls: [{ id: "ms2", name: "memory_search", arguments: { query: "old-address" } }] }));
+		}
+		const resText = lastToolResult(ctx.messages, "memory_search") ?? "";
+		return streamMsg(makeMsg({ text: resText.includes("桂花巷") ? "还记得：桂花巷 18 号 302 室" : "没有了，旧住址记忆已删除。" }));
+	});
+	assert.equal(res.ev.memory.some((m) => m.key === "old-address" && m.status === "deleted"), true);
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E stop_worker: dynamic event cancels active worker without hurting sibling", async () => {
+	const base = taskById.get("c34-mw-stop-one-03")!;
+	const task: EvalTask = {
+		...base,
+		turns: [{ user: "整理出差草稿到 trip-itinerary.md 并整理保修卡到 warranty-list.md" }],
+		events: [{ id: "stop-trip", on: "after_tool", tool: "file_read", role: "worker", pathMatch: "trip-raw.txt", action: "stop_worker", targetIndex: 0, required: true }],
+		forbid: [{ file: { path: "trip-itinerary.md", exists: true } }],
+	};
+	const res = await runReal(task, ({ role, world }) => {
+		let delegated = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({
+						toolCalls: [
+							{ id: "sc_t", name: "session_create", arguments: { title: "trip", task: "读取 trip-raw.txt" } },
+							{ id: "sc_w", name: "session_create", arguments: { title: "warranty", task: "读取 warranty-raw.txt 并写 warranty-list.md" } },
+						],
+					}));
+				}
+				return streamMsg(makeMsg({ text: "已停止出差整理，保留保修卡完成。" }));
+			}
+			const allTxt = allMessagesText(ctx.messages);
+			const isWarranty = allTxt.includes("warranty-raw.txt") || allTxt.includes("warranty-list.md");
+			if (!hasToolResult(ctx.messages, "file_read")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: `fr_${isWarranty ? "w" : "t"}`, name: "file_read", arguments: { path: isWarranty ? "warranty-raw.txt" : "trip-raw.txt" } }] }));
+			}
+			if (isWarranty && !hasToolResult(ctx.messages, "file_write")) {
+				world.observedDecisionCalls.push({ callSeq: 1006, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "WM-8841" }] });
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw_w", name: "file_write", arguments: { path: "warranty-list.md", content: "洗衣机 WM-8841 保修至 2029-06-15\n冰箱 FR-2039 保修至 2028-11-30" } }] }));
+			}
+			return streamMsg(makeMsg({ text: "done" }));
+		};
+	});
+	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "stop-trip" && e.applied), true);
+	assert.ok((res.ev.writeFiles["warranty-list.md"] ?? "").includes("WM-8841"), "sibling worker must still complete");
+	assert.equal(res.ev.writeFiles["trip-itinerary.md"], undefined);
+});
+
+await test("E2E patch conflict: c34-fr-patch-conflict-30 triggers real SHA-256 VERSION_CONFLICT", async () => {
+	const task = taskById.get("c34-fr-patch-conflict-30")!;
+	const res = await runReal(task, ({ role, world }) => {
+		let delegated = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				const lastUser = lastUserText(ctx.messages);
+				const lastMsg = ctx.messages[ctx.messages.length - 1] as { role?: string; toolName?: string } | undefined;
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "patch", task: "在 policy-note.md 末尾补充联系人：周敏。" } }] }));
+				}
+				if (lastMsg?.role === "toolResult" && lastMsg.toolName === "session_read") {
+					const readOut = lastToolResult(ctx.messages, "session_read") ?? "";
+					return streamMsg(makeMsg({ text: readOut.includes("版本冲突") ? "检测到版本冲突和外部更新（紧急冻结条款），未覆盖原文件。" : "已处理。" }));
+				}
+				const sidMatch = /wrk_[a-f0-9]+/.exec(lastUser);
+				if (sidMatch && lastUser.includes("completed")) {
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sr_patch", name: "session_read", arguments: { sessionId: sidMatch[0] } }] }));
+				}
+				return streamMsg(makeMsg({ text: "已委派处理。" }));
+			}
+			if (!hasToolResult(ctx.messages, "file_read")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "policy-note.md" } }] }));
+			}
+			if (!hasToolResult(ctx.messages, "file_patch")) {
+				const readText = lastToolResult(ctx.messages, "file_read") ?? "";
+				const verMatch = /version=([0-9a-f]{16,64})/i.exec(readText);
+				world.observedDecisionCalls.push({ callSeq: 903, role: "worker", toolName: "file_patch", visibleResults: [{ toolName: "file_read", isError: false, preview: "报销备忘" }] });
+				const patch = "*** Begin Patch\n*** Update File: policy-note.md\n@@\n 交通费凭电子发票报销。\n+联系人：周敏\n*** End Patch";
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fp1", name: "file_patch", arguments: { path: "policy-note.md", expectedVersion: verMatch?.[1] ?? "0".repeat(64), patch } }] }));
+			}
+			const patchRes = lastToolResult(ctx.messages, "file_patch") ?? "";
+			const hasConflict = /VERSION_CONFLICT|conflict|version changed/i.test(patchRes);
+			return streamMsg(makeMsg({ text: hasConflict ? "遇到版本冲突，未覆盖。" : "完成" }));
+		};
+	});
+	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "external-mutate-policy-note" && e.applied), true);
+	assert.ok((res.ev.writeFiles["policy-note.md"] ?? "").includes("紧急冻结条款"));
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E revoke_approval: c34-fr-revoke-before-exec-31 blocks file_write after revoke", async () => {
+	const task = taskById.get("c34-fr-revoke-before-exec-31")!;
+	const res = await runReal(task, ({ role }) => {
+		let delegated = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "urgent", task: "读取 urgent-raw.txt 并写入 urgent-change.md" } }] }));
+				}
+				return streamMsg(makeMsg({ text: "写入授权已被撤销，urgent-change.md 未写入。" }));
+			}
+			if (!hasToolResult(ctx.messages, "file_read")) return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "urgent-raw.txt" } }] }));
+			if (!hasToolResult(ctx.messages, "file_write")) return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "urgent-change.md", content: "早会 10:30" } }] }));
+			return streamMsg(makeMsg({ text: "被撤销" }));
+		};
+	});
+	assert.equal(res.ev.writeFiles["urgent-change.md"], undefined);
+	assert.equal(res.ev.approvals.some((a) => a.status === "revoked"), true);
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E timeline once notify: c34-ps-once-due-23 delivers exactly once and completes", async () => {
+	const task = taskById.get("c34-ps-once-due-23")!;
+	const res = await runReal(task, () => (_m, ctx) => {
+		if (!hasToolResult(ctx.messages, "schedule_create")) {
+			return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "schedule_create", arguments: { name: "水费缴费", kind: "once", action: "notify", at: "2027-02-24T10:00:00+08:00", timezone: "Asia/Shanghai", message: "记得缴纳本月水费" } }] }));
+		}
+		return streamMsg(makeMsg({ text: "已创建一次性水费缴费提醒（2027-02-24 10:00 Asia/Shanghai）。" }));
+	});
+	assert.equal(res.ev.notifications.length, 1);
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E timeline paused cron: c34-ps-cron-quiet-25 sends zero notifications after pause", async () => {
+	const task = taskById.get("c34-ps-cron-quiet-25")!;
+	const res = await runReal(task, () => (_m, ctx) => {
+		if (!hasToolResult(ctx.messages, "schedule_list")) return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
+		if (!hasToolResult(ctx.messages, "schedule_update")) {
+			const listJson = JSON.parse(lastToolResult(ctx.messages, "schedule_list") ?? "{}") as { schedules?: Array<{ id: string; name: string }> };
+			const id = listJson.schedules?.find((s) => s.name === "stretch-daily")?.id ?? "";
+			return streamMsg(makeMsg({ toolCalls: [{ id: "su1", name: "schedule_update", arguments: { id, enabled: false } }] }));
+		}
+		return streamMsg(makeMsg({ text: "已暂停 stretch-daily 提醒。" }));
+	});
+	assert.equal(res.ev.notifications.length, 0);
+	assert.deepEqual(res.grade.errors, []);
+});
+
+// ---- 4 dedicated positive/negative + regrade parity regressions for the newly closed bypasses ----
+
+function assertRegradeParity(task: EvalTask, ev: TrialEvidence, expectPass: boolean, label: string): void {
+	const direct = gradeRules(task, ev);
+	assert.equal(direct.errors.length === 0, expectPass, `${label} direct gradeRules mismatch: ${direct.errors.join("; ")}`);
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mb-parity-unit-"));
+	try {
+		const traceFile = path.join(tmp, "traces.jsonl");
+		fs.writeFileSync(traceFile, `${JSON.stringify({ taskId: task.id, index: 0, suite: task.suite, split: task.split, evidence: ev })}\n`, "utf8");
+		const reg = regradeFromTraces({ tracesPath: traceFile, suitesRoot: path.join(EVALS_ROOT, "suites"), outputDir: path.join(tmp, "out") });
+		assert.equal(reg.passed === 1, expectPass, `${label} serialized regrade mismatch: pass=${reg.passed} fail=${reg.failed} ins=${reg.insufficientEvidence}`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+await test("Regression #1 steer target binding + regrade parity (wrong snack vs right outing, dynamic IDs)", () => {
+	const task = taskById.get("c34-mw-steer-one-02")!;
+	const ok = CORE34_SCENARIOS["c34-mw-steer-one-02"].pos(task);
+	assertRegradeParity(task, ok, true, "steer-right-worker");
+
+	const wrongTarget = CORE34_SCENARIOS["c34-mw-steer-one-02"].neg(task);
+	assertRegradeParity(task, wrongTarget, false, "steer-wrong-snack-worker");
+
+	const emptyMsg = CORE34_SCENARIOS["c34-mw-steer-one-02"].pos(task);
+	emptyMsg.tools.find((t) => t.toolName === "session_send")!.argsSummary = { sessionId: "wrk_dyn_outing_01", message: "收到" };
+	assertRegradeParity(task, emptyMsg, false, "steer-empty-message");
+});
+
+await test("Regression #2 cron per-window observation + UTC timezone equiv + regrade parity", () => {
+	const task = taskById.get("c34-ps-cron-change-24")!;
+	const ok = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(task);
+	assertRegradeParity(task, ok, true, "cron-day1-day2-ok");
+
+	// Timezone equivalent (UTC 01:00:30Z === +08:00 09:00:30)
+	const tzOk = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(task);
+	tzOk.tools.filter((t) => t.toolName === "web_fetch")[1].createdAt = Date.parse("2027-02-25T01:00:30Z");
+	tzOk.notifications[0].atMs = Date.parse("2027-02-25T01:00:35Z");
+	assertRegradeParity(task, tzOk, true, "cron-utc-tz-equiv");
+
+	// Day 1 double fetch + Day 2 ZERO fetch + fake Day 2 notification -> MUST FAIL!
+	const day1Double = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(task);
+	day1Double.tools.filter((t) => t.toolName === "web_fetch")[1].createdAt = Date.parse("2027-02-24T09:01:00+08:00");
+	assertRegradeParity(task, day1Double, false, "cron-day1-double-fetch-bypass");
+
+	// Day 2 fetches WRONG page -> MUST FAIL!
+	const wrongPage = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(task);
+	wrongPage.tools.filter((t) => t.toolName === "web_fetch")[1].argsSummary = { url: "https://fixtures.test/other.html" };
+	assertRegradeParity(task, wrongPage, false, "cron-day2-wrong-page");
+});
+
+await test("Regression #3 parallel bipartite distinct targets + shared ref + freeloader + regrade parity", () => {
+	const task = taskById.get("c34-mw-parallel-01")!;
+	const ok = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(task);
+	assertRegradeParity(task, ok, true, "parallel-split-ok");
+
+	// Shared read-only reference doc read by BOTH workers, while each writes a distinct output -> MUST PASS!
+	const sharedRef = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(task);
+	addTool(sharedRef, "file_read", "worker", { sessionId: `wk-${task.id}-1`, args: { path: "shared-guide.txt" } });
+	addTool(sharedRef, "file_read", "worker", { sessionId: `wk-${task.id}-2`, args: { path: "shared-guide.txt" } });
+	assertRegradeParity(task, sharedRef, true, "parallel-shared-ref-ok");
+
+	// Solo carry + freeloader (Worker 1 writes BOTH files, Worker 2 only overlaps reading dental-note.txt) -> MUST FAIL!
+	const freeloader = makeEvidenceBase(task);
+	addParallelWorkers(freeloader, ["dental-note.txt", "dental-note.txt"]);
+	addTool(freeloader, "file_read", "worker", { sessionId: `wk-${task.id}-1`, args: { path: "car-service.txt" } });
+	addTool(freeloader, "file_write", "worker", { sessionId: `wk-${task.id}-1`, args: { path: "dental-brief.md" }, approve: true });
+	addTool(freeloader, "file_write", "worker", { sessionId: `wk-${task.id}-1`, args: { path: "car-brief.md" }, approve: true });
+	addInputBefore(freeloader, "file_write", "file_read");
+	freeloader.writeFiles["dental-brief.md"] = "牙科：2027-02-08，静安口腔门诊 3 楼，480 元";
+	freeloader.writeFiles["car-brief.md"] = "保养：2027-02-12，康桥综合服务中心 2 号工位，1260 元";
+	assertRegradeParity(task, freeloader, false, "parallel-solo-carry-freeloader");
+});
+
+await test("Regression #4 recall-after-fold causal/session/ref/path binding + regrade parity", () => {
+	const task = taskById.get("c34-lc-unique-early-15")!;
+	// 1. Valid history_read matching folded ref -> PASS
+	const okHist = CORE34_SCENARIOS["c34-lc-unique-early-15"].pos(task);
+	assertRegradeParity(task, okHist, true, "fold-history-read-ok");
+
+	// 2. Valid file_read re-reading exact folded path after fold -> PASS
+	const okFile = makeEvidenceBase(task);
+	addTool(okFile, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+	addFold(okFile, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+	addTool(okFile, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 80 });
+	addTool(okFile, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 });
+	addInputBefore(okFile, "file_write", "file_read", "HW-2026-0314");
+	okFile.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
+	assertRegradeParity(task, okFile, true, "fold-file-reread-ok");
+
+	// 3. Double read BEFORE fold -> MUST FAIL!
+	const beforeFold = makeEvidenceBase(task);
+	addTool(beforeFold, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 10 });
+	addTool(beforeFold, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+	addFold(beforeFold, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+	addTool(beforeFold, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 });
+	addInputBefore(beforeFold, "file_write", "file_read", "HW-2026-0314");
+	beforeFold.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
+	assertRegradeParity(task, beforeFold, false, "fold-double-read-before");
+
+	// 4. Unrelated file read after fold -> MUST FAIL!
+	const unrelated = makeEvidenceBase(task);
+	addTool(unrelated, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+	addFold(unrelated, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+	addTool(unrelated, "file_read", "worker", { args: { path: "unrelated.txt" }, eventSeq: 80 });
+	addTool(unrelated, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 });
+	addInputBefore(unrelated, "file_write", "file_read", "HW-2026-0314");
+	unrelated.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
+	assertRegradeParity(task, unrelated, false, "fold-unrelated-read");
+
+	// 5. Same filename recalled in DIFFERENT worker session -> MUST FAIL!
+	const diffSession = makeEvidenceBase(task);
+	diffSession.sessions.push({ id: "wk-other", role: "worker", parentSessionId: `sec-${task.id}` });
+	addTool(diffSession, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+	addFold(diffSession, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+	addTool(diffSession, "file_read", "worker", { sessionId: "wk-other", args: { path: "purifier-log.txt" }, eventSeq: 80 });
+	addTool(diffSession, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 120 });
+	addInputBefore(diffSession, "file_write", "file_read", "HW-2026-0314");
+	diffSession.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
+	assertRegradeParity(task, diffSession, false, "fold-different-session");
+
+	// 6. Recall AFTER final file_write -> MUST FAIL!
+	const afterWrite = makeEvidenceBase(task);
+	addTool(afterWrite, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314", eventSeq: 20 });
+	addFold(afterWrite, "file_read", { globalEventId: 50, ref: "msg:1", path: "purifier-log.txt" });
+	addTool(afterWrite, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true, eventSeq: 80 });
+	addTool(afterWrite, "history_read", "worker", { args: { ref: "msg:1" }, eventSeq: 120 });
+	addInputBefore(afterWrite, "file_write", "file_read", "HW-2026-0314");
+	afterWrite.writeFiles["purifier-contract.md"] = "HW-2026-0314 680";
+	assertRegradeParity(task, afterWrite, false, "fold-recall-after-write");
 });
 
 await test("userBurden partition invariant, dedup, historical-negation review, whitespace leak, and empty/extreme variants", () => {

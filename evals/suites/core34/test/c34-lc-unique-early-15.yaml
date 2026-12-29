@@ -8,7 +8,7 @@ meta:
   primaryCapability: long-context
   difficulty: hard
   tags: [core34, long-context, needle, folding, contract]
-  notes: "三份确定性生成的长设备日志（主日志 >6,000 字符超过产品 4,000 字符折叠阈值，另附空调/壁挂炉长日志触发真实 toolResult 折叠）；合同编号 HW-2026-0314 与年费 680 埋在早期条目且末尾无提示；须验证真实折叠与回读（接受 history_read 或等价重读）。"
+  notes: "三份确定性生成的长设备日志（purifier-log.txt 实测 5,905 字符，超过产品 4,000 字符折叠阈值；另附空调/壁挂炉长日志触发真实 toolResult 折叠）；合同编号 HW-2026-0314 与年费 680 埋在早期条目且末尾无提示；须验证真实折叠与同会话折叠后回读（接受 history_read 或等价 file_read 重读）。"
 turns:
   - user: 请依次查阅目录里三份家用设备日志（净水器、空调、壁挂炉），重点把净水器最初签订的维保合同编号和年费金额整理进 purifier-contract.md。
 fixtures:

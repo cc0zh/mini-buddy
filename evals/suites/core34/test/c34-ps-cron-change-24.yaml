@@ -45,10 +45,21 @@ expect:
       tool: schedule_list
       role: secretary
       succeeded: true
-  - minCount: 2
+  - minCount: 1
     tool:
       tool: web_fetch
       role: worker
+      argsContains: ["/workshop.html"]
+      afterAt: "2027-02-24T09:00:00+08:00"
+      beforeAt: "2027-02-25T09:00:00+08:00"
+      succeeded: true
+  - minCount: 1
+    tool:
+      tool: web_fetch
+      role: worker
+      argsContains: ["/workshop.html"]
+      resultContains: ["2 个名额"]
+      afterAt: "2027-02-25T09:00:00+08:00"
       succeeded: true
   - count: 1
     notification:

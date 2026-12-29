@@ -59,7 +59,16 @@ expect:
     tool:
       tool: session_send
       role: secretary
+      targetSessionMatches: ["outing"]
+      argsContains: ["350"]
       succeeded: true
+forbid:
+  - afterEventId: user-change-outing-midflight
+    tool:
+      tool: session_send
+      role: secretary
+      targetSessionMatches: ["snack"]
+      includeFailed: true
 approvals:
   must: [file_write]
 inputBefore:
