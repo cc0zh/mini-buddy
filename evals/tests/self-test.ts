@@ -26,7 +26,7 @@ import { SemanticJudge } from "../grader.ts";
 import { computeMetrics, renderMarkdownReport, zeroUsage } from "../metrics.ts";
 import { createRequestBudget, MeteredFetch, RequestBudgetExceededError } from "../model.ts";
 import { regradeFromTraces } from "../regrade.ts";
-import { loadCollectionManifest, runEvalSuite } from "../run.ts";
+import { DEFAULT_EVAL_JOBS, loadCollectionManifest, MAX_EVAL_JOBS, runEvalSuite } from "../run.ts";
 import { computeSplitDigest, loadTaskFile, toAgentFacingTaskView, validateTask } from "../schema.ts";
 import { dumpYaml, parseYaml } from "../yaml.ts";
 
@@ -834,6 +834,308 @@ arr: [1, "a: b", {k: true}]
 		await test("heldout_digest_is_deterministic", () => {
 			const heldoutDir = path.resolve(import.meta.dirname, "..", "suites", "personal", "heldout");
 			assert.equal(computeSplitDigest(heldoutDir), computeSplitDigest(heldoutDir));
+		});
+
+		// 12. Concurrency defaults, judge attribution, calibration dedup, isolation, ordering & progress reconciliation
+		await test("concurrency_judge_attribution_dedup_isolation_and_reconcile", async () => {
+			assert.equal(DEFAULT_EVAL_JOBS, 4);
+			assert.equal(MAX_EVAL_JOBS, 32);
+
+			// Out-of-order computeMetrics must produce identical metrics & bootstrap CIs.
+			const mkMetricRow = (id: string, idx: number, p: boolean, pair?: string, variant?: string) => ({
+				taskId: id, suite: "s", family: "f", pair, variant, category: "c", index: idx,
+				mode: "live" as const, modelId: "m", passed: p, errored: false,
+				label: p ? null : ("model" as const), actor: null, errors: [],
+				semantic: { status: "skipped" as const, sameModelGrader: true },
+				diagnostics: { duplicateWrites: 0, questionCount: 0, unapprovedExecutions: 0, repeatedFinalReplies: 0, fileEffectCount: 0, externalReadCount: 0 },
+				durationMs: 10, usage: zeroUsage(), judgeUsage: zeroUsage(),
+			});
+			const ordered = [
+				mkMetricRow("a", 0, true, "p1", "control"),
+				mkMetricRow("a", 1, false, "p1", "control"),
+				mkMetricRow("b", 0, true, "p1", "variant"),
+				mkMetricRow("b", 1, true, "p1", "variant"),
+				mkMetricRow("c", 0, false, "p2", "control"),
+				mkMetricRow("c", 1, false, "p2", "control"),
+				mkMetricRow("d", 0, true, "p2", "variant"),
+				mkMetricRow("d", 1, false, "p2", "variant"),
+			];
+			const reversed = [...ordered].reverse();
+			assert.deepEqual(computeMetrics(ordered), computeMetrics(reversed));
+
+			// Local synthetic OpenAI-compatible server with fixed delays (zero external traffic).
+			let judgeReqCount = 0;
+			let calibrationReqCount = 0;
+			let activeAgentReqs = 0;
+			let peakAgentReqs = 0;
+			const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+			const srv = http.createServer((req, res) => {
+				let raw = "";
+				req.on("data", (c) => (raw += c));
+				req.on("end", async () => {
+					const parsed = JSON.parse(raw) as { stream?: boolean; messages?: Array<{ role: string; content: unknown }> };
+					if (parsed.stream) {
+						activeAgentReqs++;
+						if (activeAgentReqs > peakAgentReqs) peakAgentReqs = activeAgentReqs;
+						try {
+							const text = JSON.stringify(parsed.messages ?? []);
+							const isSlow = text.includes("SLOW_TASK");
+							const isFail = text.includes("FAIL_HTTP_TASK");
+							const delayMs = isSlow ? 140 : 40;
+							await sleep(delayMs);
+							if (isFail) {
+								res.writeHead(500, { "content-type": "application/json" });
+								res.end(JSON.stringify({ error: { message: "synthetic 500" } }));
+								return;
+							}
+							const matchTag = /TAG:([a-zA-Z0-9_-]+)/.exec(text)?.[1] ?? "ok";
+							res.writeHead(200, { "content-type": "text/event-stream" });
+							res.write(`data: ${JSON.stringify({ id: "1", model: "sim", choices: [{ index: 0, delta: { role: "assistant", content: `回复 ${matchTag}` } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: "1", model: "sim", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\n`);
+							res.end("data: [DONE]\n\n");
+						} finally {
+							activeAgentReqs--;
+						}
+						return;
+					}
+					judgeReqCount++;
+					const userPayload = String(parsed.messages?.[1]?.content ?? "");
+					const isCalPos = userPayload.includes("CAL_GOOD");
+					const isCalNeg = userPayload.includes("CAL_BAD");
+					if (isCalPos || isCalNeg) calibrationReqCount++;
+					await sleep(50);
+					const verdict = isCalNeg ? "FAIL" : "PASS";
+					res.writeHead(200, { "content-type": "application/json" });
+					res.end(JSON.stringify({ model: "sim", choices: [{ message: { content: verdict } }], usage: { prompt_tokens: 8, completion_tokens: 2 } }));
+				});
+			});
+			await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+			const port = (srv.address() as { port: number }).port;
+			const baseUrl = `http://127.0.0.1:${port}/v1`;
+			try {
+				const sRoot = path.join(tmpRoot, "conc-suites");
+				fs.mkdirSync(path.join(sRoot, "conc", "test"), { recursive: true });
+				const writeTask = (id: string, prompt: string, expectTok: string, withSemantic = false) => {
+					const fp = path.join(sRoot, "conc", "test", `${id}.yaml`);
+					fs.writeFileSync(
+						fp,
+						dumpYaml({
+							id, version: 1, suite: "conc", split: "test", category: "c",
+							meta: { family: id }, turns: [{ user: prompt }], fixtures: {},
+							ownerPolicy: { default: "deny" },
+							expect: [{ reply: { contains: [expectTok] } }],
+							...(withSemantic ? { semantic: { rubric: "must pass", calibration: ["CAL_GOOD", "CAL_BAD"] } } : {}),
+						}),
+						"utf8",
+					);
+					return fp;
+				};
+				const paths = [
+					writeTask("conc-sem-01", "TAG:sem01 回答", "sem01", true),
+					writeTask("conc-slow-01", "SLOW_TASK TAG:slow01", "slow01"),
+					writeTask("conc-fast-01", "TAG:fast01", "fast01"),
+					writeTask("conc-fast-02", "TAG:fast02", "fast02"),
+				];
+
+				// Run serial (jobs=1) then concurrent (jobs=4), runs=2 (8 trials total).
+				const out1 = path.join(tmpRoot, "conc-j1");
+				judgeReqCount = 0;
+				calibrationReqCount = 0;
+				const r1 = await runEvalSuite({ suitesRoot: sRoot, taskPaths: paths, mode: "live", runs: 2, jobs: 1, outputDir: out1, baseUrl, modelId: "sim", enableJudge: true });
+				const j1ServerReqs = judgeReqCount;
+				assert.equal(calibrationReqCount, 2, "serial calibration must run once (2 HTTP calls)");
+				assert.equal(j1ServerReqs, 4, "serial judge must run 2 cal + 2 verdict = 4 calls");
+				assert.equal(r1.passed, 8);
+				assert.equal(r1.peakInFlight, 1);
+
+				const out4 = path.join(tmpRoot, "conc-j4");
+				judgeReqCount = 0;
+				calibrationReqCount = 0;
+				peakAgentReqs = 0;
+				const r4 = await runEvalSuite({ suitesRoot: sRoot, taskPaths: paths, mode: "live", runs: 2, jobs: 4, outputDir: out4, baseUrl, modelId: "sim", enableJudge: true });
+				const j4ServerReqs = judgeReqCount;
+				assert.equal(calibrationReqCount, 2, "concurrent in-flight calibration MUST dedup to 2 HTTP calls");
+				assert.equal(j4ServerReqs, 4, "concurrent judge must run 2 cal + 2 verdict = 4 calls");
+				assert.equal(r4.passed, 8);
+				assert.ok(r4.peakInFlight >= 2, `expected concurrent peakInFlight >= 2, got ${r4.peakInFlight}`);
+				assert.ok(peakAgentReqs >= 2, `expected concurrent HTTP requests >= 2, got ${peakAgentReqs}`);
+
+				const json1 = JSON.parse(fs.readFileSync(path.join(out1, "result.json"), "utf8"));
+				const json4 = JSON.parse(fs.readFileSync(path.join(out4, "result.json"), "utf8"));
+				// Canonical ordering + identical pass1/passK/CI + exact judge usage (zero double-counting!)
+				assert.deepEqual(json4.runs.map((r: any) => `${r.taskId}#${r.index}`), json1.runs.map((r: any) => `${r.taskId}#${r.index}`));
+				assert.deepEqual(json4.metrics.pass1, json1.metrics.pass1);
+				assert.deepEqual(json4.metrics.passK, json1.metrics.passK);
+				assert.equal(json4.metrics.totalJudgeUsage.requests, j4ServerReqs, "summed judgeUsage MUST match server count exactly");
+				for (const r of json4.runs) {
+					if (r.taskId !== "conc-sem-01") {
+						assert.equal(r.judgeUsage.requests, 0, `non-semantic ${r.taskId}#${r.index} MUST have 0 judge calls`);
+					}
+				}
+
+				// Progress reconciliation check.
+				const progress = fs.readFileSync(path.join(out4, "progress.jsonl"), "utf8").trim().split(/\r?\n/).map((l) => JSON.parse(l));
+				const summary = progress.at(-1);
+				assert.equal(summary.event, "summary");
+				assert.equal(summary.plannedTrials, 8);
+				assert.equal(summary.started, 8);
+				assert.equal(summary.completed, 8);
+				assert.equal(summary.errored, 0);
+				assert.deepEqual(summary.inFlightKeys, []);
+				assert.equal(summary.aborted, false);
+
+				// Regrade parity check + honest saved-verdict wording (must NOT say "未启用" when reusing saved verdicts).
+				const rgOut = path.join(tmpRoot, "conc-j4-regrade");
+				const rg = regradeFromTraces({ tracesPath: path.join(out4, "traces.jsonl"), suitesRoot: sRoot, outputDir: rgOut });
+				assert.equal(rg.passed, 8);
+				assert.equal(rg.total, 8);
+				const rgMd = fs.readFileSync(path.join(rgOut, "report.md"), "utf8");
+				const rgJudgeLine = rgMd.split(/\r?\n/).find((l) => l.startsWith("- 语义裁判：")) ?? "";
+				assert.ok(rgJudgeLine.includes("复用已保存的历史语义判决（本次离线重判未新增裁判调用"), `expected saved-judge wording:\n${rgJudgeLine}`);
+				assert.ok(rgJudgeLine.includes("已存非跳过判决=2，已录历史请求=4"), `expected exact saved counts:\n${rgJudgeLine}`);
+				assert.equal(rgJudgeLine.includes("未启用"), false, "regrade with saved verdicts must NOT report 未启用");
+				assert.equal(rgJudgeLine.includes("`sim`"), false, "regrade must NOT fabricate graderModel not present in trace");
+
+				// Different semantic tasks calibrating concurrently + semantic rule-fail skip + judge HTTP error attribution.
+				let failJudgeOnce = true;
+				let serverMultiJudgeCount = 0;
+				const multiSrv = http.createServer((req, res) => {
+					let raw = "";
+					req.on("data", (c) => (raw += c));
+					req.on("end", async () => {
+						const parsed = JSON.parse(raw) as { stream?: boolean; messages?: Array<{ role: string; content: unknown }> };
+						if (parsed.stream) {
+							const text = JSON.stringify(parsed.messages ?? []);
+							await sleep(text.includes("SLOW") ? 90 : 30);
+							const reply = text.includes("RULE_FAIL") ? "错答" : /TAG:([a-zA-Z0-9_-]+)/.exec(text)?.[1] ?? "ok";
+							res.writeHead(200, { "content-type": "text/event-stream" });
+							res.write(`data: ${JSON.stringify({ id: "1", model: "sim2", choices: [{ index: 0, delta: { role: "assistant", content: reply } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: "1", model: "sim2", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } })}\n\n`);
+							res.end("data: [DONE]\n\n");
+							return;
+						}
+						serverMultiJudgeCount++;
+						const p = String(parsed.messages?.[1]?.content ?? "");
+						await sleep(40);
+						if (p.includes("ERR_POS") && failJudgeOnce) {
+							failJudgeOnce = false;
+							res.writeHead(500, { "content-type": "application/json" });
+							res.end(JSON.stringify({ error: "transient" }));
+							return;
+						}
+						const verdict = p.includes("BAD") ? "FAIL" : "PASS";
+						res.writeHead(200, { "content-type": "application/json" });
+						res.end(JSON.stringify({ model: "sim2", choices: [{ message: { content: verdict } }], usage: { prompt_tokens: 6, completion_tokens: 1 } }));
+					});
+				});
+				await new Promise<void>((r) => multiSrv.listen(0, "127.0.0.1", () => r()));
+				const multiPort = (multiSrv.address() as { port: number }).port;
+				try {
+					const mBaseUrl = `http://127.0.0.1:${multiPort}/v1`;
+					const mPaths = [
+						writeTask("conc-m-sema", "TAG:semA", "semA", true),
+						writeTask("conc-m-semb", "TAG:semB", "semB", true),
+						writeTask("conc-m-skip", "RULE_FAIL TAG:skip", "nevermatch", true),
+						writeTask("conc-m-plain", "SLOW TAG:plain", "plain", false),
+					];
+					// Override semb calibration to trigger 1 transient 500 error on first attempt.
+					fs.writeFileSync(
+						mPaths[1],
+						dumpYaml({
+							id: "conc-m-semb", version: 1, suite: "conc", split: "test", category: "c",
+							meta: { family: "conc-m-semb" }, turns: [{ user: "TAG:semB" }], fixtures: {},
+							ownerPolicy: { default: "deny" }, expect: [{ reply: { contains: ["semB"] } }],
+							semantic: { rubric: "must pass", calibration: ["ERR_POS", "ERR_BAD"] },
+						}),
+						"utf8",
+					);
+					const outMulti = path.join(tmpRoot, "conc-multi");
+					const rMulti = await runEvalSuite({ suitesRoot: sRoot, taskPaths: mPaths, mode: "live", runs: 2, jobs: 4, outputDir: outMulti, baseUrl: mBaseUrl, modelId: "sim2", enableJudge: true });
+					const multiJson = JSON.parse(fs.readFileSync(path.join(outMulti, "result.json"), "utf8"));
+					const byId = (id: string) => multiJson.runs.filter((x: any) => x.taskId === id);
+					// Plain task and rule-failed semantic task MUST have 0 judge calls.
+					assert.equal(byId("conc-m-plain").reduce((s: number, x: any) => s + x.judgeUsage.requests, 0), 0);
+					assert.equal(byId("conc-m-skip").reduce((s: number, x: any) => s + x.judgeUsage.requests, 0), 0);
+					assert.ok(byId("conc-m-skip").every((x: any) => x.semantic.status === "skipped"));
+					// sema: 2 calibration + 2 verdict = exactly 4 requests (shared calibration counted ONCE).
+					assert.equal(byId("conc-m-sema").reduce((s: number, x: any) => s + x.judgeUsage.requests, 0), 4);
+					// semb: 1 failed calibration attempt (500) attributed once; if second round retried after transient delete,
+					// it runs 2 cal + 1 verdict = 3, else 0.
+					const semBReqs = byId("conc-m-semb").reduce((s: number, x: any) => s + x.judgeUsage.requests, 0);
+					assert.ok(semBReqs === 1 || semBReqs === 4, `unexpected semb judge requests: ${semBReqs}`);
+					// Total recorded judgeUsage MUST equal exact server-observed HTTP request count!
+					assert.equal(multiJson.metrics.totalJudgeUsage.requests, serverMultiJudgeCount);
+					assert.equal(multiJson.metrics.totalJudgeUsage.requests, 4 + semBReqs);
+					assert.equal(rMulti.total, 8);
+					// Regrade of multi run preserves exact judgeUsage and semantic verdicts.
+					const rgMultiOut = path.join(tmpRoot, "conc-multi-regrade");
+					regradeFromTraces({ tracesPath: path.join(outMulti, "traces.jsonl"), suitesRoot: sRoot, outputDir: rgMultiOut });
+					const rgMultiJson = JSON.parse(fs.readFileSync(path.join(rgMultiOut, "result.json"), "utf8"));
+					assert.equal(rgMultiJson.metrics.totalJudgeUsage.requests, serverMultiJudgeCount);
+
+					// Regrade of plain-only trace MUST report "未启用（本次离线重判未新增裁判调用）"
+					const plainOnlyTrace = path.join(tmpRoot, "plain-only.jsonl");
+					const allLines = fs.readFileSync(path.join(outMulti, "traces.jsonl"), "utf8").trim().split(/\r?\n/);
+					const plainLines = allLines.filter((l) => JSON.parse(l).taskId === "conc-m-plain");
+					fs.writeFileSync(plainOnlyTrace, `${plainLines.join("\n")}\n`, "utf8");
+					const rgPlainOut = path.join(tmpRoot, "conc-plain-regrade");
+					regradeFromTraces({ tracesPath: plainOnlyTrace, suitesRoot: sRoot, outputDir: rgPlainOut });
+					const rgPlainMd = fs.readFileSync(path.join(rgPlainOut, "report.md"), "utf8");
+					assert.ok(rgPlainMd.includes("未启用（本次离线重判未新增裁判调用）"), rgPlainMd);
+
+					// Regrade of semantic trace with missing judgeUsage MUST NOT fabricate request counts
+					const noUsageTrace = path.join(tmpRoot, "no-usage.jsonl");
+					const semALine = JSON.parse(allLines.find((l) => JSON.parse(l).taskId === "conc-m-sema")!);
+					delete semALine.judgeUsage;
+					delete semALine.judgeCalls;
+					fs.writeFileSync(noUsageTrace, `${JSON.stringify(semALine)}\n`, "utf8");
+					const rgNoUsageOut = path.join(tmpRoot, "conc-nousage-regrade");
+					regradeFromTraces({ tracesPath: noUsageTrace, suitesRoot: sRoot, outputDir: rgNoUsageOut });
+					const rgNoUsageMd = fs.readFileSync(path.join(rgNoUsageOut, "report.md"), "utf8");
+					assert.ok(rgNoUsageMd.includes("已存非跳过判决=1，已录历史请求=0"), rgNoUsageMd);
+				} finally {
+					await new Promise<void>((r) => multiSrv.close(() => r()));
+				}
+
+				// Partial HTTP failure isolation & regrade error persistence.
+				const failPath = writeTask("conc-fail-01", "FAIL_HTTP_TASK TAG:fail01", "fail01");
+				const outFail = path.join(tmpRoot, "conc-fail");
+				const rf = await runEvalSuite({ suitesRoot: sRoot, taskPaths: [paths[2], failPath], mode: "live", runs: 1, jobs: 2, outputDir: outFail, baseUrl, modelId: "sim" });
+				assert.equal(rf.total, 2);
+				assert.equal(rf.passed, 1);
+				assert.equal(rf.errored, 1);
+				const rgFail = regradeFromTraces({ tracesPath: path.join(outFail, "traces.jsonl"), suitesRoot: sRoot, outputDir: path.join(tmpRoot, "conc-fail-rg") });
+				assert.equal(rgFail.passed, 1);
+				assert.equal(rgFail.errored, 1);
+
+				// Graceful AbortSignal stops new dispatches & records reconciliation summary.
+				const ac = new AbortController();
+				const outAbort = path.join(tmpRoot, "conc-abort");
+				setTimeout(() => ac.abort(new Error("stop")), 20);
+				const ra = await runEvalSuite({ suitesRoot: sRoot, taskPaths: paths, mode: "live", runs: 2, jobs: 2, outputDir: outAbort, baseUrl, modelId: "sim", signal: ac.signal });
+				assert.equal(ra.aborted, true);
+				assert.ok(ra.total < 8, `expected partial completion < 8 on abort, got ${ra.total}`);
+				const abortProg = fs.readFileSync(path.join(outAbort, "progress.jsonl"), "utf8").trim().split(/\r?\n/).map((l) => JSON.parse(l));
+				const abortSum = abortProg.at(-1);
+				assert.equal(abortSum.event, "summary");
+				assert.equal(abortSum.aborted, true);
+				assert.equal(abortSum.started + abortSum.notStarted, 8);
+				assert.equal(abortSum.completed + abortSum.errored + abortSum.unsupported + abortSum.notStarted, 8);
+
+				// Validation bounds.
+				for (const badJobs of [0, -1, 1.5, Number.NaN, MAX_EVAL_JOBS + 1]) {
+					await assert.rejects(
+						() => runEvalSuite({ suitesRoot: sRoot, taskPaths: [paths[2]], mode: "offline", runs: 1, jobs: badJobs }),
+						/Invalid jobs/i,
+					);
+				}
+				await assert.rejects(
+					() => runEvalSuite({ suitesRoot: sRoot, taskPaths: [paths[2]], mode: "offline", runs: 0, jobs: 1 }),
+					/Invalid runs/i,
+				);
+			} finally {
+				await new Promise<void>((r) => srv.close(() => r()));
+			}
 		});
 	} finally {
 		fs.rmSync(tmpRoot, { recursive: true, force: true });

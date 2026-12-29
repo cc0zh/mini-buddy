@@ -48,13 +48,16 @@ node evals/specialists/run-all.ts
 
 离线运行 `--mode offline --collection formal50` 中未注册离线脚本的题目如实标为 `unsupported`（不伪造通过率，不计入自主成绩）。
 
-### 未来显式真实运行示例（本轮未执行）
+### 未来显式真实运行示例
+
+`evals/run.ts` 默认采用有界并发 `--jobs 4`（按 `(task, index)` 试次调度，跨轮次无栅栏空闲即补位；允许范围 `1..32`，支持 `--jobs 4` 或 `--jobs=4`；显式 `--jobs 1` 保持串行）。每个试次内部允许最多 `3` 个并发运行（秘书 + 2 子任务），因此 `--jobs 4` 理论请求并发上限为 `4 × 3 = 12`。输出目录会额外追加轻量 `progress.jsonl`（`plan`/`start`/`finish`/`summary`）以便核对启动/完成/在途；真实 Magpie / 模型服务的限流与实际吞吐仍需实测确认。
 
 ```powershell
 $env:PI_CACHE_RETENTION = "short"
-node evals/run.ts --mode live --collection formal50 --runs 1 --jobs 1 `
+node evals/run.ts --mode live --collection formal50 --runs 1 `
   --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --judge --output evals/results/formal50-blackbox-live-r1
+# 如需显式串行：追加 --jobs 1；如需调大/调小：追加 --jobs <1..32>
 ```
 
 ## 4. 已知限制

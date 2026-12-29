@@ -123,6 +123,8 @@ export async function startLoopbackFixtureServer(
 	};
 }
 
+export const DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL = 3;
+
 export interface LiveModelConfig {
 	baseUrl: string;
 	modelId: string;
@@ -471,7 +473,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const modelBundle = await buildWorldModelBundle(opts, metered);
 	const maxTurns = opts.maxTurns ?? 10;
 	const maxToolCalls = opts.maxToolCalls ?? 24;
-	const maxConcurrentRuns = opts.maxConcurrentRuns ?? 3;
+	const maxConcurrentRuns = opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL;
 
 	const secSessionId = `sec-${opts.task.id}`;
 	let worldRef: IsolatedWorld | undefined;

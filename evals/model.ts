@@ -299,9 +299,10 @@ export class MeteredFetch {
 		this.onRequestBody = options.onRequestBody;
 	}
 
-	asFetch(overrides?: { role?: string; purpose?: ModelCallRecord["purpose"] }): FetchFunction {
+	asFetch(overrides?: { role?: string; purpose?: ModelCallRecord["purpose"]; onCall?: (record: ModelCallRecord) => void }): FetchFunction {
 		const role = overrides?.role ?? this.defaultRole;
 		const purpose = overrides?.purpose ?? this.defaultPurpose;
+		const onCall = overrides?.onCall;
 		return async (input, init) => {
 			const seq = ++this.seq;
 			const startMs = Date.now();
@@ -397,11 +398,13 @@ export class MeteredFetch {
 					record.responseHasText = parsed.hasText;
 				}
 				this.calls.push(record);
+				onCall?.(record);
 				return response;
 			} catch (err) {
 				record.durationMs = Date.now() - startMs;
 				record.error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 				this.calls.push(record);
+				onCall?.(record);
 				throw err;
 			}
 		};

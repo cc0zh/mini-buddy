@@ -168,8 +168,11 @@ export function computeMetrics(
 	const modes = new Set(rows.map((r) => r.mode));
 	const mode: SuiteMetrics["mode"] = modes.size === 1 ? [...modes][0] : "mixed";
 
+	const orderedRows = [...rows].sort(
+		(a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index,
+	);
 	const byTask = new Map<string, TrialRecord[]>();
-	for (const r of rows) {
+	for (const r of orderedRows) {
 		const list = byTask.get(r.taskId) ?? [];
 		list.push(r);
 		byTask.set(r.taskId, list);
@@ -181,7 +184,7 @@ export function computeMetrics(
 	const plannedTrials = plannedTrialsOverride ?? byTask.size * maxK;
 
 	// Only include gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1 & pass^k.
-	const gradableRows = rows.filter((r) => !r.errored && !r.insufficientEvidence);
+	const gradableRows = orderedRows.filter((r) => !r.errored && !r.insufficientEvidence);
 	const gradableByTask = new Map<string, TrialRecord[]>();
 	for (const r of gradableRows) {
 		const list = gradableByTask.get(r.taskId) ?? [];
@@ -274,7 +277,7 @@ export function computeMetrics(
 		pairMap.set(r.pair, byIdx);
 	}
 	const pairedContrasts: SuiteMetrics["pairedContrasts"] = [];
-	for (const [pair, byIdx] of pairMap.entries()) {
+	for (const [pair, byIdx] of [...pairMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
 		let totalPairs = 0;
 		let controlPass = 0;
 		let variantPass = 0;
@@ -326,15 +329,26 @@ function fmtScore(s: ScoreWithCI | null): string {
 	return `${pct(s.value)} (95% CI ${pct(s.low)} – ${pct(s.high)})`;
 }
 
+export interface RunExecutionMeta {
+	jobs: number;
+	effectiveConcurrency: number;
+	peakInFlight: number;
+	wallClockMs: number;
+	aborted: boolean;
+	maxConcurrentRunsPerTrial: number;
+}
+
 export interface RunReportData {
 	suite: string;
 	split: string;
 	mode: "live" | "offline-scripted";
+	regrade?: boolean;
 	model: string;
 	graderModel?: string;
 	sameModelGrader?: boolean;
 	commit: string;
 	date: string;
+	execution?: RunExecutionMeta;
 	skipped: string[];
 	unverified: string[];
 	metrics: SuiteMetrics;
@@ -359,6 +373,30 @@ function formatTaskOutcomeCell(group: readonly TrialRecord[]): string {
 export function renderMarkdownReport(data: RunReportData): string {
 	const m = data.metrics;
 	const modeLabel = data.mode === "live" ? "自主真实模型评测 (live)" : "离线脚本回归 (offline-scripted — 不计入自主成绩)";
+	const usedSemanticRows = data.runs.filter((r) => r.semantic.status !== "skipped");
+	const hasSavedJudgeEvidence = usedSemanticRows.length > 0 || m.totalJudgeUsage.requests > 0;
+	let judgeLine: string;
+	if (data.regrade) {
+		if (hasSavedJudgeEvidence) {
+			const sameFlags = [...new Set(usedSemanticRows.map((r) => r.semantic.sameModelGrader))];
+			const sameNote =
+				sameFlags.length === 1
+					? sameFlags[0]
+						? "同型号=true"
+						: "同型号=false"
+					: sameFlags.length > 1
+						? "同型号=混合"
+						: "同型号=未知";
+			const modelNote = data.graderModel ? `，型号=\`${data.graderModel}\`` : "，历史裁判型号未在轨迹中记录";
+			judgeLine = `复用已保存的历史语义判决（本次离线重判未新增裁判调用；已存非跳过判决=${usedSemanticRows.length}，已录历史请求=${m.totalJudgeUsage.requests}，${sameNote}${modelNote}）`;
+		} else {
+			judgeLine = "未启用（本次离线重判未新增裁判调用）";
+		}
+	} else {
+		judgeLine = data.graderModel
+			? `\`${data.graderModel}\`${data.sameModelGrader ? "（同型号隔离上下文，已在报告明示）" : ""}`
+			: "未启用";
+	}
 	const lines: string[] = [
 		`# ${data.suite} / ${data.split}`,
 		"",
@@ -366,7 +404,7 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 日期：${data.date}`,
 		`- 提交：\`${data.commit}\``,
 		`- 被测模型：\`${data.model}\``,
-		`- 语义裁判：${data.graderModel ? `\`${data.graderModel}\`${data.sameModelGrader ? "（同型号隔离上下文，已在报告明示）" : ""}` : "未启用"}`,
+		`- 语义裁判：${judgeLine}`,
 		`- 分母：计划 ${m.plannedTrials} / 实录 ${m.totalTrials} / 可判 ${m.gradableTrials}（覆盖率 ${pct(m.coverage)}${m.balanced ? "" : "，**k 不完整**"}）`,
 		`- 细分：通过 ${m.passedTrials} / 失败 ${m.failedTrials} / 环境或裁判异常 ${m.erroredTrials} / 证据不足或未支持 ${m.insufficientEvidenceTrials} / 未测 ${m.untestedTasks} / 待复核标记 ${m.needsReviewTrials}`,
 		"",
@@ -383,6 +421,13 @@ export function renderMarkdownReport(data: RunReportData): string {
 		const b = m.userBurdenTotals;
 		lines.push(
 			`- 用户负担观测（机会分母 questionOpportunities=${b.questionOpportunities}）：必要请示=${b.necessaryQuestions}，可避免超额提问=${b.avoidableQuestions}，未定义机会提问=${b.unknownOpportunityQuestions}，重复通知=${b.duplicateNotifications}，矛盾/虚报=${b.contradictoryClaims}，违禁审批请求=${b.unnecessaryApprovals}`,
+		);
+	}
+
+	if (data.execution) {
+		const ex = data.execution;
+		lines.push(
+			`- 并发执行：jobs=${ex.jobs}，有效并发=${ex.effectiveConcurrency}，峰值在途试次=${ex.peakInFlight}，单试次内部并发上限=${ex.maxConcurrentRunsPerTrial}（理论请求并发上限=${ex.effectiveConcurrency * ex.maxConcurrentRunsPerTrial}），墙钟=${ex.wallClockMs} ms${ex.aborted ? "，**已中止**" : ""}`,
 		);
 	}
 

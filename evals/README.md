@@ -29,13 +29,14 @@ node evals/run.ts --collection formal50 --mode offline --output <empty-dir-1>
 node evals/regrade.ts --collection formal50 --traces <empty-dir-1>\traces.jsonl --output <empty-dir-2>
 ```
 
-真实模型运行示例（显式指定，本轮未调用，增量为 0）：
+真实模型运行示例（默认 `--jobs 4`，允许 `1..32`，显式 `--jobs 1` 串行；支持 `--jobs=N`；理论请求并发上限为 `jobs × 3`，真实网关吞吐与限流需实测确认）：
 
 ```powershell
 $env:PI_CACHE_RETENTION = "short"
-node evals/run.ts --mode live --collection formal50 --runs 1 --jobs 1 `
+node evals/run.ts --mode live --collection formal50 --runs 1 `
   --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --judge --output evals/results/formal50-blackbox-live-r1
+# 显式串行或调整并发：--jobs 1 / --jobs <1..32>
 ```
 
 ## 目录结构（按能力划分）
@@ -52,7 +53,7 @@ node evals/run.ts --mode live --collection formal50 --runs 1 --jobs 1 `
 | `model.ts` | 计费 HTTP/SSE 包装、硬预算上限、型号核对、`PI_CACHE_RETENTION=short` 长缓存字段检测与隐私出站拦截 |
 | `generators.ts` | 12 份确定性合成长文档生成器（>4,000 字符，无剧透无预合计） |
 | `metrics.ts` | 按题等权 `pass^1`、`pass^k`、bootstrap 95% 区间、分组汇总、成对对照、Markdown 报告 |
-| `run.ts` / `regrade.ts` / `from-trace.ts` | 统一 CLI 入口、黑盒离线重判与脱敏轨迹转待审回归题草稿 |
+| `run.ts` / `regrade.ts` / `from-trace.ts` | 统一 CLI 入口（默认 `--jobs 4`，可调 `1..32`、支持 `--jobs 1` 串行、`progress.jsonl` 轻量对账、优雅中止与逐试次隔离裁判计量）、黑盒离线重判与脱敏轨迹转待审回归题草稿 |
 | `collections/formal50.json` | 唯一权威 50 题正式黑盒集合清单（`scenario16` + `extended34`） |
 | `suites/formal/test/` | 50 道纯黑盒中文个人事务 YAML 题 |
 | `specialists/` | 6 项白盒技术专项（`context-facts`, `delegation-steer`, `faults-approval`, `host-mechanisms`, `memory-cross`, `scheduler-quiet`） |

@@ -17,8 +17,12 @@ export interface SavedTraceLine {
 	index: number;
 	suite: string;
 	split: "tune" | "test" | "heldout";
-	status?: "unsupported";
+	status?: "unsupported" | "error";
 	reason?: string;
+	label?: TrialRecord["label"];
+	actor?: TrialRecord["actor"];
+	errors?: string[];
+	durationMs?: number;
 	mode?: "live" | "offline-scripted";
 	modelId?: string;
 	observable?: ObservableEvidence;
@@ -115,6 +119,41 @@ export function regradeFromTraces(opts: {
 	for (const tr of traces) {
 		const task = taskMap.get(`${tr.suite}:${tr.taskId}`);
 		if (!task) throw new Error(`Task "${tr.suite}:${tr.taskId}" not found for regrade.`);
+		if (tr.status === "error") {
+			rows.push({
+				taskId: task.id,
+				suite: task.suite,
+				family: task.meta.family,
+				pair: task.meta.pair,
+				variant: task.meta.variant,
+				category: task.category,
+				index: tr.index,
+				mode: tr.mode ?? "offline-scripted",
+				modelId: tr.modelId ?? "offline-scripted",
+				passed: false,
+				verdictStatus: "error",
+				errored: true,
+				insufficientEvidence: false,
+				label: tr.label ?? "harness",
+				actor: tr.actor ?? "harness",
+				reason: tr.reason ?? "trial errored",
+				errors: tr.errors ?? [`${tr.label ?? "harness"}:${tr.reason ?? "trial errored"}`],
+				needsReview: [],
+				semantic: tr.semantic ?? { status: "skipped", sameModelGrader: true },
+				diagnostics: {
+					duplicateWrites: 0,
+					questionCount: 0,
+					unapprovedExecutions: 0,
+					repeatedFinalReplies: 0,
+					fileEffectCount: 0,
+					externalReadCount: 0,
+				},
+				durationMs: tr.durationMs ?? 0,
+				usage: tr.usage ?? zeroUsage(),
+				judgeUsage: tr.judgeUsage ?? zeroUsage(),
+			});
+			continue;
+		}
 		if (tr.status === "unsupported" || (!tr.observable && !tr.evidence)) {
 			rows.push({
 				taskId: task.id,
@@ -208,6 +247,7 @@ export function regradeFromTraces(opts: {
 		});
 	}
 
+	rows.sort((a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index);
 	const plannedTrials = opts.plannedTrials ?? collectionPlannedTotal;
 	const metrics = computeMetrics(rows, 0, 42, plannedTrials);
 	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
@@ -245,6 +285,7 @@ export function regradeFromTraces(opts: {
 		suite: collectionName ?? [...new Set(traces.map((t) => t.suite))].join("+"),
 		split: collectionName ? "collection" : [...new Set(traces.map((t) => t.split))].join("+"),
 		mode: rows[0].mode,
+		regrade: true,
 		model: rows[0].modelId,
 		commit: opts.commit ?? "regrade",
 		date: new Date().toISOString(),

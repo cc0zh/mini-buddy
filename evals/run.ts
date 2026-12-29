@@ -20,13 +20,49 @@ import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } fro
 import { createRequestBudget, summarizeUsage } from "./model.ts";
 import { type EvalSplit, type EvalTask, loadSuiteSplit, loadTaskFile, validateSuiteIntegrity } from "./schema.ts";
 import { createOfflineScriptFactory, hasOfflineScript } from "./scripts/behaviors.ts";
-import { openIsolatedWorld, runTaskInWorld } from "./world.ts";
+import { DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL, openIsolatedWorld, runTaskInWorld } from "./world.ts";
+
+export const DEFAULT_EVAL_JOBS = 4;
+export const MAX_EVAL_JOBS = 32;
+
+function validatePositiveInt(value: number, name: string, max?: number): number {
+	if (!Number.isInteger(value) || value < 1 || (max !== undefined && value > max)) {
+		throw new Error(
+			max !== undefined
+				? `Invalid ${name}: expected integer between 1 and ${max}, got ${String(value)}.`
+				: `Invalid ${name}: expected integer >= 1, got ${String(value)}.`,
+		);
+	}
+	return value;
+}
+
+function parseStrictPositiveIntArg(
+	raw: string | boolean | undefined,
+	flagName: string,
+	defaultValue: number,
+	max?: number,
+): number {
+	if (raw === undefined) return defaultValue;
+	if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) {
+		throw new Error(
+			max !== undefined
+				? `Invalid --${flagName}: expected integer between 1 and ${max}, got ${String(raw)}.`
+				: `Invalid --${flagName}: expected integer >= 1, got ${String(raw)}.`,
+		);
+	}
+	return validatePositiveInt(Number(raw.trim()), `--${flagName}`, max);
+}
 
 function parseCliArgs(argv: string[]): Record<string, string | boolean> {
 	const out: Record<string, string | boolean> = {};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (!a.startsWith("--")) continue;
+		const eqIdx = a.indexOf("=");
+		if (eqIdx > 2) {
+			out[a.slice(2, eqIdx)] = a.slice(eqIdx + 1);
+			continue;
+		}
 		const key = a.slice(2);
 		const next = argv[i + 1];
 		if (next === undefined || next.startsWith("--")) {
@@ -37,6 +73,14 @@ function parseCliArgs(argv: string[]): Record<string, string | boolean> {
 		}
 	}
 	return out;
+}
+
+function trialKey(suite: string | undefined, taskId: string, index: number): string {
+	return `${suite ?? ""}:${taskId}#${index}`;
+}
+
+function compareTrialRecords(a: TrialRecord, b: TrialRecord): number {
+	return (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index;
 }
 
 function readCommitSha(): string {
@@ -68,6 +112,7 @@ export interface RunSuiteOptions {
 	maxTurns?: number;
 	maxToolCalls?: number;
 	timeoutMs?: number;
+	signal?: AbortSignal;
 }
 
 export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
@@ -76,18 +121,31 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	errored: number;
 	total: number;
 	httpRequestsUsed: number;
+	effectiveConcurrency: number;
+	peakInFlight: number;
+	wallClockMs: number;
+	aborted: boolean;
 	outputDir?: string;
 	reportMarkdown: string;
 }> {
+	validatePositiveInt(opts.runs, "runs");
+	validatePositiveInt(opts.jobs, "jobs", MAX_EVAL_JOBS);
+	if (opts.maxRequests !== undefined) validatePositiveInt(opts.maxRequests, "maxRequests");
+	if (opts.maxTurns !== undefined) validatePositiveInt(opts.maxTurns, "maxTurns");
+	if (opts.maxToolCalls !== undefined) validatePositiveInt(opts.maxToolCalls, "maxToolCalls");
+	if (opts.timeoutMs !== undefined) validatePositiveInt(opts.timeoutMs, "timeoutMs");
+
 	let tasks: EvalTask[];
 	let labelSuite = opts.suite ?? "personal";
 	let labelSplit = opts.taskPaths ? "custom" : (opts.split ?? "tune");
 	let taskGroupById: Map<string, string> | undefined;
+	let taskGroupOrder: string[] | undefined;
 	if (opts.collectionPath) {
 		const col = loadCollectionManifest(path.resolve(opts.collectionPath));
 		const repoRoot = path.resolve(path.dirname(path.resolve(opts.collectionPath)), "..", "..");
 		tasks = col.entries.map((e) => loadTaskFile(path.resolve(repoRoot, e.path)));
 		taskGroupById = new Map(col.entries.map((e) => [e.id, e.group]));
+		taskGroupOrder = [...new Set(col.entries.map((e) => e.group))];
 		labelSuite = col.name;
 		labelSplit = "collection";
 	} else if (opts.taskPaths && opts.taskPaths.length > 0) {
@@ -137,18 +195,71 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	}
 
 	const workItems: Array<{ task: EvalTask; index: number }> = [];
+	const seenWorkKeys = new Set<string>();
 	for (let index = 0; index < opts.runs; index++) {
 		for (const task of tasks) {
+			const key = trialKey(task.suite, task.id, index);
+			if (seenWorkKeys.has(key)) {
+				throw new Error(`Duplicate planned trial rejected: ${key}`);
+			}
+			seenWorkKeys.add(key);
 			workItems.push({ task, index });
 		}
 	}
 
 	const rows: TrialRecord[] = [];
+	const seenResultKeys = new Set<string>();
+	const inFlightKeys = new Set<string>();
+	let startedCount = 0;
+	let peakInFlight = 0;
 	let cursor = 0;
-	const concurrency = Math.max(1, Math.min(opts.jobs, workItems.length));
+	const wallStartMs = Date.now();
+	const effectiveConcurrency = Math.max(1, Math.min(opts.jobs, workItems.length));
+	const appendTrace = (payload: Record<string, unknown>) => {
+		if (!opts.outputDir) return;
+		fs.appendFileSync(path.join(opts.outputDir, "traces.jsonl"), `${JSON.stringify(payload)}\n`, "utf8");
+	};
+	const appendProgress = (payload: Record<string, unknown>) => {
+		if (!opts.outputDir) return;
+		fs.appendFileSync(path.join(opts.outputDir, "progress.jsonl"), `${JSON.stringify(payload)}\n`, "utf8");
+	};
+	const recordUniqueRow = (record: TrialRecord) => {
+		const key = trialKey(record.suite, record.taskId, record.index);
+		if (seenResultKeys.has(key)) {
+			throw new Error(`Duplicate trial result rejected: ${key}`);
+		}
+		seenResultKeys.add(key);
+		rows.push(record);
+	};
+
+	appendProgress({
+		event: "plan",
+		plannedTrials: workItems.length,
+		runs: opts.runs,
+		jobs: opts.jobs,
+		effectiveConcurrency,
+		maxConcurrentRunsPerTrial: DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL,
+		mode: isLive ? "live" : "offline-scripted",
+		model: modelId,
+		...(opts.collectionPath ? { collection: labelSuite } : {}),
+		startedAt: new Date(wallStartMs).toISOString(),
+	});
 
 	const runOne = async (item: { task: EvalTask; index: number }): Promise<void> => {
 		const { task, index } = item;
+		const key = trialKey(task.suite, task.id, index);
+		startedCount++;
+		inFlightKeys.add(key);
+		if (inFlightKeys.size > peakInFlight) peakInFlight = inFlightKeys.size;
+		appendProgress({
+			event: "start",
+			key,
+			suite: task.suite,
+			taskId: task.id,
+			index,
+			at: new Date().toISOString(),
+		});
+
 		const resolvedScriptId = opts.scriptOverride ?? task.scriptId ?? task.id;
 		if (!isLive && !hasOfflineScript(resolvedScriptId)) {
 			const zeroBurden = {
@@ -160,7 +271,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				unnecessaryApprovals: 0,
 				questionOpportunities: 0,
 			};
-			rows.push({
+			recordUniqueRow({
 				taskId: task.id,
 				suite: task.suite,
 				family: task.meta.family,
@@ -193,46 +304,51 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				usage: zeroUsage(),
 				judgeUsage: zeroUsage(),
 			});
-			if (opts.outputDir) {
-				fs.appendFileSync(
-					path.join(opts.outputDir, "traces.jsonl"),
-					`${JSON.stringify({
-						taskId: task.id,
-						index,
-						suite: task.suite,
-						split: task.split,
-						status: "unsupported",
-						reason: `unsupported offline script (${resolvedScriptId})`,
-						mode: "offline-scripted",
-						modelId,
-					})}\n`,
-					"utf8",
-				);
-			}
+			appendTrace({
+				taskId: task.id,
+				index,
+				suite: task.suite,
+				split: task.split,
+				status: "unsupported",
+				reason: `unsupported offline script (${resolvedScriptId})`,
+				mode: "offline-scripted",
+				modelId,
+			});
+			inFlightKeys.delete(key);
+			appendProgress({
+				event: "finish",
+				key,
+				suite: task.suite,
+				taskId: task.id,
+				index,
+				status: "unsupported",
+				durationMs: 0,
+				at: new Date().toISOString(),
+			});
 			console.log(`[offline] ${task.id}#${index} -> UNSUPPORTED (no registered offline script)`);
 			return;
 		}
-		const judgeStartSeq = judge?.calls.length ?? 0;
-		const world = await openIsolatedWorld({
-			task,
-			mode: isLive ? "live" : "offline-scripted",
-			liveModel: isLive
-				? {
-						baseUrl,
-						modelId,
-						apiKeyEnv: opts.apiKeyEnv,
-						noApiKey: opts.noApiKey ?? true,
-						budget,
-					}
-				: undefined,
-			scriptStreamFactory: !isLive
-				? createOfflineScriptFactory(task, opts.scriptOverride ?? task.scriptId ?? task.id)
-				: undefined,
-			maxTurns: opts.maxTurns ?? 10,
-			maxToolCalls: opts.maxToolCalls ?? 24,
-		});
-
+		let world: Awaited<ReturnType<typeof openIsolatedWorld>> | undefined;
+		let judgeCalls: ReturnType<SemanticJudge["calls"]["slice"]> = [];
 		try {
+			world = await openIsolatedWorld({
+				task,
+				mode: isLive ? "live" : "offline-scripted",
+				liveModel: isLive
+					? {
+							baseUrl,
+							modelId,
+							apiKeyEnv: opts.apiKeyEnv,
+							noApiKey: opts.noApiKey ?? true,
+							budget,
+						}
+					: undefined,
+				scriptStreamFactory: !isLive
+					? createOfflineScriptFactory(task, opts.scriptOverride ?? task.scriptId ?? task.id)
+					: undefined,
+				maxTurns: opts.maxTurns ?? 10,
+				maxToolCalls: opts.maxToolCalls ?? 24,
+			});
 			const evidence = await runTaskInWorld(
 				world,
 				task,
@@ -258,7 +374,9 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			if (task.semantic && judge) {
 				// Never override hard rule failures; still run judge only if rules passed to save budget!
 				if (errors.length === 0) {
-					semantic = await judge.score(task, observable.finalAnswer);
+					const judged = await judge.scoreWithCalls(task, observable.finalAnswer);
+					semantic = judged.verdict;
+					judgeCalls = judged.calls;
 					if (semantic.status === "fail") {
 						errors.push("model:semantic rubric failed");
 					} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
@@ -281,7 +399,6 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				obs: observable,
 			});
 			const usage = summarizeUsage(evidence.modelCalls);
-			const judgeCalls = judge ? judge.calls.slice(judgeStartSeq) : [];
 			const judgeUsage = summarizeUsage(judgeCalls);
 
 			const record: TrialRecord = {
@@ -311,23 +428,31 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				usage,
 				judgeUsage,
 			};
-			rows.push(record);
+			recordUniqueRow(record);
 
-			if (opts.outputDir) {
-				const traceLine = {
-					taskId: task.id,
-					index,
-					suite: task.suite,
-					split: task.split,
-					observable,
-					evidence,
-					semantic,
-					usage,
-					judgeUsage,
-					judgeCalls,
-				};
-				fs.appendFileSync(path.join(opts.outputDir, "traces.jsonl"), `${JSON.stringify(traceLine)}\n`, "utf8");
-			}
+			appendTrace({
+				taskId: task.id,
+				index,
+				suite: task.suite,
+				split: task.split,
+				observable,
+				evidence,
+				semantic,
+				usage,
+				judgeUsage,
+				judgeCalls,
+			});
+			inFlightKeys.delete(key);
+			appendProgress({
+				event: "finish",
+				key,
+				suite: task.suite,
+				taskId: task.id,
+				index,
+				status: record.verdictStatus ?? (record.passed ? "pass" : "fail"),
+				durationMs: record.durationMs,
+				at: new Date().toISOString(),
+			});
 			const tag = record.passed
 				? "PASS"
 				: record.verdictStatus === "unverified_semantic"
@@ -339,8 +464,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			const isEnv = /timeout|budget|HTTP|ECONN|network/i.test(msg);
+			const usage = summarizeUsage(world?.modelCalls ?? []);
+			const judgeUsage = summarizeUsage(judgeCalls);
 			const record: TrialRecord = {
 				taskId: task.id,
+				suite: task.suite,
 				family: task.meta.family,
 				pair: task.meta.pair,
 				variant: task.meta.variant,
@@ -349,6 +477,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				mode: isLive ? "live" : "offline-scripted",
 				modelId,
 				passed: false,
+				verdictStatus: "error",
 				errored: true,
 				label: isEnv ? "environment" : "harness",
 				actor: isEnv ? "external" : "harness",
@@ -364,19 +493,52 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					externalReadCount: 0,
 				},
 				durationMs: 0,
-				usage: summarizeUsage(world.modelCalls),
-				judgeUsage: zeroUsage(),
+				usage,
+				judgeUsage,
 			};
-			rows.push(record);
+			recordUniqueRow(record);
+			appendTrace({
+				taskId: task.id,
+				index,
+				suite: task.suite,
+				split: task.split,
+				status: "error",
+				reason: msg,
+				label: record.label,
+				actor: record.actor,
+				errors: record.errors,
+				durationMs: 0,
+				mode: record.mode,
+				modelId,
+				usage,
+				judgeUsage,
+				judgeCalls,
+			});
+			inFlightKeys.delete(key);
+			appendProgress({
+				event: "finish",
+				key,
+				suite: task.suite,
+				taskId: task.id,
+				index,
+				status: "error",
+				durationMs: 0,
+				error: msg.slice(0, 240),
+				at: new Date().toISOString(),
+			});
 			console.log(`[${isLive ? "live" : "offline"}] ${task.id}#${index} -> ERROR(${record.label}): ${msg}`);
 		} finally {
-			await world.close();
-			world.cleanupDir();
+			inFlightKeys.delete(key);
+			if (world) {
+				await world.close();
+				world.cleanupDir();
+			}
 		}
 	};
 
-	const workers = Array.from({ length: concurrency }, async () => {
+	const workers = Array.from({ length: effectiveConcurrency }, async () => {
 		while (true) {
+			if (opts.signal?.aborted) break;
 			const idx = cursor++;
 			if (idx >= workItems.length) break;
 			await runOne(workItems[idx]);
@@ -384,7 +546,27 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	});
 	await Promise.all(workers);
 
+	const wallClockMs = Date.now() - wallStartMs;
+	const aborted = Boolean(opts.signal?.aborted) && rows.length < workItems.length;
+	rows.sort(compareTrialRecords);
+
 	const metrics = computeMetrics(rows, 0, 42, workItems.length);
+	appendProgress({
+		event: "summary",
+		plannedTrials: workItems.length,
+		started: startedCount,
+		completed: metrics.passedTrials + metrics.failedTrials,
+		errored: metrics.erroredTrials,
+		unsupported: metrics.insufficientEvidenceTrials,
+		notStarted: Math.max(0, workItems.length - startedCount),
+		inFlightKeys: [...inFlightKeys].sort(),
+		peakInFlight,
+		effectiveConcurrency,
+		wallClockMs,
+		aborted,
+		finishedAt: new Date().toISOString(),
+	});
+
 	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
 	if (taskGroupById) {
 		const grouped = new Map<string, TrialRecord[]>();
@@ -395,9 +577,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			grouped.set(g, arr);
 		}
 		groupMetrics = {};
-		for (const [g, gRows] of grouped.entries()) {
+		const groupKeys = taskGroupOrder ?? [...grouped.keys()].sort();
+		for (const g of groupKeys) {
+			const gRows = grouped.get(g) ?? [];
 			const plannedG = workItems.filter((w) => taskGroupById!.get(w.task.id) === g).length;
-			groupMetrics[g] = computeMetrics(gRows, 0, 42, plannedG);
+			groupMetrics[g] = computeMetrics(gRows, Math.max(0, plannedG - gRows.length), 42, plannedG);
 		}
 	}
 	const reportData = {
@@ -409,6 +593,14 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		sameModelGrader: judge ? true : undefined,
 		commit: readCommitSha(),
 		date: new Date().toISOString(),
+		execution: {
+			jobs: opts.jobs,
+			effectiveConcurrency,
+			peakInFlight,
+			wallClockMs,
+			aborted,
+			maxConcurrentRunsPerTrial: DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL,
+		},
 		skipped: [],
 		unverified,
 		metrics,
@@ -426,6 +618,10 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		errored: metrics.erroredTrials,
 		total: metrics.totalTrials,
 		httpRequestsUsed: budget?.used ?? 0,
+		effectiveConcurrency,
+		peakInFlight,
+		wallClockMs,
+		aborted,
 		outputDir: opts.outputDir,
 		reportMarkdown,
 	};
@@ -515,6 +711,39 @@ if (isMainModule()) {
 					.filter(Boolean)
 			: undefined;
 
+	let runs: number;
+	let jobs: number;
+	let maxRequests: number | undefined;
+	let maxTurns: number;
+	let maxToolCalls: number;
+	let outputDir: string | undefined;
+	try {
+		runs = parseStrictPositiveIntArg(args.runs, "runs", 1);
+		jobs = parseStrictPositiveIntArg(args.jobs, "jobs", DEFAULT_EVAL_JOBS, MAX_EVAL_JOBS);
+		maxRequests = args["max-requests"] !== undefined ? parseStrictPositiveIntArg(args["max-requests"], "max-requests", 1) : undefined;
+		maxTurns = parseStrictPositiveIntArg(args["max-turns"], "max-turns", 10);
+		maxToolCalls = parseStrictPositiveIntArg(args["max-tool-calls"], "max-tool-calls", 24);
+		if (args.output !== undefined) {
+			if (typeof args.output !== "string" || args.output.trim().length === 0) {
+				throw new Error(`Invalid --output: expected non-empty directory path, got ${String(args.output)}.`);
+			}
+			outputDir = path.resolve(args.output.trim());
+		}
+	} catch (err) {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	}
+
+	const abortController = new AbortController();
+	const onSignal = (sig: NodeJS.Signals) => {
+		if (!abortController.signal.aborted) {
+			console.error(`\nReceived ${sig}; stopping new trial dispatches and waiting for in-flight trials...`);
+			abortController.abort(new Error(`Aborted by ${sig}`));
+		}
+	};
+	process.on("SIGINT", onSignal);
+	process.on("SIGTERM", onSignal);
+
 	runEvalSuite({
 		suitesRoot,
 		suite: typeof args.suite === "string" ? args.suite : "personal",
@@ -523,26 +752,32 @@ if (isMainModule()) {
 		taskPaths,
 		kind: (typeof args.kind === "string" ? args.kind : "all") as "all" | "rules" | "rubric",
 		mode,
-		runs: typeof args.runs === "string" ? Number.parseInt(args.runs, 10) : 1,
-		jobs: typeof args.jobs === "string" ? Number.parseInt(args.jobs, 10) : 1,
-		outputDir: typeof args.output === "string" ? path.resolve(args.output) : undefined,
+		runs,
+		jobs,
+		outputDir,
 		baseUrl: typeof args["base-url"] === "string" ? args["base-url"] : "http://127.0.0.1:3425/v1",
 		modelId: typeof args.model === "string" ? args.model : "opencode-go/deepseek-v4.1-flash",
 		apiKeyEnv: typeof args["api-key-env"] === "string" ? args["api-key-env"] : undefined,
 		noApiKey: args["no-api-key"] !== "false",
-		maxRequests: typeof args["max-requests"] === "string" ? Number.parseInt(args["max-requests"], 10) : undefined,
+		maxRequests,
 		enableJudge: Boolean(args.judge),
 		scriptOverride: typeof args.script === "string" ? args.script : undefined,
-		maxTurns: typeof args["max-turns"] === "string" ? Number.parseInt(args["max-turns"], 10) : 10,
-		maxToolCalls: typeof args["max-tool-calls"] === "string" ? Number.parseInt(args["max-tool-calls"], 10) : 24,
+		maxTurns,
+		maxToolCalls,
+		signal: abortController.signal,
 	})
 		.then((res) => {
 			console.log(`\n${res.reportMarkdown}`);
 			if (res.httpRequestsUsed > 0) console.log(`Total HTTP requests used: ${res.httpRequestsUsed}`);
+			if (res.aborted) process.exit(130);
 			process.exit(res.passed === res.total ? 0 : 1);
 		})
 		.catch((err) => {
 			console.error(err instanceof Error ? err.message : String(err));
 			process.exit(1);
+		})
+		.finally(() => {
+			process.off("SIGINT", onSignal);
+			process.off("SIGTERM", onSignal);
 		});
 }
