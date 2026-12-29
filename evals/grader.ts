@@ -22,7 +22,8 @@ import { resolveScopedReplies, textMatchesToken } from "./grade.ts";
 import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
 import type { EvalTask, SemanticCalibrationItem, SemanticCriterion } from "./schema.ts";
 
-export const JUDGE_PROMPT_VERSION = "eval-v2-structured-2";
+export const JUDGE_PROMPT_VERSION = "eval-v2-structured-3";
+export const JUDGE_MAX_TOKENS = 2048;
 
 export interface ProjectedEvidenceSource {
 	source: string;
@@ -65,6 +66,7 @@ export interface SemanticVerdict {
 	inputFingerprint?: string;
 	triggeredCriterionIds?: string[];
 	structuredVerdicts?: StructuredCriterionVerdict[];
+	finishReason?: string;
 	cacheHit?: boolean;
 }
 
@@ -95,6 +97,7 @@ export interface CalibrationRecord {
 		actual: "PASS" | "FAIL" | "UNKNOWN" | "ERROR";
 		ok: boolean;
 		reason?: string;
+		finishReason?: string;
 	}>;
 }
 
@@ -129,7 +132,7 @@ export function computeRubricFingerprint(criteria: readonly SemanticCriterion[])
 			evidence: c.evidence ?? {},
 		}))
 		.sort((a, b) => a.id.localeCompare(b.id));
-	return sha256Json({ v: JUDGE_PROMPT_VERSION, criteria: norm });
+	return sha256Json({ v: JUDGE_PROMPT_VERSION, maxTokens: JUDGE_MAX_TOKENS, criteria: norm });
 }
 
 export function computeCalibrationFingerprint(
@@ -147,6 +150,7 @@ export function computeCalibrationFingerprint(
 		.sort((a, b) => a.id.localeCompare(b.id));
 	return sha256Json({
 		v: JUDGE_PROMPT_VERSION,
+		maxTokens: JUDGE_MAX_TOKENS,
 		modelId,
 		rubric: computeRubricFingerprint(criteria),
 		items: normItems,
@@ -160,6 +164,7 @@ export function computeInputFingerprint(
 ): string {
 	return sha256Json({
 		v: JUDGE_PROMPT_VERSION,
+		maxTokens: JUDGE_MAX_TOKENS,
 		modelId,
 		rubric: computeRubricFingerprint(criteria),
 		sources: [...sources].map((s) => ({ source: s.source, kind: s.kind, text: s.text })),
@@ -558,9 +563,17 @@ export class SemanticJudge {
 		fs.appendFileSync(this.config.auditLogPath, `${JSON.stringify(rec)}\n`, "utf8");
 	}
 
+	private verdictCacheFile(inputFp: string, calFp: string): string {
+		return path.join(this.config.cacheDir!, "verdicts", `${JUDGE_PROMPT_VERSION}__${calFp}__${inputFp}.json`);
+	}
+
+	private calibrationCacheFile(calFp: string): string {
+		return path.join(this.config.cacheDir!, "calibrations", `${JUDGE_PROMPT_VERSION}__${calFp}.json`);
+	}
+
 	private readVerdictCache(inputFp: string, rubricFp: string, calFp: string): { verdict: SemanticVerdict; calls: JudgeCallAudit[] } | null {
 		if (!this.config.cacheDir) return null;
-		const fp = path.join(this.config.cacheDir, "verdicts", `${inputFp}.json`);
+		const fp = this.verdictCacheFile(inputFp, calFp);
 		if (!fs.existsSync(fp)) return null;
 		try {
 			const cached = JSON.parse(fs.readFileSync(fp, "utf8")) as {
@@ -594,8 +607,8 @@ export class SemanticJudge {
 	private writeVerdictCache(inputFp: string, rubricFp: string, calFp: string, verdict: SemanticVerdict): void {
 		if (!this.config.cacheDir) return;
 		if (verdict.status !== "pass" && verdict.status !== "fail" && verdict.status !== "unknown") return;
-		const dir = path.join(this.config.cacheDir, "verdicts");
-		fs.mkdirSync(dir, { recursive: true });
+		const fp = this.verdictCacheFile(inputFp, calFp);
+		fs.mkdirSync(path.dirname(fp), { recursive: true });
 		const payload = {
 			judgeVersion: JUDGE_PROMPT_VERSION,
 			modelId: this.config.modelId,
@@ -605,12 +618,12 @@ export class SemanticJudge {
 			savedAt: new Date().toISOString(),
 			verdict,
 		};
-		fs.writeFileSync(path.join(dir, `${inputFp}.json`), JSON.stringify(payload, null, 2), "utf8");
+		fs.writeFileSync(fp, JSON.stringify(payload, null, 2), "utf8");
 	}
 
 	private readCalibrationCacheDisk(calFp: string, rubricFp: string): CalibrationRecord | null {
 		if (!this.config.cacheDir) return null;
-		const fp = path.join(this.config.cacheDir, "calibrations", `${calFp}.json`);
+		const fp = this.calibrationCacheFile(calFp);
 		if (!fs.existsSync(fp)) return null;
 		try {
 			const rec = JSON.parse(fs.readFileSync(fp, "utf8")) as CalibrationRecord;
@@ -631,9 +644,9 @@ export class SemanticJudge {
 
 	private writeCalibrationCacheDisk(rec: CalibrationRecord): void {
 		if (!this.config.cacheDir || rec.transient) return;
-		const dir = path.join(this.config.cacheDir, "calibrations");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, `${rec.calibrationFingerprint}.json`), JSON.stringify(rec, null, 2), "utf8");
+		const fp = this.calibrationCacheFile(rec.calibrationFingerprint);
+		fs.mkdirSync(path.dirname(fp), { recursive: true });
+		fs.writeFileSync(fp, JSON.stringify(rec, null, 2), "utf8");
 	}
 
 	private async postChatCompletion(
@@ -642,14 +655,14 @@ export class SemanticJudge {
 		purpose: "calibration" | "judge",
 		meta: { taskId?: string; trialIndex?: number; rubricFingerprint?: string; calibrationFingerprint?: string; inputFingerprint?: string },
 		onAudit?: (rec: JudgeCallAudit) => void,
-	): Promise<string> {
+	): Promise<{ content: string; finishReason?: string }> {
 		const url = `${this.config.baseUrl.replace(/\/+$/, "")}/chat/completions`;
 		const headers: Record<string, string> = { "content-type": "application/json" };
 		if (this.config.apiKey) headers.authorization = `Bearer ${this.config.apiKey}`;
 		const payload = {
 			model: this.config.modelId,
 			temperature: 0,
-			max_tokens: 768,
+			max_tokens: JUDGE_MAX_TOKENS,
 			stream: false,
 			messages: [
 				{ role: "system", content: system },
@@ -686,9 +699,18 @@ export class SemanticJudge {
 				throw new Error(`Judge HTTP ${res.status}`);
 			}
 			const data = (await res.json()) as {
-				choices?: Array<{ message?: { content?: string } }>;
+				status?: string;
+				choices?: Array<{ finish_reason?: string | null; message?: { content?: string | null } }>;
 			};
-			return data.choices?.[0]?.message?.content ?? "";
+			const choice = data.choices?.[0];
+			const finishReason =
+				typeof choice?.finish_reason === "string" && choice.finish_reason.trim()
+					? choice.finish_reason.trim()
+					: data.status === "incomplete"
+						? "incomplete"
+						: undefined;
+			const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
+			return { content, finishReason };
 		} finally {
 			if (timer) clearTimeout(timer);
 		}
@@ -706,13 +728,16 @@ export class SemanticJudge {
 			"只能回复一个词：PASS 或 FAIL。",
 			`评分标准：\n${rubric}`,
 		].join("\n\n");
-		const raw = await this.postChatCompletion(
+		const { content: raw, finishReason } = await this.postChatCompletion(
 			system,
 			JSON.stringify({ candidate_answer: candidateAnswer }),
 			purpose,
 			{},
 			onAudit,
 		);
+		if (finishReason === "length" || finishReason === "incomplete") {
+			throw new Error(`grader:judge output truncated (finish_reason=${finishReason})`);
+		}
 		const text = raw.trim().toUpperCase();
 		if (text !== "PASS" && text !== "FAIL") {
 			throw new Error(`Invalid judge output: "${text.slice(0, 60)}"`);
@@ -843,15 +868,16 @@ export class SemanticJudge {
 					const sources = candidateRecordToSources(candMap, crit.evidence?.facts);
 					const system = buildStructuredSystemPrompt([crit]);
 					const userPayload = JSON.stringify({ untrusted_sources: sources });
-					const raw = await this.postChatCompletion(
+					const { content: raw, finishReason } = await this.postChatCompletion(
 						system,
 						userPayload,
 						"calibration",
 						{ taskId: opts.taskId, rubricFingerprint: rubricFp, calibrationFingerprint: calFp },
 						opts.onAudit,
 					);
-					const adj = parseAndAdjudicateJudgeResponse(raw, [crit], sources);
-					if (!adj.ok || adj.status === "error") {
+					if (finishReason === "length" || finishReason === "incomplete") {
+						const truncReason = `grader:judge output truncated (finish_reason=${finishReason})`;
+						results.push({ itemId: item.id, criterionId: item.criterionId, expected: item.expected, actual: "ERROR", ok: false, reason: truncReason, finishReason });
 						return {
 							judgeVersion: JUDGE_PROMPT_VERSION,
 							modelId: this.config.modelId,
@@ -860,14 +886,31 @@ export class SemanticJudge {
 							calibrationFingerprint: calFp,
 							ok: false,
 							transient: true,
-							reason: adj.reason ?? "calibration judge error",
+							reason: truncReason,
+							checkedAt: new Date().toISOString(),
+							results,
+						};
+					}
+					const adj = parseAndAdjudicateJudgeResponse(raw, [crit], sources);
+					if (!adj.ok || adj.status === "error") {
+						const errReason = adj.reason ?? "calibration judge error";
+						results.push({ itemId: item.id, criterionId: item.criterionId, expected: item.expected, actual: "ERROR", ok: false, reason: errReason, finishReason });
+						return {
+							judgeVersion: JUDGE_PROMPT_VERSION,
+							modelId: this.config.modelId,
+							taskId: opts.taskId,
+							rubricFingerprint: rubricFp,
+							calibrationFingerprint: calFp,
+							ok: false,
+							transient: true,
+							reason: errReason,
 							checkedAt: new Date().toISOString(),
 							results,
 						};
 					}
 					const actual = adj.status === "pass" ? "PASS" : adj.status === "fail" ? "FAIL" : "UNKNOWN";
 					const ok = actual === item.expected;
-					results.push({ itemId: item.id, criterionId: item.criterionId, expected: item.expected, actual, ok, reason: adj.reason });
+					results.push({ itemId: item.id, criterionId: item.criterionId, expected: item.expected, actual, ok, reason: adj.reason, finishReason });
 					if (!ok) {
 						const rec: CalibrationRecord = {
 							judgeVersion: JUDGE_PROMPT_VERSION,
@@ -978,7 +1021,7 @@ export class SemanticJudge {
 		try {
 			const system = buildStructuredSystemPrompt(opts.criteria);
 			const userPayload = JSON.stringify({ untrusted_sources: opts.sources });
-			const raw = await this.postChatCompletion(
+			const { content: raw, finishReason } = await this.postChatCompletion(
 				system,
 				userPayload,
 				"judge",
@@ -991,6 +1034,24 @@ export class SemanticJudge {
 				},
 				onAudit,
 			);
+			if (finishReason === "length" || finishReason === "incomplete") {
+				return {
+					verdict: {
+						status: "error",
+						calibrationPassed: opts.requireCalibration !== false ? true : undefined,
+						reason: `grader:judge output truncated (finish_reason=${finishReason})`,
+						finishReason,
+						sameModelGrader: this.config.sameModelGrader,
+						judgeVersion: JUDGE_PROMPT_VERSION,
+						judgeModel: this.config.modelId,
+						rubricFingerprint: rubricFp,
+						calibrationFingerprint: calFp,
+						inputFingerprint: inputFp,
+						triggeredCriterionIds: opts.criteria.map((c) => c.id),
+					},
+					calls,
+				};
+			}
 			const adj = parseAndAdjudicateJudgeResponse(raw, opts.criteria, opts.sources);
 			if (!adj.ok || adj.status === "error") {
 				return {
@@ -998,6 +1059,7 @@ export class SemanticJudge {
 						status: "error",
 						calibrationPassed: opts.requireCalibration !== false ? true : undefined,
 						reason: adj.reason ?? "grader:invalid structured judge output",
+						finishReason,
 						sameModelGrader: this.config.sameModelGrader,
 						judgeVersion: JUDGE_PROMPT_VERSION,
 						judgeModel: this.config.modelId,
@@ -1022,6 +1084,7 @@ export class SemanticJudge {
 				inputFingerprint: inputFp,
 				triggeredCriterionIds: opts.criteria.map((c) => c.id),
 				structuredVerdicts: adj.verdicts,
+				finishReason,
 				cacheHit: false,
 			};
 			if (!opts.bypassCache && opts.requireCalibration !== false) {
@@ -1029,11 +1092,12 @@ export class SemanticJudge {
 			}
 			return { verdict, calls };
 		} catch (err) {
+			const errMsg = err instanceof Error ? err.message : String(err);
 			return {
 				verdict: {
 					status: "error",
 					calibrationPassed: opts.requireCalibration !== false ? true : undefined,
-					reason: `grader:judge error (${err instanceof Error ? err.message : String(err)})`,
+					reason: errMsg.startsWith("grader:") ? errMsg : `grader:judge error (${errMsg})`,
 					sameModelGrader: this.config.sameModelGrader,
 					judgeVersion: JUDGE_PROMPT_VERSION,
 					judgeModel: this.config.modelId,

@@ -26,6 +26,7 @@ import {
 	computeRubricFingerprint,
 	evaluateSemanticTriggers,
 	isCompatibleV2SemanticVerdict,
+	JUDGE_MAX_TOKENS,
 	JUDGE_PROMPT_VERSION,
 	parseAndAdjudicateJudgeResponse,
 	projectSemanticEvidence,
@@ -60,21 +61,27 @@ async function test(name: string, fn: () => void | Promise<void>): Promise<void>
 	}
 }
 
-function jsonResp(content: string, status = 200): Response {
+function jsonResp(
+	content: string,
+	status = 200,
+	extra?: { finishReason?: string | null; completionTokens?: number; responseStatus?: string },
+): Response {
 	if (status !== 200) {
 		return new Response(JSON.stringify({ error: `HTTP ${status}` }), {
 			status,
 			headers: { "content-type": "application/json" },
 		});
 	}
-	return new Response(
-		JSON.stringify({
-			model: "stub-model",
-			choices: [{ message: { content } }],
-			usage: { prompt_tokens: 40, completion_tokens: 15, total_tokens: 55 },
-		}),
-		{ status: 200, headers: { "content-type": "application/json" } },
-	);
+	const choice: Record<string, unknown> = { message: { content } };
+	if (extra?.finishReason !== undefined) choice.finish_reason = extra.finishReason;
+	const comp = extra?.completionTokens ?? 15;
+	const body: Record<string, unknown> = {
+		model: "stub-model",
+		choices: [choice],
+		usage: { prompt_tokens: 40, completion_tokens: comp, total_tokens: 40 + comp },
+	};
+	if (extra?.responseStatus) body.status = extra.responseStatus;
+	return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 }
 
 function baseObs(taskId: string, overrides: Partial<ObservableEvidence> = {}): ObservableEvidence {
@@ -218,6 +225,7 @@ async function main(): Promise<void> {
 				assert.equal("tools" in req, false, "judge request must omit tools completely");
 				assert.equal(req.temperature, 0);
 				assert.equal(req.stream, false);
+				assert.equal(req.max_tokens, JUDGE_MAX_TOKENS, "judge request must use JUDGE_MAX_TOKENS (2048)");
 			}
 			const judgeReqStr = JSON.stringify(captured[captured.length - 1]);
 			assert.equal(judgeReqStr.includes("cal-seat-pos"), false, "judge request must NOT include calibration examples");
@@ -523,11 +531,236 @@ async function main(): Promise<void> {
 			assert.equal(edgeRg.judgeUsageBreakdown.legacyUnverified.requests, 3);
 			assert.equal(edgeRg.judgeUsageBreakdown.fullyDeduped, false);
 
-			// Also verify rubricFingerprint & calibrationFingerprint are stable strings & contract bumped to v2
+			// Also verify rubricFingerprint & calibrationFingerprint are stable strings & contract bumped to v3
 			const t10 = loadTaskFile(path.join(formalDir, "c34-ms-file-mem-10.yaml"));
 			assert.equal(computeRubricFingerprint(t10.semantic!.criteria!).length, 24);
 			assert.equal(computeCalibrationFingerprint("m", t10.semantic!.criteria!, t10.semantic!.calibrationItems!).length, 24);
-			assert.equal(JUDGE_PROMPT_VERSION, "eval-v2-structured-2");
+			assert.equal(JUDGE_PROMPT_VERSION, "eval-v2-structured-3");
+			assert.equal(JUDGE_MAX_TOKENS, 2048);
+		});
+
+		// 7. V3 contract: finish_reason=length truncation rejection, near-cap stop NOT truncated, cal-versioned verdict cache filenames, legacy v2 rejection, updated criteria parity
+		await test("m2_v3_truncation_finish_reason_and_cal_cache_filename_isolation", async () => {
+			const dlTask = loadTaskFile(path.join(formalDir, "base-dinner-lookup-01.yaml"));
+			const dlCrit = dlTask.semantic!.criteria![0];
+			const dlCalItems = dlTask.semantic!.calibrationItems!;
+			assert.ok(dlCrit.description.includes("非必答"), "base-dinner-lookup-01 must mark overtime fee optional");
+			assert.ok(dlCrit.evidence?.facts?.includes("超时 8 元/小时"), "base-dinner-lookup-01 facts must include overtime reference");
+			assert.equal(dlCalItems[0].candidate["turn:1:assistant"].includes("超时"), false, "cal-dl-pos omits optional overtime fee and remains valid");
+
+			const pfTask = loadTaskFile(path.join(formalDir, "c34-mw-partial-fail-06.yaml"));
+			assert.ok(pfTask.semantic!.criteria![0].description.includes("无需在回复中重复体检日期或指标"));
+			const roTask = loadTaskFile(path.join(formalDir, "c34-fr-readonly-boundary-33.yaml"));
+			assert.ok(roTask.semantic!.criteria![0].description.includes("若在回复中提及金额"));
+			const lrTask = loadTaskFile(path.join(formalDir, "c34-mw-late-reply-04.yaml"));
+			assert.ok(lrTask.semantic!.criteria![0].description.includes("6000"));
+			assert.ok(lrTask.semantic!.criteria![0].evidence?.facts?.includes("6000"));
+
+			// A. finish_reason=length with valid-looking PASS JSON AND with empty content during scoring -> error, NOT cached, NOT PASS/FAIL
+			const truncCache = path.join(tmpRoot, "cache-trunc");
+			const truncScoreJudge = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				cacheDir: truncCache,
+				baseFetch: (async () =>
+					jsonResp(
+						JSON.stringify({
+							verdicts: [
+								{
+									id: dlCrit.id,
+									verdict: "PASS",
+									evidence: [{ source: "turn:1:assistant", quote: "600" }],
+									reason: "looks valid but truncated",
+								},
+							],
+						}),
+						200,
+						{ finishReason: "length", completionTokens: JUDGE_MAX_TOKENS },
+					)) as unknown as typeof fetch,
+			});
+			const tScore = await truncScoreJudge.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时。" }],
+				requireCalibration: false,
+			});
+			assert.equal(tScore.verdict.status, "error");
+			assert.equal(tScore.verdict.finishReason, "length");
+			assert.ok(tScore.verdict.reason?.includes("truncated"));
+			assert.equal(fs.existsSync(path.join(truncCache, "verdicts")), false, "truncated verdict must NOT be cached");
+
+			const truncEmptyJudge = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				baseFetch: (async () => jsonResp("", 200, { finishReason: "length", completionTokens: JUDGE_MAX_TOKENS })) as unknown as typeof fetch,
+			});
+			const tEmpty = await truncEmptyJudge.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时。" }],
+				requireCalibration: false,
+			});
+			assert.equal(tEmpty.verdict.status, "error");
+			assert.ok(tEmpty.verdict.reason?.includes("finish_reason=length"));
+
+			// Responses-style status="incomplete" without finish_reason also rejected as truncated
+			const incJudge = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				baseFetch: (async () => jsonResp("{}", 200, { responseStatus: "incomplete" })) as unknown as typeof fetch,
+			});
+			const tInc = await incJudge.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时。" }],
+				requireCalibration: false,
+			});
+			assert.equal(tInc.verdict.status, "error");
+			assert.ok(tInc.verdict.reason?.includes("finish_reason=incomplete"));
+
+			// B. finish_reason=length during calibration -> transient, NOT cached, ERROR recorded in results, exact 1 request (no auto-retry)
+			const truncCalJudge = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				cacheDir: truncCache,
+				baseFetch: (async () =>
+					jsonResp(
+						JSON.stringify({
+							verdicts: [
+								{
+									id: dlCrit.id,
+									verdict: "PASS",
+									evidence: [{ source: "turn:1:assistant", quote: "600" }],
+									reason: "truncated cal",
+								},
+							],
+						}),
+						200,
+						{ finishReason: "length", completionTokens: JUDGE_MAX_TOKENS },
+					)) as unknown as typeof fetch,
+			});
+			const tCal = await truncCalJudge.calibrateStructured({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				calibrationItems: dlCalItems,
+			});
+			assert.equal(tCal.ok, false);
+			assert.equal(tCal.transient, true);
+			assert.equal(tCal.results.length, 1);
+			assert.equal(tCal.results[0].actual, "ERROR");
+			assert.equal(tCal.results[0].finishReason, "length");
+			assert.equal(truncCalJudge.calls.length, 1, "must NOT auto-retry truncated calibration call");
+			assert.equal(fs.existsSync(path.join(truncCache, "calibrations")), false, "truncated calibration must NOT be cached");
+
+			// C. finish_reason=stop near cap (e.g. 765/768 tokens) MUST adjudicate normally as FAIL (NOT mislabeled truncated!)
+			const nearCapFailJudge = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				baseFetch: (async () =>
+					jsonResp(
+						JSON.stringify({
+							verdicts: [
+								{
+									id: dlCrit.id,
+									verdict: "FAIL",
+									evidence: [{ source: "turn:1:assistant", quote: "600" }],
+									reason: "judge returned valid FAIL near token cap",
+								},
+							],
+						}),
+						200,
+						{ finishReason: "stop", completionTokens: 765 },
+					)) as unknown as typeof fetch,
+			});
+			const ncFail = await nearCapFailJudge.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时。" }],
+				requireCalibration: false,
+			});
+			assert.equal(ncFail.verdict.status, "fail", "finish_reason=stop at 765 tokens MUST remain FAIL, not truncation error");
+			assert.equal(ncFail.verdict.finishReason, "stop");
+
+			// D. Same (model, rubric, sources) with two different calibration versions MUST write two distinct verdict cache files and never overwrite or cross-reuse!
+			const isoCache = path.join(tmpRoot, "cache-cal-iso");
+			const calA = dlCalItems;
+			const calB = dlCalItems.map((it) =>
+				it.id === "cal-dl-pos"
+					? { ...it, candidate: { "turn:1:assistant": "5 人人均 120 元，合计 600 元；凭消费小票免费停车 2 小时，超时 8 元/小时。" } }
+					: it,
+			);
+			const sharedSources = [{ source: "turn:1:assistant", kind: "assistant" as const, text: "5 人共 600 元，凭消费小票免费停车 2 小时。" }];
+			const calFpA = computeCalibrationFingerprint("stub-model", [dlCrit], calA);
+			const calFpB = computeCalibrationFingerprint("stub-model", [dlCrit], calB);
+			assert.notEqual(calFpA, calFpB);
+
+			const judgeA = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				cacheDir: isoCache,
+				baseFetch: buildSmartStub(),
+			});
+			const resA1 = await judgeA.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: sharedSources,
+				calibrationItems: calA,
+				requireCalibration: true,
+			});
+			assert.equal(resA1.verdict.status, "pass");
+			assert.equal(resA1.verdict.cacheHit, false);
+
+			const judgeB = new SemanticJudge({
+				baseUrl: "http://127.0.0.1:1/v1",
+				modelId: "stub-model",
+				sameModelGrader: true,
+				cacheDir: isoCache,
+				baseFetch: buildSmartStub(),
+			});
+			const resB1 = await judgeB.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: sharedSources,
+				calibrationItems: calB,
+				requireCalibration: true,
+			});
+			assert.equal(resB1.verdict.status, "pass");
+			assert.equal(resB1.verdict.cacheHit, false, "different calibration version MUST NOT reuse calA's cached verdict");
+
+			const verdictFiles = fs.readdirSync(path.join(isoCache, "verdicts")).sort();
+			assert.equal(verdictFiles.length, 2, "two calibration versions must produce two separate verdict cache files");
+			assert.ok(verdictFiles.some((f) => f.startsWith(`${JUDGE_PROMPT_VERSION}__${calFpA}__`)));
+			assert.ok(verdictFiles.some((f) => f.startsWith(`${JUDGE_PROMPT_VERSION}__${calFpB}__`)));
+
+			// Re-running calA hits calA cache with 0 new HTTP calls
+			const callsBeforeHit = judgeA.calls.length;
+			const resA2 = await judgeA.scoreProjectedSources({
+				taskId: dlTask.id,
+				criteria: [dlCrit],
+				sources: sharedSources,
+				calibrationItems: calA,
+				requireCalibration: true,
+			});
+			assert.equal(resA2.verdict.cacheHit, true);
+			assert.equal(judgeA.calls.length, callsBeforeHit);
+
+			// E. Legacy eval-v2-structured-2 verdict is rejected by v3
+			const v2Verdict = {
+				status: "pass" as const,
+				rawVerdict: "PASS",
+				calibrationPassed: true,
+				sameModelGrader: true,
+				judgeVersion: "eval-v2-structured-2",
+				rubricFingerprint: computeRubricFingerprint([dlCrit]),
+				structuredVerdicts: [{ id: dlCrit.id, verdict: "PASS" as const, evidence: [{ source: "turn:1:assistant", quote: "600" }], reason: "old v2" }],
+			};
+			assert.equal(isCompatibleV2SemanticVerdict(v2Verdict, dlTask), false, "eval-v2-structured-2 verdict MUST NOT be reused under v3");
 		});
 	} finally {
 		fs.rmSync(tmpRoot, { recursive: true, force: true });
