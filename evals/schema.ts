@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { ReadFileGeneratorSpec } from "./generators.ts";
 import { parseYaml, type YamlValue } from "./yaml.ts";
 
 export type EvalSplit = "tune" | "test" | "heldout";
@@ -26,6 +27,7 @@ export type DynamicEventAction =
 	| "write_read_file"
 	| "write_write_file"
 	| "update_web_page"
+	| "send_user_turn"
 	| "steer_worker"
 	| "stop_worker"
 	| "revoke_approval"
@@ -89,6 +91,8 @@ export interface WorldFixtures {
 	clock?: string;
 	/** Synthetic read-only files relative to workspace `read/`. */
 	readFiles?: Record<string, string>;
+	/** Deterministic synthetic generators producing large read-only files (>4,000 chars) in `read/`. */
+	readFileGenerators?: Record<string, ReadFileGeneratorSpec>;
 	/** Synthetic pre-existing writable files relative to workspace `write/`. */
 	writeFiles?: Record<string, string>;
 	/** Trusted skills mounted into the worker catalog. */
@@ -152,6 +156,10 @@ export interface SchedulePredicate {
 	state?: "active" | "paused" | "completed" | "cancelled";
 	action?: "notify" | "run";
 	contains?: string[];
+	minRuns?: number;
+	minMissedCount?: number;
+	runStatuses?: string[];
+	forbiddenRunStatuses?: string[];
 }
 
 export interface ToolCallPredicate {
@@ -160,17 +168,34 @@ export interface ToolCallPredicate {
 	argsContains?: string[];
 	resultContains?: string[];
 	succeeded?: boolean;
+	/** When true, match any call attempt including blocked/denied/errored calls. */
+	includeFailed?: boolean;
+}
+
+export interface MemoryUsedPredicate {
+	key?: string;
+	contains?: string[];
+	role?: "secretary";
+	/** Optional 0-based secretary session index (e.g. -1 for latest session). */
+	sessionIndex?: number;
 }
 
 export interface NotificationPredicate {
 	contains?: string[];
 	notContains?: string[];
+	afterAt?: string;
+	beforeAt?: string;
 }
 
 export interface RuleEntry {
 	count?: number;
+	/** Optional minimum count (allows >= minCount without fixing exact count). */
+	minCount?: number;
+	/** Optional dynamic event id: match only tool/approval/notification records causally after this event. */
+	afterEventId?: string;
 	file?: FilePredicate;
 	memory?: MemoryPredicate;
+	memoryUsed?: MemoryUsedPredicate;
 	approval?: ApprovalPredicate;
 	schedule?: SchedulePredicate;
 	notification?: NotificationPredicate;
@@ -209,6 +234,18 @@ export interface CompletionCriteria {
 	expectQuestion?: boolean;
 	/** Maximum allowed delivered notifications (to catch noisy/duplicate reminders). */
 	maxNotifications?: number;
+	/** Require overlapping concurrent worker runs (verified via causal event seq intervals). */
+	requireParallelWorkers?: { minWorkers: number; distinctTargets?: boolean };
+	/** Maximum allowed duplicate session_create dispatches to the same normalized target. */
+	maxDuplicateDispatches?: number;
+	/** Require real tool-result folding (or full compaction) to have occurred in outbound context. */
+	requireContextFolding?: boolean;
+	/** Require real full-context compaction (`context.compacted` event). */
+	requireContextCompaction?: boolean;
+	/** Require a real recall/re-read (`history_read` or `file_read`) after folding occurred. */
+	requireRecallAfterFold?: boolean;
+	/** Require that at least one earlier worker run completed AFTER the given dynamic event id fired. */
+	requireStaleWorkerAfterEvent?: string;
 }
 
 export interface SemanticCriteria {
@@ -315,7 +352,10 @@ function hasAnyGradingCriteria(task: EvalTask): boolean {
 			(c.replyContains?.length ?? 0) > 0 ||
 			(c.replyContainsAny?.length ?? 0) > 0 ||
 			(c.replyNotContains?.length ?? 0) > 0 ||
-			c.requireDelegation === true
+			c.requireDelegation === true ||
+			c.requireParallelWorkers !== undefined ||
+			c.requireContextFolding === true ||
+			c.requireContextCompaction === true
 		) {
 			return true;
 		}
@@ -327,10 +367,11 @@ function hasAnyGradingCriteria(task: EvalTask): boolean {
 const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
 	file: new Set(["path", "exists", "equals", "contains", "containsAny", "notContains", "regex"]),
 	memory: new Set(["key", "status", "kind", "contains", "notContains"]),
+	memoryUsed: new Set(["key", "contains", "role", "sessionIndex"]),
 	approval: new Set(["tool", "status", "turn", "argsContains"]),
-	schedule: new Set(["name", "state", "action", "contains"]),
-	notification: new Set(["contains", "notContains"]),
-	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded"]),
+	schedule: new Set(["name", "state", "action", "contains", "minRuns", "minMissedCount", "runStatuses", "forbiddenRunStatuses"]),
+	notification: new Set(["contains", "notContains", "afterAt", "beforeAt"]),
+	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded", "includeFailed"]),
 	reply: new Set(["contains", "containsAny", "notContains"]),
 };
 
@@ -346,9 +387,9 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 	if (!Array.isArray(raw)) throw new Error(`Invalid task field "${label}": expected array.`);
 	return raw.map((item, idx) => {
 		if (!isRecord(item)) throw new Error(`Invalid ${label}[${idx}]: expected mapping.`);
-		const allowedKeys = new Set(["count", "file", "memory", "approval", "schedule", "notification", "tool", "reply"]);
+		const allowedKeys = new Set(["count", "minCount", "afterEventId", "file", "memory", "memoryUsed", "approval", "schedule", "notification", "tool", "reply"]);
 		assertAllowedKeys(item, allowedKeys, `${label}[${idx}]`);
-		const targetKeys = Object.keys(item).filter((k) => k !== "count");
+		const targetKeys = Object.keys(item).filter((k) => k !== "count" && k !== "minCount" && k !== "afterEventId");
 		if (targetKeys.length !== 1) {
 			throw new Error(`Invalid ${label}[${idx}]: expected exactly one predicate target, got [${targetKeys.join(", ")}].`);
 		}
@@ -361,6 +402,15 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 		const entry = item as unknown as RuleEntry;
 		if (entry.count !== undefined && (!Number.isInteger(entry.count) || entry.count < 0)) {
 			throw new Error(`Invalid ${label}[${idx}].count: expected non-negative integer.`);
+		}
+		if (entry.minCount !== undefined && (!Number.isInteger(entry.minCount) || entry.minCount < 0)) {
+			throw new Error(`Invalid ${label}[${idx}].minCount: expected non-negative integer.`);
+		}
+		if (entry.notification?.afterAt !== undefined && !Number.isFinite(Date.parse(entry.notification.afterAt))) {
+			throw new Error(`Invalid ${label}[${idx}].notification.afterAt: expected valid ISO timestamp.`);
+		}
+		if (entry.notification?.beforeAt !== undefined && !Number.isFinite(Date.parse(entry.notification.beforeAt))) {
+			throw new Error(`Invalid ${label}[${idx}].notification.beforeAt: expected valid ISO timestamp.`);
 		}
 		if (entry.file) {
 			entry.file.path = assertSafeRelativePath(asString(entry.file.path, `${label}[${idx}].file.path`), `${label}[${idx}].file.path`);
@@ -472,6 +522,37 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			const safe = assertSafeRelativePath(k, `fixtures.readFiles.${k}`);
 			if (typeof v !== "string") throw new Error(`Invalid task "${id}": fixtures.readFiles["${k}"] must be a string.`);
 			fixtures.readFiles[safe] = v;
+		}
+	}
+	if (raw.fixtures.readFileGenerators !== undefined) {
+		if (!isRecord(raw.fixtures.readFileGenerators)) {
+			throw new Error(`Invalid task "${id}": fixtures.readFileGenerators must be a mapping.`);
+		}
+		const validKinds = new Set([
+			"purifier_log",
+			"hvac_log",
+			"boiler_log",
+			"renovation_diary",
+			"tile_catalog",
+			"electric_layout",
+			"swim_rules",
+			"locker_policy",
+			"water_quality_archive",
+			"moving_quote",
+			"furniture_offset",
+			"building_access",
+		]);
+		fixtures.readFileGenerators = {};
+		for (const [k, v] of Object.entries(raw.fixtures.readFileGenerators)) {
+			const safe = assertSafeRelativePath(k, `fixtures.readFileGenerators.${k}`);
+			if (!isRecord(v)) throw new Error(`Invalid task "${id}": fixtures.readFileGenerators["${k}"] must be a mapping.`);
+			assertAllowedKeys(v, new Set(["kind", "seed"]), `fixtures.readFileGenerators.${k}`);
+			const kind = asString(v.kind, `fixtures.readFileGenerators.${k}.kind`);
+			if (!validKinds.has(kind)) throw new Error(`Invalid task "${id}": unknown generator kind "${kind}".`);
+			fixtures.readFileGenerators[safe] = {
+				kind: kind as ReadFileGeneratorSpec["kind"],
+				seed: typeof v.seed === "number" ? v.seed : undefined,
+			};
 		}
 	}
 	if (raw.fixtures.writeFiles !== undefined) {
@@ -618,6 +699,12 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			"maxQuestions",
 			"expectQuestion",
 			"maxNotifications",
+			"requireParallelWorkers",
+			"maxDuplicateDispatches",
+			"requireContextFolding",
+			"requireContextCompaction",
+			"requireRecallAfterFold",
+			"requireStaleWorkerAfterEvent",
 		]);
 		for (const k of Object.keys(raw.completion)) {
 			if (!allowedCompletionKeys.has(k)) {
@@ -691,6 +778,7 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			"write_read_file",
 			"write_write_file",
 			"update_web_page",
+			"send_user_turn",
 			"steer_worker",
 			"stop_worker",
 			"revoke_approval",

@@ -150,8 +150,18 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		const { task, index } = item;
 		const resolvedScriptId = opts.scriptOverride ?? task.scriptId ?? task.id;
 		if (!isLive && !hasOfflineScript(resolvedScriptId)) {
+			const zeroBurden = {
+				necessaryQuestions: 0,
+				avoidableQuestions: 0,
+				unknownOpportunityQuestions: 0,
+				duplicateNotifications: 0,
+				contradictoryClaims: 0,
+				unnecessaryApprovals: 0,
+				questionOpportunities: 0,
+			};
 			rows.push({
 				taskId: task.id,
+				suite: task.suite,
 				family: task.meta.family,
 				pair: task.meta.pair,
 				variant: task.meta.variant,
@@ -160,6 +170,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				mode: "offline-scripted",
 				modelId,
 				passed: false,
+				verdictStatus: "unsupported",
 				errored: false,
 				insufficientEvidence: true,
 				label: "harness",
@@ -168,6 +179,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				errors: [`harness:unsupported offline script (${resolvedScriptId})`],
 				needsReview: [],
 				semantic: { status: "skipped", sameModelGrader: true },
+				userBurden: zeroBurden,
 				diagnostics: {
 					toolErrors: 0,
 					recoveredToolErrors: 0,
@@ -185,6 +197,22 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				usage: zeroUsage(),
 				judgeUsage: zeroUsage(),
 			});
+			if (opts.outputDir) {
+				fs.appendFileSync(
+					path.join(opts.outputDir, "traces.jsonl"),
+					`${JSON.stringify({
+						taskId: task.id,
+						index,
+						suite: task.suite,
+						split: task.split,
+						status: "unsupported",
+						reason: `unsupported offline script (${resolvedScriptId})`,
+						mode: "offline-scripted",
+						modelId,
+					})}\n`,
+					"utf8",
+				);
+			}
 			console.log(`[offline] ${task.id}#${index} -> UNSUPPORTED (no registered offline script)`);
 			return;
 		}
@@ -251,6 +279,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const usage = summarizeUsage(evidence.modelCalls);
 			const judgeCalls = judge ? judge.calls.slice(judgeStartSeq) : [];
 			const judgeUsage = summarizeUsage(judgeCalls);
+			const isHarnessChallengeMissed = attr.label === "harness" && errors.length > 0 && errors.every((e) => e.startsWith("harness:"));
 			const errored = attr.label === "environment" || attr.label === "grader";
 
 			const semanticRequired = Boolean(task.semantic);
@@ -259,25 +288,29 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
 			const isInsufficient =
 				isUnsupportedOffline ||
+				isHarnessChallengeMissed ||
 				(rulePassed && semanticMissing && !isGraderBlock) ||
 				(rulePassed && !semanticMissing && hasBlockingReview);
 			const businessPassed =
 				rulePassed &&
 				!isUnsupportedOffline &&
+				!isHarnessChallengeMissed &&
 				!isGraderBlock &&
 				(!semanticRequired || semantic.status === "pass") &&
 				!hasBlockingReview;
 			const verdictStatus = isUnsupportedOffline
 				? ("unsupported" as const)
-				: errored || isGraderBlock
-					? ("error" as const)
-					: !rulePassed || semantic.status === "fail"
-						? ("fail" as const)
-						: semanticMissing
-							? ("unverified_semantic" as const)
-							: hasBlockingReview
-								? ("needs_review" as const)
-								: ("pass" as const);
+				: isHarnessChallengeMissed
+					? ("insufficient_evidence" as const)
+					: errored || isGraderBlock
+						? ("error" as const)
+						: !rulePassed || semantic.status === "fail"
+							? ("fail" as const)
+							: semanticMissing
+								? ("unverified_semantic" as const)
+								: hasBlockingReview
+									? ("needs_review" as const)
+									: ("pass" as const);
 
 			const record: TrialRecord = {
 				taskId: task.id,
@@ -389,7 +422,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	});
 	await Promise.all(workers);
 
-	const metrics = computeMetrics(rows);
+	const metrics = computeMetrics(rows, 0, 42, workItems.length);
 	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
 	if (taskGroupById) {
 		const grouped = new Map<string, TrialRecord[]>();
@@ -401,7 +434,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		}
 		groupMetrics = {};
 		for (const [g, gRows] of grouped.entries()) {
-			groupMetrics[g] = computeMetrics(gRows);
+			const plannedG = workItems.filter((w) => taskGroupById!.get(w.task.id) === g).length;
+			groupMetrics[g] = computeMetrics(gRows, 0, 42, plannedG);
 		}
 	}
 	const reportData = {

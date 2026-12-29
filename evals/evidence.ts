@@ -70,6 +70,7 @@ export interface RunTraceEntry {
 	turnsUsed: number;
 	toolCallsUsed: number;
 	createdAt: number;
+	startedAt?: number;
 	finishedAt?: number;
 	durationMs?: number;
 }
@@ -166,6 +167,28 @@ export interface UserBurdenMetrics {
 	questionOpportunities: number;
 }
 
+export interface ContextObservation {
+	callSeq: number;
+	role: "secretary" | "worker";
+	sessionId: string;
+	foldedCount: number;
+	foldedTools: string[];
+	originalChars: number;
+	transformedChars: number;
+	hasCompactionSummary: boolean;
+	visibleMemoryKeys: string[];
+	visibleMemoryText?: string;
+}
+
+export interface ContextStats {
+	toolResultFolds: number;
+	foldedTools: string[];
+	maxOriginalChars: number;
+	minTransformedChars: number;
+	compactionEvents: number;
+	recallToolsUsed: string[];
+}
+
 export interface TrialEvidence {
 	taskId: string;
 	mode: "live" | "offline-scripted";
@@ -196,6 +219,10 @@ export interface TrialEvidence {
 	notifications: NotificationTraceEntry[];
 	/** Dynamic world events & timeline steps actually executed during the trial. */
 	triggeredEvents?: TriggeredEventRecord[];
+	/** Real observed outbound context folding/compaction & injected memory views (never guessed). */
+	contextObservations?: ContextObservation[];
+	/** Aggregated context folding vs full compaction stats observed during the trial. */
+	contextStats?: ContextStats;
 	/** Cross-role tool exposure audit (to prove workers never received secretary-only tools). */
 	roleToolExposure: Record<string, string[]>;
 	/** Outbound model call records (sanitized, no raw prompts/credentials). */

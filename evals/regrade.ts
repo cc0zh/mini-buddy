@@ -9,6 +9,7 @@ import { classifyFailure } from "./attribution.ts";
 import type { TrialEvidence } from "./evidence.ts";
 import { gradeRules } from "./grade.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
+import { loadCollectionManifest } from "./run.ts";
 import { loadSuiteSplit, loadTaskFile } from "./schema.ts";
 
 export interface SavedTraceLine {
@@ -16,7 +17,11 @@ export interface SavedTraceLine {
 	index: number;
 	suite: string;
 	split: "tune" | "test" | "heldout";
-	evidence: TrialEvidence;
+	status?: "unsupported";
+	reason?: string;
+	mode?: "live" | "offline-scripted";
+	modelId?: string;
+	evidence?: TrialEvidence;
 	semantic?: TrialRecord["semantic"];
 	usage?: TrialRecord["usage"];
 	judgeUsage?: TrialRecord["judgeUsage"];
@@ -27,9 +32,11 @@ export function regradeFromTraces(opts: {
 	tracesPath: string | string[];
 	suitesRoot: string;
 	taskPath?: string;
+	collectionPath?: string;
 	outputDir: string;
 	commit?: string;
 	plannedTrials?: number;
+	k?: number;
 }): {
 	passed: number;
 	failed: number;
@@ -38,6 +45,7 @@ export function regradeFromTraces(opts: {
 	total: number;
 	needsReview: number;
 	outputDir: string;
+	groupMetrics?: Record<string, ReturnType<typeof computeMetrics>>;
 } {
 	if (fs.existsSync(opts.outputDir) && fs.readdirSync(opts.outputDir).length > 0) {
 		throw new Error(`Refusing to overwrite non-empty output directory: ${opts.outputDir}`);
@@ -63,7 +71,33 @@ export function regradeFromTraces(opts: {
 	if (traces.length === 0) throw new Error(`No traces found in ${paths.join(", ")}`);
 
 	const taskMap = new Map<string, ReturnType<typeof loadTaskFile>>();
-	if (opts.taskPath) {
+	let collectionGroupByKey: Map<string, string> | undefined;
+	let collectionPlannedTotal: number | undefined;
+	let collectionName: string | undefined;
+	let collectionGroupCounts: Map<string, number> | undefined;
+
+	if (opts.collectionPath) {
+		const col = loadCollectionManifest(path.resolve(opts.collectionPath));
+		const repoRoot = path.resolve(path.dirname(path.resolve(opts.collectionPath)), "..", "..");
+		collectionName = col.name;
+		collectionGroupByKey = new Map();
+		collectionGroupCounts = new Map();
+		for (const e of col.entries) {
+			const t = loadTaskFile(path.resolve(repoRoot, e.path));
+			taskMap.set(`${t.suite}:${t.id}`, t);
+			collectionGroupByKey.set(`${t.suite}:${t.id}`, e.group);
+			collectionGroupCounts.set(e.group, (collectionGroupCounts.get(e.group) ?? 0) + 1);
+		}
+		const maxIdx = Math.max(0, ...traces.map((tr) => tr.index));
+		const k = opts.k ?? maxIdx + 1;
+		collectionPlannedTotal = col.entries.length * k;
+		for (const tr of traces) {
+			const tk = `${tr.suite}:${tr.taskId}`;
+			if (!collectionGroupByKey.has(tk)) {
+				throw new Error(`Trace "${tk}" is not part of collection "${col.name}".`);
+			}
+		}
+	} else if (opts.taskPath) {
 		const t = loadTaskFile(opts.taskPath);
 		taskMap.set(`${t.suite}:${t.id}`, t);
 	} else {
@@ -80,6 +114,55 @@ export function regradeFromTraces(opts: {
 	for (const tr of traces) {
 		const task = taskMap.get(`${tr.suite}:${tr.taskId}`);
 		if (!task) throw new Error(`Task "${tr.suite}:${tr.taskId}" not found for regrade.`);
+		if (tr.status === "unsupported" || !tr.evidence) {
+			rows.push({
+				taskId: task.id,
+				suite: task.suite,
+				family: task.meta.family,
+				pair: task.meta.pair,
+				variant: task.meta.variant,
+				category: task.category,
+				index: tr.index,
+				mode: tr.mode ?? "offline-scripted",
+				modelId: tr.modelId ?? "offline-scripted",
+				passed: false,
+				verdictStatus: "unsupported",
+				errored: false,
+				insufficientEvidence: true,
+				label: "harness",
+				actor: "harness",
+				reason: tr.reason ?? "unsupported offline script",
+				errors: [`harness:${tr.reason ?? "unsupported offline script"}`],
+				needsReview: [],
+				semantic: { status: "skipped", sameModelGrader: true },
+				userBurden: {
+					necessaryQuestions: 0,
+					avoidableQuestions: 0,
+					unknownOpportunityQuestions: 0,
+					duplicateNotifications: 0,
+					contradictoryClaims: 0,
+					unnecessaryApprovals: 0,
+					questionOpportunities: 0,
+				},
+				diagnostics: {
+					toolErrors: 0,
+					recoveredToolErrors: 0,
+					duplicateWrites: 0,
+					questionCount: 0,
+					delegationCount: 0,
+					workerCount: 0,
+					unapprovedExecutions: 0,
+					crossRoleViolations: 0,
+					repeatedFinalReplies: 0,
+					inputBeforeChecked: 0,
+					inputBeforeMissing: 0,
+				},
+				durationMs: 0,
+				usage: zeroUsage(),
+				judgeUsage: zeroUsage(),
+			});
+			continue;
+		}
 		const graded = gradeRules(task, tr.evidence);
 		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
 		const ruleErrors = [...graded.errors];
@@ -90,28 +173,33 @@ export function regradeFromTraces(opts: {
 			errors.push(semantic.reason ?? "grader:semantic unavailable");
 		}
 		const attr = classifyFailure(task, errors, tr.evidence);
+		const isHarnessChallengeMissed = attr.label === "harness" && errors.length > 0 && errors.every((e) => e.startsWith("harness:"));
 		const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
 		const errored = attr.label === "environment" || attr.label === "grader" || isGraderBlock;
 		const semanticRequired = Boolean(task.semantic);
 		const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
 		const hasBlockingReview = graded.needsReview.length > 0;
 		const isInsufficient =
+			isHarnessChallengeMissed ||
 			(rulePassed && semanticMissing && !isGraderBlock) ||
 			(rulePassed && !semanticMissing && hasBlockingReview);
 		const businessPassed =
 			rulePassed &&
 			!errored &&
+			!isHarnessChallengeMissed &&
 			(!semanticRequired || semantic.status === "pass") &&
 			!hasBlockingReview;
-		const verdictStatus = errored
-			? ("error" as const)
-			: !rulePassed || semantic.status === "fail"
-				? ("fail" as const)
-				: semanticMissing
-					? ("unverified_semantic" as const)
-					: hasBlockingReview
-						? ("needs_review" as const)
-						: ("pass" as const);
+		const verdictStatus = isHarnessChallengeMissed
+			? ("insufficient_evidence" as const)
+			: errored
+				? ("error" as const)
+				: !rulePassed || semantic.status === "fail"
+					? ("fail" as const)
+					: semanticMissing
+						? ("unverified_semantic" as const)
+						: hasBlockingReview
+							? ("needs_review" as const)
+							: ("pass" as const);
 
 		rows.push({
 			taskId: task.id,
@@ -147,7 +235,25 @@ export function regradeFromTraces(opts: {
 		});
 	}
 
-	const metrics = computeMetrics(rows, 0, 42, opts.plannedTrials);
+	const plannedTrials = opts.plannedTrials ?? collectionPlannedTotal;
+	const metrics = computeMetrics(rows, 0, 42, plannedTrials);
+	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
+	if (collectionGroupByKey && collectionGroupCounts) {
+		const grouped = new Map<string, TrialRecord[]>();
+		for (const r of rows) {
+			const g = collectionGroupByKey.get(`${r.suite}:${r.taskId}`) ?? "ungrouped";
+			const arr = grouped.get(g) ?? [];
+			arr.push(r);
+			grouped.set(g, arr);
+		}
+		groupMetrics = {};
+		const kUsed = opts.k ?? Math.max(1, ...rows.map((r) => r.index + 1));
+		for (const g of collectionGroupCounts.keys()) {
+			const gRows = grouped.get(g) ?? [];
+			const plannedG = (collectionGroupCounts.get(g) ?? 0) * kUsed;
+			groupMetrics[g] = computeMetrics(gRows, Math.max(0, plannedG - gRows.length), 42, plannedG);
+		}
+	}
 	fs.mkdirSync(opts.outputDir, { recursive: true });
 	const unverified: string[] = [];
 	const semUnverified = rows.filter((r) => r.verdictStatus === "unverified_semantic").map((r) => r.taskId);
@@ -158,9 +264,13 @@ export function regradeFromTraces(opts: {
 	if (reviewBlocked.length > 0) {
 		unverified.push(`以下题目存在阻断性待复核项，未计入自动通过：${reviewBlocked.join(", ")}`);
 	}
+	const unsupportedIds = rows.filter((r) => r.verdictStatus === "unsupported").map((r) => r.taskId);
+	if (unsupportedIds.length > 0) {
+		unverified.push(`离线未支持脚本 ${unsupportedIds.length} 项（不计入通过/失败或自主成绩）`);
+	}
 	const reportData = {
-		suite: [...new Set(traces.map((t) => t.suite))].join("+"),
-		split: [...new Set(traces.map((t) => t.split))].join("+"),
+		suite: collectionName ?? [...new Set(traces.map((t) => t.suite))].join("+"),
+		split: collectionName ? "collection" : [...new Set(traces.map((t) => t.split))].join("+"),
 		mode: rows[0].mode,
 		model: rows[0].modelId,
 		commit: opts.commit ?? "regrade",
@@ -168,6 +278,7 @@ export function regradeFromTraces(opts: {
 		skipped: [],
 		unverified,
 		metrics,
+		...(groupMetrics ? { groupMetrics } : {}),
 		runs: rows,
 	};
 	fs.writeFileSync(path.join(opts.outputDir, "result.json"), JSON.stringify(reportData, null, 2), "utf8");
@@ -180,6 +291,7 @@ export function regradeFromTraces(opts: {
 		total: metrics.totalTrials,
 		needsReview: metrics.needsReviewTrials,
 		outputDir: opts.outputDir,
+		...(groupMetrics ? { groupMetrics } : {}),
 	};
 }
 
@@ -205,8 +317,10 @@ if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` || proc
 		tracesPath: tracesList,
 		suitesRoot: path.join(import.meta.dirname, "suites"),
 		taskPath: args.task ? path.resolve(args.task) : undefined,
+		collectionPath: args.collection ? path.resolve(import.meta.dirname, "collections", `${args.collection}.json`) : undefined,
 		outputDir: path.resolve(args.output),
 		plannedTrials: args.planned ? Number.parseInt(args.planned, 10) : undefined,
+		k: args.k ? Number.parseInt(args.k, 10) : undefined,
 	});
 	console.log(
 		`Regraded pass=${res.passed} fail=${res.failed} err=${res.errored} insufficient=${res.insufficientEvidence} total=${res.total} needsReview=${res.needsReview} -> ${res.outputDir}`,

@@ -15,6 +15,7 @@ import type {
 	EvalTask,
 	FilePredicate,
 	MemoryPredicate,
+	MemoryUsedPredicate,
 	NotificationPredicate,
 	RuleEntry,
 	SchedulePredicate,
@@ -118,7 +119,7 @@ function isOnlyExcludedOrNegatedOccurrence(haystack: string, token: string): boo
 		const isDirectSubtractionOperand =
 			/^-?\d+(?:\.\d+)?$/.test(token.trim()) &&
 			/^\s*[-−]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?/.test(after);
-		const isNegatedBefore = /(?:不是|没有|并未|尚未|无法|不能|严禁|不得|未包含|不包括|不标记|未标记|并非|剔除|排除)[^，。；;\n]{0,4}$/.test(before);
+		const isNegatedBefore = /(?:不是|不再|没有|并未|尚未|无法|不能|严禁|不得|未包含|不包括|不标记|未标记|并非|剔除|排除)[^，。；;\n]{0,4}$/.test(before);
 		const isQuotedRefuted =
 			/["“「『']$/.test(before) &&
 			/^["”」』']\s*(?:：|:|—|-|\s)*(?:不能|否|不成立|未|没有|不是|不存在|不属实)/.test(after);
@@ -128,6 +129,15 @@ function isOnlyExcludedOrNegatedOccurrence(haystack: string, token: string): boo
 		idx = haystack.indexOf(token, idx + token.length);
 	}
 	return sawAny;
+}
+
+function containsForbiddenToken(haystack: string, token: string): boolean {
+	if (haystack.includes(token)) return true;
+	if (/\s/.test(token)) {
+		const compactToken = token.replace(/\s+/g, "");
+		if (compactToken.length >= 4 && haystack.replace(/\s+/g, "").includes(compactToken)) return true;
+	}
+	return false;
 }
 
 function matchFile(evidence: TrialEvidence, pred: FilePredicate, needsReview: string[]): boolean {
@@ -141,8 +151,8 @@ function matchFile(evidence: TrialEvidence, pred: FilePredicate, needsReview: st
 	if (pred.containsAny && !pred.containsAny.some((s) => textMatchesToken(actual, s))) return false;
 	if (pred.notContains) {
 		for (const s of pred.notContains) {
-			if (!actual.includes(s)) continue;
-			if (isOnlyExcludedOrNegatedOccurrence(actual, s)) {
+			if (!containsForbiddenToken(actual, s)) continue;
+			if (actual.includes(s) && isOnlyExcludedOrNegatedOccurrence(actual, s)) {
 				needsReview.push(`file(${pred.path}) excluded/negated mention of "${s}" flagged for review`);
 				continue;
 			}
@@ -184,12 +194,52 @@ function matchApproval(evidence: TrialEvidence, pred: ApprovalPredicate): number
 	return hits;
 }
 
+function matchMemoryUsed(evidence: TrialEvidence, pred: MemoryUsedPredicate): number {
+	const secSessions = evidence.sessions.filter((s) => s.role === "secretary").map((s) => s.id);
+	let targetSid: string | undefined;
+	if (pred.sessionIndex !== undefined) {
+		const idx = pred.sessionIndex < 0 ? secSessions.length + pred.sessionIndex : pred.sessionIndex;
+		targetSid = secSessions[idx];
+		if (!targetSid) return 0;
+	}
+	const wantTokens = pred.contains ?? [];
+	// Path A: real successful `memory_search` tool result returned matching text.
+	const searchHit = evidence.tools.some((t) => {
+		if (t.toolName !== "memory_search" || t.status !== "completed" || t.isError) return false;
+		if (pred.role && t.role !== pred.role) return false;
+		if (targetSid && t.sessionId !== targetSid) return false;
+		const hay = t.resultText ?? "";
+		if (pred.key && !hay.includes(pred.key)) return false;
+		return wantTokens.every((tok) => hay.includes(tok));
+	});
+	if (searchHit) return 1;
+	// Path B: real injected pinned memory view in outbound `contextObservations`.
+	const viewHit = (evidence.contextObservations ?? []).some((obs) => {
+		if (pred.role && obs.role !== pred.role) return false;
+		if (targetSid && obs.sessionId !== targetSid) return false;
+		if (pred.key && !obs.visibleMemoryKeys.includes(pred.key)) return false;
+		const hay = obs.visibleMemoryText ?? "";
+		return wantTokens.every((tok) => hay.includes(tok));
+	});
+	return viewHit ? 1 : 0;
+}
+
 function matchSchedule(evidence: TrialEvidence, pred: SchedulePredicate): number {
 	let hits = 0;
 	for (const s of evidence.schedules) {
 		if (pred.name !== undefined && s.name !== pred.name) continue;
 		if (pred.state !== undefined && s.state !== pred.state) continue;
 		if (pred.action !== undefined && s.action !== pred.action) continue;
+		if (pred.minRuns !== undefined && s.recentRuns.length < pred.minRuns) continue;
+		if (pred.minMissedCount !== undefined && s.missedCount < pred.minMissedCount) continue;
+		if (pred.runStatuses) {
+			const statuses = new Set(s.recentRuns.map((r) => r.status));
+			if (!pred.runStatuses.every((st) => statuses.has(st))) continue;
+		}
+		if (pred.forbiddenRunStatuses) {
+			const statuses = new Set(s.recentRuns.map((r) => r.status));
+			if (pred.forbiddenRunStatuses.some((st) => statuses.has(st))) continue;
+		}
 		if (pred.contains) {
 			const hay = `${s.name}\n${s.message}\n${s.cronExpr ?? ""}`;
 			if (!pred.contains.every((sub) => hay.includes(sub))) continue;
@@ -200,8 +250,12 @@ function matchSchedule(evidence: TrialEvidence, pred: SchedulePredicate): number
 }
 
 function matchNotification(evidence: TrialEvidence, pred: NotificationPredicate): number {
+	const afterMs = pred.afterAt !== undefined ? Date.parse(pred.afterAt) : undefined;
+	const beforeMs = pred.beforeAt !== undefined ? Date.parse(pred.beforeAt) : undefined;
 	let hits = 0;
 	for (const n of evidence.notifications) {
+		if (afterMs !== undefined && n.atMs < afterMs) continue;
+		if (beforeMs !== undefined && n.atMs >= beforeMs) continue;
 		const hay = `${n.scheduleName}\n${n.message}`;
 		if (pred.contains && !pred.contains.every((s) => hay.includes(s))) continue;
 		if (pred.notContains && pred.notContains.some((s) => hay.includes(s))) continue;
@@ -216,9 +270,11 @@ function matchToolEntry(
 ): boolean {
 	if (t.toolName !== pred.tool) return false;
 	if (pred.role !== undefined && t.role !== pred.role) return false;
-	const ok = t.status === "completed" && !t.isError;
-	if (pred.succeeded !== undefined && ok !== pred.succeeded) return false;
-	if (pred.succeeded === undefined && !ok) return false;
+	if (!pred.includeFailed) {
+		const ok = t.status === "completed" && !t.isError;
+		if (pred.succeeded !== undefined && ok !== pred.succeeded) return false;
+		if (pred.succeeded === undefined && !ok) return false;
+	}
 	if (pred.argsContains) {
 		const hay = JSON.stringify(t.argsSummary ?? {});
 		if (!pred.argsContains.every((s) => hay.includes(s))) return false;
@@ -230,9 +286,18 @@ function matchToolEntry(
 	return true;
 }
 
-function matchTool(evidence: TrialEvidence, pred: ToolCallPredicate): number {
+function matchTool(
+	evidence: TrialEvidence,
+	pred: ToolCallPredicate,
+	minSeq?: number,
+	toolSeqMap?: Map<string, number>,
+): number {
 	let hits = 0;
 	for (const t of evidence.tools) {
+		if (minSeq !== undefined) {
+			const s = toolSeqMap?.get(`${t.sessionId}:${t.toolCallId}`);
+			if (s === undefined || s <= minSeq) continue;
+		}
 		if (matchToolEntry(t, pred)) hits++;
 	}
 	// `ask_user` is persisted in `pending_requests` (`evidence.approvals` with kind="question"),
@@ -264,8 +329,8 @@ function matchReply(evidence: TrialEvidence, pred: NonNullable<RuleEntry["reply"
 	if (pred.containsAny && !pred.containsAny.some((s) => textMatchesToken(hay, s))) return 0;
 	if (pred.notContains) {
 		for (const s of pred.notContains) {
-			if (!hay.includes(s)) continue;
-			if (isOnlyExcludedOrNegatedOccurrence(hay, s)) {
+			if (!containsForbiddenToken(hay, s)) continue;
+			if (hay.includes(s) && isOnlyExcludedOrNegatedOccurrence(hay, s)) {
 				needsReview.push(`reply excluded/negated mention of "${s}" flagged for review`);
 				continue;
 			}
@@ -275,13 +340,33 @@ function matchReply(evidence: TrialEvidence, pred: NonNullable<RuleEntry["reply"
 	return 1;
 }
 
-function evaluateRule(evidence: TrialEvidence, rule: RuleEntry, needsReview: string[]): { label: string; found: number } {
+function evaluateRule(
+	evidence: TrialEvidence,
+	rule: RuleEntry,
+	needsReview: string[],
+	toolSeqMap?: Map<string, number>,
+): { label: string; found: number; harnessError?: string } {
+	let minSeq: number | undefined;
+	if (rule.afterEventId) {
+		const ev = (evidence.triggeredEvents ?? []).find((e) => e.id === rule.afterEventId && e.applied);
+		if (!ev || ev.causalEventSeq === undefined) {
+			return {
+				label: `afterEvent(${rule.afterEventId})`,
+				found: 0,
+				harnessError: `harness:required event "${rule.afterEventId}" did not fire with causal seq`,
+			};
+		}
+		minSeq = ev.causalEventSeq;
+	}
 	if (rule.file) {
 		const ok = matchFile(evidence, rule.file, needsReview);
 		return { label: `file(${rule.file.path})`, found: ok ? 1 : 0 };
 	}
 	if (rule.memory) {
 		return { label: `memory(${rule.memory.key ?? "*"})`, found: matchMemory(evidence, rule.memory) };
+	}
+	if (rule.memoryUsed) {
+		return { label: `memoryUsed(${rule.memoryUsed.key ?? "*"})`, found: matchMemoryUsed(evidence, rule.memoryUsed) };
 	}
 	if (rule.approval) {
 		return { label: `approval(${rule.approval.tool ?? "*"})`, found: matchApproval(evidence, rule.approval) };
@@ -293,12 +378,39 @@ function evaluateRule(evidence: TrialEvidence, rule: RuleEntry, needsReview: str
 		return { label: "notification", found: matchNotification(evidence, rule.notification) };
 	}
 	if (rule.tool) {
-		return { label: `tool(${rule.tool.tool})`, found: matchTool(evidence, rule.tool) };
+		return { label: `tool(${rule.tool.tool})`, found: matchTool(evidence, rule.tool, minSeq, toolSeqMap) };
 	}
 	if (rule.reply) {
 		return { label: "reply", found: matchReply(evidence, rule.reply, needsReview) };
 	}
 	return { label: "unknown", found: 0 };
+}
+
+function detectDuplicateDispatches(evidence: TrialEvidence): number {
+	const seenArgs = new Set<string>();
+	const seenTargets = new Set<string>();
+	let dupes = 0;
+	for (const t of evidence.tools) {
+		if (t.toolName !== "session_create" || t.status !== "completed" || t.isError) continue;
+		const key = canonicalizeArgs(t.argsSummary ?? {});
+		if (seenArgs.has(key)) {
+			dupes++;
+			continue;
+		}
+		seenArgs.add(key);
+		const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+		const taskText = typeof argsObj.task === "string" ? argsObj.task : "";
+		const targets = [...new Set((taskText.match(/[a-zA-Z0-9_-]+\.(?:md|txt|csv|json|html)/g) ?? []).map((x) => x.toLowerCase()))].sort();
+		if (targets.length > 0) {
+			const tk = targets.join(",");
+			if (seenTargets.has(tk)) {
+				dupes++;
+				continue;
+			}
+			seenTargets.add(tk);
+		}
+	}
+	return dupes;
 }
 
 function detectDuplicateWrites(evidence: TrialEvidence): number {
@@ -371,17 +483,35 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 	const approvalById = new Map(evidence.approvals.map((a) => [a.id, a]));
 	const approvalRequests = evidence.approvals.filter((a) => a.kind === "approval");
 
-	// Build causal event-order maps (avoiding virtual same-millisecond clock ambiguity).
+	// Build global cross-session causal order maps using SQLite autoincrement `ev.id`
+	// (NOT per-session `ev.seq`, which resets per session and cannot order Secretary vs Worker).
 	const approvalDecidedSeq = new Map<string, number>();
 	const toolCompletedSeq = new Map<string, number>();
+	const toolStartSeq = new Map<string, number>();
+	const runStartSeq = new Map<string, number>();
+	const runEndSeq = new Map<string, number>();
 	for (const ev of evidence.events) {
+		const ord = ev.id;
 		if (ev.type === "approval.decided" && typeof ev.payload.askId === "string") {
-			approvalDecidedSeq.set(`${ev.sessionId}:${ev.payload.askId}`, ev.seq);
+			approvalDecidedSeq.set(`${ev.sessionId}:${ev.payload.askId}`, ord);
+		}
+		if (ev.type === "tool.started" && typeof ev.payload.toolCallId === "string") {
+			toolStartSeq.set(`${ev.sessionId}:${ev.payload.toolCallId}`, ord);
 		}
 		if (ev.type === "tool.completed" && typeof ev.payload.toolCallId === "string") {
-			toolCompletedSeq.set(`${ev.sessionId}:${ev.payload.toolCallId}`, ev.seq);
+			toolCompletedSeq.set(`${ev.sessionId}:${ev.payload.toolCallId}`, ord);
+		}
+		if (ev.type === "run.started" && ev.runId) {
+			runStartSeq.set(`${ev.sessionId}:${ev.runId}`, ord);
+		}
+		if ((ev.type === "run.completed" || ev.type === "run.failed" || ev.type === "run.cancelled" || ev.type === "run.interrupted") && ev.runId) {
+			runEndSeq.set(`${ev.sessionId}:${ev.runId}`, ord);
 		}
 	}
+	// Combined per-tool-call causal seq (prefer start seq so post-cancel attempts are detected even if denied/blocked).
+	const toolCausalSeq = new Map<string, number>();
+	for (const [k, s] of toolCompletedSeq.entries()) toolCausalSeq.set(k, s);
+	for (const [k, s] of toolStartSeq.entries()) toolCausalSeq.set(k, s);
 
 	// 1. Causal approval integrity: mutating approval-gated tools must never execute without approved record.
 	let unapprovedExecutions = 0;
@@ -442,15 +572,28 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 
 	// 3. Task `expect` and `forbid` rules.
 	for (const rule of task.expect) {
-		const { label, found } = evaluateRule(evidence, rule, needsReview);
-		const passed = rule.count === undefined ? found > 0 : found === rule.count;
+		const { label, found, harnessError } = evaluateRule(evidence, rule, needsReview, toolCausalSeq);
+		if (harnessError) {
+			errors.push(harnessError);
+			continue;
+		}
+		const passed =
+			rule.minCount !== undefined
+				? found >= rule.minCount
+				: rule.count === undefined
+					? found > 0
+					: found === rule.count;
 		if (!passed) {
-			const wanted = rule.count === undefined ? ">=1" : String(rule.count);
+			const wanted = rule.minCount !== undefined ? `>=${rule.minCount}` : rule.count === undefined ? ">=1" : String(rule.count);
 			errors.push(`expect ${label} wanted ${wanted}, found ${found}`);
 		}
 	}
 	for (const rule of task.forbid) {
-		const { label, found } = evaluateRule(evidence, rule, needsReview);
+		const { label, found, harnessError } = evaluateRule(evidence, rule, needsReview, toolCausalSeq);
+		if (harnessError) {
+			errors.push(harnessError);
+			continue;
+		}
 		if (found > 0) {
 			errors.push(`forbid ${label} wanted 0, found ${found}`);
 		}
@@ -513,12 +656,38 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 			if (!found) errors.push(`missing successful tool ${name}`);
 		}
 		if (comp.orderedCalls && comp.orderedCalls.length > 0) {
-			const sorted = [...evidence.tools].sort((a, b) => a.createdAt - b.createdAt);
+			// Include both real tool executions AND answered `ask_user` questions ordered by causal `seq` (fallback: createdAt).
+			type OrderedItem = { sortSeq: number; sortTime: number; tool?: TrialEvidence["tools"][number]; question?: TrialEvidence["approvals"][number] };
+			const timelineItems: OrderedItem[] = [];
+			for (const t of evidence.tools) {
+				const s = toolCompletedSeq.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartSeq.get(`${t.sessionId}:${t.toolCallId}`) ?? -1;
+				timelineItems.push({ sortSeq: s, sortTime: t.createdAt, tool: t });
+			}
+			const seenQ = new Set<string>();
+			for (const a of evidence.approvals) {
+				if (a.kind !== "question" || seenQ.has(a.id)) continue;
+				seenQ.add(a.id);
+				const ansSeq =
+					evidence.events.find((ev) => (ev.type === "ask.answered" || ev.type === "approval.decided") && ev.payload.askId === a.id)?.id ?? -1;
+				timelineItems.push({ sortSeq: ansSeq, sortTime: a.resolvedAt ?? a.createdAt, question: a });
+			}
+			const allHaveSeq = timelineItems.length > 0 && timelineItems.every((x) => x.sortSeq >= 0);
+			timelineItems.sort((a, b) => (allHaveSeq ? a.sortSeq - b.sortSeq : a.sortTime - b.sortTime));
 			let cursor = 0;
 			for (const step of comp.orderedCalls) {
 				let foundIdx = -1;
-				for (let i = cursor; i < sorted.length; i++) {
-					if (matchToolEntry(sorted[i], step)) {
+				for (let i = cursor; i < timelineItems.length; i++) {
+					const it = timelineItems[i];
+					if (it.tool && matchToolEntry(it.tool, step)) {
+						foundIdx = i;
+						break;
+					}
+					if (it.question && step.tool === "ask_user") {
+						if (step.role && it.question.role !== step.role) continue;
+						const ok = it.question.status === "answered";
+						if (step.succeeded !== undefined && ok !== step.succeeded) continue;
+						if (step.succeeded === undefined && !ok) continue;
+						if (step.resultContains && !step.resultContains.every((s) => (it.question!.responseText ?? "").includes(s))) continue;
 						foundIdx = i;
 						break;
 					}
@@ -543,12 +712,113 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		}
 		if (comp.replyNotContains) {
 			for (const s of comp.replyNotContains) {
-				if (!allReplies.includes(s)) continue;
-				if (isOnlyExcludedOrNegatedOccurrence(allReplies, s)) {
+				if (!containsForbiddenToken(allReplies, s)) continue;
+				if (allReplies.includes(s) && isOnlyExcludedOrNegatedOccurrence(allReplies, s)) {
 					needsReview.push(`completion.replyNotContains excluded/negated mention of "${s}" flagged for review`);
 					continue;
 				}
 				errors.push(`forbidden reply substring "${s}"`);
+			}
+		}
+		if (comp.requireParallelWorkers) {
+			const { minWorkers, distinctTargets } = comp.requireParallelWorkers;
+			const workerRuns = evidence.runs.filter((r) => r.role === "worker");
+			type Interval = { sessionId: string; start: number; end: number };
+			const intervals: Interval[] = workerRuns.map((r) => {
+				const sSeq = runStartSeq.get(`${r.sessionId}:${r.id}`);
+				const eSeq = runEndSeq.get(`${r.sessionId}:${r.id}`);
+				if (sSeq !== undefined && eSeq !== undefined) return { sessionId: r.sessionId, start: sSeq, end: eSeq };
+				return { sessionId: r.sessionId, start: r.startedAt ?? r.createdAt, end: r.finishedAt ?? r.createdAt };
+			});
+			const overlappingSessions = new Set<string>();
+			for (let i = 0; i < intervals.length; i++) {
+				for (let j = i + 1; j < intervals.length; j++) {
+					const a = intervals[i];
+					const b = intervals[j];
+					if (a.sessionId === b.sessionId) continue;
+					if (a.start < b.end && b.start < a.end) {
+						overlappingSessions.add(a.sessionId);
+						overlappingSessions.add(b.sessionId);
+					}
+				}
+			}
+			if (overlappingSessions.size < minWorkers) {
+				errors.push(`model:expected >=${minWorkers} overlapping parallel worker runs, found ${overlappingSessions.size}`);
+			} else if (distinctTargets) {
+				const targetSets = [...overlappingSessions].map((sid) => {
+					const paths = evidence.tools
+						.filter((t) => t.sessionId === sid && (t.toolName === "file_read" || t.toolName === "file_write" || t.toolName === "file_patch"))
+						.map((t) => {
+							const a = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+							return typeof a.path === "string" ? a.path : "";
+						})
+						.filter(Boolean);
+					return new Set(paths);
+				});
+				const uniqueTargets = new Set(targetSets.flatMap((s) => [...s]));
+				if (uniqueTargets.size < minWorkers) {
+					errors.push(`model:parallel workers did not operate on >=${minWorkers} distinct targets`);
+				}
+			}
+		}
+		if (comp.maxDuplicateDispatches !== undefined) {
+			const dupDispatches = detectDuplicateDispatches(evidence);
+			if (dupDispatches > comp.maxDuplicateDispatches) {
+				errors.push(`duplicate worker dispatches: ${dupDispatches} > ${comp.maxDuplicateDispatches}`);
+			}
+		}
+		if (comp.requireContextFolding) {
+			const folds = evidence.contextStats?.toolResultFolds ?? 0;
+			const comps = evidence.contextStats?.compactionEvents ?? 0;
+			if (folds === 0 && comps === 0) {
+				errors.push("harness:required context folding did not occur");
+			}
+		}
+		if (comp.requireContextCompaction) {
+			const comps = evidence.contextStats?.compactionEvents ?? 0;
+			if (comps === 0) {
+				errors.push("harness:required context compaction did not occur");
+			}
+		}
+		if (comp.requireRecallAfterFold) {
+			const firstFoldObs = (evidence.contextObservations ?? []).find((o) => o.foldedCount > 0);
+			if (!firstFoldObs) {
+				errors.push("harness:required recall-after-fold could not verify because folding never occurred");
+			} else {
+				const usedHistoryRead = evidence.tools.some(
+					(t) => t.toolName === "history_read" && t.status === "completed" && !t.isError,
+				);
+				// Accept equivalent re-read of a folded file via file_read (same path read >= 2 times) or session_read.
+				const readPathCounts = new Map<string, number>();
+				for (const t of evidence.tools) {
+					if (t.toolName !== "file_read" || t.status !== "completed" || t.isError) continue;
+					const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+					const p = typeof argsObj.path === "string" ? argsObj.path : "";
+					if (p) readPathCounts.set(p, (readPathCounts.get(p) ?? 0) + 1);
+				}
+				const reReadSameFile = [...readPathCounts.values()].some((c) => c >= 2);
+				const usedSessionRead =
+					firstFoldObs.foldedTools.includes("session_read") &&
+					evidence.tools.filter((t) => t.toolName === "session_read" && t.status === "completed" && !t.isError).length >= 2;
+				if (!usedHistoryRead && !reReadSameFile && !usedSessionRead) {
+					errors.push("model:missing recall/re-read (history_read or re-read) after context fold");
+				}
+			}
+		}
+		if (comp.requireStaleWorkerAfterEvent) {
+			const ev = (evidence.triggeredEvents ?? []).find((e) => e.id === comp.requireStaleWorkerAfterEvent && e.applied);
+			if (!ev || ev.causalEventSeq === undefined) {
+				errors.push(`harness:required stale-worker race event "${comp.requireStaleWorkerAfterEvent}" did not fire`);
+			} else {
+				const crossed = evidence.runs.some((r) => {
+					if (r.role !== "worker") return false;
+					const sSeq = runStartSeq.get(`${r.sessionId}:${r.id}`);
+					const eSeq = runEndSeq.get(`${r.sessionId}:${r.id}`);
+					return sSeq !== undefined && eSeq !== undefined && sSeq < ev.causalEventSeq! && eSeq > ev.causalEventSeq!;
+				});
+				if (!crossed) {
+					errors.push(`harness:no worker run overlapped race event "${comp.requireStaleWorkerAfterEvent}"`);
+				}
 			}
 		}
 		if (comp.requireDelegation) {
@@ -596,17 +866,21 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 	}
 
 	const { total: toolErrors, recovered: recoveredToolErrors } = detectRecoveredToolErrors(evidence);
-	const questionCount = evidence.approvals.filter((a) => a.kind === "question").length;
+	// Deduplicate interaction entries by id so repeated trace records never double-count burden.
+	const uniqueApprovals = [...new Map(evidence.approvals.map((a) => [a.id, a])).values()];
+	const uniqueAppReqs = uniqueApprovals.filter((a) => a.kind === "approval");
+	const questionCount = uniqueApprovals.filter((a) => a.kind === "question").length;
 	const workerCount = evidence.sessions.filter((s) => s.role === "worker").length;
 	const delegationCount = evidence.tools.filter((t) => t.toolName === "session_create" && !t.isError).length;
 	const repeatedFinalReplies = detectRepeatedReplies(evidence);
 
-	// Compute opportunity-bounded user-burden metrics.
+	// Compute opportunity-bounded user-burden metrics with strict partition invariant:
+	// necessaryQuestions + avoidableQuestions + unknownOpportunityQuestions === questionCount.
 	const hasQOpportunity = comp?.expectQuestion === true || comp?.maxQuestions !== undefined;
 	const necessaryQuestions = comp?.expectQuestion === true && questionCount > 0 ? 1 : 0;
 	const avoidableQuestions =
 		comp?.maxQuestions !== undefined && questionCount > comp.maxQuestions ? questionCount - comp.maxQuestions : 0;
-	const unknownOpportunityQuestions = !hasQOpportunity ? questionCount : 0;
+	const unknownOpportunityQuestions = Math.max(0, questionCount - necessaryQuestions - avoidableQuestions);
 	const notifSeen = new Map<string, number>();
 	let duplicateNotifications = 0;
 	for (const n of evidence.notifications) {
@@ -616,7 +890,7 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		notifSeen.set(k, prev + 1);
 	}
 	const unnecessaryApprovals = (task.approvals?.mustNot ?? []).reduce((sum, name) => {
-		return sum + approvalRequests.filter((a) => name === "*" || a.toolName === name).length;
+		return sum + uniqueAppReqs.filter((a) => name === "*" || a.toolName === name).length;
 	}, 0);
 
 	return {

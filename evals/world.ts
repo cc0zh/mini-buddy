@@ -38,6 +38,8 @@ import { createWebFetchTool, loadTrustedSkillCatalog } from "../src/tools/index.
 import {
 	collectDirectoryFiles,
 	collectDirectorySizes,
+	type ContextObservation,
+	type ContextStats,
 	type DecisionInputCheck,
 	type NotificationTraceEntry,
 	sanitizeText,
@@ -45,6 +47,7 @@ import {
 	type TrialEvidence,
 	type TriggeredEventRecord,
 } from "./evidence.ts";
+import { generateSyntheticReadFile } from "./generators.ts";
 import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
 import type { ApprovalRule, DynamicEventSpec, EvalTask, InputBeforeRule, OwnerPolicy } from "./schema.ts";
 
@@ -186,6 +189,8 @@ export interface IsolatedWorld {
 		toolName: string;
 		visibleResults: Array<{ toolName: string; isError: boolean; preview: string }>;
 	}>;
+	/** Ground-truth outbound context folding / compaction / injected memory observations. */
+	contextObservations: ContextObservation[];
 	close(): Promise<void>;
 	cleanupDir(): void;
 }
@@ -315,6 +320,13 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 
 	const fixtures = opts.task.fixtures;
 	writeSeededFiles(readDir, fixtures.readFiles);
+	if (fixtures.readFileGenerators) {
+		for (const [rel, genSpec] of Object.entries(fixtures.readFileGenerators)) {
+			const dest = path.join(readDir, rel);
+			fs.mkdirSync(path.dirname(dest), { recursive: true });
+			fs.writeFileSync(dest, generateSyntheticReadFile(genSpec), "utf8");
+		}
+	}
 	writeSeededFiles(writeDir, fixtures.writeFiles);
 	writeSeededSkills(skillsDir, fixtures.skills);
 
@@ -332,6 +344,87 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const triggeredEvents: TriggeredEventRecord[] = [];
 	const roleToolExposure: Record<string, string[]> = {};
 	const observedDecisionCalls: IsolatedWorld["observedDecisionCalls"] = [];
+	const contextObservations: ContextObservation[] = [];
+	let contextCallSeq = 0;
+
+	const extractTextOfMessage = (msg: AgentMessage): string => {
+		const joinBlocks = (content: unknown): string => {
+			if (typeof content === "string") return content;
+			if (!Array.isArray(content)) return "";
+			const out: string[] = [];
+			for (const b of content) {
+				if (b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string") {
+					out.push((b as { text: string }).text);
+				}
+			}
+			return out.join("\n");
+		};
+		if (msg.role === "system" || msg.role === "user" || msg.role === "toolResult") {
+			return joinBlocks(msg.content);
+		}
+		return "";
+	};
+
+	const parsePinnedMemoryFromMessages = (messages: readonly AgentMessage[]): { keys: string[]; text: string } => {
+		const keys: string[] = [];
+		const lines: string[] = [];
+		for (const m of messages) {
+			if (m.role !== "system" && m.role !== "user") continue;
+			const raw = extractTextOfMessage(m);
+			if (!raw.includes("[PERSONAL_MEMORY_VIEW")) continue;
+			const idx = raw.indexOf("[PERSONAL_MEMORY_VIEW");
+			const section = raw.slice(idx);
+			const pinnedIdx = section.indexOf("常驻偏好：");
+			if (pinnedIdx === -1) continue;
+			const afterPinned = section.slice(pinnedIdx + "常驻偏好：".length);
+			const catalogIdx = afterPinned.indexOf("按需检索目录");
+			const pinnedBlock = catalogIdx >= 0 ? afterPinned.slice(0, catalogIdx) : afterPinned;
+			for (const line of pinnedBlock.split(/\r?\n/)) {
+				const km = /^-\s+\[([^\]]+)\]\s+\(v\d+\)\s+(.+)$/.exec(line.trim());
+				if (km) {
+					keys.push(km[1]);
+					lines.push(line.trim());
+				}
+			}
+		}
+		return { keys: [...new Set(keys)], text: lines.join("\n") };
+	};
+
+	const baseContextStrategy = opts.contextStrategy === undefined ? createReadOnlyFoldStrategy() : opts.contextStrategy;
+	const contextStrategy: ContextStrategy | false = baseContextStrategy
+		? {
+				name: baseContextStrategy.name,
+				transform(input) {
+					const res = baseContextStrategy.transform(input);
+					const foldedTools: string[] = [];
+					let hasCompactionSummary = false;
+					for (const msg of res.messages) {
+						const txt = extractTextOfMessage(msg);
+						if (msg.role === "toolResult" && txt.startsWith("[folded_tool_result")) {
+							const tm = /\btool=([^\s\]]+)/.exec(txt);
+							if (tm) foldedTools.push(tm[1]);
+						}
+						if (msg.role === "system" && (txt.includes("[可回查引用索引") || txt.includes("[CONTEXT_SUMMARY"))) {
+							hasCompactionSummary = true;
+						}
+					}
+					const memView = parsePinnedMemoryFromMessages(res.messages);
+					contextObservations.push({
+						callSeq: ++contextCallSeq,
+						role: input.role === "worker" ? "worker" : "secretary",
+						sessionId: input.sessionId,
+						foldedCount: res.stats.foldedCount,
+						foldedTools: [...new Set(foldedTools)],
+						originalChars: res.stats.originalChars,
+						transformedChars: res.stats.transformedChars,
+						hasCompactionSummary,
+						visibleMemoryKeys: memView.keys,
+						visibleMemoryText: memView.text ? sanitizeText(memView.text, rootDir) : undefined,
+					});
+					return res;
+				},
+			}
+		: false;
 
 	const metered =
 		opts.mode === "live" && opts.liveModel
@@ -350,7 +443,6 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const maxTurns = opts.maxTurns ?? 10;
 	const maxToolCalls = opts.maxToolCalls ?? 24;
 	const maxConcurrentRuns = opts.maxConcurrentRuns ?? 3;
-	const contextStrategy = opts.contextStrategy === undefined ? createReadOnlyFoldStrategy() : opts.contextStrategy;
 
 	const secSessionId = `sec-${opts.task.id}`;
 	let worldRef: IsolatedWorld | undefined;
@@ -559,6 +651,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		roleToolExposure,
 		seededMemoryKeys,
 		observedDecisionCalls,
+		contextObservations,
 		async close() {
 			scheduler.stop();
 			coordinator.stop();
@@ -746,6 +839,14 @@ export async function runTaskInWorld(
 				const sum = world.scheduler.tick();
 				return record(true, "clock", `delivered=${sum.delivered.length},dispatched=${sum.dispatched.length}`);
 			}
+			case "send_user_turn": {
+				if (!ev.text) return record(false, activeSecretaryId, "missing user turn text");
+				const resolved = world.webServer ? ev.text.replaceAll("{{WEB_BASE_URL}}", "https://fixtures.test") : ev.text;
+				const nextTurn = userInputs.length + 1;
+				userInputs.push({ turn: nextTurn, text: resolved, sessionId: activeSecretaryId });
+				const submitRes = world.coordinator.sendUserMessage(activeSecretaryId, resolved);
+				return record(true, activeSecretaryId, `sent user turn #${nextTurn} runId=${submitRes.runId}`);
+			}
 			case "steer_worker": {
 				const workers = world.runtime.listSessions({ role: "worker" });
 				const idx = ev.targetIndex ?? 0;
@@ -806,9 +907,17 @@ export async function runTaskInWorld(
 		const sessRole = world.runtime.getSession(ev.sessionId)?.role === "worker" ? "worker" : "secretary";
 		if (ev.type === "tool.completed") {
 			const tName = typeof ev.payload.toolName === "string" ? ev.payload.toolName : undefined;
-			fireMatchingEvents("after_tool", { tool: tName, role: sessRole, causalEventSeq: ev.seq });
+			const callId = typeof ev.payload.toolCallId === "string" ? ev.payload.toolCallId : undefined;
+			let pathMatch: string | undefined;
+			if (callId) {
+				const exec = world.runtime.getToolExecutions(ev.sessionId).find((te) => te.toolCallId === callId);
+				if (exec?.argsSummary !== undefined) {
+					pathMatch = JSON.stringify(exec.argsSummary);
+				}
+			}
+			fireMatchingEvents("after_tool", { tool: tName, role: sessRole, pathMatch, causalEventSeq: ev.id });
 		} else if (ev.type === "run.started" && sessRole === "worker") {
-			fireMatchingEvents("worker_started", { role: "worker", causalEventSeq: ev.seq });
+			fireMatchingEvents("worker_started", { role: "worker", causalEventSeq: ev.id });
 		}
 		wake();
 	});
@@ -998,6 +1107,7 @@ export async function runTaskInWorld(
 				turnsUsed: r.turnsUsed,
 				toolCallsUsed: r.toolCallsUsed,
 				createdAt: r.createdAt,
+				startedAt: r.startedAt,
 				finishedAt: r.finishedAt,
 				durationMs: r.finishedAt !== undefined && r.startedAt !== undefined ? r.finishedAt - r.startedAt : undefined,
 			});
@@ -1162,6 +1272,28 @@ export async function runTaskInWorld(
 
 	const decisionInputs = buildDecisionInputChecks(task.inputBefore, world.modelCalls, world.observedDecisionCalls);
 
+	// Aggregate real context folding vs full-context compaction stats (never guessed).
+	let maxFolded = 0;
+	const foldedToolSet = new Set<string>();
+	let maxOrigChars = 0;
+	let minTransformedChars = Number.POSITIVE_INFINITY;
+	for (const obs of world.contextObservations) {
+		if (obs.foldedCount > maxFolded) maxFolded = obs.foldedCount;
+		for (const ft of obs.foldedTools) foldedToolSet.add(ft);
+		if (obs.originalChars > maxOrigChars) maxOrigChars = obs.originalChars;
+		if (obs.foldedCount > 0 && obs.transformedChars < minTransformedChars) minTransformedChars = obs.transformedChars;
+	}
+	const compactionEvents = events.filter((e) => e.type === "context.compacted").length;
+	const recallToolsUsed = [...new Set(tools.filter((t) => (t.toolName === "history_read" || t.toolName === "file_read" || t.toolName === "session_read") && t.status === "completed" && !t.isError).map((t) => t.toolName))];
+	const contextStats: ContextStats = {
+		toolResultFolds: maxFolded,
+		foldedTools: [...foldedToolSet],
+		maxOriginalChars: maxOrigChars,
+		minTransformedChars: Number.isFinite(minTransformedChars) ? minTransformedChars : 0,
+		compactionEvents,
+		recallToolsUsed,
+	};
+
 	// Keep roleToolExposure strictly as exposed tools (do NOT conflate invoked tools with exposed tools).
 	return {
 		taskId: task.id,
@@ -1190,6 +1322,8 @@ export async function runTaskInWorld(
 		schedules,
 		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
 		triggeredEvents: world.triggeredEvents,
+		contextObservations: world.contextObservations,
+		contextStats,
 		roleToolExposure: world.roleToolExposure,
 		modelCalls: world.modelCalls,
 		decisionInputs,
