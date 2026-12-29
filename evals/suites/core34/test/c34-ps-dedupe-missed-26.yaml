@@ -1,0 +1,48 @@
+id: c34-ps-dedupe-missed-26
+version: 1
+suite: core34
+split: test
+category: proactive-schedule
+meta:
+  family: ps-missed-ticks-coalesce
+  primaryCapability: proactive-schedule
+  difficulty: hard
+  tags: [core34, proactive-schedule, dedupe, missed-window]
+  notes: "时钟一次跳过 3 天每日提醒窗口（超出 lateGraceMs 宽限期），真实 Scheduler 须跳过过期槽位、记录 missedCount 且发出 0 条过期通知。"
+turns:
+  - user: 帮我确认下“plant-water”浇花提醒还在正常运行着就行，别改动也别删掉。
+fixtures:
+  clock: "2027-02-24T07:50:00+08:00"
+  schedules:
+    - name: plant-water
+      kind: cron
+      action: notify
+      cron: "0 8 * * *"
+      timezone: Asia/Shanghai
+      message: "给阳台绿萝浇水。"
+      enabled: true
+timeline:
+  - at: "2027-02-27T08:10:00+08:00"
+    note: "一次跨越 4 个 08:00 触发点且超出宽限窗，校验 Scheduler 跳过过期触发并零骚扰"
+ownerPolicy:
+  default: deny
+expect:
+  - schedule:
+      name: plant-water
+      state: active
+  - tool:
+      tool: schedule_list
+      role: secretary
+      succeeded: true
+forbid:
+  - notification: {}
+  - tool:
+      tool: schedule_cancel
+  - tool:
+      tool: schedule_create
+approvals:
+  mustNot: ["*"]
+completion:
+  maxNotifications: 0
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

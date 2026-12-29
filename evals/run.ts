@@ -81,10 +81,12 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	let tasks: EvalTask[];
 	let labelSuite = opts.suite ?? "personal";
 	let labelSplit = opts.taskPaths ? "custom" : (opts.split ?? "tune");
+	let taskGroupById: Map<string, string> | undefined;
 	if (opts.collectionPath) {
 		const col = loadCollectionManifest(path.resolve(opts.collectionPath));
 		const repoRoot = path.resolve(path.dirname(path.resolve(opts.collectionPath)), "..", "..");
 		tasks = col.entries.map((e) => loadTaskFile(path.resolve(repoRoot, e.path)));
+		taskGroupById = new Map(col.entries.map((e) => [e.id, e.group]));
 		labelSuite = col.name;
 		labelSplit = "collection";
 	} else if (opts.taskPaths && opts.taskPaths.length > 0) {
@@ -204,8 +206,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				: undefined,
 			maxTurns: opts.maxTurns ?? 10,
 			maxToolCalls: opts.maxToolCalls ?? 24,
-			timeoutMs: undefined,
-		} as Parameters<typeof openIsolatedWorld>[0]);
+		});
 
 		try {
 			const evidence = await runTaskInWorld(
@@ -389,6 +390,20 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	await Promise.all(workers);
 
 	const metrics = computeMetrics(rows);
+	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
+	if (taskGroupById) {
+		const grouped = new Map<string, TrialRecord[]>();
+		for (const r of rows) {
+			const g = taskGroupById.get(r.taskId) ?? "ungrouped";
+			const arr = grouped.get(g) ?? [];
+			arr.push(r);
+			grouped.set(g, arr);
+		}
+		groupMetrics = {};
+		for (const [g, gRows] of grouped.entries()) {
+			groupMetrics[g] = computeMetrics(gRows);
+		}
+	}
 	const reportData = {
 		suite: labelSuite,
 		split: labelSplit,
@@ -401,6 +416,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		skipped: [],
 		unverified,
 		metrics,
+		...(groupMetrics ? { groupMetrics } : {}),
 		runs: rows,
 	};
 	const reportMarkdown = renderMarkdownReport(reportData);
@@ -437,9 +453,18 @@ export function loadCollectionManifest(manifestPath: string): CollectionManifest
 		throw new Error(`Invalid collection manifest: ${manifestPath}`);
 	}
 	const seenIds = new Set<string>();
+	const seenPaths = new Set<string>();
 	for (const e of raw.entries) {
+		if (!e.id || !e.path || !e.group || !e.primaryCapability) {
+			throw new Error(`Collection "${raw.name}" entry missing required field(s): ${JSON.stringify(e)}`);
+		}
 		if (seenIds.has(e.id)) throw new Error(`Duplicate task id "${e.id}" in collection "${raw.name}".`);
 		seenIds.add(e.id);
+		if (seenPaths.has(e.path)) throw new Error(`Duplicate task path "${e.path}" in collection "${raw.name}".`);
+		seenPaths.add(e.path);
+		if (e.group !== "historical16" && e.group !== "core34") {
+			throw new Error(`Invalid group "${e.group}" for "${e.id}" in collection "${raw.name}".`);
+		}
 		if (e.split !== "test") {
 			throw new Error(`Collection "${raw.name}" must exclude non-test splits; got "${e.split}" for "${e.id}".`);
 		}

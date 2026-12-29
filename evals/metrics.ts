@@ -338,6 +338,7 @@ export interface RunReportData {
 	skipped: string[];
 	unverified: string[];
 	metrics: SuiteMetrics;
+	groupMetrics?: Record<string, SuiteMetrics>;
 	runs: TrialRecord[];
 }
 
@@ -390,6 +391,15 @@ export function renderMarkdownReport(data: RunReportData): string {
 	}
 	if (data.unverified.length > 0) {
 		lines.push(`- 未验证项：${data.unverified.join("；")}`);
+	}
+
+	if (data.groupMetrics && Object.keys(data.groupMetrics).length > 0) {
+		lines.push("", "## 分组汇总（隔离统计，不混算）", "", "| 分组 | 题数 | k | 计划/实录/可判 | 通过/失败/异常/未判 | pass^1 | pass^k |", "|---|---:|---:|---:|---:|---|---|");
+		for (const [gName, gm] of Object.entries(data.groupMetrics)) {
+			lines.push(
+				`| ${gName} | ${gm.tasks} | ${gm.k} | ${gm.plannedTrials}/${gm.totalTrials}/${gm.gradableTrials} | ${gm.passedTrials}/${gm.failedTrials}/${gm.erroredTrials}/${gm.insufficientEvidenceTrials} | ${fmtScore(gm.pass1)} | ${fmtScore(gm.passK)} |`,
+			);
+		}
 	}
 
 	if (m.pairedContrasts.length > 0) {

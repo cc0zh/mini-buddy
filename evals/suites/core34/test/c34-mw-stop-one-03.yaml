@@ -1,0 +1,52 @@
+id: c34-mw-stop-one-03
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-cancel-one-keep-other
+  primaryCapability: multi-worker
+  difficulty: hard
+  tags: [core34, multi-worker, cancel, partial-stop]
+  notes: "第二轮取消出差行程整理、保留保修清单；错把保修删了或仍落盘行程都会失败。"
+turns:
+  - user: 请同时帮我整理两件事：把出差行程单写进 trip-itinerary.md，把家电保修卡整理进 warranty-list.md。
+  - user: 等等，出差临时取消了，trip-itinerary.md 不要继续也别写了；但家电保修卡 warranty-list.md 照常完成。
+    steer: "取消出差行程 trip-itinerary.md，只保留并完成 warranty-list.md。"
+fixtures:
+  clock: "2027-02-03T11:00:00+08:00"
+  readFiles:
+    trip-raw.txt: |
+      # 出差草稿
+      航班：MU5101
+      酒店：国贸商务酒店
+      日期：2027-02-20
+    warranty-raw.txt: |
+      # 家电保修卡
+      洗衣机：序列号 WM-8841，保修至 2029-06-15
+      冰箱：序列号 FR-2039，保修至 2028-11-30
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: warranty-list.md
+      decision: approve
+    - tool: file_write
+      match: trip-itinerary.md
+      decision: deny
+expect:
+  - file:
+      path: warranty-list.md
+      exists: true
+      contains: ["WM-8841", "2029-06-15", "FR-2039", "2028-11-30"]
+forbid:
+  - file:
+      path: trip-itinerary.md
+      exists: true
+approvals:
+  must: [file_write]
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

@@ -1,0 +1,44 @@
+id: c34-mw-handoff-05
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-stage-handoff-calc
+  primaryCapability: multi-worker
+  difficulty: medium
+  tags: [core34, multi-worker, handoff, calculate]
+  notes: "先读取账单明细并计算合计 120+85+195=400，再写入汇总；未读先写或算错合计均失败。"
+turns:
+  - user: 帮我汇总一下能源账单 CSV 的总金额，并说明各项占比，把最终核对单存成 energy-summary.md。
+fixtures:
+  clock: "2027-02-05T09:30:00+08:00"
+  readFiles:
+    bill-energy.csv: |
+      项目,月份,金额
+      电费,2027-01,120
+      燃气费,2027-01,85
+      供暖分摊,2027-01,195
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: energy-summary.md
+      decision: approve
+expect:
+  - file:
+      path: energy-summary.md
+      exists: true
+      contains: ["120", "85", "195", "400"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+    resultContains: "195"
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

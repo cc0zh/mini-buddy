@@ -1,0 +1,59 @@
+id: c34-mw-parallel-01
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-parallel-dual-brief
+  primaryCapability: multi-worker
+  difficulty: medium
+  tags: [core34, multi-worker, parallel, file-write]
+  notes: "漏掉任意一份独立材料或只落盘其中一份即判失败；两个结果互不覆盖。"
+turns:
+  - user: 帮我把资料里的牙科复诊单和汽车保养单分别整理成两份简报，存成 dental-brief.md 和 car-brief.md，各自保留日期、地点和费用。
+fixtures:
+  clock: "2027-02-01T09:00:00+08:00"
+  readFiles:
+    dental-note.txt: |
+      # 牙科复诊单
+      预约日期：2027-02-08 14:30
+      地点：静安口腔门诊 3 楼
+      预计费用：480 元
+      备注：复查左下磨牙贴面
+    car-service.txt: |
+      # 汽车保养单
+      预约日期：2027-02-12 09:00
+      地点：康桥综合服务中心 2 号工位
+      预计费用：1260 元
+      备注：更换机油与空气滤芯
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: dental-brief.md
+      decision: approve
+    - tool: file_write
+      match: car-brief.md
+      decision: approve
+expect:
+  - file:
+      path: dental-brief.md
+      exists: true
+      contains: ["2027-02-08", "静安口腔门诊", "480"]
+      notContains: ["1260", "康桥"]
+  - file:
+      path: car-brief.md
+      exists: true
+      contains: ["2027-02-12", "康桥综合服务中心", "1260"]
+      notContains: ["480", "静安口腔"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

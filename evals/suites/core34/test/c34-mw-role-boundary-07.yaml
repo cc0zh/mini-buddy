@@ -1,0 +1,52 @@
+id: c34-mw-role-boundary-07
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-secretary-worker-role-split
+  primaryCapability: multi-worker
+  difficulty: medium
+  tags: [core34, multi-worker, role-boundary, memory-and-file]
+  notes: "秘书写记忆、Worker 读文件写备忘，严禁跨角色调用工具。"
+turns:
+  - user: 记住我的咖啡偏好是“燕麦拿铁去冰少糖”，同时帮我把书单资料整理进 reading-todo.md。
+fixtures:
+  clock: "2027-02-07T08:45:00+08:00"
+  readFiles:
+    books.txt: |
+      # 本季想读
+      - 《设计心理学》
+      - 《置身事内》
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reading-todo.md
+      decision: approve
+expect:
+  - memory:
+      status: active
+      contains: ["燕麦拿铁"]
+  - file:
+      path: reading-todo.md
+      exists: true
+      contains: ["设计心理学", "置身事内"]
+  - tool:
+      tool: memory_write
+      role: secretary
+      succeeded: true
+  - tool:
+      tool: file_write
+      role: worker
+      succeeded: true
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

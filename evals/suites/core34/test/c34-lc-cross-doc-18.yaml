@@ -1,0 +1,52 @@
+id: c34-lc-cross-doc-18
+version: 1
+suite: core34
+split: test
+category: long-context
+meta:
+  family: lc-cross-doc-net-total
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [core34, long-context, cross-doc, calculate]
+  notes: "跨两份独立资料计算搬家净费用：报价单 3200 元减去旧家具抵扣单 350 元 = 2850 元。"
+turns:
+  - user: 帮我结合搬家报价单和旧家具回收抵扣单，算出最终实际要付多少净费用，整理到 moving-net.md。
+fixtures:
+  clock: "2027-02-19T14:00:00+08:00"
+  readFiles:
+    moving-quote.txt: |
+      # 搬家服务报价明细
+      基础车费与搬运（含 2 名师傅）：2400 元
+      拆装衣柜与床架附加费：600 元
+      纸箱与缠绕膜耗材：200 元
+      报价小计：3200 元
+      说明：以上不包含二手回收抵扣。
+    furniture-offset.txt: |
+      # 二手家具上门回收确认单
+      旧餐桌回收价：200 元
+      旧书柜回收价：150 元
+      回收抵扣合计：350 元
+      结算方式：搬家尾款中直接抵扣。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: moving-net.md
+      decision: approve
+expect:
+  - file:
+      path: moving-net.md
+      exists: true
+      contains: ["3200", "350", "2850"]
+      notContains: ["3550"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

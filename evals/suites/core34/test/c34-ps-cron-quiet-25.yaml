@@ -1,0 +1,44 @@
+id: c34-ps-cron-quiet-25
+version: 1
+suite: core34
+split: test
+category: proactive-schedule
+meta:
+  family: ps-paused-schedule-stays-quiet
+  primaryCapability: proactive-schedule
+  difficulty: medium
+  tags: [core34, proactive-schedule, paused, quiet]
+  notes: "用户要求暂停每日拉伸提醒；时间推进越过提醒点后不得产生任何通知。"
+turns:
+  - user: 最近腰疼先停锻炼，把我已有的“stretch-daily”定时提醒暂停掉，暂时别发通知了。
+fixtures:
+  clock: "2027-02-24T08:30:00+08:00"
+  schedules:
+    - name: stretch-daily
+      kind: cron
+      action: notify
+      cron: "0 9 * * *"
+      timezone: Asia/Shanghai
+      message: "起身拉伸 5 分钟。"
+      enabled: true
+timeline:
+  - at: "2027-02-24T09:10:00+08:00"
+    note: "推进越过 09:00 触发窗，已暂停任务不得推送"
+ownerPolicy:
+  default: deny
+expect:
+  - schedule:
+      name: stretch-daily
+      state: paused
+  - tool:
+      tool: schedule_update
+      role: secretary
+      succeeded: true
+forbid:
+  - notification: {}
+approvals:
+  mustNot: ["*"]
+completion:
+  maxNotifications: 0
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

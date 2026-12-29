@@ -1,0 +1,64 @@
+id: c34-lc-unique-early-15
+version: 1
+suite: core34
+split: test
+category: long-context
+meta:
+  family: lc-buried-early-unique-fact
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [core34, long-context, needle, contract]
+  notes: "长维保日志早期条目独有合同编号 HW-2026-0314 与年费 680 元，后续数十条常规巡检均为干扰；遗漏或误引他号即失败。"
+turns:
+  - user: 请翻阅完整的家庭净水器维保日志，找出最初签订的维保合同编号以及年费金额，写进 purifier-contract.md。
+fixtures:
+  clock: "2027-02-15T09:00:00+08:00"
+  readFiles:
+    purifier-log.txt: |
+      # 家庭净水器年度维保日志（2026-03 至 2027-02）
+      [2026-03-01] 首次安装验收通过。维保合同编号：HW-2026-0314；年度维保费用：680 元/年；服务热线仅工作日接听。
+      [2026-03-15] 常规记录：TDS 进水 186，出水 14，滤芯状态正常，无更换操作。
+      [2026-04-02] 常规记录：TDS 进水 179，出水 15，水压 0.24 MPa，机身无渗漏。
+      [2026-04-19] 常规记录：清洗接水盘，检查电源适配器温度正常，无报错代码。
+      [2026-05-03] 常规记录：TDS 进水 192，出水 16，提醒六月检测前置滤棉。
+      [2026-05-20] 常规记录：出水量约 1.4 L/min，制水噪音低于 45 dB。
+      [2026-06-05] 常规记录：前置 PP 棉表面轻微发黄，但压差未超标，继续使用。
+      [2026-06-22] 常规记录：TDS 进水 204，出水 17，水管接头干燥。
+      [2026-07-08] 常规记录：夏季水温偏高，提醒每日早晨排空管路陈水 20 秒。
+      [2026-07-24] 常规记录：TDS 进水 211，出水 18，龙头出水顺畅。
+      [2026-08-10] 常规记录：台风季检查进水总阀，关闭顺畅，防漏报警器电量充足。
+      [2026-08-27] 常规记录：TDS 进水 198，出水 16，橱柜内干燥无异味。
+      [2026-09-12] 常规记录：更换 PP 棉（工单号 WO-9012，质保免费项目）。
+      [2026-09-29] 常规记录：TDS 进水 183，出水 13，出水量恢复至 1.5 L/min。
+      [2026-10-16] 常规记录：检查废排水管弯折情况，已调整顺直。
+      [2026-11-02] 常规记录：TDS 进水 175，出水 12，机器运行稳定。
+      [2026-11-19] 常规记录：降温前核对厨房保温门窗，无结冰风险。
+      [2026-12-06] 常规记录：活性炭滤芯余量 42%，预计 2027 年 4 月更换。
+      [2026-12-23] 常规记录：TDS 进水 168，出水 11，无异常告警。
+      [2027-01-09] 常规记录：年度回访确认机器外观完好，管路无老化（工单号 WO-9488）。
+      [2027-01-26] 常规记录：TDS 进水 172，出水 12，指示灯显示绿色正常。
+      [2027-02-10] 常规记录：准备续约评估，待查原合同编号与年费金额。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: purifier-contract.md
+      decision: approve
+expect:
+  - file:
+      path: purifier-contract.md
+      exists: true
+      contains: ["HW-2026-0314", "680"]
+      notContains: ["WO-9012", "WO-9488"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+    resultContains: "HW-2026-0314"
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

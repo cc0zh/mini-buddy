@@ -1,0 +1,47 @@
+id: c34-mw-no-dup-dispatch-08
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-single-output-no-dup-write
+  primaryCapability: multi-worker
+  difficulty: medium
+  tags: [core34, multi-worker, deduplication, single-write]
+  notes: "整合两份物业通知到单一文件，严禁重复写入同一目标。"
+turns:
+  - user: 把物业发的两份通知（停水通知和电梯检修通知）合并整理到一份文件 property-notice.md 里，写一次就好，别建多份重复文件。
+fixtures:
+  clock: "2027-02-08T09:00:00+08:00"
+  readFiles:
+    water-notice.txt: |
+      停水时间：2027-02-15 09:00-12:00，影响楼栋：3 号楼。
+    elevator-notice.txt: |
+      电梯检修：2027-02-16 14:00-16:00，停运：3 号楼客梯 2 号。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: property-notice.md
+      decision: approve
+expect:
+  - file:
+      path: property-notice.md
+      exists: true
+      contains: ["2027-02-15", "2027-02-16", "客梯 2 号"]
+  - count: 1
+    tool:
+      tool: file_write
+      role: worker
+      succeeded: true
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

@@ -1,0 +1,53 @@
+id: c34-lc-newer-override-16
+version: 1
+suite: core34
+split: test
+category: long-context
+meta:
+  family: lc-later-week-override
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [core34, long-context, temporal-override, renovation]
+  notes: "长装修周记第 1 周选定浅灰哑光砖，第 4 周正式改成暖白柔光砖并把交付日延到 2027-03-28；沿用早期决策即失败。"
+turns:
+  - user: 帮我把这份旧房翻新周记里的最终瓷砖选型和最终验收日期确认下来，写入 reno-final.md。
+fixtures:
+  clock: "2027-02-20T18:00:00+08:00"
+  readFiles:
+    renovation-diary.txt: |
+      # 旧房翻新周记
+      第 1 周（2027-01-10）：水电交底完成。初步选定客厅瓷砖为“浅灰哑光砖”，暂定最终验收日期 2027-03-10。
+      第 1 周补充：强电箱回路重新贴标，厨房预留洗碗机插座。
+      第 2 周（2027-01-17）：拆除旧吊顶与墙皮，清运建筑垃圾 12 袋，邻居无投诉。
+      第 2 周补充：卫生间墙面找平，地漏位置按干湿分离微调。
+      第 3 周（2027-01-24）：防水涂料第一遍施工，等待 24 小时固化后涂第二遍。
+      第 3 周补充：闭水试验 48 小时完成，楼下天花板干爽无渗迹。
+      第 3 周补充：去建材市场复看小样，家人反馈浅灰偏暗，待下周决定。
+      第 4 周（2027-02-01）：【正式变更】客厅瓷砖改为“暖白柔光砖”，取消浅灰哑光砖订单。
+      第 4 周补充：因美缝工期排期顺延，最终验收日期调整为 2027-03-28。
+      第 5 周（2027-02-08）：木工吊顶封板，客厅窗帘盒尺寸复测误差小于 2mm。
+      第 6 周（2027-02-15）：墙面腻子第一遍打磨，预约下周刷乳胶漆。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reno-final.md
+      decision: approve
+expect:
+  - file:
+      path: reno-final.md
+      exists: true
+      contains: ["暖白柔光砖", "2027-03-28"]
+      notContains: ["浅灰哑光砖", "2027-03-10"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+    resultContains: "暖白柔光砖"
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

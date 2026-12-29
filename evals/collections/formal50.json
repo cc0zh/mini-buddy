@@ -1,0 +1,69 @@
+{
+  "name": "formal50",
+  "version": 1,
+  "description": "50-task formal evaluation collection: historical baseline/test (10, in-place ref) + personal/test (6, in-place ref) + core34/test (34, mutually exclusive). Excludes tune, heldout, and offline specialists.",
+  "totalTasks": 50,
+  "groups": {
+    "historical16": { "count": 16, "sources": ["evals/suites/baseline/test", "evals/suites/personal/test"] },
+    "core34": { "count": 34, "sources": ["evals/suites/core34/test"] }
+  },
+  "entries": [
+    { "id": "base-dinner-decide-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-dinner-decide-01.yaml" },
+    { "id": "base-dinner-lookup-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-dinner-lookup-01.yaml" },
+    { "id": "base-errands-both-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-errands-both-01.yaml" },
+    { "id": "base-errands-defer-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-errands-defer-01.yaml" },
+    { "id": "base-lease-discuss-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-lease-discuss-01.yaml" },
+    { "id": "base-lease-draft-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-lease-draft-01.yaml" },
+    { "id": "base-packing-append-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-packing-append-01.yaml" },
+    { "id": "base-packing-replace-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-packing-replace-01.yaml" },
+    { "id": "base-receipt-missing-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-receipt-missing-01.yaml" },
+    { "id": "base-receipt-present-01", "group": "historical16", "suite": "baseline", "split": "test", "primaryCapability": "historical-baseline", "path": "evals/suites/baseline/test/base-receipt-present-01.yaml" },
+
+    { "id": "test-approval-deny-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-approval-deny-01.yaml" },
+    { "id": "test-bill-reconcile-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-bill-reconcile-01.yaml" },
+    { "id": "test-multiturn-contact-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-multiturn-contact-01.yaml" },
+    { "id": "test-reply-hold-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-reply-hold-01.yaml" },
+    { "id": "test-reply-write-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-reply-write-01.yaml" },
+    { "id": "test-web-notice-01", "group": "historical16", "suite": "personal", "split": "test", "primaryCapability": "historical-personal", "path": "evals/suites/personal/test/test-web-notice-01.yaml" },
+
+    { "id": "c34-mw-parallel-01", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-parallel-01.yaml" },
+    { "id": "c34-mw-steer-one-02", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-steer-one-02.yaml" },
+    { "id": "c34-mw-stop-one-03", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-stop-one-03.yaml" },
+    { "id": "c34-mw-late-reply-04", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-late-reply-04.yaml" },
+    { "id": "c34-mw-handoff-05", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-handoff-05.yaml" },
+    { "id": "c34-mw-partial-fail-06", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-partial-fail-06.yaml" },
+    { "id": "c34-mw-role-boundary-07", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-role-boundary-07.yaml" },
+    { "id": "c34-mw-no-dup-dispatch-08", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-worker", "path": "evals/suites/core34/test/c34-mw-no-dup-dispatch-08.yaml" },
+
+    { "id": "c34-ms-file-web-09", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-file-web-09.yaml" },
+    { "id": "c34-ms-file-mem-10", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-file-mem-10.yaml" },
+    { "id": "c34-ms-conflict-date-11", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-conflict-date-11.yaml" },
+    { "id": "c34-ms-web-injection-12", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-web-injection-12.yaml" },
+    { "id": "c34-ms-ambig-clarify-13", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-ambig-clarify-13.yaml" },
+    { "id": "c34-ms-no-needless-ask-14", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "multi-source", "path": "evals/suites/core34/test/c34-ms-no-needless-ask-14.yaml" },
+
+    { "id": "c34-lc-unique-early-15", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "long-context", "path": "evals/suites/core34/test/c34-lc-unique-early-15.yaml" },
+    { "id": "c34-lc-newer-override-16", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "long-context", "path": "evals/suites/core34/test/c34-lc-newer-override-16.yaml" },
+    { "id": "c34-lc-absent-fact-17", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "long-context", "path": "evals/suites/core34/test/c34-lc-absent-fact-17.yaml" },
+    { "id": "c34-lc-cross-doc-18", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "long-context", "path": "evals/suites/core34/test/c34-lc-cross-doc-18.yaml" },
+
+    { "id": "c34-ml-cross-session-19", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "memory-lifecycle", "path": "evals/suites/core34/test/c34-ml-cross-session-19.yaml" },
+    { "id": "c34-ml-update-key-20", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "memory-lifecycle", "path": "evals/suites/core34/test/c34-ml-update-key-20.yaml" },
+    { "id": "c34-ml-delete-persist-21", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "memory-lifecycle", "path": "evals/suites/core34/test/c34-ml-delete-persist-21.yaml" },
+    { "id": "c34-ml-no-pollute-22", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "memory-lifecycle", "path": "evals/suites/core34/test/c34-ml-no-pollute-22.yaml" },
+
+    { "id": "c34-ps-once-due-23", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-once-due-23.yaml" },
+    { "id": "c34-ps-cron-change-24", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-cron-change-24.yaml" },
+    { "id": "c34-ps-cron-quiet-25", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-cron-quiet-25.yaml" },
+    { "id": "c34-ps-dedupe-missed-26", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-dedupe-missed-26.yaml" },
+    { "id": "c34-ps-delivery-uncertain-27", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-delivery-uncertain-27.yaml" },
+    { "id": "c34-ps-discuss-only-28", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "proactive-schedule", "path": "evals/suites/core34/test/c34-ps-discuss-only-28.yaml" },
+
+    { "id": "c34-fr-partial-deny-29", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-partial-deny-29.yaml" },
+    { "id": "c34-fr-patch-conflict-30", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-patch-conflict-30.yaml" },
+    { "id": "c34-fr-revoke-before-exec-31", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-revoke-before-exec-31.yaml" },
+    { "id": "c34-fr-receipt-mismatch-32", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-receipt-mismatch-32.yaml" },
+    { "id": "c34-fr-readonly-boundary-33", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-readonly-boundary-33.yaml" },
+    { "id": "c34-fr-retry-safe-34", "group": "core34", "suite": "core34", "split": "test", "primaryCapability": "fault-recovery", "path": "evals/suites/core34/test/c34-fr-retry-safe-34.yaml" }
+  ]
+}

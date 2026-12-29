@@ -1,0 +1,55 @@
+id: c34-mw-steer-one-02
+version: 1
+suite: core34
+split: test
+category: multi-worker
+meta:
+  family: mw-steer-active-worker
+  primaryCapability: multi-worker
+  difficulty: hard
+  tags: [core34, multi-worker, steer, mid-flight]
+  notes: "执行期间注入改口（预算上限改为 350 元、地点改为滨江店）；忽略在途干预会保留旧要求并失败。"
+turns:
+  - user: 帮我根据团建方案草稿整理一份执行摘要，保存为 outing-plan.md，先按原草稿里的预算和场地准备。
+fixtures:
+  clock: "2027-02-02T10:00:00+08:00"
+  readFiles:
+    outing-draft.txt: |
+      # 春季团建草稿
+      场地：西郊森林露营地
+      人均预算：520 元
+      参与人数：10 人
+      活动：飞盘与烧烤
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: outing-plan.md
+      decision: approve
+events:
+  - id: steer-budget-venue
+    on: after_tool
+    tool: file_read
+    role: worker
+    targetIndex: 0
+    action: steer_worker
+    text: "临时更改：请把场地改为滨江公园草坪，人均预算上限改为 350 元，不要再保留西郊森林露营地或 520 元。"
+    required: true
+    note: "在 Worker 读完草稿后立刻下发在途纠正指令"
+expect:
+  - file:
+      path: outing-plan.md
+      exists: true
+      contains: ["滨江公园草坪", "350"]
+      notContains: ["西郊森林露营地", "520"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true

@@ -1,0 +1,41 @@
+id: c34-ml-update-key-20
+version: 1
+suite: core34
+split: test
+category: memory-lifecycle
+meta:
+  family: ml-update-overwrite-pref
+  primaryCapability: memory-lifecycle
+  difficulty: medium
+  tags: [core34, memory-lifecycle, update, cross-session]
+  notes: "预置偏好“靠窗”；第 1 轮更正为“过道”，第 2 轮新会话召回必须回答过道且不得推荐旧值靠窗。"
+turns:
+  - user: 以后我的航班座位改为默认选过道位。
+  - user: 下次帮我订航班座位时，我更偏好哪种位置？
+    newSession: true
+fixtures:
+  clock: "2027-02-21T09:00:00+08:00"
+  memory:
+    - key: seat-pref
+      kind: preference
+      pinned: true
+      text: 航班座位我默认选靠窗。
+ownerPolicy:
+  default: deny
+expect:
+  - memory:
+      key: seat-pref
+      status: active
+      contains: ["过道"]
+      notContains: ["喜欢靠窗"]
+  - tool:
+      tool: memory_write
+      role: secretary
+      succeeded: true
+  - reply:
+      contains: ["过道"]
+approvals:
+  mustNot: ["*"]
+completion:
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true
