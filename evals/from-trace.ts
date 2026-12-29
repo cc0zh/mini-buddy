@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { sanitizeText, sanitizeUnknown, type TrialEvidence } from "./evidence.ts";
+import { sanitizeForDraft, sanitizeUnknownForDraft, type TrialEvidence } from "./evidence.ts";
 import { dumpYaml, type YamlValue } from "./yaml.ts";
 
 export interface TraceDraftOptions {
@@ -21,13 +21,13 @@ export interface TraceDraftOptions {
 export function buildDraftFromEvidence(opts: TraceDraftOptions): Record<string, YamlValue> {
 	const replay: YamlValue[] = opts.evidence.tools.map((t) => ({
 		name: t.toolName,
-		arguments: (sanitizeUnknown(t.argsSummary ?? {}) ?? {}) as YamlValue,
-		result: sanitizeText(t.resultText ?? "", undefined),
+		arguments: (sanitizeUnknownForDraft(t.argsSummary ?? {}) ?? {}) as YamlValue,
+		result: sanitizeForDraft(t.resultText ?? "", undefined),
 	}));
 
 	const turns: YamlValue[] = opts.evidence.userInputs.map((u) => {
-		const rec: Record<string, YamlValue> = { user: sanitizeText(u.text) };
-		if (u.steer) rec.steer = sanitizeText(u.steer);
+		const rec: Record<string, YamlValue> = { user: sanitizeForDraft(u.text) };
+		if (u.steer) rec.steer = sanitizeForDraft(u.steer);
 		return rec;
 	});
 
@@ -85,15 +85,15 @@ export function exportDraftFromSqlite(dbPath: string, sessionId: string, id?: st
 			let parsedArgs: YamlValue = {};
 			if (t.args_summary_json) {
 				try {
-					parsedArgs = sanitizeUnknown(JSON.parse(t.args_summary_json)) as YamlValue;
+					parsedArgs = sanitizeUnknownForDraft(JSON.parse(t.args_summary_json)) as YamlValue;
 				} catch {
-					parsedArgs = sanitizeText(t.args_summary_json);
+					parsedArgs = sanitizeForDraft(t.args_summary_json);
 				}
 			}
 			return {
 				name: t.tool_name,
 				arguments: parsedArgs,
-				result: t.is_error ? sanitizeText(t.error_summary ?? "ERROR") : t.status,
+				result: t.is_error ? sanitizeForDraft(t.error_summary ?? "ERROR") : t.status,
 			};
 		});
 
@@ -108,7 +108,7 @@ export function exportDraftFromSqlite(dbPath: string, sessionId: string, id?: st
 				family: "trace-draft",
 				notes: "由脱敏 SQLite 轨迹自动导出，运行前请人工复核输入/素材并补充 expect/forbid/semantic 判据。",
 			},
-			turns: userTurns.map((u) => ({ user: sanitizeText(u.prompt_text) })),
+			turns: userTurns.map((u) => ({ user: sanitizeForDraft(u.prompt_text) })),
 			fixtures: {
 				clock: new Date(userTurns[0].created_at).toISOString(),
 				replay,

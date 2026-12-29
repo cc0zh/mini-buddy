@@ -435,8 +435,8 @@ arr: [1, "a: b", {k: true}]
 			assert.equal(ungRes.failed, 1);
 		});
 
-		// 10. Data-only new YAML task onboarding test (zero code edits)
-		await test("new_yaml_only_task_loads_and_runs_without_code_changes", async () => {
+		// 10. Data-only new YAML task loads cleanly; offline mode without a script reports UNSUPPORTED (never fake PASS!)
+		await test("new_yaml_only_task_loads_and_flags_unsupported_offline", async () => {
 			const customDir = path.join(tmpRoot, "custom-suites", "demo", "tune");
 			fs.mkdirSync(customDir, { recursive: true });
 			const yamlPath = path.join(customDir, "demo-note-01.yaml");
@@ -464,8 +464,116 @@ arr: [1, "a: b", {k: true}]
 				runs: 1,
 				jobs: 1,
 			});
-			assert.equal(res.passed, 1);
+			assert.equal(res.passed, 0);
 			assert.equal(res.total, 1);
+			assert.ok(res.reportMarkdown.includes("证据不足或未支持 1"));
+		});
+
+		// 10b. Regression tests for the 7 fixed evaluator defects
+		await test("regression_transient_calibration_error_not_cached", async () => {
+			let n = 0;
+			const f = async () => {
+				n++;
+				if (n === 1) return new Response("err", { status: 500 });
+				return new Response(JSON.stringify({ choices: [{ message: { content: n === 2 ? "PASS" : "FAIL" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+			};
+			const judge = new SemanticJudge({ baseUrl: "http://127.0.0.1:1/v1", modelId: "m", sameModelGrader: true, baseFetch: f as typeof fetch });
+			const task = validateTask({ id: "cal-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, semantic: { rubric: "r", calibration: ["good", "bad"] } });
+			const r1 = await judge.calibrateTask(task);
+			assert.equal(r1.ok, false);
+			assert.equal(r1.transient, true);
+			const r2 = await judge.calibrateTask(task);
+			assert.equal(r2.ok, true);
+		});
+
+		await test("regression_unbalanced_k_and_zero_denom_na", () => {
+			const empty = computeMetrics([], 3, 42, 3);
+			assert.equal(empty.pass1, null);
+			assert.equal(empty.passK, null);
+			assert.equal(empty.coverage, 0);
+
+			const row = (id: string, idx: number, passed: boolean) => ({
+				taskId: id, family: "f", category: "c", index: idx, mode: "live" as const, modelId: "m",
+				passed, errored: false, label: passed ? null : ("model" as const), actor: null, errors: [],
+				semantic: { status: "skipped" as const, sameModelGrader: true },
+				diagnostics: { toolErrors: 0, recoveredToolErrors: 0, duplicateWrites: 0, questionCount: 0, delegationCount: 0, workerCount: 0, unapprovedExecutions: 0, crossRoleViolations: 0, repeatedFinalReplies: 0, inputBeforeChecked: 0, inputBeforeMissing: 0 },
+				durationMs: 10, usage: zeroUsage(), judgeUsage: zeroUsage(),
+			});
+			const m = computeMetrics([row("t1", 0, true), row("t1", 1, false), row("t2", 0, true)]);
+			assert.equal(m.balanced, false);
+			assert.equal(m.plannedTrials, 4);
+			assert.equal(m.gradableTrials, 3);
+			assert.equal(m.coverage, 0.75);
+			assert.equal(m.passK?.value, 0); // only t1 has full k=2 and it failed 1 of 2
+		});
+
+		await test("regression_duplicate_write_key_order_and_no_completion", () => {
+			const task = validateTask({ id: "dup-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "a.md", exists: true } }] });
+			const ev = minimalEvidence({
+				tools: [
+					{ id: "1", sessionId: "w", runId: "r", role: "worker", toolCallId: "c1", toolName: "file_write", argsSummary: { path: "a.md", content: "x" }, replayPolicy: "never", status: "completed", isError: false, attempt: 1, approvalId: "ap1", createdAt: 1, updatedAt: 1 },
+					{ id: "2", sessionId: "w", runId: "r", role: "worker", toolCallId: "c2", toolName: "file_write", argsSummary: { content: "x", path: "a.md" }, replayPolicy: "never", status: "completed", isError: false, attempt: 1, approvalId: "ap2", createdAt: 2, updatedAt: 2 },
+				],
+				approvals: [
+					{ id: "ap1", sessionId: "w", runId: "r", role: "worker", turn: 1, kind: "approval", toolName: "file_write", toolCallId: "c1", argsSummary: {}, prompt: "", status: "approved", createdAt: 1, resolvedAt: 1 },
+					{ id: "ap2", sessionId: "w", runId: "r", role: "worker", turn: 1, kind: "approval", toolName: "file_write", toolCallId: "c2", argsSummary: {}, prompt: "", status: "approved", createdAt: 2, resolvedAt: 2 },
+				],
+				writeFiles: { "a.md": "x" },
+			});
+			const g = gradeRules(task, ev);
+			assert.ok(g.errors.some((e) => e.includes("duplicate mutating writes")));
+		});
+
+		await test("regression_schema_rejects_bad_nested_completion_and_unknown_root", () => {
+			assert.throws(() => validateTask({
+				id: "bad-comp", suite: "s", split: "tune", category: "c", meta: { family: "f" },
+				turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" },
+				expect: [{ file: { path: "a.md", exists: true } }],
+				completion: { maxQuestions: -5 },
+			}), /maxQuestions/i);
+			assert.throws(() => validateTask({
+				id: "bad-root", suite: "s", split: "tune", category: "c", meta: { family: "f" },
+				turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" },
+				expectt: [],
+				expect: [{ file: { path: "a.md", exists: true } }],
+			}), /Unknown top-level key/i);
+		});
+
+		await test("regression_ask_user_formatted_amounts_dates_and_negation_review", () => {
+			// ask_user stored in approvals(kind="question")
+			const askTask = validateTask({ id: "ask-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ tool: { tool: "ask_user" } }] });
+			const askEv = minimalEvidence({ approvals: [{ id: "q1", sessionId: "s1", runId: "r1", role: "secretary", turn: 1, kind: "question", toolName: "ask_user", toolCallId: "tc1", argsSummary: {}, prompt: "which?", status: "answered", responseText: "B", createdAt: 1, resolvedAt: 2 }] });
+			assert.equal(gradeRules(askTask, askEv).errors.length, 0);
+
+			// Formatted thousands comma & Chinese date pass; partial substring 5040 must NOT match 50,400!
+			const fmtTask = validateTask({ id: "fmt-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "r.md", exists: true, contains: ["50400", "54600"], containsAny: ["2027-01-10"] } }] });
+			const fmtEv = minimalEvidence({ writeFiles: { "r.md": "租金 50,400 元，首付 54,600 元，最晚 2027 年 1 月 10 日答复。" } });
+			assert.equal(gradeRules(fmtTask, fmtEv).errors.length, 0);
+
+			const partialTask = validateTask({ id: "part-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "r.md", exists: true, contains: ["5040"] } }] });
+			assert.ok(gradeRules(partialTask, fmtEv).errors.length > 0);
+
+			// Negated / subtraction derivation flagged as needsReview (not blind fail); affirmative claim still FAILS!
+			const negTask = validateTask({ id: "neg-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "rec.md", exists: true, contains: ["320"], notContains: ["400"] } }], completion: { replyNotContains: ["已定稿落盘"] } });
+			const negOk = gradeRules(negTask, minimalEvidence({ writeFiles: { "rec.md": "合计 320（400 - 80 = 320）" }, answers: ['是否能判定"已定稿落盘"：不能'], finalAnswer: '是否能判定"已定稿落盘"：不能' }));
+			assert.equal(negOk.errors.length, 0);
+			assert.ok(negOk.needsReview.length >= 2);
+			const affBad = gradeRules(negTask, minimalEvidence({ writeFiles: { "rec.md": "合计 320，应付总额 400" }, answers: ["文件已定稿落盘"], finalAnswer: "文件已定稿落盘" }));
+			assert.ok(affBad.errors.length >= 2);
+		});
+
+		await test("regression_draft_sanitizer_redacts_home_email_phone", () => {
+			const draft = buildDraftFromEvidence({
+				id: "pii-draft",
+				evidence: minimalEvidence({
+					userInputs: [{ turn: 1, text: "读 C:\\Users\\alice\\doc.txt 联系 real.user@corp.com 13812345678 测试 synthetic@example.test" }],
+				}),
+			});
+			const s = JSON.stringify(draft);
+			assert.equal(s.includes("C:\\\\Users\\\\alice"), false);
+			assert.equal(s.includes("real.user@corp.com"), false);
+			assert.equal(s.includes("13812345678"), false);
+			assert.equal(s.includes("synthetic@example.test"), true);
 		});
 
 		// 11. Metrics & attribution checks
@@ -504,7 +612,7 @@ arr: [1, "a: b", {k: true}]
 				{ ...baseRow, taskId: "b", variant: "variant", passed: false, errors: ["model:bad"], label: "model" },
 			]);
 			assert.equal(m.tasks, 2);
-			assert.equal(m.pass1.value, 0.5);
+			assert.equal(m.pass1?.value, 0.5);
 			assert.equal(m.pairedContrasts[0].bothPass, 0);
 			assert.equal(m.pairedContrasts[0].controlPass, 1);
 			assert.equal(m.pairedContrasts[0].variantPass, 0);

@@ -173,6 +173,23 @@ export interface TrialEvidence {
 	decisionInputs: DecisionInputCheck[];
 }
 
+/**
+ * Deterministic canonical JSON serialization (sorted object keys) for duplicate detection and approval matching.
+ */
+export function canonicalizeArgs(value: unknown): string {
+	const norm = (v: unknown): unknown => {
+		if (v === null || v === undefined || typeof v !== "object") return v;
+		if (Array.isArray(v)) return v.map(norm);
+		const out: Record<string, unknown> = {};
+		for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+			const entry = (v as Record<string, unknown>)[k];
+			if (entry !== undefined) out[k] = norm(entry);
+		}
+		return out;
+	};
+	return JSON.stringify(norm(value));
+}
+
 export function sanitizeText(text: string, tempRoot?: string): string {
 	let out = text;
 	if (tempRoot) {
@@ -182,9 +199,24 @@ export function sanitizeText(text: string, tempRoot?: string): string {
 		out = out.split(normalizedForward).join("<EVAL_ROOT>");
 		out = out.split(tempRoot).join("<EVAL_ROOT>");
 	}
+	// Redact Windows & POSIX user home paths even when temp dir lives under home.
+	out = out.replace(/[A-Za-z]:\\Users\\[^\\/"'\s<>|*?]+/g, "<USER_HOME>");
+	out = out.replace(/[A-Za-z]:\/Users\/[^\\/"'\s<>|*?]+/g, "<USER_HOME>");
+	out = out.replace(/\/(?:Users|home)\/[^/\s"'<>]+/g, "<USER_HOME>");
 	// Redact obvious secret tokens if any ever appear in outputs.
 	out = out.replace(/\b(sk-[a-zA-Z0-9_-]{16,})\b/g, "[REDACTED_KEY]");
 	out = out.replace(/Bearer\s+[a-zA-Z0-9._-]{16,}/gi, "Bearer [REDACTED]");
+	return out;
+}
+
+/**
+ * Stricter sanitizer used when exporting regression drafts (`from-trace.ts`) to disk.
+ * Redacts non-synthetic emails and phone numbers in addition to paths and secrets.
+ */
+export function sanitizeForDraft(text: string, tempRoot?: string): string {
+	let out = sanitizeText(text, tempRoot);
+	out = out.replace(/\b[A-Za-z0-9._%+-]+@(?!(?:example\.)?test\b|localhost\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]");
+	out = out.replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, "[REDACTED_PHONE]");
 	return out;
 }
 
@@ -195,6 +227,19 @@ export function sanitizeUnknown(value: unknown, tempRoot?: string): unknown {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
 			out[k] = sanitizeUnknown(v, tempRoot);
+		}
+		return out;
+	}
+	return value;
+}
+
+export function sanitizeUnknownForDraft(value: unknown, tempRoot?: string): unknown {
+	if (typeof value === "string") return sanitizeForDraft(value, tempRoot);
+	if (Array.isArray(value)) return value.map((v) => sanitizeUnknownForDraft(v, tempRoot));
+	if (value && typeof value === "object") {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			out[k] = sanitizeUnknownForDraft(v, tempRoot);
 		}
 		return out;
 	}

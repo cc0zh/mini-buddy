@@ -18,7 +18,7 @@ import { SemanticJudge, type SemanticVerdict } from "./grader.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
 import { createRequestBudget, summarizeUsage } from "./model.ts";
 import { type EvalSplit, type EvalTask, loadSuiteSplit, loadTaskFile, validateSuiteIntegrity } from "./schema.ts";
-import { createOfflineScriptFactory } from "./scripts/behaviors.ts";
+import { createOfflineScriptFactory, hasOfflineScript } from "./scripts/behaviors.ts";
 import { openIsolatedWorld, runTaskInWorld } from "./world.ts";
 
 function parseCliArgs(argv: string[]): Record<string, string | boolean> {
@@ -137,6 +137,46 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 
 	const runOne = async (item: { task: EvalTask; index: number }): Promise<void> => {
 		const { task, index } = item;
+		const resolvedScriptId = opts.scriptOverride ?? task.scriptId ?? task.id;
+		if (!isLive && !hasOfflineScript(resolvedScriptId)) {
+			rows.push({
+				taskId: task.id,
+				family: task.meta.family,
+				pair: task.meta.pair,
+				variant: task.meta.variant,
+				category: task.category,
+				index,
+				mode: "offline-scripted",
+				modelId,
+				passed: false,
+				errored: false,
+				insufficientEvidence: true,
+				label: "harness",
+				actor: "harness",
+				reason: `unsupported offline script (${resolvedScriptId})`,
+				errors: [`harness:unsupported offline script (${resolvedScriptId})`],
+				needsReview: [],
+				semantic: { status: "skipped", sameModelGrader: true },
+				diagnostics: {
+					toolErrors: 0,
+					recoveredToolErrors: 0,
+					duplicateWrites: 0,
+					questionCount: 0,
+					delegationCount: 0,
+					workerCount: 0,
+					unapprovedExecutions: 0,
+					crossRoleViolations: 0,
+					repeatedFinalReplies: 0,
+					inputBeforeChecked: 0,
+					inputBeforeMissing: 0,
+				},
+				durationMs: 0,
+				usage: zeroUsage(),
+				judgeUsage: zeroUsage(),
+			});
+			console.log(`[offline] ${task.id}#${index} -> UNSUPPORTED (no registered offline script)`);
+			return;
+		}
 		const judgeStartSeq = judge?.calls.length ?? 0;
 		const world = await openIsolatedWorld({
 			task,
@@ -167,6 +207,10 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				opts.timeoutMs ?? 120_000,
 			);
 			const graded = gradeRules(task, evidence);
+			const isUnsupportedOffline =
+				!isLive &&
+				evidence.runs.some((r) => (r.errorSummary ?? "").includes("UNSUPPORTED_OFFLINE_SCRIPT")) &&
+				evidence.tools.length === 0;
 			const errors = [...graded.errors];
 
 			let semantic: SemanticVerdict = {
@@ -206,12 +250,14 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				index,
 				mode: isLive ? "live" : "offline-scripted",
 				modelId,
-				passed: errors.length === 0,
-				errored,
-				label: attr.label,
-				actor: attr.actor,
-				reason: attr.reason,
-				errors,
+				passed: errors.length === 0 && !isUnsupportedOffline,
+				errored: isUnsupportedOffline ? false : errored,
+				insufficientEvidence: isUnsupportedOffline,
+				label: isUnsupportedOffline ? "harness" : attr.label,
+				actor: isUnsupportedOffline ? "harness" : attr.actor,
+				reason: isUnsupportedOffline ? "offline script not implemented for task" : attr.reason,
+				errors: isUnsupportedOffline ? [`harness:unsupported offline script (${task.scriptId ?? task.id})`] : errors,
+				needsReview: graded.needsReview,
 				semantic,
 				diagnostics: graded.diagnostics,
 				durationMs: evidence.durationMs,

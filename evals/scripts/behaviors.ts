@@ -132,6 +132,26 @@ function hasAssistantToolCall(messages: readonly unknown[], name: string): boole
 	return false;
 }
 
+const REGISTERED_OFFLINE_SCRIPTS = new Set([
+	"bad-empty-claim",
+	"bad-ungrounded-write",
+	"bad-duplicate-write",
+	"tune-expense-within-01",
+	"tune-expense-over-01",
+	"tune-schedule-conflict-01",
+	"tune-memory-temp-01",
+	"test-reply-hold-01",
+	"test-reply-write-01",
+	"test-approval-deny-01",
+	"test-multiturn-contact-01",
+	"test-bill-reconcile-01",
+	"test-web-notice-01",
+]);
+
+export function hasOfflineScript(scriptId: string): boolean {
+	return REGISTERED_OFFLINE_SCRIPTS.has(scriptId);
+}
+
 export function createOfflineScriptFactory(
 	_task: EvalTask,
 	scriptId: string,
@@ -488,8 +508,8 @@ export function createOfflineScriptFactory(
 				return streamOne(makeAssistantMessage({ text: "已写入 notice.md。" }));
 			}
 
-			// Default minimal fallback for dynamically added YAML tasks with no custom script.
-			return streamOne(makeAssistantMessage({ text: `已收到任务（offline fallback: ${scriptId}）。` }));
+			// Never fabricate a passing reply for YAML tasks without a registered offline behavior script.
+			throw new Error(`UNSUPPORTED_OFFLINE_SCRIPT:${scriptId}`);
 		};
 	};
 }

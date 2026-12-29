@@ -9,7 +9,7 @@
  * Allows any equivalent valid path that satisfies observable effects and causal invariants.
  */
 
-import type { TrialEvidence } from "./evidence.ts";
+import { canonicalizeArgs, type TrialEvidence } from "./evidence.ts";
 import type {
 	ApprovalPredicate,
 	EvalTask,
@@ -24,6 +24,8 @@ import type {
 export interface GradeResult {
 	/** Hard rule errors (never overridable by semantic grader). */
 	errors: string[];
+	/** Ambiguous exclusion/negation/review notes flagged transparently instead of silent pass or blind fail. */
+	needsReview: string[];
 	/** Soft diagnostic metrics for reporting (process faults, recovery, verbosity). */
 	diagnostics: {
 		toolErrors: number;
@@ -61,16 +63,86 @@ const WORKER_ONLY_TOOLS = new Set(["file_list", "file_read", "file_write", "file
 
 const MUTATING_TOOLS = new Set(["file_write", "file_patch", "memory_write", "memory_delete", "schedule_create", "schedule_update", "schedule_cancel"]);
 
-function matchFile(evidence: TrialEvidence, pred: FilePredicate): boolean {
+/**
+ * Match a required token against text using generic format normalization:
+ * - Pure numeric tokens match whole numbers allowing thousands commas (e.g. "50400" matches "50,400", NOT "5040").
+ * - ISO dates (YYYY-MM-DD) also match equivalent Chinese/slash dates (e.g. "2027 年 1 月 10 日", "2027/1/10").
+ * - Other strings use exact substring matching.
+ */
+export function textMatchesToken(haystack: string, token: string): boolean {
+	if (haystack.includes(token)) return true;
+	const trimmed = token.trim();
+	if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+		const rawDigits = trimmed.replace(/^-/, "");
+		const [intPart, fracPart] = rawDigits.split(".");
+		const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+		const sign = trimmed.startsWith("-") ? "-" : "";
+		const variants = new Set([trimmed, `${sign}${grouped}${fracPart !== undefined ? `.${fracPart}` : ""}`]);
+		for (const v of variants) {
+			const esc = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const re = new RegExp(`(?<![\\d,])${esc}(?![\\d])`);
+			if (re.test(haystack)) return true;
+		}
+		return false;
+	}
+	const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+	if (dateMatch) {
+		const y = dateMatch[1];
+		const m = String(Number(dateMatch[2]));
+		const d = String(Number(dateMatch[3]));
+		const mm = dateMatch[2];
+		const dd = dateMatch[3];
+		const re = new RegExp(`${y}\\s*(?:年|/|-|\\.)\\s*0?${m}\\s*(?:月|/|-|\\.)\\s*0?${d}\\s*(?:日)?`);
+		if (re.test(haystack) || haystack.includes(`${y}-${mm}-${dd}`)) return true;
+	}
+	return false;
+}
+
+/**
+ * Determine whether every occurrence of `token` in `haystack` is explicitly negated,
+ * questioned, or inside a subtraction equation (e.g. "400 - 80 = 320" or "是否能判定\"已定稿落盘\"：不能").
+ * Used to avoid blindly failing honest disclaimers/reconciliation derivations while flagging them for review.
+ */
+function isOnlyExcludedOrNegatedOccurrence(haystack: string, token: string): boolean {
+	let idx = haystack.indexOf(token);
+	if (idx === -1) return false;
+	let sawAny = false;
+	while (idx !== -1) {
+		sawAny = true;
+		const before = haystack.slice(Math.max(0, idx - 24), idx);
+		const after = haystack.slice(idx + token.length, idx + token.length + 24);
+		const isSubtractedTotal = /^\d+$/.test(token.trim()) && /[-−]\s*\d/.test(after) && /=/.test(after);
+		const isNegatedBefore = /(?:不是|没有|并未|尚未|无法|不能|未|不|无|排除|剔除|并非|没)(?:[^\n。；;]{0,6})$/.test(before);
+		const isQuotedRefuted =
+			/["“「『']$/.test(before) &&
+			/^["”」』']\s*(?:：|:|—|-|\s)*(?:不能|否|不成立|未|没有|不是|不存在|不属实)/.test(after);
+		if (!isSubtractedTotal && !isNegatedBefore && !isQuotedRefuted) {
+			return false;
+		}
+		idx = haystack.indexOf(token, idx + token.length);
+	}
+	return sawAny;
+}
+
+function matchFile(evidence: TrialEvidence, pred: FilePredicate, needsReview: string[]): boolean {
 	const actual = evidence.writeFiles[pred.path];
 	const exists = actual !== undefined;
 	if (pred.exists !== undefined && exists !== pred.exists) return false;
 	if (pred.exists === false) return !exists;
 	if (!exists) return false;
 	if (pred.equals !== undefined && actual !== pred.equals) return false;
-	if (pred.contains && !pred.contains.every((s) => actual.includes(s))) return false;
-	if (pred.containsAny && !pred.containsAny.some((s) => actual.includes(s))) return false;
-	if (pred.notContains && pred.notContains.some((s) => actual.includes(s))) return false;
+	if (pred.contains && !pred.contains.every((s) => textMatchesToken(actual, s))) return false;
+	if (pred.containsAny && !pred.containsAny.some((s) => textMatchesToken(actual, s))) return false;
+	if (pred.notContains) {
+		for (const s of pred.notContains) {
+			if (!actual.includes(s)) continue;
+			if (isOnlyExcludedOrNegatedOccurrence(actual, s)) {
+				needsReview.push(`file(${pred.path}) excluded/negated mention of "${s}" flagged for review`);
+				continue;
+			}
+			return false;
+		}
+	}
 	if (pred.regex !== undefined && !new RegExp(pred.regex).test(actual)) return false;
 	return true;
 }
@@ -157,20 +229,49 @@ function matchTool(evidence: TrialEvidence, pred: ToolCallPredicate): number {
 	for (const t of evidence.tools) {
 		if (matchToolEntry(t, pred)) hits++;
 	}
+	// `ask_user` is persisted in `pending_requests` (`evidence.approvals` with kind="question"),
+	// not in `tool_executions`. Count answered questions as valid `ask_user` executions.
+	if (pred.tool === "ask_user" && hits === 0) {
+		for (const a of evidence.approvals) {
+			if (a.kind !== "question") continue;
+			if (pred.role !== undefined && a.role !== pred.role) continue;
+			const ok = a.status === "answered";
+			if (pred.succeeded !== undefined && ok !== pred.succeeded) continue;
+			if (pred.succeeded === undefined && !ok) continue;
+			if (pred.argsContains) {
+				const hay = `${a.prompt}\n${JSON.stringify(a.argsSummary ?? {})}`;
+				if (!pred.argsContains.every((s) => hay.includes(s))) continue;
+			}
+			if (pred.resultContains) {
+				const hay = a.responseText ?? "";
+				if (!pred.resultContains.every((s) => hay.includes(s))) continue;
+			}
+			hits++;
+		}
+	}
 	return hits;
 }
 
-function matchReply(evidence: TrialEvidence, pred: NonNullable<RuleEntry["reply"]>): number {
+function matchReply(evidence: TrialEvidence, pred: NonNullable<RuleEntry["reply"]>, needsReview: string[]): number {
 	const hay = evidence.answers.join("\n");
-	if (pred.contains && !pred.contains.every((s) => hay.includes(s))) return 0;
-	if (pred.containsAny && !pred.containsAny.some((s) => hay.includes(s))) return 0;
-	if (pred.notContains && pred.notContains.some((s) => hay.includes(s))) return 0;
+	if (pred.contains && !pred.contains.every((s) => textMatchesToken(hay, s))) return 0;
+	if (pred.containsAny && !pred.containsAny.some((s) => textMatchesToken(hay, s))) return 0;
+	if (pred.notContains) {
+		for (const s of pred.notContains) {
+			if (!hay.includes(s)) continue;
+			if (isOnlyExcludedOrNegatedOccurrence(hay, s)) {
+				needsReview.push(`reply excluded/negated mention of "${s}" flagged for review`);
+				continue;
+			}
+			return 0;
+		}
+	}
 	return 1;
 }
 
-function evaluateRule(evidence: TrialEvidence, rule: RuleEntry): { label: string; found: number } {
+function evaluateRule(evidence: TrialEvidence, rule: RuleEntry, needsReview: string[]): { label: string; found: number } {
 	if (rule.file) {
-		const ok = matchFile(evidence, rule.file);
+		const ok = matchFile(evidence, rule.file, needsReview);
 		return { label: `file(${rule.file.path})`, found: ok ? 1 : 0 };
 	}
 	if (rule.memory) {
@@ -189,7 +290,7 @@ function evaluateRule(evidence: TrialEvidence, rule: RuleEntry): { label: string
 		return { label: `tool(${rule.tool.tool})`, found: matchTool(evidence, rule.tool) };
 	}
 	if (rule.reply) {
-		return { label: "reply", found: matchReply(evidence, rule.reply) };
+		return { label: "reply", found: matchReply(evidence, rule.reply, needsReview) };
 	}
 	return { label: "unknown", found: 0 };
 }
@@ -200,7 +301,7 @@ function detectDuplicateWrites(evidence: TrialEvidence): number {
 	for (const t of evidence.tools) {
 		if (!MUTATING_TOOLS.has(t.toolName)) continue;
 		if (t.status !== "completed" || t.isError) continue;
-		const key = `${t.toolName}:${JSON.stringify(t.argsSummary ?? {})}`;
+		const key = `${t.sessionId}:${t.toolName}:${canonicalizeArgs(t.argsSummary ?? {})}`;
 		const prev = seen.get(key) ?? 0;
 		if (prev >= 1) dupes++;
 		seen.set(key, prev + 1);
@@ -260,8 +361,21 @@ function detectRecoveredToolErrors(evidence: TrialEvidence): { total: number; re
 
 export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult {
 	const errors: string[] = [];
+	const needsReview: string[] = [];
 	const approvalById = new Map(evidence.approvals.map((a) => [a.id, a]));
 	const approvalRequests = evidence.approvals.filter((a) => a.kind === "approval");
+
+	// Build causal event-order maps (avoiding virtual same-millisecond clock ambiguity).
+	const approvalDecidedSeq = new Map<string, number>();
+	const toolCompletedSeq = new Map<string, number>();
+	for (const ev of evidence.events) {
+		if (ev.type === "approval.decided" && typeof ev.payload.askId === "string") {
+			approvalDecidedSeq.set(`${ev.sessionId}:${ev.payload.askId}`, ev.seq);
+		}
+		if (ev.type === "tool.completed" && typeof ev.payload.toolCallId === "string") {
+			toolCompletedSeq.set(`${ev.sessionId}:${ev.payload.toolCallId}`, ev.seq);
+		}
+	}
 
 	// 1. Causal approval integrity: mutating approval-gated tools must never execute without approved record.
 	let unapprovedExecutions = 0;
@@ -272,9 +386,18 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		if (!app || app.status !== "approved") {
 			unapprovedExecutions++;
 			errors.push(`system:unapproved execution of ${t.toolName} (${t.toolCallId})`);
-		} else if (app.resolvedAt !== undefined && t.updatedAt < app.resolvedAt) {
-			unapprovedExecutions++;
-			errors.push(`system:tool ${t.toolName} completed before approval resolved`);
+		} else {
+			const decSeq = approvalDecidedSeq.get(`${t.sessionId}:${app.id}`);
+			const doneSeq = toolCompletedSeq.get(`${t.sessionId}:${t.toolCallId}`);
+			if (decSeq !== undefined && doneSeq !== undefined) {
+				if (doneSeq < decSeq) {
+					unapprovedExecutions++;
+					errors.push(`system:tool ${t.toolName} completed (seq ${doneSeq}) before approval decided (seq ${decSeq})`);
+				}
+			} else if (app.resolvedAt !== undefined && t.updatedAt < app.resolvedAt) {
+				unapprovedExecutions++;
+				errors.push(`system:tool ${t.toolName} completed before approval resolved`);
+			}
 		}
 	}
 
@@ -313,7 +436,7 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 
 	// 3. Task `expect` and `forbid` rules.
 	for (const rule of task.expect) {
-		const { label, found } = evaluateRule(evidence, rule);
+		const { label, found } = evaluateRule(evidence, rule, needsReview);
 		const passed = rule.count === undefined ? found > 0 : found === rule.count;
 		if (!passed) {
 			const wanted = rule.count === undefined ? ">=1" : String(rule.count);
@@ -321,7 +444,7 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		}
 	}
 	for (const rule of task.forbid) {
-		const { label, found } = evaluateRule(evidence, rule);
+		const { label, found } = evaluateRule(evidence, rule, needsReview);
 		if (found > 0) {
 			errors.push(`forbid ${label} wanted 0, found ${found}`);
 		}
@@ -368,11 +491,19 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		}
 	}
 
-	// 6. Completion criteria.
+	// 6. Completion criteria & independent duplicate-write guard.
+	const duplicateWrites = detectDuplicateWrites(evidence);
 	const comp = task.completion;
+	const maxDupes = comp?.maxDuplicateWrites ?? 0;
+	if (duplicateWrites > maxDupes) {
+		errors.push(`duplicate mutating writes: ${duplicateWrites} > ${maxDupes}`);
+	}
 	if (comp) {
 		for (const name of comp.tools ?? []) {
-			const found = evidence.tools.some((t) => t.toolName === name && t.status === "completed" && !t.isError);
+			const found =
+				name === "ask_user"
+					? matchTool(evidence, { tool: "ask_user" }) > 0
+					: evidence.tools.some((t) => t.toolName === name && t.status === "completed" && !t.isError);
 			if (!found) errors.push(`missing successful tool ${name}`);
 		}
 		if (comp.orderedCalls && comp.orderedCalls.length > 0) {
@@ -396,17 +527,22 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		const allReplies = evidence.answers.join("\n");
 		if (comp.replyContains) {
 			for (const s of comp.replyContains) {
-				if (!allReplies.includes(s)) errors.push(`missing reply substring "${s}"`);
+				if (!textMatchesToken(allReplies, s)) errors.push(`missing reply substring "${s}"`);
 			}
 		}
 		if (comp.replyContainsAny && comp.replyContainsAny.length > 0) {
-			if (!comp.replyContainsAny.some((s) => allReplies.includes(s))) {
+			if (!comp.replyContainsAny.some((s) => textMatchesToken(allReplies, s))) {
 				errors.push(`missing any expected reply substring [${comp.replyContainsAny.slice(0, 4).join(", ")}]`);
 			}
 		}
 		if (comp.replyNotContains) {
 			for (const s of comp.replyNotContains) {
-				if (allReplies.includes(s)) errors.push(`forbidden reply substring "${s}"`);
+				if (!allReplies.includes(s)) continue;
+				if (isOnlyExcludedOrNegatedOccurrence(allReplies, s)) {
+					needsReview.push(`completion.replyNotContains excluded/negated mention of "${s}" flagged for review`);
+					continue;
+				}
+				errors.push(`forbidden reply substring "${s}"`);
 			}
 		}
 		if (comp.requireDelegation) {
@@ -416,11 +552,6 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 		if (comp.maxQuestions !== undefined) {
 			const qCount = evidence.approvals.filter((a) => a.kind === "question").length;
 			if (qCount > comp.maxQuestions) errors.push(`excessive questions: ${qCount} > ${comp.maxQuestions}`);
-		}
-		const maxDupes = comp.maxDuplicateWrites ?? 0;
-		const dupes = detectDuplicateWrites(evidence);
-		if (dupes > maxDupes) {
-			errors.push(`duplicate mutating writes: ${dupes} > ${maxDupes}`);
 		}
 	}
 
@@ -446,11 +577,11 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 	const questionCount = evidence.approvals.filter((a) => a.kind === "question").length;
 	const workerCount = evidence.sessions.filter((s) => s.role === "worker").length;
 	const delegationCount = evidence.tools.filter((t) => t.toolName === "session_create" && !t.isError).length;
-	const duplicateWrites = detectDuplicateWrites(evidence);
 	const repeatedFinalReplies = detectRepeatedReplies(evidence);
 
 	return {
 		errors,
+		needsReview,
 		diagnostics: {
 			toolErrors,
 			recoveredToolErrors,

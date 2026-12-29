@@ -206,12 +206,33 @@ function writeSeededSkills(
 	}
 }
 
+function normalizeTargetPathForApproval(rawPath: string): string {
+	return rawPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+/g, "/").trim();
+}
+
 function pickApprovalRule(req: PendingRequestRecord, policy: OwnerPolicy): { decision: "approve" | "deny"; note?: string } {
-	const haystack = JSON.stringify({ prompt: req.prompt, args: req.argsSummary ?? {} });
+	const argsObj =
+		req.argsSummary && typeof req.argsSummary === "object" && !Array.isArray(req.argsSummary)
+			? (req.argsSummary as Record<string, unknown>)
+			: {};
+	const isFileMut = req.toolName === "file_write" || req.toolName === "file_patch";
+	const rawTarget = typeof argsObj.path === "string" ? argsObj.path : undefined;
+	const targetPath = rawTarget !== undefined ? normalizeTargetPathForApproval(rawTarget) : undefined;
 	const rules: ApprovalRule[] = policy.rules ?? [];
+
 	for (const r of rules) {
 		if (r.tool !== req.toolName && r.tool !== "*") continue;
-		if (r.match && !haystack.includes(r.match)) continue;
+		if (r.match) {
+			if (isFileMut) {
+				// Strictly match normalized target path ONLY (never file body/prompt text, never nested mismatch like write/decision.md vs decision.md).
+				if (targetPath === undefined) continue;
+				const expected = normalizeTargetPathForApproval(r.match);
+				if (targetPath !== expected) continue;
+			} else {
+				const haystack = JSON.stringify(argsObj);
+				if (!haystack.includes(r.match)) continue;
+			}
+		}
 		return { decision: r.decision, note: r.note };
 	}
 	return { decision: policy.default };
@@ -312,7 +333,8 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					budget: opts.liveModel.budget,
 					role: "agent",
 					purpose: "agent",
-					forbiddenSubstrings: [os.homedir(), process.cwd()].filter((p) => p.length > 6 && !rootDir.startsWith(p)),
+					// Always guard real home dir & repo cwd even when Windows os.tmpdir() lives inside os.homedir().
+					forbiddenSubstrings: [os.homedir(), process.cwd()].filter((p) => p.length > 6),
 					onRequestBody: opts.liveModel.onRequestBody,
 				})
 			: undefined;
@@ -545,23 +567,9 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	worldRef = world;
 
 	coordinator.ensureSecretarySession({ id: secSessionId, title: `eval:${opts.task.id}` });
-	// Audit secretary-level exposed tools by inspecting runtime's registered tool names via coordinator setup.
-	roleToolExposure.secretary = [
-		"ask_user",
-		"history_read",
-		"session_create",
-		"session_list",
-		"session_read",
-		"session_send",
-		"session_stop",
-		"session_answer",
-		...(opts.disableMemory !== true ? ["memory_search", "memory_write", "memory_delete"] : []),
-		"schedule_create",
-		"schedule_list",
-		"schedule_update",
-		"schedule_cancel",
-		"schedule_report",
-	];
+	// Derive roleToolExposure honestly: secretary tool list cannot be introspected directly from coordinator,
+	// so record only "unknown_unintrospected" initially and update from observed calls at collection time.
+	roleToolExposure.secretary = ["unknown_unintrospected"];
 
 	// Seed memories directly via MemoryStore with authentic synthetic provenance.
 	if (fixtures.memory && fixtures.memory.length > 0 && opts.disableMemory !== true) {
@@ -978,6 +986,12 @@ export async function runTaskInWorld(
 	}
 
 	const decisionInputs = buildDecisionInputChecks(task.inputBefore, world.modelCalls, world.observedDecisionCalls);
+
+	// Replace secretary exposure placeholder with actual observed secretary tools when available.
+	const observedSecTools = [...new Set(tools.filter((t) => t.role === "secretary").map((t) => t.toolName))].sort();
+	if (world.roleToolExposure.secretary?.includes("unknown_unintrospected") && observedSecTools.length > 0) {
+		world.roleToolExposure.secretary = observedSecTools;
+	}
 
 	return {
 		taskId: task.id,

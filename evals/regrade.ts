@@ -23,22 +23,27 @@ export interface SavedTraceLine {
 }
 
 export function regradeFromTraces(opts: {
-	tracesPath: string;
+	tracesPath: string | string[];
 	suitesRoot: string;
 	taskPath?: string;
 	outputDir: string;
 	commit?: string;
-}): { passed: number; total: number; outputDir: string } {
+	plannedTrials?: number;
+}): { passed: number; failed: number; errored: number; total: number; needsReview: number; outputDir: string } {
 	if (fs.existsSync(opts.outputDir) && fs.readdirSync(opts.outputDir).length > 0) {
 		throw new Error(`Refusing to overwrite non-empty output directory: ${opts.outputDir}`);
 	}
-	const rawLines = fs
-		.readFileSync(opts.tracesPath, "utf8")
-		.split(/\r?\n/)
-		.filter((l) => l.trim().length > 0);
-	if (rawLines.length === 0) throw new Error(`No traces found in ${opts.tracesPath}`);
+	const paths = Array.isArray(opts.tracesPath) ? opts.tracesPath : [opts.tracesPath];
+	const traces: SavedTraceLine[] = [];
+	for (const p of paths) {
+		const rawLines = fs
+			.readFileSync(p, "utf8")
+			.split(/\r?\n/)
+			.filter((l) => l.trim().length > 0);
+		for (const l of rawLines) traces.push(JSON.parse(l) as SavedTraceLine);
+	}
+	if (traces.length === 0) throw new Error(`No traces found in ${paths.join(", ")}`);
 
-	const traces = rawLines.map((l) => JSON.parse(l) as SavedTraceLine);
 	const taskMap = new Map<string, ReturnType<typeof loadTaskFile>>();
 	if (opts.taskPath) {
 		const t = loadTaskFile(opts.taskPath);
@@ -57,7 +62,7 @@ export function regradeFromTraces(opts: {
 		const task = taskMap.get(tr.taskId);
 		if (!task) throw new Error(`Task "${tr.taskId}" not found for regrade.`);
 		const graded = gradeRules(task, tr.evidence);
-		const semantic = tr.semantic ?? { status: task.semantic ? "skipped" : "skipped", sameModelGrader: false };
+		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
 		const errors = [...graded.errors];
 		if (semantic.status === "fail") errors.push("model:semantic rubric failed");
 		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
@@ -80,6 +85,7 @@ export function regradeFromTraces(opts: {
 			actor: attr.actor,
 			reason: attr.reason,
 			errors,
+			needsReview: graded.needsReview,
 			semantic,
 			diagnostics: graded.diagnostics,
 			durationMs: tr.evidence.durationMs,
@@ -88,25 +94,31 @@ export function regradeFromTraces(opts: {
 		});
 	}
 
-	const metrics = computeMetrics(rows);
+	const metrics = computeMetrics(rows, 0, 42, opts.plannedTrials);
 	fs.mkdirSync(opts.outputDir, { recursive: true });
+	const hasUnverifiedSem = rows.some((r) => r.semantic.status === "skipped" && taskMap.get(r.taskId)?.semantic);
 	const reportData = {
-		suite: traces[0].suite,
-		split: traces[0].split,
+		suite: [...new Set(traces.map((t) => t.suite))].join("+"),
+		split: [...new Set(traces.map((t) => t.split))].join("+"),
 		mode: rows[0].mode,
 		model: rows[0].modelId,
 		commit: opts.commit ?? "regrade",
 		date: new Date().toISOString(),
 		skipped: [],
-		unverified: taskMap.size > 0 && rows.some((r) => r.semantic.status === "skipped" && taskMap.get(r.taskId)?.semantic)
-			? ["离线重判未重新调用语义裁判"]
-			: [],
+		unverified: hasUnverifiedSem ? ["离线重判未重新调用语义裁判（含 semantic 的题目仍待独立裁判复核）"] : [],
 		metrics,
 		runs: rows,
 	};
 	fs.writeFileSync(path.join(opts.outputDir, "result.json"), JSON.stringify(reportData, null, 2), "utf8");
 	fs.writeFileSync(path.join(opts.outputDir, "report.md"), renderMarkdownReport(reportData), "utf8");
-	return { passed: metrics.passedTrials, total: metrics.totalTrials, outputDir: opts.outputDir };
+	return {
+		passed: metrics.passedTrials,
+		failed: metrics.failedTrials,
+		errored: metrics.erroredTrials,
+		total: metrics.totalTrials,
+		needsReview: metrics.needsReviewTrials,
+		outputDir: opts.outputDir,
+	};
 }
 
 function parseArgs(argv: string[]): Record<string, string> {
@@ -123,14 +135,16 @@ function parseArgs(argv: string[]): Record<string, string> {
 if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` || process.argv[1]?.endsWith("regrade.ts")) {
 	const args = parseArgs(process.argv.slice(2));
 	if (!args.traces || !args.output) {
-		console.error("Usage: node evals/regrade.ts --traces <traces.jsonl> --output <empty-dir> [--task <file.yaml>]");
+		console.error("Usage: node evals/regrade.ts --traces <t1.jsonl[,t2.jsonl]> --output <empty-dir> [--task <file.yaml>] [--planned <n>]");
 		process.exit(1);
 	}
+	const tracesList = args.traces.split(",").map((s) => path.resolve(s.trim())).filter(Boolean);
 	const res = regradeFromTraces({
-		tracesPath: path.resolve(args.traces),
+		tracesPath: tracesList,
 		suitesRoot: path.join(import.meta.dirname, "suites"),
 		taskPath: args.task ? path.resolve(args.task) : undefined,
 		outputDir: path.resolve(args.output),
+		plannedTrials: args.planned ? Number.parseInt(args.planned, 10) : undefined,
 	});
-	console.log(`Regraded ${res.passed}/${res.total} -> ${res.outputDir}`);
+	console.log(`Regraded pass=${res.passed} fail=${res.failed} err=${res.errored} total=${res.total} needsReview=${res.needsReview} -> ${res.outputDir}`);
 }

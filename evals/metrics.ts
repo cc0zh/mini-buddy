@@ -23,10 +23,13 @@ export interface TrialRecord {
 	passed: boolean;
 	/** True when trial crashed or hit environment/grader block (distinct from model failure). */
 	errored: boolean;
+	/** True when trial lacks sufficient evidence or offline script support (excluded from gradable denominator). */
+	insufficientEvidence?: boolean;
 	label: FailureLabel | null;
 	actor: string | null;
 	reason?: string;
 	errors: string[];
+	needsReview?: string[];
 	semantic: SemanticVerdict;
 	diagnostics: GradeResult["diagnostics"];
 	durationMs: number;
@@ -44,13 +47,19 @@ export interface SuiteMetrics {
 	mode: "live" | "offline-scripted" | "mixed";
 	tasks: number;
 	k: number;
+	balanced: boolean;
+	plannedTrials: number;
 	totalTrials: number;
+	gradableTrials: number;
+	coverage: number;
 	passedTrials: number;
 	failedTrials: number;
 	erroredTrials: number;
+	insufficientEvidenceTrials: number;
 	untestedTasks: number;
-	pass1: ScoreWithCI;
-	passK: ScoreWithCI;
+	needsReviewTrials: number;
+	pass1: ScoreWithCI | null;
+	passK: ScoreWithCI | null;
 	failures: Record<string, number>;
 	avgDurationMs: number;
 	totalUsage: UsageTotals;
@@ -107,9 +116,36 @@ export function addUsage(a: UsageTotals, b: UsageTotals): UsageTotals {
 	};
 }
 
-export function computeMetrics(rows: readonly TrialRecord[], untestedTasks = 0, seed = 42): SuiteMetrics {
+export function computeMetrics(
+	rows: readonly TrialRecord[],
+	untestedTasks = 0,
+	seed = 42,
+	plannedTrialsOverride?: number,
+): SuiteMetrics {
 	if (rows.length === 0) {
-		throw new Error("Cannot compute metrics for empty trial list.");
+		return {
+			mode: "live",
+			tasks: 0,
+			k: 0,
+			balanced: true,
+			plannedTrials: plannedTrialsOverride ?? 0,
+			totalTrials: 0,
+			gradableTrials: 0,
+			coverage: 0,
+			passedTrials: 0,
+			failedTrials: 0,
+			erroredTrials: 0,
+			insufficientEvidenceTrials: 0,
+			untestedTasks,
+			needsReviewTrials: 0,
+			pass1: null,
+			passK: null,
+			failures: {},
+			avgDurationMs: 0,
+			totalUsage: zeroUsage(),
+			totalJudgeUsage: zeroUsage(),
+			pairedContrasts: [],
+		};
 	}
 	const modes = new Set(rows.map((r) => r.mode));
 	const mode: SuiteMetrics["mode"] = modes.size === 1 ? [...modes][0] : "mixed";
@@ -120,53 +156,69 @@ export function computeMetrics(rows: readonly TrialRecord[], untestedTasks = 0, 
 		list.push(r);
 		byTask.set(r.taskId, list);
 	}
-	const counts = new Set([...byTask.values()].map((g) => g.length));
-	if (counts.size !== 1) {
-		throw new Error(`Expected balanced k across tasks, got counts: [${[...counts].join(", ")}].`);
+	const counts = [...byTask.values()].map((g) => g.length);
+	const maxK = Math.max(...counts);
+	const minK = Math.min(...counts);
+	const balanced = minK === maxK;
+	const plannedTrials = plannedTrialsOverride ?? byTask.size * maxK;
+
+	// Only include gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1 & pass^k.
+	const gradableRows = rows.filter((r) => !r.errored && !r.insufficientEvidence);
+	const gradableByTask = new Map<string, TrialRecord[]>();
+	for (const r of gradableRows) {
+		const list = gradableByTask.get(r.taskId) ?? [];
+		list.push(r);
+		gradableByTask.set(r.taskId, list);
 	}
-	const k = [...counts][0];
-	const samples = [...byTask.values()].map((group) => ({
-		p1: group.filter((r) => r.passed).length / group.length,
-		pk: group.every((r) => r.passed) ? 1 : 0,
-	}));
 
 	const rng = mulberry32(seed);
 	const draws = 1000;
-	const bootstrap = (pick: (s: { p1: number; pk: number }) => number): ScoreWithCI => {
+	const bootstrap = (samples: number[]): ScoreWithCI | null => {
+		if (samples.length === 0) return null;
 		const vals: number[] = [];
 		for (let i = 0; i < draws; i++) {
 			let sum = 0;
 			for (let j = 0; j < samples.length; j++) {
-				sum += pick(samples[Math.floor(rng() * samples.length)]);
+				sum += samples[Math.floor(rng() * samples.length)];
 			}
 			vals.push(sum / samples.length);
 		}
 		vals.sort((a, b) => a - b);
-		const mean = samples.reduce((acc, s) => acc + pick(s), 0) / samples.length;
+		const mean = samples.reduce((acc, s) => acc + s, 0) / samples.length;
 		return { value: mean, low: vals[24], high: vals[974] };
 	};
+
+	const p1Samples = [...gradableByTask.values()].map((group) => group.filter((r) => r.passed).length / group.length);
+	// For pass^k, strictly require ALL planned `maxK` trials to be present and gradable (never treat incomplete k as all-pass or all-fail).
+	const pkSamples = [...gradableByTask.values()]
+		.filter((group) => group.length === maxK)
+		.map((group) => (group.every((r) => r.passed) ? 1 : 0));
 
 	const failures: Record<string, number> = {};
 	let passedTrials = 0;
 	let failedTrials = 0;
 	let erroredTrials = 0;
+	let insufficientEvidenceTrials = 0;
+	let needsReviewTrials = 0;
 	let totalDurationMs = 0;
 	let totalUsage = zeroUsage();
 	let totalJudgeUsage = zeroUsage();
 
 	for (const r of rows) {
-		if (r.passed) passedTrials++;
+		if (r.insufficientEvidence) insufficientEvidenceTrials++;
 		else if (r.errored) erroredTrials++;
+		else if (r.passed) passedTrials++;
 		else failedTrials++;
+		if ((r.needsReview?.length ?? 0) > 0) needsReviewTrials++;
 		if (r.label) failures[r.label] = (failures[r.label] ?? 0) + 1;
 		totalDurationMs += r.durationMs;
 		totalUsage = addUsage(totalUsage, r.usage);
 		totalJudgeUsage = addUsage(totalJudgeUsage, r.judgeUsage);
 	}
 
-	// Paired contrast summary (control vs variant for same pair & index).
+	// Paired contrast summary (control vs variant for same pair & index; only gradable pairs).
 	const pairMap = new Map<string, Map<number, { control?: boolean; variant?: boolean }>>();
-	for (const r of rows) {
+	for (const r of gradableRows) {
 		if (!r.pair) continue;
 		const byIdx = pairMap.get(r.pair) ?? new Map<number, { control?: boolean; variant?: boolean }>();
 		const slot = byIdx.get(r.index) ?? {};
@@ -196,14 +248,20 @@ export function computeMetrics(rows: readonly TrialRecord[], untestedTasks = 0, 
 	return {
 		mode,
 		tasks: byTask.size,
-		k,
+		k: maxK,
+		balanced,
+		plannedTrials,
 		totalTrials: rows.length,
+		gradableTrials: gradableRows.length,
+		coverage: plannedTrials > 0 ? gradableRows.length / plannedTrials : 0,
 		passedTrials,
 		failedTrials,
 		erroredTrials,
+		insufficientEvidenceTrials,
 		untestedTasks,
-		pass1: bootstrap((s) => s.p1),
-		passK: bootstrap((s) => s.pk),
+		needsReviewTrials,
+		pass1: bootstrap(p1Samples),
+		passK: bootstrap(pkSamples),
 		failures,
 		avgDurationMs: Math.round(totalDurationMs / rows.length),
 		totalUsage,
@@ -214,6 +272,11 @@ export function computeMetrics(rows: readonly TrialRecord[], untestedTasks = 0, 
 
 function pct(v: number): string {
 	return `${(v * 100).toFixed(1)}%`;
+}
+
+function fmtScore(s: ScoreWithCI | null): string {
+	if (!s) return "N/A（分母为 0 或无完整 k）";
+	return `${pct(s.value)} (95% CI ${pct(s.low)} – ${pct(s.high)})`;
 }
 
 export interface RunReportData {
@@ -242,10 +305,11 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 提交：\`${data.commit}\``,
 		`- 被测模型：\`${data.model}\``,
 		`- 语义裁判：${data.graderModel ? `\`${data.graderModel}\`${data.sameModelGrader ? "（同型号隔离上下文，已在报告明示）" : ""}` : "未启用"}`,
-		`- 分母：${m.tasks} 题 × ${m.k} 次 = ${m.totalTrials} 条（通过 ${m.passedTrials} / 失败 ${m.failedTrials} / 异常阻塞 ${m.erroredTrials} / 未测 ${m.untestedTasks}）`,
+		`- 分母：计划 ${m.plannedTrials} / 实录 ${m.totalTrials} / 可判 ${m.gradableTrials}（覆盖率 ${pct(m.coverage)}${m.balanced ? "" : "，**k 不完整**"}）`,
+		`- 细分：通过 ${m.passedTrials} / 失败 ${m.failedTrials} / 环境或裁判异常 ${m.erroredTrials} / 证据不足或未支持 ${m.insufficientEvidenceTrials} / 未测 ${m.untestedTasks} / 待复核标记 ${m.needsReviewTrials}`,
 		"",
-		`> **pass^1**: ${pct(m.pass1.value)} (95% CI ${pct(m.pass1.low)} – ${pct(m.pass1.high)})`,
-		`> **pass^k**: ${pct(m.passK.value)} (95% CI ${pct(m.passK.low)} – ${pct(m.passK.high)})`,
+		`> **pass^1**: ${fmtScore(m.pass1)}`,
+		`> **pass^k**: ${fmtScore(m.passK)}`,
 		"",
 		`- 失败归因分布：${Object.entries(m.failures).map(([k, v]) => `${k}=${v}`).join("，") || "无"}`,
 		`- 平均时延：${m.avgDurationMs} ms`,

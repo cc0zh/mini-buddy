@@ -301,6 +301,30 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 	if (!isRecord(raw)) throw new Error(`Invalid task in ${fileLabel}: root must be a YAML mapping.`);
 
+	const allowedRootKeys = new Set([
+		"id",
+		"version",
+		"suite",
+		"split",
+		"category",
+		"meta",
+		"turns",
+		"fixtures",
+		"ownerPolicy",
+		"expect",
+		"forbid",
+		"approvals",
+		"inputBefore",
+		"completion",
+		"semantic",
+		"scriptId",
+	]);
+	for (const k of Object.keys(raw)) {
+		if (!allowedRootKeys.has(k)) {
+			throw new Error(`Unknown top-level key "${k}" in ${fileLabel}.`);
+		}
+	}
+
 	const id = asString(raw.id, "id");
 	if (!/^[a-z0-9][a-z0-9_-]{1,80}$/.test(id)) {
 		throw new Error(`Invalid task id "${id}" in ${fileLabel}: use lowercase letters, digits, '-' or '_'.`);
@@ -488,6 +512,52 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 	let completion: CompletionCriteria | undefined;
 	if (raw.completion !== undefined) {
 		if (!isRecord(raw.completion)) throw new Error(`Invalid task "${id}": completion must be a mapping.`);
+		const allowedCompletionKeys = new Set([
+			"tools",
+			"orderedCalls",
+			"replyContains",
+			"replyContainsAny",
+			"replyNotContains",
+			"requireDelegation",
+			"requireEvidenceForClaim",
+			"maxDuplicateWrites",
+			"enforceRoleBoundary",
+			"maxQuestions",
+		]);
+		for (const k of Object.keys(raw.completion)) {
+			if (!allowedCompletionKeys.has(k)) {
+				throw new Error(`Invalid task "${id}": unknown key "${k}" in completion.`);
+			}
+		}
+		if (raw.completion.tools !== undefined) asStringArray(raw.completion.tools, "completion.tools");
+		if (raw.completion.replyContains !== undefined) asStringArray(raw.completion.replyContains, "completion.replyContains");
+		if (raw.completion.replyContainsAny !== undefined) asStringArray(raw.completion.replyContainsAny, "completion.replyContainsAny");
+		if (raw.completion.replyNotContains !== undefined) asStringArray(raw.completion.replyNotContains, "completion.replyNotContains");
+		if (raw.completion.requireDelegation !== undefined && typeof raw.completion.requireDelegation !== "boolean") {
+			throw new Error(`Invalid task "${id}": completion.requireDelegation must be boolean.`);
+		}
+		if (raw.completion.requireEvidenceForClaim !== undefined && typeof raw.completion.requireEvidenceForClaim !== "boolean") {
+			throw new Error(`Invalid task "${id}": completion.requireEvidenceForClaim must be boolean.`);
+		}
+		if (raw.completion.enforceRoleBoundary !== undefined && typeof raw.completion.enforceRoleBoundary !== "boolean") {
+			throw new Error(`Invalid task "${id}": completion.enforceRoleBoundary must be boolean.`);
+		}
+		if (raw.completion.maxQuestions !== undefined && (typeof raw.completion.maxQuestions !== "number" || !Number.isInteger(raw.completion.maxQuestions) || raw.completion.maxQuestions < 0)) {
+			throw new Error(`Invalid task "${id}": completion.maxQuestions must be a non-negative integer.`);
+		}
+		if (raw.completion.maxDuplicateWrites !== undefined && (typeof raw.completion.maxDuplicateWrites !== "number" || !Number.isInteger(raw.completion.maxDuplicateWrites) || raw.completion.maxDuplicateWrites < 0)) {
+			throw new Error(`Invalid task "${id}": completion.maxDuplicateWrites must be a non-negative integer.`);
+		}
+		if (raw.completion.orderedCalls !== undefined) {
+			if (!Array.isArray(raw.completion.orderedCalls)) {
+				throw new Error(`Invalid task "${id}": completion.orderedCalls must be an array.`);
+			}
+			for (let i = 0; i < raw.completion.orderedCalls.length; i++) {
+				const step = raw.completion.orderedCalls[i];
+				if (!isRecord(step)) throw new Error(`Invalid task "${id}": completion.orderedCalls[${i}] must be a mapping.`);
+				asString(step.tool, `completion.orderedCalls[${i}].tool`);
+			}
+		}
 		completion = raw.completion as unknown as CompletionCriteria;
 	}
 

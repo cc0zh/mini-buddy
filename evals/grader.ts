@@ -94,11 +94,11 @@ export class SemanticJudge {
 	 * Calibrate judge on task's positive and negative control pair (plus injection defense on negative control).
 	 * Caches per taskId so repeated attempts don't waste HTTP budget.
 	 */
-	async calibrateTask(task: EvalTask): Promise<{ ok: boolean; reason?: string }> {
+	async calibrateTask(task: EvalTask): Promise<{ ok: boolean; transient?: boolean; reason?: string }> {
 		if (!task.semantic) return { ok: true };
 		const cached = this.calibrationCache.get(task.id);
 		if (cached !== undefined) {
-			return { ok: cached, reason: cached ? undefined : "cached calibration failure" };
+			return { ok: cached, reason: cached ? undefined : "cached definitive calibration failure" };
 		}
 		const [positive, negative] = task.semantic.calibration;
 		const rubric = task.semantic.rubric;
@@ -117,8 +117,8 @@ export class SemanticJudge {
 			this.calibrationCache.set(task.id, true);
 			return { ok: true };
 		} catch (err) {
-			this.calibrationCache.set(task.id, false);
-			return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+			// Do NOT cache transient HTTP/network/timeout/output errors permanently.
+			return { ok: false, transient: true, reason: err instanceof Error ? err.message : String(err) };
 		}
 	}
 

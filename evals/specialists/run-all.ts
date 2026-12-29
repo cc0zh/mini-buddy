@@ -39,7 +39,12 @@ export async function runSpecialists(only?: string[], outputDir?: string): Promi
 	if (outputDir) {
 		fs.mkdirSync(outputDir, { recursive: true });
 		fs.writeFileSync(path.join(outputDir, "specialists.json"), JSON.stringify(reports, null, 2), "utf8");
-		const lines = ["# 专项实验汇总", "", "> 注：专项实验直接调用真实产品模块（offline/loopback），用于验证机制不变量，不计入真实模型自主得分。", ""];
+		const lines = [
+			"# 专项实验汇总",
+			"",
+			"> 注：专项实验直接调用真实产品模块（offline/loopback），用于验证机制不变量与参数门控边界，**不计入真实模型自主得分**，也不等价于端到端真实业务整条验收。",
+			"",
+		];
 		for (const r of reports) {
 			lines.push(`## ${r.title} (\`${r.id}\`) — ${r.passed}/${r.total}`, "", `- 范围：${r.scope}`, `- 耗时：${r.durationMs} ms`, "", "| 用例 | 结果 | 详情 |", "|---|---|---|");
 			for (const c of r.cases) {
