@@ -137,6 +137,35 @@ export interface DecisionInputCheck {
 	evidencePreview?: string;
 }
 
+export interface TriggeredEventRecord {
+	id: string;
+	source: "event" | "timeline";
+	on: string;
+	action: string;
+	target?: string;
+	applied: boolean;
+	atClockMs: number;
+	causalEventSeq?: number;
+	detail?: string;
+}
+
+export interface UserBurdenMetrics {
+	/** Questions asked on tasks where clarification was explicitly expected (opportunity=1). */
+	necessaryQuestions: number;
+	/** Questions exceeding `maxQuestions` when `maxQuestions` is explicitly configured. */
+	avoidableQuestions: number;
+	/** Total questions where no expectation/limit opportunity was declared (NOT counted as annoyance). */
+	unknownOpportunityQuestions: number;
+	/** Duplicate identical notifications (same scheduleName + message delivered > 1 time). */
+	duplicateNotifications: number;
+	/** Empty/contradictory completion claims without supporting receipt. */
+	contradictoryClaims: number;
+	/** Approvals requested despite `approvals.mustNot`. */
+	unnecessaryApprovals: number;
+	/** Number of tasks where question-necessity opportunity was explicitly defined. */
+	questionOpportunities: number;
+}
+
 export interface TrialEvidence {
 	taskId: string;
 	mode: "live" | "offline-scripted";
@@ -145,8 +174,8 @@ export interface TrialEvidence {
 	startedAtMs: number;
 	finishedAtMs: number;
 	durationMs: number;
-	/** User turns actually delivered (with any mid-run steers). */
-	userInputs: Array<{ turn: number; text: string; steer?: string }>;
+	/** User turns actually delivered (with any mid-run steers and session switches). */
+	userInputs: Array<{ turn: number; text: string; steer?: string; sessionId?: string; newSession?: boolean }>;
 	/** Final text answers returned to the user (one per user turn). */
 	answers: string[];
 	finalAnswer: string;
@@ -165,6 +194,8 @@ export interface TrialEvidence {
 	memory: MemoryTraceEntry[];
 	schedules: ScheduleTraceEntry[];
 	notifications: NotificationTraceEntry[];
+	/** Dynamic world events & timeline steps actually executed during the trial. */
+	triggeredEvents?: TriggeredEventRecord[];
 	/** Cross-role tool exposure audit (to prove workers never received secretary-only tools). */
 	roleToolExposure: Record<string, string[]>;
 	/** Outbound model call records (sanitized, no raw prompts/credentials). */

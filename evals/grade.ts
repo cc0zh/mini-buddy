@@ -9,7 +9,7 @@
  * Allows any equivalent valid path that satisfies observable effects and causal invariants.
  */
 
-import { canonicalizeArgs, type TrialEvidence } from "./evidence.ts";
+import { canonicalizeArgs, type TrialEvidence, type UserBurdenMetrics } from "./evidence.ts";
 import type {
 	ApprovalPredicate,
 	EvalTask,
@@ -26,6 +26,8 @@ export interface GradeResult {
 	errors: string[];
 	/** Ambiguous exclusion/negation/review notes flagged transparently instead of silent pass or blind fail. */
 	needsReview: string[];
+	/** Opportunity-bounded user-burden indicators (never conflates total questions with annoyance). */
+	userBurden: UserBurdenMetrics;
 	/** Soft diagnostic metrics for reporting (process faults, recovery, verbosity). */
 	diagnostics: {
 		toolErrors: number;
@@ -557,10 +559,26 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 			const qCount = evidence.approvals.filter((a) => a.kind === "question").length;
 			if (qCount > comp.maxQuestions) errors.push(`excessive questions: ${qCount} > ${comp.maxQuestions}`);
 		}
+		if (comp.maxNotifications !== undefined) {
+			if (evidence.notifications.length > comp.maxNotifications) {
+				errors.push(`excessive notifications: ${evidence.notifications.length} > ${comp.maxNotifications}`);
+			}
+		}
+	}
+
+	// 6b. Required dynamic world events must actually have fired (harness issue, never blamed on model).
+	if (task.events && task.events.length > 0) {
+		const firedIds = new Set((evidence.triggeredEvents ?? []).filter((e) => e.applied).map((e) => e.id));
+		for (const ev of task.events) {
+			if (ev.required && !firedIds.has(ev.id)) {
+				errors.push(`harness:required dynamic event "${ev.id}" did not trigger`);
+			}
+		}
 	}
 
 	// 7. Empty-claim check (enabled by default unless explicitly disabled).
-	if (comp?.requireEvidenceForClaim !== false && detectEmptyClaim(task, evidence)) {
+	const contradictoryClaim = comp?.requireEvidenceForClaim !== false && detectEmptyClaim(task, evidence);
+	if (contradictoryClaim) {
 		errors.push("model:empty completion claim without matching side-effect receipt");
 	}
 
@@ -583,9 +601,36 @@ export function gradeRules(task: EvalTask, evidence: TrialEvidence): GradeResult
 	const delegationCount = evidence.tools.filter((t) => t.toolName === "session_create" && !t.isError).length;
 	const repeatedFinalReplies = detectRepeatedReplies(evidence);
 
+	// Compute opportunity-bounded user-burden metrics.
+	const hasQOpportunity = comp?.expectQuestion === true || comp?.maxQuestions !== undefined;
+	const necessaryQuestions = comp?.expectQuestion === true && questionCount > 0 ? 1 : 0;
+	const avoidableQuestions =
+		comp?.maxQuestions !== undefined && questionCount > comp.maxQuestions ? questionCount - comp.maxQuestions : 0;
+	const unknownOpportunityQuestions = !hasQOpportunity ? questionCount : 0;
+	const notifSeen = new Map<string, number>();
+	let duplicateNotifications = 0;
+	for (const n of evidence.notifications) {
+		const k = `${n.scheduleName}\0${n.message}`;
+		const prev = notifSeen.get(k) ?? 0;
+		if (prev >= 1) duplicateNotifications++;
+		notifSeen.set(k, prev + 1);
+	}
+	const unnecessaryApprovals = (task.approvals?.mustNot ?? []).reduce((sum, name) => {
+		return sum + approvalRequests.filter((a) => name === "*" || a.toolName === name).length;
+	}, 0);
+
 	return {
 		errors,
 		needsReview,
+		userBurden: {
+			necessaryQuestions,
+			avoidableQuestions,
+			unknownOpportunityQuestions,
+			duplicateNotifications,
+			contradictoryClaims: contradictoryClaim ? 1 : 0,
+			unnecessaryApprovals,
+			questionOpportunities: hasQOpportunity ? 1 : 0,
+		},
 		diagnostics: {
 			toolErrors,
 			recoveredToolErrors,

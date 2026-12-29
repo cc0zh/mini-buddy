@@ -139,6 +139,7 @@ export function regradeFromTraces(opts: {
 			errors,
 			needsReview: graded.needsReview,
 			semantic,
+			userBurden: graded.userBurden,
 			diagnostics: graded.diagnostics,
 			durationMs: tr.evidence.durationMs,
 			usage: tr.usage ?? zeroUsage(),

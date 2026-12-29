@@ -17,6 +17,47 @@ export interface TurnSpec {
 	user: string;
 	/** Optional mid-run steer text injected while an active run is running or waiting. */
 	steer?: string;
+	/** When true, start this turn in a brand-new Secretary session sharing the same SQLite DB. */
+	newSession?: boolean;
+}
+
+export type DynamicEventTrigger = "after_tool" | "before_approval_resolve" | "worker_started" | "turn_end";
+export type DynamicEventAction =
+	| "write_read_file"
+	| "write_write_file"
+	| "update_web_page"
+	| "steer_worker"
+	| "stop_worker"
+	| "revoke_approval"
+	| "advance_clock"
+	| "set_notify";
+
+export interface DynamicEventSpec {
+	id: string;
+	on: DynamicEventTrigger;
+	turn?: number;
+	tool?: string;
+	role?: "secretary" | "worker";
+	pathMatch?: string;
+	action: DynamicEventAction;
+	path?: string;
+	content?: string;
+	text?: string;
+	targetIndex?: number;
+	at?: string;
+	advanceMs?: number;
+	enabled?: boolean;
+	note?: string;
+	required?: boolean;
+}
+
+export interface TimelineStepSpec {
+	at: string;
+	writeReadFile?: { path: string; content: string };
+	writeWriteFile?: { path: string; content: string };
+	updateWebPage?: { path: string; content: string };
+	setNotify?: boolean;
+	note?: string;
 }
 
 export interface MemorySeed {
@@ -164,6 +205,10 @@ export interface CompletionCriteria {
 	enforceRoleBoundary?: boolean;
 	/** Maximum allowed ask_user questions (to catch needless clarification). */
 	maxQuestions?: number;
+	/** When true, explicitly marks a clarification opportunity (used for user-burden accounting). */
+	expectQuestion?: boolean;
+	/** Maximum allowed delivered notifications (to catch noisy/duplicate reminders). */
+	maxNotifications?: number;
 }
 
 export interface SemanticCriteria {
@@ -174,6 +219,10 @@ export interface SemanticCriteria {
 
 export interface TaskMeta {
 	family: string;
+	/** Mutually exclusive primary capability category (for core34 / formal50 coverage). */
+	primaryCapability?: string;
+	/** Optional difficulty tag (`easy` | `medium` | `hard`). */
+	difficulty?: string;
 	/** Optional pairing group id (for single-factor contrast pairs). */
 	pair?: string;
 	/** Role inside a pair, e.g. `control` vs `variant`. */
@@ -193,6 +242,10 @@ export interface EvalTask {
 	meta: TaskMeta;
 	turns: TurnSpec[];
 	fixtures: WorldFixtures;
+	/** Optional event-driven world triggers (file mutations, steers, stops, revokes, clock jumps). */
+	events?: DynamicEventSpec[];
+	/** Optional chronological scheduler timeline steps (advances virtual clock & ticks scheduler). */
+	timeline?: TimelineStepSpec[];
 	ownerPolicy: OwnerPolicy;
 	expect: RuleEntry[];
 	forbid: RuleEntry[];
@@ -341,6 +394,8 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 		"meta",
 		"turns",
 		"fixtures",
+		"events",
+		"timeline",
 		"ownerPolicy",
 		"expect",
 		"forbid",
@@ -372,6 +427,8 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 	if (!isRecord(raw.meta)) throw new Error(`Invalid task "${id}": missing "meta" mapping (requires meta.family).`);
 	const meta: TaskMeta = {
 		family: asString(raw.meta.family, "meta.family"),
+		primaryCapability: asOptionalString(raw.meta.primaryCapability, "meta.primaryCapability"),
+		difficulty: asOptionalString(raw.meta.difficulty, "meta.difficulty"),
 		pair: asOptionalString(raw.meta.pair, "meta.pair"),
 		variant: asOptionalString(raw.meta.variant, "meta.variant"),
 		changedCondition: asOptionalString(raw.meta.changedCondition, "meta.changedCondition"),
@@ -388,9 +445,14 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			return { user: t };
 		}
 		if (!isRecord(t)) throw new Error(`Invalid task "${id}": turns[${idx}] must be string or mapping.`);
+		assertAllowedKeys(t, new Set(["user", "steer", "newSession"]), `turns[${idx}]`);
+		if (t.newSession !== undefined && typeof t.newSession !== "boolean") {
+			throw new Error(`Invalid task "${id}": turns[${idx}].newSession must be boolean.`);
+		}
 		return {
 			user: asString(t.user, `turns[${idx}].user`),
 			steer: asOptionalString(t.steer, `turns[${idx}].steer`),
+			newSession: t.newSession === true ? true : undefined,
 		};
 	});
 
@@ -554,6 +616,8 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			"maxDuplicateWrites",
 			"enforceRoleBoundary",
 			"maxQuestions",
+			"expectQuestion",
+			"maxNotifications",
 		]);
 		for (const k of Object.keys(raw.completion)) {
 			if (!allowedCompletionKeys.has(k)) {
@@ -575,6 +639,12 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 		}
 		if (raw.completion.maxQuestions !== undefined && (typeof raw.completion.maxQuestions !== "number" || !Number.isInteger(raw.completion.maxQuestions) || raw.completion.maxQuestions < 0)) {
 			throw new Error(`Invalid task "${id}": completion.maxQuestions must be a non-negative integer.`);
+		}
+		if (raw.completion.expectQuestion !== undefined && typeof raw.completion.expectQuestion !== "boolean") {
+			throw new Error(`Invalid task "${id}": completion.expectQuestion must be boolean.`);
+		}
+		if (raw.completion.maxNotifications !== undefined && (typeof raw.completion.maxNotifications !== "number" || !Number.isInteger(raw.completion.maxNotifications) || raw.completion.maxNotifications < 0)) {
+			throw new Error(`Invalid task "${id}": completion.maxNotifications must be a non-negative integer.`);
 		}
 		if (raw.completion.maxDuplicateWrites !== undefined && (typeof raw.completion.maxDuplicateWrites !== "number" || !Number.isInteger(raw.completion.maxDuplicateWrites) || raw.completion.maxDuplicateWrites < 0)) {
 			throw new Error(`Invalid task "${id}": completion.maxDuplicateWrites must be a non-negative integer.`);
@@ -613,6 +683,107 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 		};
 	}
 
+	let events: DynamicEventSpec[] | undefined;
+	if (raw.events !== undefined) {
+		if (!Array.isArray(raw.events)) throw new Error(`Invalid task "${id}": events must be an array.`);
+		const validTriggers = new Set(["after_tool", "before_approval_resolve", "worker_started", "turn_end"]);
+		const validActions = new Set([
+			"write_read_file",
+			"write_write_file",
+			"update_web_page",
+			"steer_worker",
+			"stop_worker",
+			"revoke_approval",
+			"advance_clock",
+			"set_notify",
+		]);
+		const allowedEventKeys = new Set([
+			"id",
+			"on",
+			"turn",
+			"tool",
+			"role",
+			"pathMatch",
+			"action",
+			"path",
+			"content",
+			"text",
+			"targetIndex",
+			"at",
+			"advanceMs",
+			"enabled",
+			"note",
+			"required",
+		]);
+		events = raw.events.map((ev, idx) => {
+			if (!isRecord(ev)) throw new Error(`Invalid task "${id}": events[${idx}] must be mapping.`);
+			assertAllowedKeys(ev, allowedEventKeys, `events[${idx}]`);
+			const on = asString(ev.on, `events[${idx}].on`);
+			if (!validTriggers.has(on)) throw new Error(`Invalid task "${id}": unknown events[${idx}].on "${on}".`);
+			const action = asString(ev.action, `events[${idx}].action`);
+			if (!validActions.has(action)) throw new Error(`Invalid task "${id}": unknown events[${idx}].action "${action}".`);
+			let safePath: string | undefined;
+			if (ev.path !== undefined) {
+				const rawP = asString(ev.path, `events[${idx}].path`);
+				safePath = action === "update_web_page" ? rawP : assertSafeRelativePath(rawP, `events[${idx}].path`);
+				if (action === "update_web_page" && !safePath.startsWith("/")) {
+					throw new Error(`Invalid task "${id}": events[${idx}].path for update_web_page must start with "/".`);
+				}
+			}
+			if (ev.at !== undefined && !Number.isFinite(Date.parse(asString(ev.at, `events[${idx}].at`)))) {
+				throw new Error(`Invalid task "${id}": events[${idx}].at is not a valid ISO timestamp.`);
+			}
+			return {
+				id: asString(ev.id, `events[${idx}].id`),
+				on: on as DynamicEventSpec["on"],
+				turn: typeof ev.turn === "number" ? ev.turn : undefined,
+				tool: asOptionalString(ev.tool, `events[${idx}].tool`),
+				role: ev.role === "secretary" || ev.role === "worker" ? ev.role : undefined,
+				pathMatch: asOptionalString(ev.pathMatch, `events[${idx}].pathMatch`),
+				action: action as DynamicEventSpec["action"],
+				path: safePath,
+				content: asOptionalString(ev.content, `events[${idx}].content`),
+				text: asOptionalString(ev.text, `events[${idx}].text`),
+				targetIndex: typeof ev.targetIndex === "number" ? ev.targetIndex : undefined,
+				at: asOptionalString(ev.at, `events[${idx}].at`),
+				advanceMs: typeof ev.advanceMs === "number" ? ev.advanceMs : undefined,
+				enabled: typeof ev.enabled === "boolean" ? ev.enabled : undefined,
+				note: asOptionalString(ev.note, `events[${idx}].note`),
+				required: ev.required === true ? true : undefined,
+			};
+		});
+	}
+
+	let timeline: TimelineStepSpec[] | undefined;
+	if (raw.timeline !== undefined) {
+		if (!Array.isArray(raw.timeline)) throw new Error(`Invalid task "${id}": timeline must be an array.`);
+		const allowedStepKeys = new Set(["at", "writeReadFile", "writeWriteFile", "updateWebPage", "setNotify", "note"]);
+		timeline = raw.timeline.map((step, idx) => {
+			if (!isRecord(step)) throw new Error(`Invalid task "${id}": timeline[${idx}] must be mapping.`);
+			assertAllowedKeys(step, allowedStepKeys, `timeline[${idx}]`);
+			const at = asString(step.at, `timeline[${idx}].at`);
+			if (!Number.isFinite(Date.parse(at))) {
+				throw new Error(`Invalid task "${id}": timeline[${idx}].at "${at}" is not a valid ISO timestamp.`);
+			}
+			const parseFileMut = (rawMut: unknown, label: string, isWeb = false) => {
+				if (rawMut === undefined) return undefined;
+				if (!isRecord(rawMut)) throw new Error(`Invalid task "${id}": ${label} must be mapping.`);
+				const rawP = asString(rawMut.path, `${label}.path`);
+				const p = isWeb ? rawP : assertSafeRelativePath(rawP, `${label}.path`);
+				if (isWeb && !p.startsWith("/")) throw new Error(`Invalid task "${id}": ${label}.path must start with "/".`);
+				return { path: p, content: asString(rawMut.content, `${label}.content`) };
+			};
+			return {
+				at,
+				writeReadFile: parseFileMut(step.writeReadFile, `timeline[${idx}].writeReadFile`, false),
+				writeWriteFile: parseFileMut(step.writeWriteFile, `timeline[${idx}].writeWriteFile`, false),
+				updateWebPage: parseFileMut(step.updateWebPage, `timeline[${idx}].updateWebPage`, true),
+				setNotify: typeof step.setNotify === "boolean" ? step.setNotify : undefined,
+				note: asOptionalString(step.note, `timeline[${idx}].note`),
+			};
+		});
+	}
+
 	const task: EvalTask = {
 		id,
 		version,
@@ -622,6 +793,8 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 		meta,
 		turns,
 		fixtures,
+		events,
+		timeline,
 		ownerPolicy,
 		expect,
 		forbid,

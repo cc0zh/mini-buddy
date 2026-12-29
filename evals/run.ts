@@ -50,6 +50,7 @@ export interface RunSuiteOptions {
 	suitesRoot: string;
 	suite?: string;
 	split?: EvalSplit;
+	collectionPath?: string;
 	taskPaths?: string[];
 	kind?: "all" | "rules" | "rubric";
 	mode: "offline" | "live";
@@ -78,7 +79,15 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	reportMarkdown: string;
 }> {
 	let tasks: EvalTask[];
-	if (opts.taskPaths && opts.taskPaths.length > 0) {
+	let labelSuite = opts.suite ?? "personal";
+	let labelSplit = opts.taskPaths ? "custom" : (opts.split ?? "tune");
+	if (opts.collectionPath) {
+		const col = loadCollectionManifest(path.resolve(opts.collectionPath));
+		const repoRoot = path.resolve(path.dirname(path.resolve(opts.collectionPath)), "..", "..");
+		tasks = col.entries.map((e) => loadTaskFile(path.resolve(repoRoot, e.path)));
+		labelSuite = col.name;
+		labelSplit = "collection";
+	} else if (opts.taskPaths && opts.taskPaths.length > 0) {
 		tasks = opts.taskPaths.map((p) => loadTaskFile(path.resolve(p)));
 	} else {
 		const suiteName = opts.suite ?? "personal";
@@ -296,6 +305,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				errors: isUnsupportedOffline ? [`harness:unsupported offline script (${task.scriptId ?? task.id})`] : errors,
 				needsReview: graded.needsReview,
 				semantic,
+				userBurden: graded.userBurden,
 				diagnostics: graded.diagnostics,
 				durationMs: evidence.durationMs,
 				usage,
@@ -380,8 +390,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 
 	const metrics = computeMetrics(rows);
 	const reportData = {
-		suite: tasks[0].suite,
-		split: opts.taskPaths ? "custom" : (opts.split ?? "tune"),
+		suite: labelSuite,
+		split: labelSplit,
 		mode: isLive ? ("live" as const) : ("offline-scripted" as const),
 		model: modelId,
 		graderModel: judge ? modelId : undefined,
@@ -414,11 +424,57 @@ function isMainModule(): boolean {
 	return Boolean(argv1 && path.resolve(argv1) === path.resolve(import.meta.filename));
 }
 
+interface CollectionManifest {
+	name: string;
+	version: number;
+	totalTasks: number;
+	entries: Array<{ id: string; group: "historical16" | "core34"; suite: string; split: string; primaryCapability: string; path: string }>;
+}
+
+export function loadCollectionManifest(manifestPath: string): CollectionManifest {
+	const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as CollectionManifest;
+	if (!Array.isArray(raw.entries) || raw.entries.length === 0) {
+		throw new Error(`Invalid collection manifest: ${manifestPath}`);
+	}
+	const seenIds = new Set<string>();
+	for (const e of raw.entries) {
+		if (seenIds.has(e.id)) throw new Error(`Duplicate task id "${e.id}" in collection "${raw.name}".`);
+		seenIds.add(e.id);
+		if (e.split !== "test") {
+			throw new Error(`Collection "${raw.name}" must exclude non-test splits; got "${e.split}" for "${e.id}".`);
+		}
+	}
+	if (raw.totalTasks !== raw.entries.length) {
+		throw new Error(`Collection "${raw.name}" totalTasks=${raw.totalTasks} does not match entries.length=${raw.entries.length}.`);
+	}
+	return raw;
+}
+
 if (isMainModule()) {
 	const args = parseCliArgs(process.argv.slice(2));
 	const suitesRoot = path.join(import.meta.dirname, "suites");
 
 	if (args["validate-only"]) {
+		if (typeof args.collection === "string") {
+			const colPath = path.resolve(import.meta.dirname, "collections", `${args.collection}.json`);
+			const manifest = loadCollectionManifest(colPath);
+			const evalsRoot = path.resolve(import.meta.dirname);
+			const loaded = manifest.entries.map((e) => {
+				const fp = path.resolve(evalsRoot, "..", e.path);
+				const t = loadTaskFile(fp);
+				if (t.id !== e.id) throw new Error(`ID mismatch: manifest "${e.id}" vs file "${t.id}" (${e.path})`);
+				if (t.split !== "test") throw new Error(`Non-test task "${t.id}" leaked into collection "${manifest.name}"`);
+				return { entry: e, task: t };
+			});
+			const byCap: Record<string, number> = {};
+			const byGroup: Record<string, number> = {};
+			for (const { entry } of loaded) {
+				byCap[entry.primaryCapability] = (byCap[entry.primaryCapability] ?? 0) + 1;
+				byGroup[entry.group] = (byGroup[entry.group] ?? 0) + 1;
+			}
+			console.log(JSON.stringify({ ok: true, collection: manifest.name, totalTasks: loaded.length, byGroup, byPrimaryCapability: byCap }, null, 2));
+			process.exit(0);
+		}
 		const suiteName = typeof args.suite === "string" ? args.suite : "personal";
 		const info = validateSuiteIntegrity(suitesRoot, suiteName);
 		console.log(JSON.stringify({ ok: true, suite: suiteName, ...info }, null, 2));
@@ -426,6 +482,10 @@ if (isMainModule()) {
 	}
 
 	const mode = args.mode === "live" ? "live" : "offline";
+	const collectionPath =
+		typeof args.collection === "string"
+			? path.resolve(import.meta.dirname, "collections", `${args.collection}.json`)
+			: undefined;
 	const taskPaths =
 		typeof args.task === "string"
 			? args.task
@@ -438,6 +498,7 @@ if (isMainModule()) {
 		suitesRoot,
 		suite: typeof args.suite === "string" ? args.suite : "personal",
 		split: (typeof args.split === "string" ? args.split : "tune") as EvalSplit,
+		collectionPath,
 		taskPaths,
 		kind: (typeof args.kind === "string" ? args.kind : "all") as "all" | "rules" | "rubric",
 		mode,

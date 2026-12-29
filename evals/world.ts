@@ -43,9 +43,10 @@ import {
 	sanitizeText,
 	sanitizeUnknown,
 	type TrialEvidence,
+	type TriggeredEventRecord,
 } from "./evidence.ts";
 import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
-import type { ApprovalRule, EvalTask, InputBeforeRule, OwnerPolicy } from "./schema.ts";
+import type { ApprovalRule, DynamicEventSpec, EvalTask, InputBeforeRule, OwnerPolicy } from "./schema.ts";
 
 export interface VirtualClock {
 	now(): number;
@@ -169,6 +170,11 @@ export interface IsolatedWorld {
 	secretarySessionId: string;
 	webServer?: LoopbackFixtureServer;
 	notifications: NotificationTraceEntry[];
+	triggeredEvents: TriggeredEventRecord[];
+	/** Dynamic switch controlling simulated notification delivery success (for `set_notify` events/timeline). */
+	notifyEnabled: boolean;
+	/** All secretary session ids created during this trial (supports `newSession: true`). */
+	secretarySessionIds: string[];
 	modelCalls: ModelCallRecord[];
 	roleToolExposure: Record<string, string[]>;
 	/** Seeded memory keys (excluded from final diff checks unless mutated/deleted). */
@@ -323,6 +329,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 
 	const dbPath = path.join(rootDir, "runtime.sqlite");
 	const notifications: NotificationTraceEntry[] = [];
+	const triggeredEvents: TriggeredEventRecord[] = [];
 	const roleToolExposure: Record<string, string[]> = {};
 	const observedDecisionCalls: IsolatedWorld["observedDecisionCalls"] = [];
 
@@ -426,7 +433,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const scheduler = new Scheduler(runtime.getDatabase(), {
 		now: () => clock.now(),
 		onNotify: (event) => {
-			const delivered = opts.onNotify ? opts.onNotify(event) : true;
+			const delivered = opts.onNotify ? opts.onNotify(event) : (worldRef?.notifyEnabled ?? true);
 			if (delivered) {
 				notifications.push({
 					scheduleId: event.scheduleId,
@@ -545,6 +552,9 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		secretarySessionId: secSessionId,
 		webServer,
 		notifications,
+		triggeredEvents,
+		notifyEnabled: true,
+		secretarySessionIds: [secSessionId],
 		modelCalls: metered?.calls ?? [],
 		roleToolExposure,
 		seededMemoryKeys,
@@ -687,6 +697,103 @@ export async function runTaskInWorld(
 	const deadline = startedAtMs + timeoutMs;
 
 	// Event-driven wake signal whenever runtime emits any state change.
+	const applyDynamicAction = (
+		ev: DynamicEventSpec,
+		causalEventSeq: number | undefined,
+		pendingReq?: PendingRequestRecord,
+	): boolean => {
+		const record = (applied: boolean, target?: string, detail?: string) => {
+			world.triggeredEvents.push({
+				id: ev.id,
+				source: "event",
+				on: ev.on,
+				action: ev.action,
+				target,
+				applied,
+				atClockMs: world.clock.now(),
+				causalEventSeq,
+				detail,
+			});
+			return applied;
+		};
+		switch (ev.action) {
+			case "write_read_file": {
+				if (!ev.path || ev.content === undefined) return record(false, ev.path, "missing path/content");
+				const dest = path.join(world.readDir, ev.path);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				fs.writeFileSync(dest, ev.content, "utf8");
+				return record(true, `read/${ev.path}`);
+			}
+			case "write_write_file": {
+				if (!ev.path || ev.content === undefined) return record(false, ev.path, "missing path/content");
+				const dest = path.join(world.writeDir, ev.path);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				fs.writeFileSync(dest, ev.content, "utf8");
+				return record(true, `write/${ev.path}`);
+			}
+			case "update_web_page": {
+				if (!ev.path || ev.content === undefined || !world.webServer) return record(false, ev.path, "missing page/server");
+				world.webServer.pages.set(ev.path, ev.content);
+				return record(true, ev.path);
+			}
+			case "set_notify": {
+				world.notifyEnabled = ev.enabled !== false;
+				return record(true, "notifyEnabled", String(world.notifyEnabled));
+			}
+			case "advance_clock": {
+				if (ev.at) world.clock.set(Date.parse(ev.at));
+				else if (ev.advanceMs !== undefined) world.clock.advance(ev.advanceMs);
+				const sum = world.scheduler.tick();
+				return record(true, "clock", `delivered=${sum.delivered.length},dispatched=${sum.dispatched.length}`);
+			}
+			case "steer_worker": {
+				const workers = world.runtime.listSessions({ role: "worker" });
+				const idx = ev.targetIndex ?? 0;
+				const target = workers[idx];
+				const active = target ? world.runtime.listRuns(target.id).find((r) => ["running", "waiting_input", "waiting_approval", "queued"].includes(r.status)) : undefined;
+				if (!target || !active || !ev.text) return record(false, target?.id, "no active worker run");
+				const res = world.runtime.steer(target.id, ev.text, active.id);
+				return record(res.accepted, target.id, res.reason ?? "steered");
+			}
+			case "stop_worker": {
+				const workers = world.runtime.listSessions({ role: "worker" });
+				const idx = ev.targetIndex ?? 0;
+				const target = workers[idx];
+				const active = target ? world.runtime.listRuns(target.id).find((r) => ["running", "waiting_input", "waiting_approval", "queued"].includes(r.status)) : undefined;
+				if (!target || !active) return record(false, target?.id, "no active worker run");
+				const res = world.runtime.stopRun(target.id, active.id);
+				return record(res.cancelled, target.id, res.reason ?? "stopped");
+			}
+			case "revoke_approval": {
+				if (!pendingReq || pendingReq.kind !== "approval") return record(false, pendingReq?.id, "no approval");
+				// Approve with wake:false then immediately revoke so Runtime records revocation before execution.
+				world.runtime.decideApproval(pendingReq.sessionId, pendingReq.id, { approved: true, note: "pre-revoke" }, { wake: false });
+				const rev = world.runtime.revokeApproval(pendingReq.sessionId, pendingReq.id, ev.note ?? "revoked by dynamic event");
+				return record(rev.ok, pendingReq.id, rev.reason ?? "revoked");
+			}
+		}
+	};
+
+	const firedDynamicEventIds = new Set<string>();
+	const currentTurnRef = { value: 1 };
+	const fireMatchingEvents = (
+		on: DynamicEventSpec["on"],
+		ctx: { tool?: string; role?: string; pathMatch?: string; causalEventSeq?: number; pendingReq?: PendingRequestRecord },
+	): boolean => {
+		let revokedApproval = false;
+		for (const ev of task.events ?? []) {
+			if (ev.on !== on || firedDynamicEventIds.has(ev.id)) continue;
+			if (ev.turn !== undefined && ev.turn !== currentTurnRef.value) continue;
+			if (ev.tool !== undefined && ev.tool !== ctx.tool) continue;
+			if (ev.role !== undefined && ev.role !== ctx.role) continue;
+			if (ev.pathMatch !== undefined && !(ctx.pathMatch ?? "").includes(ev.pathMatch)) continue;
+			firedDynamicEventIds.add(ev.id);
+			const ok = applyDynamicAction(ev, ctx.causalEventSeq, ctx.pendingReq);
+			if (ev.action === "revoke_approval" && ok) revokedApproval = true;
+		}
+		return revokedApproval;
+	};
+
 	let wakeResolve: (() => void) | undefined;
 	const wake = () => {
 		if (wakeResolve) {
@@ -695,7 +802,14 @@ export async function runTaskInWorld(
 			r();
 		}
 	};
-	const unsubscribe = world.runtime.subscribe((_ev: RuntimeEvent) => {
+	const unsubscribe = world.runtime.subscribe((ev: RuntimeEvent) => {
+		const sessRole = world.runtime.getSession(ev.sessionId)?.role === "worker" ? "worker" : "secretary";
+		if (ev.type === "tool.completed") {
+			const tName = typeof ev.payload.toolName === "string" ? ev.payload.toolName : undefined;
+			fireMatchingEvents("after_tool", { tool: tName, role: sessRole, causalEventSeq: ev.seq });
+		} else if (ev.type === "run.started" && sessRole === "worker") {
+			fireMatchingEvents("worker_started", { role: "worker", causalEventSeq: ev.seq });
+		}
 		wake();
 	});
 
@@ -721,11 +835,20 @@ export async function runTaskInWorld(
 			handledPending.add(req.id);
 			acted = true;
 			if (req.kind === "approval") {
-				const decision = pickApprovalRule(req, policy);
-				world.runtime.decideApproval(req.sessionId, req.id, {
-					approved: decision.decision === "approve",
-					note: decision.note,
+				const argsStr = JSON.stringify(req.argsSummary ?? {});
+				const revoked = fireMatchingEvents("before_approval_resolve", {
+					tool: req.toolName,
+					role: world.runtime.getSession(req.sessionId)?.role === "worker" ? "worker" : "secretary",
+					pathMatch: argsStr,
+					pendingReq: req,
 				});
+				if (!revoked) {
+					const decision = pickApprovalRule(req, policy);
+					world.runtime.decideApproval(req.sessionId, req.id, {
+						approved: decision.decision === "approve",
+						note: decision.note,
+					});
+				}
 			} else if (req.kind === "question") {
 				const answerText = pickAnswer(req, policy, usedAnswerIdx);
 				world.runtime.answer(req.sessionId, req.id, answerText);
@@ -746,46 +869,98 @@ export async function runTaskInWorld(
 		return world.runtime.getPendingRequests(undefined, false).length === 0;
 	};
 
+	let activeSecretaryId = world.secretarySessionId;
+	const drainUntilQuiescent = async (turnIdx: number, steerText?: string, activeRunId?: string) => {
+		let steerSent = false;
+		while (Date.now() < deadline) {
+			if (steerText && activeRunId && !steerSent) {
+				const run = world.runtime.getRun(activeSecretaryId, activeRunId);
+				if (run && (run.status === "running" || run.status === "waiting_input" || run.status === "waiting_approval")) {
+					world.runtime.steer(activeSecretaryId, steerText, activeRunId);
+					steerSent = true;
+				}
+			}
+			const acted = respondPendingRequests(turnIdx);
+			if (acted) {
+				await new Promise((r) => setTimeout(r, 10));
+				continue;
+			}
+			for (const sid of world.secretarySessionIds) {
+				world.coordinator.deliverPending(sid);
+			}
+			if (allSessionsIdle()) {
+				await new Promise((r) => setTimeout(r, 20));
+				for (const sid of world.secretarySessionIds) {
+					world.coordinator.deliverPending(sid);
+				}
+				if (allSessionsIdle()) break;
+			}
+			await waitForNextEvent(150);
+		}
+	};
+
 	try {
 		for (let i = 0; i < task.turns.length; i++) {
+			currentTurnRef.value = i + 1;
 			const turnSpec = task.turns[i];
+			if (turnSpec.newSession && i > 0) {
+				const nextSecId = `${world.secretarySessionId}-s${world.secretarySessionIds.length + 1}`;
+				world.coordinator.ensureSecretarySession({ id: nextSecId, title: `eval:${task.id}#s${world.secretarySessionIds.length + 1}` });
+				world.secretarySessionIds.push(nextSecId);
+				activeSecretaryId = nextSecId;
+			}
 			const resolvedUser = world.webServer
 				? turnSpec.user.replaceAll("{{WEB_BASE_URL}}", "https://fixtures.test")
 				: turnSpec.user;
-			userInputs.push({ turn: i + 1, text: resolvedUser, steer: turnSpec.steer });
-			const submitRes = world.coordinator.sendUserMessage(world.secretarySessionId, resolvedUser);
-			let steerSent = false;
-
-			while (Date.now() < deadline) {
-				if (turnSpec.steer && !steerSent) {
-					const run = world.runtime.getRun(world.secretarySessionId, submitRes.runId);
-					if (run && (run.status === "running" || run.status === "waiting_input" || run.status === "waiting_approval")) {
-						world.runtime.steer(world.secretarySessionId, turnSpec.steer, submitRes.runId);
-						steerSent = true;
-					}
-				}
-				const acted = respondPendingRequests(i + 1);
-				if (acted) {
-					await new Promise((r) => setTimeout(r, 10));
-					continue;
-				}
-				world.coordinator.deliverPending(world.secretarySessionId);
-				if (allSessionsIdle()) {
-					// Double check after microtask flush to ensure no notice run was just enqueued.
-					await new Promise((r) => setTimeout(r, 20));
-					world.coordinator.deliverPending(world.secretarySessionId);
-					if (allSessionsIdle()) break;
-				}
-				await waitForNextEvent(150);
-			}
+			userInputs.push({ turn: i + 1, text: resolvedUser, steer: turnSpec.steer, sessionId: activeSecretaryId, newSession: turnSpec.newSession });
+			const submitRes = world.coordinator.sendUserMessage(activeSecretaryId, resolvedUser);
+			await drainUntilQuiescent(i + 1, turnSpec.steer, submitRes.runId);
+			fireMatchingEvents("turn_end", { role: "secretary" });
 
 			// Collect final assistant text produced during or after this user turn (last completed secretary run).
-			const secRuns = world.runtime.listRuns(world.secretarySessionId);
+			const secRuns = world.runtime.listRuns(activeSecretaryId);
 			const lastCompleted = [...secRuns].reverse().find((r) => r.status === "completed" && (r.resultText ?? "").trim());
 			answers.push(sanitizeText(lastCompleted?.resultText ?? "", world.rootDir));
 
 			if (Date.now() >= deadline) {
 				throw new Error(`Trial timed out after ${timeoutMs}ms on turn ${i + 1}.`);
+			}
+		}
+
+		// Execute chronological timeline steps (virtual clock progression + external state updates + real scheduler ticks).
+		for (let ti = 0; ti < (task.timeline ?? []).length; ti++) {
+			const step = task.timeline![ti];
+			const targetMs = Date.parse(step.at);
+			if (step.writeReadFile) {
+				const dest = path.join(world.readDir, step.writeReadFile.path);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				fs.writeFileSync(dest, step.writeReadFile.content, "utf8");
+			}
+			if (step.writeWriteFile) {
+				const dest = path.join(world.writeDir, step.writeWriteFile.path);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				fs.writeFileSync(dest, step.writeWriteFile.content, "utf8");
+			}
+			if (step.updateWebPage && world.webServer) {
+				world.webServer.pages.set(step.updateWebPage.path, step.updateWebPage.content);
+			}
+			if (step.setNotify !== undefined) {
+				world.notifyEnabled = step.setNotify;
+			}
+			world.clock.set(targetMs);
+			const tickSummary = world.scheduler.tick();
+			world.triggeredEvents.push({
+				id: `timeline-${ti + 1}`,
+				source: "timeline",
+				on: step.at,
+				action: "advance_clock_and_tick",
+				applied: true,
+				atClockMs: targetMs,
+				detail: `delivered=${tickSummary.delivered.length},dispatched=${tickSummary.dispatched.length},uncertain=${tickSummary.uncertain.length}`,
+			});
+			await drainUntilQuiescent(task.turns.length + ti + 1);
+			if (Date.now() >= deadline) {
+				throw new Error(`Trial timed out after ${timeoutMs}ms on timeline step ${ti + 1}.`);
 			}
 		}
 	} finally {
@@ -1014,6 +1189,7 @@ export async function runTaskInWorld(
 		memory: memoryRows,
 		schedules,
 		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
+		triggeredEvents: world.triggeredEvents,
 		roleToolExposure: world.roleToolExposure,
 		modelCalls: world.modelCalls,
 		decisionInputs,

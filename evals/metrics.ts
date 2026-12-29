@@ -7,6 +7,7 @@
  */
 
 import type { FailureLabel } from "./attribution.ts";
+import type { UserBurdenMetrics } from "./evidence.ts";
 import type { GradeResult } from "./grade.ts";
 import type { SemanticVerdict } from "./grader.ts";
 import type { UsageTotals } from "./model.ts";
@@ -46,6 +47,7 @@ export interface TrialRecord {
 	errors: string[];
 	needsReview?: string[];
 	semantic: SemanticVerdict;
+	userBurden?: UserBurdenMetrics;
 	diagnostics: GradeResult["diagnostics"];
 	durationMs: number;
 	usage: UsageTotals;
@@ -79,6 +81,7 @@ export interface SuiteMetrics {
 	avgDurationMs: number;
 	totalUsage: UsageTotals;
 	totalJudgeUsage: UsageTotals;
+	userBurdenTotals?: UserBurdenMetrics;
 	pairedContrasts: Array<{
 		pair: string;
 		controlPass: number;
@@ -226,6 +229,16 @@ export function computeMetrics(
 	let totalDurationMs = 0;
 	let totalUsage = zeroUsage();
 	let totalJudgeUsage = zeroUsage();
+	let hasBurden = false;
+	const userBurdenTotals: UserBurdenMetrics = {
+		necessaryQuestions: 0,
+		avoidableQuestions: 0,
+		unknownOpportunityQuestions: 0,
+		duplicateNotifications: 0,
+		contradictoryClaims: 0,
+		unnecessaryApprovals: 0,
+		questionOpportunities: 0,
+	};
 
 	for (const r of rows) {
 		if (r.insufficientEvidence) insufficientEvidenceTrials++;
@@ -237,6 +250,16 @@ export function computeMetrics(
 		totalDurationMs += r.durationMs;
 		totalUsage = addUsage(totalUsage, r.usage);
 		totalJudgeUsage = addUsage(totalJudgeUsage, r.judgeUsage);
+		if (r.userBurden) {
+			hasBurden = true;
+			userBurdenTotals.necessaryQuestions += r.userBurden.necessaryQuestions;
+			userBurdenTotals.avoidableQuestions += r.userBurden.avoidableQuestions;
+			userBurdenTotals.unknownOpportunityQuestions += r.userBurden.unknownOpportunityQuestions;
+			userBurdenTotals.duplicateNotifications += r.userBurden.duplicateNotifications;
+			userBurdenTotals.contradictoryClaims += r.userBurden.contradictoryClaims;
+			userBurdenTotals.unnecessaryApprovals += r.userBurden.unnecessaryApprovals;
+			userBurdenTotals.questionOpportunities += r.userBurden.questionOpportunities;
+		}
 	}
 
 	// Paired contrast summary (control vs variant for same pair & index; only gradable pairs).
@@ -289,6 +312,7 @@ export function computeMetrics(
 		avgDurationMs: Math.round(totalDurationMs / rows.length),
 		totalUsage,
 		totalJudgeUsage,
+		...(hasBurden ? { userBurdenTotals } : {}),
 		pairedContrasts,
 	};
 }
@@ -353,6 +377,13 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 请求统计（被测）：requests=${m.totalUsage.requests}, failed=${m.totalUsage.failedRequests}, input=${m.totalUsage.inputTokens}, cached=${m.totalUsage.cacheReadTokens}, output=${m.totalUsage.outputTokens}, longCacheFields=${m.totalUsage.longCacheFieldCount}`,
 		`- 请求统计（裁判/校准）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}`,
 	];
+
+	if (m.userBurdenTotals) {
+		const b = m.userBurdenTotals;
+		lines.push(
+			`- 用户负担观测（机会分母 questionOpportunities=${b.questionOpportunities}）：必要请示=${b.necessaryQuestions}，可避免超额提问=${b.avoidableQuestions}，未定义机会提问=${b.unknownOpportunityQuestions}，重复通知=${b.duplicateNotifications}，矛盾/虚报=${b.contradictoryClaims}，违禁审批请求=${b.unnecessaryApprovals}`,
+		);
+	}
 
 	if (data.skipped.length > 0) {
 		lines.push(`- 跳过项：${data.skipped.join(", ")}`);
