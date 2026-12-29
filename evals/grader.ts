@@ -11,7 +11,7 @@ import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.
 import type { EvalTask } from "./schema.ts";
 
 export interface SemanticVerdict {
-	status: "pass" | "fail" | "blocked_calibration" | "error" | "skipped";
+	status: "pass" | "fail" | "unknown" | "not_triggered" | "blocked_calibration" | "error" | "skipped";
 	rawVerdict?: string;
 	reason?: string;
 	calibrationPassed?: boolean;
@@ -109,8 +109,12 @@ export class SemanticJudge {
 		if (inflight) {
 			return inflight;
 		}
-		const [positive, negative] = task.semantic.calibration;
+		const cal = task.semantic.calibration;
 		const rubric = task.semantic.rubric;
+		if (!cal || !rubric) {
+			return { ok: false, reason: "structured semantic criteria require V2 judge (M2)" };
+		}
+		const [positive, negative] = cal;
 		const run = (async (): Promise<{ ok: boolean; transient?: boolean; reason?: string }> => {
 			try {
 				const posVerdict = await this.askBinary(rubric, positive, "calibration", onCall);
@@ -155,6 +159,17 @@ export class SemanticJudge {
 					status: "blocked_calibration",
 					calibrationPassed: false,
 					reason: `grader:calibration failed (${cal.reason})`,
+					sameModelGrader: this.config.sameModelGrader,
+				},
+				calls,
+			};
+		}
+		if (!task.semantic.rubric) {
+			return {
+				verdict: {
+					status: "error",
+					calibrationPassed: false,
+					reason: "grader:structured semantic criteria require V2 judge (M2)",
 					sameModelGrader: this.config.sameModelGrader,
 				},
 				calls,

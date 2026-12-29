@@ -423,6 +423,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				needsReview: graded.needsReview,
 				semantic,
 				userBurden: graded.userBurden,
+				eventStats: graded.eventStats,
+				missingTurnReply: graded.missingTurnReply,
 				diagnostics: graded.diagnostics,
 				durationMs: evidence.durationMs,
 				usage,

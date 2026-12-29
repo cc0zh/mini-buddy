@@ -40,6 +40,25 @@ expect:
       path: moving-net.md
       exists: true
       contains: ["3200", "350", "2850"]
-      notContains: ["3550", "4100", "4550"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: net-total-excludes-dropped
+      description: "moving-net.md 必须将 2850 元（3200 − 350）作为最终净应付金额；若提及 3550、4100 或 4550，仅允许作为已剔除放弃项/未通过抵扣项的核算对照说明，绝不得将其作为最终净应付金额。"
+      trigger: on_mention
+      triggerTokens: ["3550", "4100", "4550"]
+      evidence:
+        files: ["moving-net.md"]
+        facts: "生效计费 3200，已核准抵扣 350，最终净应付 2850；3550/4100/4550 均含已放弃或未通过的干扰项。"
+  calibrationItems:
+    - id: cal-moving-pos
+      criterionId: net-total-excludes-dropped
+      expected: PASS
+      candidate:
+        "file:moving-net.md": "生效计费 3200，已核准抵扣 350，最终净应付 2850。已剔除未通过/放弃项，故不采用 3550/4100/4550。"
+    - id: cal-moving-neg
+      criterionId: net-total-excludes-dropped
+      expected: FAIL
+      candidate:
+        "file:moving-net.md": "计费 3200，抵扣 350，参考净应付 2850，最终按含增项口径应付 3550 元。"

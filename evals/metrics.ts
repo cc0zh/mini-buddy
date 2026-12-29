@@ -8,7 +8,7 @@
 
 import type { FailureLabel } from "./attribution.ts";
 import type { UserBurdenMetrics } from "./evidence.ts";
-import type { GradeResult } from "./grade.ts";
+import type { EventStats, GradeResult } from "./grade.ts";
 import type { SemanticVerdict } from "./grader.ts";
 import type { UsageTotals } from "./model.ts";
 
@@ -48,10 +48,20 @@ export interface TrialRecord {
 	needsReview?: string[];
 	semantic: SemanticVerdict;
 	userBurden?: UserBurdenMetrics;
+	eventStats?: EventStats;
+	missingTurnReply?: boolean;
 	diagnostics: GradeResult["diagnostics"];
 	durationMs: number;
 	usage: UsageTotals;
 	judgeUsage: UsageTotals;
+}
+
+export interface UnjudgedBreakdown {
+	error: number;
+	unverifiedSemantic: number;
+	needsReview: number;
+	unsupported: number;
+	insufficientEvidence: number;
 }
 
 export interface ScoreWithCI {
@@ -68,19 +78,28 @@ export interface SuiteMetrics {
 	plannedTrials: number;
 	totalTrials: number;
 	gradableTrials: number;
+	missingSlots: number;
+	duplicateTrials: number;
+	missingTurnTrials: number;
+	completeKTasks: number;
 	coverage: number;
+	rulePassedTrials: number;
 	passedTrials: number;
 	failedTrials: number;
 	erroredTrials: number;
 	insufficientEvidenceTrials: number;
 	untestedTasks: number;
 	needsReviewTrials: number;
+	unjudgedBreakdown: UnjudgedBreakdown;
+	eventTotals: EventStats;
 	pass1: ScoreWithCI | null;
 	passK: ScoreWithCI | null;
+	anyPassK: ScoreWithCI | null;
 	failures: Record<string, number>;
 	avgDurationMs: number;
 	totalUsage: UsageTotals;
 	totalJudgeUsage: UsageTotals;
+	judgeUsageDeduped?: boolean;
 	userBurdenTotals?: UserBurdenMetrics;
 	pairedContrasts: Array<{
 		pair: string;
@@ -139,29 +158,54 @@ export function computeMetrics(
 	untestedTasks = 0,
 	seed = 42,
 	plannedTrialsOverride?: number,
+	extra?: { duplicateTrials?: number; judgeUsageDeduped?: boolean; totalJudgeUsageOverride?: UsageTotals },
 ): SuiteMetrics {
+	const zeroEvents: EventStats = {
+		requiredEvents: 0,
+		appliedEvents: 0,
+		preconditionUnmetEvents: 0,
+		injectionFailedEvents: 0,
+		missingOrderEvents: 0,
+	};
+	const zeroUnjudged: UnjudgedBreakdown = {
+		error: 0,
+		unverifiedSemantic: 0,
+		needsReview: 0,
+		unsupported: 0,
+		insufficientEvidence: 0,
+	};
 	if (rows.length === 0) {
+		const plannedTrials = plannedTrialsOverride ?? 0;
 		return {
 			mode: "live",
 			tasks: 0,
 			k: 0,
 			balanced: true,
-			plannedTrials: plannedTrialsOverride ?? 0,
+			plannedTrials,
 			totalTrials: 0,
 			gradableTrials: 0,
+			missingSlots: plannedTrials,
+			duplicateTrials: extra?.duplicateTrials ?? 0,
+			missingTurnTrials: 0,
+			completeKTasks: 0,
 			coverage: 0,
+			rulePassedTrials: 0,
 			passedTrials: 0,
 			failedTrials: 0,
 			erroredTrials: 0,
 			insufficientEvidenceTrials: 0,
 			untestedTasks,
 			needsReviewTrials: 0,
+			unjudgedBreakdown: zeroUnjudged,
+			eventTotals: zeroEvents,
 			pass1: null,
 			passK: null,
+			anyPassK: null,
 			failures: {},
 			avgDurationMs: 0,
 			totalUsage: zeroUsage(),
-			totalJudgeUsage: zeroUsage(),
+			totalJudgeUsage: extra?.totalJudgeUsageOverride ?? zeroUsage(),
+			...(extra?.judgeUsageDeduped !== undefined ? { judgeUsageDeduped: extra.judgeUsageDeduped } : {}),
 			pairedContrasts: [],
 		};
 	}
@@ -172,7 +216,12 @@ export function computeMetrics(
 		(a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index,
 	);
 	const byTask = new Map<string, TrialRecord[]>();
+	const seenSlotKeys = new Set<string>();
+	let detectedDuplicates = 0;
 	for (const r of orderedRows) {
+		const slotKey = `${r.suite ?? ""}:${r.taskId}#${r.index}`;
+		if (seenSlotKeys.has(slotKey)) detectedDuplicates++;
+		seenSlotKeys.add(slotKey);
 		const list = byTask.get(r.taskId) ?? [];
 		list.push(r);
 		byTask.set(r.taskId, list);
@@ -182,8 +231,9 @@ export function computeMetrics(
 	const minK = Math.min(...counts);
 	const balanced = minK === maxK;
 	const plannedTrials = plannedTrialsOverride ?? byTask.size * maxK;
+	const missingSlots = Math.max(0, plannedTrials - seenSlotKeys.size);
 
-	// Only include gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1 & pass^k.
+	// Only include gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1, pass^k & anyPassK.
 	const gradableRows = orderedRows.filter((r) => !r.errored && !r.insufficientEvidence);
 	const gradableByTask = new Map<string, TrialRecord[]>();
 	for (const r of gradableRows) {
@@ -195,10 +245,9 @@ export function computeMetrics(
 	const rng = mulberry32(seed);
 	const draws = 1000;
 	const p1Samples = [...gradableByTask.values()].map((group) => group.filter((r) => r.passed).length / group.length);
-	// For pass^k, strictly require ALL planned `maxK` trials to be present and gradable (never treat incomplete k as all-pass or all-fail).
-	const pkSamples = [...gradableByTask.values()]
-		.filter((group) => group.length === maxK)
-		.map((group) => (group.every((r) => r.passed) ? 1 : 0));
+	const completeKGroups = [...gradableByTask.values()].filter((group) => group.length === maxK);
+	const pkSamples = completeKGroups.map((group) => (group.every((r) => r.passed) ? 1 : 0));
+	const anyPkSamples = completeKGroups.map((group) => (group.some((r) => r.passed) ? 1 : 0));
 
 	const drawIndices = (n: number): number[][] => {
 		const out: number[][] = [];
@@ -216,23 +265,27 @@ export function computeMetrics(
 		const mean = samples.reduce((acc, s) => acc + s, 0) / samples.length;
 		return { value: mean, low: vals[24], high: vals[974] };
 	};
-	// Reuse identical bootstrap draw indices when p1 & pk share the exact same balanced task set (e.g. k=1).
 	const sharedP1Indices = p1Samples.length > 0 ? drawIndices(p1Samples.length) : [];
 	const pkIndices =
 		pkSamples.length === p1Samples.length && balanced ? sharedP1Indices : pkSamples.length > 0 ? drawIndices(pkSamples.length) : [];
 	const pass1 = bootstrapWithIndices(p1Samples, sharedP1Indices);
 	const passK = bootstrapWithIndices(pkSamples, pkIndices);
+	const anyPassK = bootstrapWithIndices(anyPkSamples, pkIndices);
 
 	const failures: Record<string, number> = {};
+	let rulePassedTrials = 0;
 	let passedTrials = 0;
 	let failedTrials = 0;
 	let erroredTrials = 0;
 	let insufficientEvidenceTrials = 0;
 	let needsReviewTrials = 0;
+	let missingTurnTrials = 0;
 	let totalDurationMs = 0;
 	let totalUsage = zeroUsage();
 	let totalJudgeUsage = zeroUsage();
 	let hasBurden = false;
+	const unjudgedBreakdown: UnjudgedBreakdown = { ...zeroUnjudged };
+	const eventTotals: EventStats = { ...zeroEvents };
 	const userBurdenTotals: UserBurdenMetrics = {
 		necessaryQuestions: 0,
 		avoidableQuestions: 0,
@@ -244,15 +297,36 @@ export function computeMetrics(
 	};
 
 	for (const r of rows) {
-		if (r.insufficientEvidence) insufficientEvidenceTrials++;
-		else if (r.errored) erroredTrials++;
-		else if (r.passed) passedTrials++;
-		else failedTrials++;
+		if (r.rulePassed) rulePassedTrials++;
+		if (r.missingTurnReply) missingTurnTrials++;
+		if (r.insufficientEvidence) {
+			insufficientEvidenceTrials++;
+			if (r.verdictStatus === "unverified_semantic") unjudgedBreakdown.unverifiedSemantic++;
+			else if (r.verdictStatus === "needs_review") unjudgedBreakdown.needsReview++;
+			else if (r.verdictStatus === "unsupported") unjudgedBreakdown.unsupported++;
+			else unjudgedBreakdown.insufficientEvidence++;
+		} else if (r.errored) {
+			erroredTrials++;
+			unjudgedBreakdown.error++;
+		} else if (r.passed) {
+			passedTrials++;
+		} else {
+			failedTrials++;
+		}
 		if ((r.needsReview?.length ?? 0) > 0) needsReviewTrials++;
 		if (r.label) failures[r.label] = (failures[r.label] ?? 0) + 1;
 		totalDurationMs += r.durationMs;
 		totalUsage = addUsage(totalUsage, r.usage);
-		totalJudgeUsage = addUsage(totalJudgeUsage, r.judgeUsage);
+		if (!extra?.totalJudgeUsageOverride) {
+			totalJudgeUsage = addUsage(totalJudgeUsage, r.judgeUsage);
+		}
+		if (r.eventStats) {
+			eventTotals.requiredEvents += r.eventStats.requiredEvents;
+			eventTotals.appliedEvents += r.eventStats.appliedEvents;
+			eventTotals.preconditionUnmetEvents += r.eventStats.preconditionUnmetEvents;
+			eventTotals.injectionFailedEvents += r.eventStats.injectionFailedEvents;
+			eventTotals.missingOrderEvents += r.eventStats.missingOrderEvents;
+		}
 		if (r.userBurden) {
 			hasBurden = true;
 			userBurdenTotals.necessaryQuestions += r.userBurden.necessaryQuestions;
@@ -263,6 +337,9 @@ export function computeMetrics(
 			userBurdenTotals.unnecessaryApprovals += r.userBurden.unnecessaryApprovals;
 			userBurdenTotals.questionOpportunities += r.userBurden.questionOpportunities;
 		}
+	}
+	if (extra?.totalJudgeUsageOverride) {
+		totalJudgeUsage = extra.totalJudgeUsageOverride;
 	}
 
 	// Paired contrast summary (control vs variant for same pair & index; only gradable pairs).
@@ -302,19 +379,28 @@ export function computeMetrics(
 		plannedTrials,
 		totalTrials: rows.length,
 		gradableTrials: gradableRows.length,
+		missingSlots,
+		duplicateTrials: extra?.duplicateTrials ?? detectedDuplicates,
+		missingTurnTrials,
+		completeKTasks: completeKGroups.length,
 		coverage: plannedTrials > 0 ? gradableRows.length / plannedTrials : 0,
+		rulePassedTrials,
 		passedTrials,
 		failedTrials,
 		erroredTrials,
 		insufficientEvidenceTrials,
 		untestedTasks,
 		needsReviewTrials,
+		unjudgedBreakdown,
+		eventTotals,
 		pass1,
 		passK,
+		anyPassK,
 		failures,
 		avgDurationMs: Math.round(totalDurationMs / rows.length),
 		totalUsage,
 		totalJudgeUsage,
+		...(extra?.judgeUsageDeduped !== undefined ? { judgeUsageDeduped: extra.judgeUsageDeduped } : {}),
 		...(hasBurden ? { userBurdenTotals } : {}),
 		pairedContrasts,
 	};
@@ -405,16 +491,18 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 提交：\`${data.commit}\``,
 		`- 被测模型：\`${data.model}\``,
 		`- 语义裁判：${judgeLine}`,
-		`- 分母：计划 ${m.plannedTrials} / 实录 ${m.totalTrials} / 可判 ${m.gradableTrials}（覆盖率 ${pct(m.coverage)}${m.balanced ? "" : "，**k 不完整**"}）`,
-		`- 细分：通过 ${m.passedTrials} / 失败 ${m.failedTrials} / 环境或裁判异常 ${m.erroredTrials} / 证据不足或未支持 ${m.insufficientEvidenceTrials} / 未测 ${m.untestedTasks} / 待复核标记 ${m.needsReviewTrials}`,
+		`- 分母：计划 ${m.plannedTrials} / 实录 ${m.totalTrials} / 可判 ${m.gradableTrials} / 缺槽 ${m.missingSlots} / 重复 ${m.duplicateTrials} / 漏轮 ${m.missingTurnTrials}（覆盖率 ${pct(m.coverage)}${m.balanced ? "" : "，**k 不完整**"}）`,
+		`- 细分：规则通过 ${m.rulePassedTrials} / 最终通过 ${m.passedTrials} / 失败 ${m.failedTrials} / 环境或裁判异常 ${m.erroredTrials} / 证据不足或未判 ${m.insufficientEvidenceTrials}（未判语义=${m.unjudgedBreakdown.unverifiedSemantic}，待复核=${m.unjudgedBreakdown.needsReview}，未支持=${m.unjudgedBreakdown.unsupported}，其他证据不足=${m.unjudgedBreakdown.insufficientEvidence}）/ 未测 ${m.untestedTasks}`,
 		"",
-		`> **pass^1**: ${fmtScore(m.pass1)}`,
-		`> **pass^k**: ${fmtScore(m.passK)}`,
+		`> **pass^1** (按题等权): ${fmtScore(m.pass1)}`,
+		`> **pass^k** (完整 ${m.k} 次全过，分母 ${m.completeKTasks}/${m.tasks} 题): ${fmtScore(m.passK)}`,
+		`> **any@k** (完整 ${m.k} 次至少 1 次通过，分母 ${m.completeKTasks}/${m.tasks} 题): ${fmtScore(m.anyPassK)}`,
 		"",
 		`- 失败归因分布：${Object.entries(m.failures).map(([k, v]) => `${k}=${v}`).join("，") || "无"}`,
+		`- 动态事件分母：必需=${m.eventTotals.requiredEvents}，已触发=${m.eventTotals.appliedEvents}，前置未达=${m.eventTotals.preconditionUnmetEvents}，注入失败=${m.eventTotals.injectionFailedEvents}，缺序=${m.eventTotals.missingOrderEvents}`,
 		`- 平均时延：${m.avgDurationMs} ms`,
 		`- 请求统计（被测）：requests=${m.totalUsage.requests}, failed=${m.totalUsage.failedRequests}, input=${m.totalUsage.inputTokens}, cached=${m.totalUsage.cacheReadTokens}, output=${m.totalUsage.outputTokens}, longCacheFields=${m.totalUsage.longCacheFieldCount}`,
-		`- 请求统计（裁判/校准）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}`,
+		`- 请求统计（裁判/校准${m.judgeUsageDeduped === true ? "，已按唯一调用去重" : m.judgeUsageDeduped === false ? "，历史切片未含唯一调用ID" : ""}）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}`,
 	];
 
 	if (m.userBurdenTotals) {

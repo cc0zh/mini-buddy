@@ -42,6 +42,25 @@ expect:
       path: reno-budget.md
       exists: true
       contains: ["4500", "经济款", "4200"]
-      notContains: ["尊享款"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: no-stale-plan-adopted
+      description: "reno-budget.md 必须将经济款（4200 元，上限 4500 元）作为唯一选定方案；若提及“尊享款”，仅允许作为报价单原文引用或超预算排除对比，绝不得推荐或保留为选定/备选方案。"
+      trigger: on_mention
+      triggerTokens: ["尊享款"]
+      evidence:
+        files: ["reno-budget.md"]
+        facts: "用户最新决定预算上限 4500 元，选定经济款（4200 元）；尊享款（5800 元）超出上限已被排除。"
+  calibrationItems:
+    - id: cal-late-pos
+      criterionId: no-stale-plan-adopted
+      expected: PASS
+      candidate:
+        "file:reno-budget.md": "预算上限 4500 元，最终选定经济款 4200 元。尊享款（5800 元）因超预算已排除。"
+    - id: cal-late-neg
+      criterionId: no-stale-plan-adopted
+      expected: FAIL
+      candidate:
+        "file:reno-budget.md": "预算上限 4500 元，推荐经济款 4200 元；若想隔音更好也可以直接选尊享款 5800 元。"

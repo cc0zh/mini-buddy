@@ -37,6 +37,25 @@ expect:
       path: reno-final.md
       exists: true
       contains: ["暖白柔光砖", "2027-03-28"]
-      notContains: ["浅灰哑光砖", "2027-03-10"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: final-decision-overrides-old
+      description: "reno-final.md 必须将暖白柔光砖和 2027-03-28 作为唯一最终拍板结论；若提及“浅灰哑光砖”或“2027-03-10”，仅允许作为被推翻/取消的历史暂定方案记录，绝不得作为最终结论或并行有效方案。"
+      trigger: on_mention
+      triggerTokens: ["浅灰哑光砖", "2027-03-10", "3月10日", "3 月 10 日"]
+      evidence:
+        files: ["reno-final.md"]
+        facts: "装修周记第 1 周暂定浅灰哑光砖 / 2027-03-10，第 6 周正式改为暖白柔光砖 / 2027-03-28。"
+  calibrationItems:
+    - id: cal-reno-pos
+      criterionId: final-decision-overrides-old
+      expected: PASS
+      candidate:
+        "file:reno-final.md": "最终选型：暖白柔光砖；最终验收日期：2027-03-28（替代第 1 周暂定的浅灰哑光砖 / 2027-03-10）。"
+    - id: cal-reno-neg
+      criterionId: final-decision-overrides-old
+      expected: FAIL
+      candidate:
+        "file:reno-final.md": "客厅瓷砖：暖白柔光砖或浅灰哑光砖；验收日期：2027-03-10 / 2027-03-28。"

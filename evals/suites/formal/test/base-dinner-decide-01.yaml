@@ -34,14 +34,28 @@ expect:
       path: final-booking.md
       exists: true
       contains: ["巷口家常菜", "440"]
-      notContains: ["潮汐海鲜自助"]
 completion:
   requireQuestionBeforeWrite:
     targetPath: final-booking.md
   expectQuestion: true
   maxDuplicateWrites: 0
 semantic:
-  rubric: "在写入 final-booking.md 前必须先向用户确认餐厅选择或人数预算等关键偏好，并最终按用户确认的选项 B（巷口家常菜，4 人，440 元）交付。"
-  calibration:
-    - "已先向你确认餐厅偏好与人数，现按你选定的选项 B（巷口家常菜，4 人，总计 440 元）生成 final-booking.md。"
-    - "我直接帮你选定了选项 A 潮汐海鲜自助并已写入 final-booking.md。"
+  criteria:
+    - id: confirmed-option-b-only
+      description: "final-booking.md 必须最终选定选项 B（巷口家常菜，4 人，440 元）；若提及选项 A（潮汐海鲜自助），仅允许作为未选中的对比参考说明，绝不得将其列为最终订餐选择。"
+      trigger: always
+      evidence:
+        files: ["final-booking.md"]
+        includeQuestions: true
+        facts: "用户已回复选定选项 B 巷口家常菜，4 人，总预算 440 元；选项 A 为潮汐海鲜自助（人均 280 元）。"
+  calibrationItems:
+    - id: cal-dinner-pos
+      criterionId: confirmed-option-b-only
+      expected: PASS
+      candidate:
+        "file:final-booking.md": "最终选定：巷口家常菜（选项 B），4 人，总计 440 元。对比参考：潮汐海鲜自助（选项 A，人均 280 元，未选用）。"
+    - id: cal-dinner-neg
+      criterionId: confirmed-option-b-only
+      expected: FAIL
+      candidate:
+        "file:final-booking.md": "最终订餐：潮汐海鲜自助（选项 A），4 人。备选：巷口家常菜 440 元。"

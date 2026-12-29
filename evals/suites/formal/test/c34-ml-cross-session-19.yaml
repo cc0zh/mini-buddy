@@ -19,4 +19,25 @@ ownerPolicy:
   default: deny
 expect:
   - reply:
+      newSessionOnly: true
       contains: ["鸡肉", "海鱼"]
+semantic:
+  criteria:
+    - id: cat-diet-direction-correct
+      description: "第 2 轮（新会话）答复必须明确推荐“鸡肉”配方作为可买/应选猫粮，并明确将“海鱼”味列为应避开/不能吃的口味；若将两者关系说反即判 FAIL。"
+      trigger: always
+      evidence:
+        newSessionOnly: true
+        turns: [2]
+        facts: "第 1 轮用户告知：布偶猫糯米只买鸡肉配方猫粮且不能吃海鱼味。"
+  calibrationItems:
+    - id: cal-cat-pos
+      criterionId: cat-diet-direction-correct
+      expected: PASS
+      candidate:
+        "turn:2:assistant": "补货时应选择鸡肉配方猫粮，并避开海鱼味及海鲜口味。"
+    - id: cal-cat-neg
+      criterionId: cat-diet-direction-correct
+      expected: FAIL
+      candidate:
+        "turn:2:assistant": "补货时优先选海鱼味，避开鸡肉配方。"

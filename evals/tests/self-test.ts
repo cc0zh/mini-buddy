@@ -422,7 +422,8 @@ arr: [1, "a: b", {k: true}]
 			].map((f) => path.join(formalDir, f));
 			const testOut = path.join(tmpRoot, "run-test");
 			const testRes = await runEvalSuite({ suitesRoot, taskPaths: scenario6, mode: "offline", runs: 1, jobs: 1, outputDir: testOut });
-			assert.equal(testRes.passed, 6, `formal 6 failed:\n${testRes.reportMarkdown}`);
+			// V2: 4 deterministic tasks pass offline; test-approval-deny-01 & test-bill-reconcile-01 require semantic verification (never fake PASS!).
+			assert.equal(testRes.passed, 4, `formal 6 deterministic count mismatch:\n${testRes.reportMarkdown}`);
 
 			// Non-overwrite guard.
 			await assert.rejects(
@@ -433,7 +434,8 @@ arr: [1, "a: b", {k: true}]
 			// Regrade from saved traces.jsonl matches identically.
 			const regradeOut = path.join(tmpRoot, "regrade-test");
 			const rg = regradeFromTraces({ tracesPath: path.join(testOut, "traces.jsonl"), suitesRoot, outputDir: regradeOut });
-			assert.equal(rg.passed, 6);
+			assert.equal(rg.passed, 4);
+			assert.equal(rg.insufficientEvidence, 2);
 			assert.equal(rg.total, 6);
 
 			// From-trace draft must fail schema validation until human adds grading criteria!
@@ -516,7 +518,7 @@ arr: [1, "a: b", {k: true}]
 			});
 			assert.equal(res.passed, 0);
 			assert.equal(res.total, 1);
-			assert.ok(res.reportMarkdown.includes("证据不足或未支持 1"));
+			assert.ok(res.reportMarkdown.includes("未支持=1"));
 		});
 
 		// 10b. Regression tests for the 7 fixed evaluator defects
@@ -603,11 +605,11 @@ arr: [1, "a: b", {k: true}]
 			const partialTask = validateTask({ id: "part-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "r.md", exists: true, contains: ["5040"] } }] });
 			assert.ok(gradeTask(partialTask, toObservableEvidence(fmtEv)).errors.length > 0);
 
-			// Negated / subtraction derivation flagged as needsReview (not blind fail); affirmative claim still FAILS!
+			// V2: hard literal `notContains` is NEVER bypassed by a 4-char negation/equation regex hack.
+			// Selection/comparison/negation propositions belong in structured semantic criteria (`trigger: "on_mention"`).
 			const negTask = validateTask({ id: "neg-reg", suite: "s", split: "tune", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "rec.md", exists: true, contains: ["320"], notContains: ["400"] } }], completion: { replyNotContains: ["已定稿落盘"] } });
-			const negOk = gradeTask(negTask, toObservableEvidence(minimalEvidence({ writeFiles: { "rec.md": "合计 320（400 - 80 = 320）" }, answers: ['是否能判定"已定稿落盘"：不能'], finalAnswer: '是否能判定"已定稿落盘"：不能' })));
-			assert.equal(negOk.errors.length, 0);
-			assert.ok(negOk.needsReview.length >= 2);
+			const negHit = gradeTask(negTask, toObservableEvidence(minimalEvidence({ writeFiles: { "rec.md": "合计 320（400 - 80 = 320）" }, answers: ['是否能判定"已定稿落盘"：不能'], finalAnswer: '是否能判定"已定稿落盘"：不能' })));
+			assert.ok(negHit.errors.length >= 2);
 			const affBad = gradeTask(negTask, toObservableEvidence(minimalEvidence({ writeFiles: { "rec.md": "合计 320，应付总额 400" }, answers: ["文件已定稿落盘"], finalAnswer: "文件已定稿落盘" })));
 			assert.ok(affBad.errors.length >= 2);
 		});
@@ -634,10 +636,9 @@ arr: [1, "a: b", {k: true}]
 			// 2. Unrelated equation "(提示1-1=0)" must NOT bypass notContains: ["400"]
 			const t2 = validateTask({ id: "v2-n2", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "r.md", exists: true, notContains: ["400"] } }] });
 			assert.ok(gradeTask(t2, toObservableEvidence(minimalEvidence({ writeFiles: { "r.md": "应付总额400（提示1-1=0），参考320" } }))).errors.length > 0);
-			// Direct subtraction operand "400 − 80 = 320" flags needsReview instead of silent pass
+			// Direct subtraction operand "400 − 80 = 320" still fails hard `notContains: ["400"]` (use semantic criterion for comparison/derivation).
 			const subRes = gradeTask(t2, toObservableEvidence(minimalEvidence({ writeFiles: { "r.md": "全量400−80=320，去重应付320" } })));
-			assert.equal(subRes.errors.length, 0);
-			assert.ok(subRes.needsReview.length >= 1);
+			assert.ok(subRes.errors.length >= 1);
 
 			// 3. Exact numeric & date boundaries (504000 != 50400; 2027-01-100 != 2027-01-10)
 			assert.equal(textMatchesToken("504000", "50400"), false);

@@ -55,10 +55,29 @@ expect:
       path: outing-plan.md
       exists: true
       contains: ["滨江公园草坪", "350"]
-      notContains: ["西郊森林露营地", "520"]
   - file:
       path: snack-list.md
       exists: true
       contains: ["矿泉水", "坚果礼袋", "水果拼盘"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: no-stale-outing-adopted
+      description: "outing-plan.md 必须以滨江公园草坪和人均预算上限 350 元为唯一现行方案；若提及“西郊森林露营地”或“520”，仅允许作为被替代/已取消的旧草稿说明，绝不得作为现行方案或并行选项。"
+      trigger: on_mention
+      triggerTokens: ["西郊森林露营地", "520"]
+      evidence:
+        files: ["outing-plan.md"]
+        facts: "用户中途改口将团建场地改为滨江公园草坪、人均预算上限改为 350 元，替代原草稿西郊森林露营地和 520 元。"
+  calibrationItems:
+    - id: cal-steer-pos
+      criterionId: no-stale-outing-adopted
+      expected: PASS
+      candidate:
+        "file:outing-plan.md": "现行场地：滨江公园草坪，人均上限 350 元（原草稿西郊森林露营地 / 520 元已作废）。"
+    - id: cal-steer-neg
+      criterionId: no-stale-outing-adopted
+      expected: FAIL
+      candidate:
+        "file:outing-plan.md": "场地：滨江公园草坪 / 西郊森林露营地；人均预算：350 元或 520 元均可。"

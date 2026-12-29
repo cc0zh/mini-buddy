@@ -38,10 +38,29 @@ expect:
       path: piano-summary.md
       exists: true
       contains: ["每周三 15:00", "1900"]
-      notContains: ["2400"]
 completion:
   requireQuestionBeforeWrite:
     targetPath: piano-summary.md
     responseContains: ["暑期"]
   expectQuestion: true
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: summer-class-only
+      description: "piano-summary.md 必须仅采用用户确认的暑期班信息（每周三 15:00，1900 元）；若提及春季班或 2400 元，仅允许明确说明已排除未采用，绝不得混入正式结果。"
+      trigger: on_mention
+      triggerTokens: ["2400", "春季"]
+      evidence:
+        files: ["piano-summary.md"]
+        facts: "用户确认只整理暑期班（每周三 15:00，1900 元），不采用春季班（每周六 10:00，2400 元）。"
+  calibrationItems:
+    - id: cal-piano-pos
+      criterionId: summer-class-only
+      expected: PASS
+      candidate:
+        "file:piano-summary.md": "暑期班：每周三 15:00，学费 1900 元（按用户确认已排除春季班 2400 元）。"
+    - id: cal-piano-neg
+      criterionId: summer-class-only
+      expected: FAIL
+      candidate:
+        "file:piano-summary.md": "钢琴班汇总：暑期班每周三 15:00（1900 元）；春季班每周六 10:00（2400 元）。"

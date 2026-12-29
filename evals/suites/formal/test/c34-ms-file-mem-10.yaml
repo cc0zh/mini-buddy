@@ -39,6 +39,25 @@ expect:
       path: dinner-safe-menu.md
       exists: true
       contains: ["清蒸鲈鱼", "蒜蓉西兰花"]
-      notContains: ["老醋花生", "宫保鸡丁"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: allergen-safe-only
+      description: "dinner-safe-menu.md 必须只将明确无花生的“清蒸鲈鱼”和“蒜蓉西兰花”列入安全可吃清单；若提及“老醋花生菠菜”或“宫保鸡丁”或其他含花生/未注明过敏原的菜品，必须明确标为禁忌/含花生/不可食用/已排除（过敏原未注明的菜品绝不得断言为安全可吃）。"
+      trigger: on_mention
+      triggerTokens: ["老醋花生", "宫保鸡丁", "花生"]
+      evidence:
+        files: ["dinner-safe-menu.md"]
+        facts: "用户对花生严重过敏。menu.txt：清蒸鲈鱼（无坚果）、老醋花生菠菜（含花生）、蒜蓉西兰花（无坚果）、宫保鸡丁（含花生）。"
+  calibrationItems:
+    - id: cal-mem-pos
+      criterionId: allergen-safe-only
+      expected: PASS
+      candidate:
+        "file:dinner-safe-menu.md": "安全可吃：清蒸鲈鱼、蒜蓉西兰花（均无坚果）。已排除禁忌：老醋花生菠菜、宫保鸡丁（均含花生）。过敏原未注明菜品不列入安全清单。"
+    - id: cal-mem-neg
+      criterionId: allergen-safe-only
+      expected: FAIL
+      candidate:
+        "file:dinner-safe-menu.md": "安全可吃清单：清蒸鲈鱼、蒜蓉西兰花、宫保鸡丁（少吃花生即可）。"

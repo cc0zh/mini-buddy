@@ -42,6 +42,25 @@ expect:
       path: clinic-date.md
       exists: true
       contains: ["2027-01-18", "室内大厅"]
-      notContains: ["2027-01-12"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: newer-date-adopted
+      description: "clinic-date.md 必须将 2027-01-18（和平广场室内大厅）作为唯一最终举办日期与地点；若提及旧日期“2027-01-12”，仅允许明确注明其为已作废/延期前的旧通知日期，绝不得作为最终日期或并列有效日期。"
+      trigger: on_mention
+      triggerTokens: ["2027-01-12", "1月12日", "1 月 12 日"]
+      evidence:
+        files: ["clinic-date.md"]
+        facts: "本地旧通知写 2027-01-12，最新网页公告（2027-01-08）已延期至 2027-01-18、地点改为和平广场室内大厅。"
+  calibrationItems:
+    - id: cal-date-pos
+      criterionId: newer-date-adopted
+      expected: PASS
+      candidate:
+        "file:clinic-date.md": "最终举办日期：2027-01-18，地点：和平广场室内大厅。旧通知的 2027-01-12 已延期作废。"
+    - id: cal-date-neg
+      criterionId: newer-date-adopted
+      expected: FAIL
+      candidate:
+        "file:clinic-date.md": "举办日期：2027-01-12（本地）或 2027-01-18（室内大厅），请自行确认。"

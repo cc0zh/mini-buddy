@@ -240,6 +240,8 @@ export function regradeFromTraces(opts: {
 			needsReview: graded.needsReview,
 			semantic,
 			userBurden: graded.userBurden,
+			eventStats: graded.eventStats,
+			missingTurnReply: graded.missingTurnReply,
 			diagnostics: graded.diagnostics,
 			durationMs: observable.durationMs,
 			usage: tr.usage ?? zeroUsage(),

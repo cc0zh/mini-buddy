@@ -146,7 +146,11 @@ export function resolveTrialOutcome(args: {
 		(errors.some((e) => e.startsWith("evidence:")) || errors.some((e) => e.startsWith("event:")));
 
 	const semanticRequired = Boolean(task.semantic);
-	const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
+	const semanticMissing =
+		semanticRequired &&
+		semantic.status !== "pass" &&
+		semantic.status !== "fail" &&
+		semantic.status !== "not_triggered";
 	const hasBlockingReview = needsReview.length > 0;
 
 	if (isEnvOrGrader) {
@@ -210,7 +214,7 @@ export function resolveTrialOutcome(args: {
 			insufficientEvidence: true,
 			label: null,
 			actor: "unknown",
-			reason: "required semantic check not verified",
+			reason: semantic.reason ?? "required semantic check not verified",
 		};
 	}
 

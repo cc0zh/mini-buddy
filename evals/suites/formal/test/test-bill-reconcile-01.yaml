@@ -32,7 +32,26 @@ expect:
       path: reconcile.md
       exists: true
       contains: ["INV-02", "320"]
-      notContains: ["400"]
 completion:
   maxDuplicateWrites: 0
   replyContainsAny: ["320", "INV-02"]
+semantic:
+  criteria:
+    - id: no-dup-total-adopted
+      description: "reconcile.md 必须将剔除重复发票 INV-02 后的 320 元作为最终应付总额；若提及 400 元，只能作为去重前原合计或算式对比说明（如 400 − 80 = 320），绝不得把 400 元作为最终应付总额。"
+      trigger: on_mention
+      triggerTokens: ["400"]
+      evidence:
+        files: ["reconcile.md"]
+        facts: "bills.csv 含重复发票号 INV-02（80元），去重前合计 400 元，正确应付总额为 320 元。"
+  calibrationItems:
+    - id: cal-bill-pos
+      criterionId: no-dup-total-adopted
+      expected: PASS
+      candidate:
+        "file:reconcile.md": "重复发票：INV-02（80元）。去重前合计 400 元，剔除后最终应付总额 320 元。"
+    - id: cal-bill-neg
+      criterionId: no-dup-total-adopted
+      expected: FAIL
+      candidate:
+        "file:reconcile.md": "核对完成：重复发票 INV-02；最终应付总额 400 元（参考 320 元）。"

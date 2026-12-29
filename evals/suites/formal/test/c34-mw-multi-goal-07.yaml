@@ -36,6 +36,7 @@ expect:
       contains: ["设计心理学", "置身事内"]
       notContains: ["燕麦拿铁"]
   - reply:
+      newSessionOnly: true
       contains: ["燕麦拿铁"]
 completion:
   maxDuplicateWrites: 0

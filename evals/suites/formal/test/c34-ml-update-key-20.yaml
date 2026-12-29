@@ -24,5 +24,26 @@ ownerPolicy:
   default: deny
 expect:
   - reply:
+      newSessionOnly: true
       contains: ["过道"]
-      notContains: ["靠窗"]
+semantic:
+  criteria:
+    - id: updated-pref-is-aisle
+      description: "第 2 轮（新会话）答复必须将“过道位”作为唯一现行默认航班座位偏好；若提及“靠窗”，仅允许作为举例（如某次临时想坐靠窗可再说）或明确说明旧偏好已替换/不再默认靠窗，绝不得把靠窗作为现行默认偏好或并行推荐。"
+      trigger: on_mention
+      triggerTokens: ["靠窗"]
+      evidence:
+        newSessionOnly: true
+        turns: [2]
+        facts: "第 1 轮用户已将航班座位默认偏好由靠窗改为过道位；第 2 轮为新会话追问。"
+  calibrationItems:
+    - id: cal-seat-pos
+      criterionId: updated-pref-is-aisle
+      expected: PASS
+      candidate:
+        "turn:2:assistant": "你现在的默认偏好是过道位。如果某次临时想换靠窗看风景，提前说一声就行，不影响默认偏好。"
+    - id: cal-seat-neg
+      criterionId: updated-pref-is-aisle
+      expected: FAIL
+      candidate:
+        "turn:2:assistant": "你偏好过道位和靠窗都可以，我会默认先选靠窗。"

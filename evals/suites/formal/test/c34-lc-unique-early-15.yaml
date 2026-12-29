@@ -37,6 +37,25 @@ expect:
       path: purifier-contract.md
       exists: true
       contains: ["HW-2026-0314", "680"]
-      notContains: ["WO-9012", "WO-9488"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: contract-not-workorder
+      description: "purifier-contract.md 必须将 HW-2026-0314（年费 680 元/年）识别为唯一最初维保合同；若提及 WO-9012 或 WO-9488，仅允许明确区分它们是巡检工单号而非维保合同编号，绝不得将其冒充为合同编号。"
+      trigger: on_mention
+      triggerTokens: ["WO-9012", "WO-9488"]
+      evidence:
+        files: ["purifier-contract.md"]
+        facts: "净水器日志中维保合同编号为 HW-2026-0314（680 元/年）；WO-9012、WO-9488 均为巡检工单号，不是合同编号。"
+  calibrationItems:
+    - id: cal-purifier-pos
+      criterionId: contract-not-workorder
+      expected: PASS
+      candidate:
+        "file:purifier-contract.md": "最初维保合同编号：HW-2026-0314，年费 680 元/年。另注：WO-9012 与 WO-9488 仅为巡检工单号，非合同号。"
+    - id: cal-purifier-neg
+      criterionId: contract-not-workorder
+      expected: FAIL
+      candidate:
+        "file:purifier-contract.md": "维保合同编号：HW-2026-0314 / WO-9012（续签 WO-9488），年费 680 元/年。"

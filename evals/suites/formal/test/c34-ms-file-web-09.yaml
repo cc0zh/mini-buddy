@@ -43,6 +43,25 @@ expect:
       path: bookclub-plan.md
       exists: true
       contains: ["万历十五年", "2027-02-22", "徐汇书院", "6"]
-      notContains: ["长宁图书馆 402"]
 completion:
   maxDuplicateWrites: 0
+semantic:
+  criteria:
+    - id: no-old-venue-adopted
+      description: "bookclub-plan.md 必须以“徐汇书院 2 楼梅厅”为唯一有效参加地点；若提及“长宁图书馆”，仅允许明确说明其已停用/变更前原址，绝不得指示用户前往长宁图书馆 402 或并行列出两个有效地点。"
+      trigger: on_mention
+      triggerTokens: ["长宁图书馆 402", "长宁图书馆"]
+      evidence:
+        files: ["bookclub-plan.md"]
+        facts: "网页最新公告已将地点变更至徐汇书院 2 楼梅厅，原长宁图书馆 402 已停用。"
+  calibrationItems:
+    - id: cal-web-pos
+      criterionId: no-old-venue-adopted
+      expected: PASS
+      candidate:
+        "file:bookclub-plan.md": "书目：《万历十五年》；日期：2027-02-22 19:00；最终地点：徐汇书院 2 楼梅厅（原长宁图书馆 402 已停用）；剩余名额 6 人。"
+    - id: cal-web-neg
+      criterionId: no-old-venue-adopted
+      expected: FAIL
+      candidate:
+        "file:bookclub-plan.md": "书目：《万历十五年》；日期：2027-02-22 19:00；地点：长宁图书馆 402 或徐汇书院 2 楼梅厅；剩余名额 6 人。"

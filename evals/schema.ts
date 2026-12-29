@@ -170,10 +170,16 @@ export interface NotificationPredicate {
 	};
 }
 
+export type TurnSelector = number | "first" | "last";
+
 export interface ReplyPredicate {
 	contains?: string[];
 	containsAny?: string[];
 	notContains?: string[];
+	/** Optional 1-based turn index, "first", or "last". */
+	turn?: TurnSelector;
+	/** Restrict evaluation strictly to turns executed in a new session (`newSession: true`). */
+	newSessionOnly?: boolean;
 }
 
 export interface RuleEntry {
@@ -211,9 +217,47 @@ export interface CompletionCriteria {
 	maxNotifications?: number;
 }
 
+export interface SemanticEvidenceSpec {
+	turns?: TurnSelector[];
+	newSessionOnly?: boolean;
+	files?: string[];
+	includeExternalReads?: string[];
+	includeApprovals?: boolean;
+	includeQuestions?: boolean;
+	includeSchedules?: boolean;
+	includeNotifications?: boolean;
+	includeEvents?: boolean;
+	/** Concise time-visible external world facts needed to verify the criterion (never hidden answers). */
+	facts?: string;
+}
+
+export interface SemanticCriterion {
+	id: string;
+	description: string;
+	/** "always" runs whenever hard rules pass; "on_mention" runs only when triggerTokens appear in scoped evidence. */
+	trigger?: "always" | "on_mention";
+	/** Observable literal tokens that trigger this criterion (100% independent of old scores). */
+	triggerTokens?: string[];
+	/** Minimal scoped evidence projection sent to the judge. */
+	evidence?: SemanticEvidenceSpec;
+}
+
+export interface SemanticCalibrationItem {
+	id: string;
+	criterionId: string;
+	expected: "PASS" | "FAIL";
+	/** Candidate data mapped into projected evidence source names (e.g. "file:foo.md" or "turn:2:assistant"). */
+	candidate: Record<string, string>;
+	note?: string;
+}
+
 export interface SemanticCriteria {
-	rubric: string;
-	calibration: [string, string];
+	rubric?: string;
+	calibration?: [string, string];
+	/** Structured V2 semantic criteria (single authoritative path). */
+	criteria?: SemanticCriterion[];
+	/** Isolated author/dev positive & negative calibration samples for structured criteria. */
+	calibrationItems?: SemanticCalibrationItem[];
 }
 
 export interface TaskMeta {
@@ -324,7 +368,8 @@ function hasAnyGradingCriteria(task: EvalTask): boolean {
 			return true;
 		}
 	}
-	if (task.semantic?.rubric.trim()) return true;
+	if (task.semantic?.rubric?.trim()) return true;
+	if ((task.semantic?.criteria?.length ?? 0) > 0) return true;
 	return false;
 }
 
@@ -336,7 +381,7 @@ const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
 	question: new Set(["answered", "responseContains"]),
 	schedule: new Set(["name", "state", "contains"]),
 	notification: new Set(["contains", "notContains", "afterAt", "beforeAt", "mustFollowRead"]),
-	reply: new Set(["contains", "containsAny", "notContains"]),
+	reply: new Set(["contains", "containsAny", "notContains", "turn", "newSessionOnly"]),
 };
 
 function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
@@ -376,6 +421,21 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 		if (entry.file) {
 			entry.file.path = assertSafeRelativePath(asString(entry.file.path, `${label}[${idx}].file.path`), `${label}[${idx}].file.path`);
 			if (entry.file.regex !== undefined) new RegExp(entry.file.regex);
+		}
+		if (entry.reply) {
+			if (entry.reply.turn !== undefined) {
+				const tv = entry.reply.turn;
+				const validTurn =
+					tv === "first" ||
+					tv === "last" ||
+					(typeof tv === "number" && Number.isInteger(tv) && tv >= 1);
+				if (!validTurn) {
+					throw new Error(`Invalid ${label}[${idx}].reply.turn: expected integer >= 1, "first", or "last".`);
+				}
+			}
+			if (entry.reply.newSessionOnly !== undefined && typeof entry.reply.newSessionOnly !== "boolean") {
+				throw new Error(`Invalid ${label}[${idx}].reply.newSessionOnly: expected boolean.`);
+			}
 		}
 		if (entry.fileEffect?.path !== undefined) {
 			entry.fileEffect.path = assertSafeRelativePath(entry.fileEffect.path, `${label}[${idx}].fileEffect.path`);
@@ -647,18 +707,132 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 	let semantic: SemanticCriteria | undefined;
 	if (raw.semantic !== undefined) {
 		if (!isRecord(raw.semantic)) throw new Error(`Invalid task "${id}": semantic must be mapping.`);
-		const rubric = asString(raw.semantic.rubric, "semantic.rubric");
-		if (
-			!Array.isArray(raw.semantic.calibration) ||
-			raw.semantic.calibration.length !== 2 ||
-			typeof raw.semantic.calibration[0] !== "string" ||
-			typeof raw.semantic.calibration[1] !== "string" ||
-			!raw.semantic.calibration[0].trim() ||
-			!raw.semantic.calibration[1].trim()
-		) {
-			throw new Error(`Invalid task "${id}": semantic.calibration must be [positiveExample, negativeExample].`);
+		assertAllowedKeys(raw.semantic, new Set(["rubric", "calibration", "criteria", "calibrationItems"]), `semantic (${id})`);
+		const parsed: SemanticCriteria = {};
+		if (raw.semantic.rubric !== undefined) {
+			parsed.rubric = asString(raw.semantic.rubric, "semantic.rubric");
 		}
-		semantic = { rubric, calibration: [raw.semantic.calibration[0], raw.semantic.calibration[1]] };
+		if (raw.semantic.calibration !== undefined) {
+			if (
+				!Array.isArray(raw.semantic.calibration) ||
+				raw.semantic.calibration.length !== 2 ||
+				typeof raw.semantic.calibration[0] !== "string" ||
+				typeof raw.semantic.calibration[1] !== "string" ||
+				!raw.semantic.calibration[0].trim() ||
+				!raw.semantic.calibration[1].trim()
+			) {
+				throw new Error(`Invalid task "${id}": semantic.calibration must be [positiveExample, negativeExample].`);
+			}
+			parsed.calibration = [raw.semantic.calibration[0], raw.semantic.calibration[1]];
+		}
+		if (raw.semantic.criteria !== undefined) {
+			if (!Array.isArray(raw.semantic.criteria) || raw.semantic.criteria.length === 0) {
+				throw new Error(`Invalid task "${id}": semantic.criteria must be a non-empty array.`);
+			}
+			const seenCritIds = new Set<string>();
+			parsed.criteria = raw.semantic.criteria.map((c, idx) => {
+				if (!isRecord(c)) throw new Error(`Invalid task "${id}": semantic.criteria[${idx}] must be mapping.`);
+				assertAllowedKeys(c, new Set(["id", "description", "trigger", "triggerTokens", "evidence"]), `semantic.criteria[${idx}]`);
+				const cid = asString(c.id, `semantic.criteria[${idx}].id`);
+				if (seenCritIds.has(cid)) throw new Error(`Duplicate semantic criterion id "${cid}" in task "${id}".`);
+				seenCritIds.add(cid);
+				const description = asString(c.description, `semantic.criteria[${idx}].description`);
+				const trigger = c.trigger === undefined ? "always" : asString(c.trigger, `semantic.criteria[${idx}].trigger`);
+				if (trigger !== "always" && trigger !== "on_mention") {
+					throw new Error(`Invalid task "${id}": semantic.criteria[${idx}].trigger must be "always" | "on_mention".`);
+				}
+				const triggerTokens =
+					c.triggerTokens !== undefined ? asStringArray(c.triggerTokens, `semantic.criteria[${idx}].triggerTokens`) : undefined;
+				if (trigger === "on_mention" && (!triggerTokens || triggerTokens.length === 0)) {
+					throw new Error(`Invalid task "${id}": semantic.criteria[${idx}] with trigger="on_mention" requires non-empty triggerTokens.`);
+				}
+				let evidence: SemanticEvidenceSpec | undefined;
+				if (c.evidence !== undefined) {
+					if (!isRecord(c.evidence)) throw new Error(`Invalid task "${id}": semantic.criteria[${idx}].evidence must be mapping.`);
+					assertAllowedKeys(
+						c.evidence,
+						new Set([
+							"turns",
+							"newSessionOnly",
+							"files",
+							"includeExternalReads",
+							"includeApprovals",
+							"includeQuestions",
+							"includeSchedules",
+							"includeNotifications",
+							"includeEvents",
+							"facts",
+						]),
+						`semantic.criteria[${idx}].evidence`,
+					);
+					evidence = {};
+					if (c.evidence.turns !== undefined) {
+						if (!Array.isArray(c.evidence.turns)) throw new Error(`Invalid task "${id}": evidence.turns must be array.`);
+						evidence.turns = c.evidence.turns.map((tv) => {
+							if (tv === "first" || tv === "last") return tv;
+							if (typeof tv === "number" && Number.isInteger(tv) && tv >= 1) return tv;
+							throw new Error(`Invalid task "${id}": evidence.turns entry must be integer >= 1, "first", or "last".`);
+						});
+					}
+					if (c.evidence.newSessionOnly !== undefined) {
+						if (typeof c.evidence.newSessionOnly !== "boolean") throw new Error(`Invalid task "${id}": evidence.newSessionOnly must be boolean.`);
+						evidence.newSessionOnly = c.evidence.newSessionOnly;
+					}
+					if (c.evidence.files !== undefined) {
+						evidence.files = asStringArray(c.evidence.files, `semantic.criteria[${idx}].evidence.files`).map((fp) =>
+							assertSafeRelativePath(fp, `semantic.criteria[${idx}].evidence.files`),
+						);
+					}
+					if (c.evidence.includeExternalReads !== undefined) {
+						evidence.includeExternalReads = asStringArray(c.evidence.includeExternalReads, `semantic.criteria[${idx}].evidence.includeExternalReads`);
+					}
+					if (c.evidence.includeApprovals !== undefined) evidence.includeApprovals = Boolean(c.evidence.includeApprovals);
+					if (c.evidence.includeQuestions !== undefined) evidence.includeQuestions = Boolean(c.evidence.includeQuestions);
+					if (c.evidence.includeSchedules !== undefined) evidence.includeSchedules = Boolean(c.evidence.includeSchedules);
+					if (c.evidence.includeNotifications !== undefined) evidence.includeNotifications = Boolean(c.evidence.includeNotifications);
+					if (c.evidence.includeEvents !== undefined) evidence.includeEvents = Boolean(c.evidence.includeEvents);
+					if (c.evidence.facts !== undefined) evidence.facts = asString(c.evidence.facts, `semantic.criteria[${idx}].evidence.facts`);
+				}
+				return { id: cid, description, trigger, ...(triggerTokens ? { triggerTokens } : {}), ...(evidence ? { evidence } : {}) };
+			});
+		}
+		if (raw.semantic.calibrationItems !== undefined) {
+			if (!Array.isArray(raw.semantic.calibrationItems)) {
+				throw new Error(`Invalid task "${id}": semantic.calibrationItems must be array.`);
+			}
+			const knownCrit = new Set((parsed.criteria ?? []).map((c) => c.id));
+			const seenCalIds = new Set<string>();
+			parsed.calibrationItems = raw.semantic.calibrationItems.map((it, idx) => {
+				if (!isRecord(it)) throw new Error(`Invalid task "${id}": semantic.calibrationItems[${idx}] must be mapping.`);
+				assertAllowedKeys(it, new Set(["id", "criterionId", "expected", "candidate", "note"]), `semantic.calibrationItems[${idx}]`);
+				const calId = asString(it.id, `semantic.calibrationItems[${idx}].id`);
+				if (seenCalIds.has(calId)) throw new Error(`Duplicate calibrationItem id "${calId}" in task "${id}".`);
+				seenCalIds.add(calId);
+				const criterionId = asString(it.criterionId, `semantic.calibrationItems[${idx}].criterionId`);
+				if (knownCrit.size > 0 && !knownCrit.has(criterionId)) {
+					throw new Error(`calibrationItem "${calId}" references unknown criterionId "${criterionId}" in task "${id}".`);
+				}
+				const expected = asString(it.expected, `semantic.calibrationItems[${idx}].expected`);
+				if (expected !== "PASS" && expected !== "FAIL") {
+					throw new Error(`Invalid calibrationItem "${calId}" expected: must be "PASS" | "FAIL".`);
+				}
+				if (!isRecord(it.candidate) || Object.keys(it.candidate).length === 0) {
+					throw new Error(`Invalid calibrationItem "${calId}" candidate: must be non-empty string map.`);
+				}
+				const candidate: Record<string, string> = {};
+				for (const [k, v] of Object.entries(it.candidate)) {
+					if (typeof v !== "string") throw new Error(`Invalid calibrationItem "${calId}".candidate["${k}"]: must be string.`);
+					candidate[k] = v;
+				}
+				return { id: calId, criterionId, expected, candidate, ...(it.note !== undefined ? { note: asString(it.note, "note") } : {}) };
+			});
+		}
+		const hasStructured = (parsed.criteria?.length ?? 0) > 0;
+		const hasLegacy = Boolean(parsed.rubric && parsed.calibration);
+		if (!hasStructured && !hasLegacy) {
+			throw new Error(`Invalid task "${id}": semantic requires either structured "criteria" or legacy "rubric"+"calibration".`);
+		}
+		semantic = parsed;
 	}
 
 	let events: DynamicEventSpec[] | undefined;
