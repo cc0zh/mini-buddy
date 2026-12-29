@@ -762,6 +762,97 @@ async function main(): Promise<void> {
 			};
 			assert.equal(isCompatibleV2SemanticVerdict(v2Verdict, dlTask), false, "eval-v2-structured-2 verdict MUST NOT be reused under v3");
 		});
+
+		// 8. Cross-instance same-millisecond callId uniqueness, duplicate replay dedup, and cache-hit zero-call accounting
+		await test("m2_cross_instance_same_ms_callid_uniqueness_and_dedup", async () => {
+			const dlTask = loadTaskFile(path.join(formalDir, "base-dinner-lookup-01.yaml"));
+			const dlCrit = dlTask.semantic!.criteria![0];
+			const dlCalItems = dlTask.semantic!.calibrationItems!;
+			const preCal = {
+				judgeVersion: JUDGE_PROMPT_VERSION,
+				modelId: "stub-model",
+				taskId: dlTask.id,
+				rubricFingerprint: computeRubricFingerprint([dlCrit]),
+				calibrationFingerprint: computeCalibrationFingerprint("stub-model", [dlCrit], dlCalItems),
+				ok: true,
+				checkedAt: new Date().toISOString(),
+				results: [],
+			};
+			const sharedCache = path.join(tmpRoot, "cache-callid-uniq");
+			const fixedNow = 1798556000000;
+			const origDateNow = Date.now;
+			Date.now = () => fixedNow;
+			try {
+				const j1 = new SemanticJudge({
+					baseUrl: "http://127.0.0.1:1/v1",
+					modelId: "stub-model",
+					sameModelGrader: true,
+					cacheDir: sharedCache,
+					calibrationRecords: [preCal],
+					baseFetch: buildSmartStub(),
+				});
+				const j2 = new SemanticJudge({
+					baseUrl: "http://127.0.0.1:1/v1",
+					modelId: "stub-model",
+					sameModelGrader: true,
+					cacheDir: sharedCache,
+					calibrationRecords: [preCal],
+					baseFetch: buildSmartStub(),
+				});
+				const [r1, r2] = await Promise.all([
+					j1.scoreProjectedSources({
+						taskId: dlTask.id,
+						trialIndex: 0,
+						criteria: [dlCrit],
+						sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时（实例 A）。" }],
+						calibrationItems: dlCalItems,
+						requireCalibration: true,
+					}),
+					j2.scoreProjectedSources({
+						taskId: dlTask.id,
+						trialIndex: 1,
+						criteria: [dlCrit],
+						sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时（实例 B）。" }],
+						calibrationItems: dlCalItems,
+						requireCalibration: true,
+					}),
+				]);
+				assert.equal(r1.calls.length, 1);
+				assert.equal(r2.calls.length, 1);
+				assert.notEqual(
+					r1.calls[0].callId,
+					r2.calls[0].callId,
+					"first request of two separate SemanticJudge instances in the same millisecond MUST have distinct callIds",
+				);
+
+				// Aggregate both calls + simulate duplicate replay of r1.calls[0] -> exact 2 unique (no collision, no double-count!)
+				const agg = aggregateJudgeUsageFromTraces(
+					[
+						{ taskId: dlTask.id, index: 0, suite: "formal", split: "test", judgeCalls: [r1.calls[0]] },
+						{ taskId: dlTask.id, index: 1, suite: "formal", split: "test", judgeCalls: [r2.calls[0], r1.calls[0]] },
+					],
+					[r1.calls[0], r2.calls[0]],
+				);
+				assert.equal(agg.breakdown.verifiedUnique.requests, 2);
+				assert.equal(agg.breakdown.legacyUnverified.requests, 0);
+				assert.equal(agg.breakdown.fullyDeduped, true);
+
+				// Cache-hit replay produces 0 new callIds
+				const r1Replay = await j1.scoreProjectedSources({
+					taskId: dlTask.id,
+					trialIndex: 0,
+					criteria: [dlCrit],
+					sources: [{ source: "turn:1:assistant", kind: "assistant", text: "总预算 600 元，免费停车 2 小时（实例 A）。" }],
+					calibrationItems: dlCalItems,
+					requireCalibration: true,
+				});
+				assert.equal(r1Replay.calls.length, 0);
+				assert.equal(r1Replay.verdict.cacheHit, true);
+				assert.equal(r1Replay.verdict.status, "pass");
+			} finally {
+				Date.now = origDateNow;
+			}
+		});
 	} finally {
 		fs.rmSync(tmpRoot, { recursive: true, force: true });
 	}

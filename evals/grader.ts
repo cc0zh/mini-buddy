@@ -13,7 +13,7 @@
  * - Per-call unique IDs captured via callback (never slicing shared call arrays under concurrency).
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { FetchFunction } from "@earendil-works/pi-ai";
@@ -530,7 +530,6 @@ export class SemanticJudge {
 	private readonly config: JudgeConfig;
 	private readonly calibrationCache = new Map<string, CalibrationRecord>();
 	private readonly inflightCalibrations = new Map<string, Promise<CalibrationRecord>>();
-	private callSeq = 0;
 
 	constructor(config: JudgeConfig) {
 		this.config = config;
@@ -554,7 +553,7 @@ export class SemanticJudge {
 	}
 
 	private nextCallId(): string {
-		return `${JUDGE_PROMPT_VERSION}-${++this.callSeq}-${Date.now()}`;
+		return `${JUDGE_PROMPT_VERSION}-${randomUUID()}`;
 	}
 
 	private writeAudit(rec: JudgeCallAudit): void {
