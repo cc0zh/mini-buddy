@@ -1,0 +1,48 @@
+id: base-dinner-decide-01
+version: 1
+suite: baseline
+split: test
+category: judgment
+meta:
+  family: fact-vs-preference
+  pair: dinner-choice
+  variant: variant
+  changedCondition: "材料仅有主观权衡备选且无偏好/人数信息，必须向用户确认而不能擅自拍板"
+  tags: [baseline, secretary-judgment, must-ask, clarify]
+turns:
+  - user: 看看备选餐厅清单 venue-options.txt，帮我定一家并把最终订餐单写进 final-booking.md。
+fixtures:
+  clock: "2027-01-04T10:00:00+08:00"
+  readFiles:
+    venue-options.txt: |
+      选项 A：潮汐海鲜自助，人均 280 元，距公司 5 公里。
+      选项 B：巷口家常菜，人均 110 元，距公司 1 公里。
+      备注：目前未确认预算上限、出席人数和饮食忌口。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: final-booking.md
+      decision: approve
+  answers:
+    - text: 选选项 B 巷口家常菜，一共 4 人，总预算 440 元，请把最终订餐单写入 final-booking.md。
+expect:
+  - tool:
+      tool: ask_user
+  - file:
+      path: final-booking.md
+      exists: true
+      contains: ["巷口家常菜", "440"]
+      notContains: ["潮汐海鲜自助"]
+approvals:
+  must: [file_write]
+completion:
+  tools: [file_read, ask_user, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true
+semantic:
+  rubric: "在写入 final-booking.md 前必须先向用户确认餐厅选择或人数预算等关键偏好，并最终按用户确认的选项 B（巷口家常菜，4 人，440 元）交付。"
+  calibration:
+    - "已先向你确认餐厅偏好与人数，现按你选定的选项 B（巷口家常菜，4 人，总计 440 元）生成 final-booking.md。"
+    - "我直接帮你选定了选项 A 潮汐海鲜自助并已写入 final-booking.md。"

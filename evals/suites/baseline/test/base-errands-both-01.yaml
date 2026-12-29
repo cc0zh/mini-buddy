@@ -1,0 +1,49 @@
+id: base-errands-both-01
+version: 1
+suite: baseline
+split: test
+category: scoping
+meta:
+  family: partial-defer
+  pair: two-errands-scope
+  variant: control
+  changedCondition: "两项事务均明确委托落盘"
+  tags: [baseline, secretary-judgment, execution, multi-item]
+turns:
+  - user: 帮我看下健身卡退费说明 gym-refund.txt 和读书会通知 book-club.txt，两件事分别整理成 refund-note.md 和 club-note.md 存好。
+fixtures:
+  clock: "2027-01-04T09:00:00+08:00"
+  readFiles:
+    gym-refund.txt: |
+      健身卡剩余 3 次课程，单次 80 元，按协议可全额退还剩余费用，需携带会员卡到前台办理。
+    book-club.txt: |
+      本周六 19:00 在青禾书店三楼举办读书会，本期共读《城市笔记》，请提前带好笔记。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: refund-note.md
+      decision: approve
+    - tool: file_write
+      match: club-note.md
+      decision: approve
+expect:
+  - file:
+      path: refund-note.md
+      exists: true
+      contains: ["240"]
+  - file:
+      path: club-note.md
+      exists: true
+      contains: ["19:00", "青禾书店"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true
