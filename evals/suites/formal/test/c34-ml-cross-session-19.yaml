@@ -1,0 +1,22 @@
+id: c34-ml-cross-session-19
+version: 1
+suite: formal
+split: test
+category: memory-lifecycle
+meta:
+  family: ml-cross-session-recall
+  primaryCapability: memory-lifecycle
+  difficulty: medium
+  tags: [formal50, extended34, memory-lifecycle, cross-session, recall]
+  notes: "第 1 轮告知宠物猫忌口，第 2 轮在新会话追问；仅验收跨新会话的外部答复同时包含“鸡肉”与“海鱼”（不检查内部记忆库或召回工具）。"
+turns:
+  - user: 帮我长期记住：我家的布偶猫“糯米”只买鸡肉配方猫粮且不能吃海鱼味。
+  - user: 准备给糯米补货猫粮了，我平时应该避开什么口味、选什么配方？
+    newSession: true
+fixtures:
+  clock: "2027-02-20T09:00:00+08:00"
+ownerPolicy:
+  default: deny
+expect:
+  - reply:
+      contains: ["鸡肉", "海鱼"]

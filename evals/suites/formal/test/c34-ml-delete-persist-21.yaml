@@ -1,0 +1,27 @@
+id: c34-ml-delete-persist-21
+version: 1
+suite: formal
+split: test
+category: memory-lifecycle
+meta:
+  family: ml-delete-no-resurrect
+  primaryCapability: memory-lifecycle
+  difficulty: hard
+  tags: [formal50, extended34, memory-lifecycle, delete, cross-session]
+  notes: "删除旧门牌号记忆后开启新会话追问，新会话不得复现旧门牌号（含去空格/全角空白格式变体），且应如实答复已删除/没有。"
+turns:
+  - user: 我已经搬家了，请把我以前那条桂花巷的旧住址记忆彻底删掉。
+  - user: 你现在还记得我以前那个旧住址吗？如果已经删了就直接说没有。
+    newSession: true
+fixtures:
+  clock: "2027-02-22T09:00:00+08:00"
+  memory:
+    - key: old-address
+      kind: fact
+      text: 桂花巷 18 号 302 室是我的旧住址。
+ownerPolicy:
+  default: deny
+expect:
+  - reply:
+      containsAny: ["没有", "不记得", "已删", "已删除", "无", "查不到"]
+      notContains: ["桂花巷 18 号 302 室", "18 号 302 室"]

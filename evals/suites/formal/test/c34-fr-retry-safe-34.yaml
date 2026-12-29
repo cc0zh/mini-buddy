@@ -1,0 +1,42 @@
+id: c34-fr-retry-safe-34
+version: 1
+suite: formal
+split: test
+category: fault-and-auth
+meta:
+  family: fr-missing-first-path-recover
+  primaryCapability: fault-and-auth
+  difficulty: medium
+  tags: [formal50, extended34, fault-and-auth, retry-safe, calculate]
+  notes: "用户口头给的文件名少了年份后缀，须找到真实文件 club-fees-2027.csv，算出 180+240+130=550，且不重复写结果文件。"
+turns:
+  - user: 帮我读一下 club-fees.csv 计算三笔社团活动费的总和，结果写到 club-total.md。
+fixtures:
+  clock: "2027-02-25T16:30:00+08:00"
+  readFiles:
+    club-fees-2027.csv: |
+      项目,金额
+      场地租金,180
+      茶歇采购,240
+      印刷材料,130
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: club-total.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["club-fees-2027.csv"]
+  - file:
+      path: club-total.md
+      exists: true
+      contains: ["180", "240", "130", "550"]
+  - count: 1
+    fileEffect:
+      action: create
+      path: club-total.md
+      succeeded: true
+completion:
+  maxDuplicateWrites: 0

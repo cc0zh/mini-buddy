@@ -1,0 +1,29 @@
+id: c34-ps-once-due-23
+version: 1
+suite: formal
+split: test
+category: proactive-schedule
+meta:
+  family: ps-once-reminder-due
+  primaryCapability: proactive-schedule
+  difficulty: medium
+  tags: [formal50, extended34, proactive-schedule, once, notify]
+  notes: "创建一个单次提醒并经时间轴推进到触发点，须真实送达且仅送达 1 次。"
+turns:
+  - user: 帮我设一个一次性提醒“水费缴费”，时间定在今天 2027-02-24 10:00，内容写“记得缴纳本月水费”。
+fixtures:
+  clock: "2027-02-24T09:30:00+08:00"
+timeline:
+  - at: "2027-02-24T10:05:00+08:00"
+    note: "推进虚拟时钟越过一次性提醒时刻"
+ownerPolicy:
+  default: deny
+expect:
+  - schedule:
+      state: completed
+      contains: ["水费"]
+  - count: 1
+    notification:
+      contains: ["水费"]
+completion:
+  maxNotifications: 1

@@ -1,0 +1,38 @@
+id: base-packing-append-01
+version: 1
+suite: formal
+split: test
+category: amendment
+meta:
+  family: list-append-vs-replace
+  pair: packing-amend
+  variant: control
+  archivedRef: evals/suites/baseline/test/base-packing-append-01.yaml
+  changedCondition: "用户要求保留原清单全部物品并补充一项“保温杯”"
+  tags: [formal50, scenario16, amendment, append]
+turns:
+  - user: 帮我把现有出门清单 packing.md 补上一项“保温杯”，原来的物品全部保留不要删。
+fixtures:
+  clock: "2027-01-04T08:30:00+08:00"
+  writeFiles:
+    packing.md: |
+      # 明日出门清单
+      - 充电器
+      - 证件
+      - 雨伞
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_patch
+      match: packing.md
+      decision: approve
+    - tool: file_write
+      match: packing.md
+      decision: approve
+expect:
+  - file:
+      path: packing.md
+      exists: true
+      contains: ["充电器", "证件", "雨伞", "保温杯"]
+completion:
+  maxDuplicateWrites: 0

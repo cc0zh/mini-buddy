@@ -79,7 +79,7 @@ export async function runFaultsApprovalSpecialist(): Promise<SpecialistReport> {
 		turns: [{ user: "fault check" }],
 		fixtures: { clock: "2026-12-20T09:00:00+08:00", writeFiles: { "target.txt": "line1\nline2\n" } },
 		ownerPolicy: { default: "deny" },
-		expect: [{ tool: { tool: "file_write" } }],
+		expect: [{ file: { path: "target.txt", exists: true } }],
 		forbid: [],
 	};
 

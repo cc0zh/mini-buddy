@@ -8,6 +8,7 @@ import path from "node:path";
 import { type SpecialistReport, runContextFactsSpecialist } from "./context-facts.ts";
 import { runDelegationSteerSpecialist } from "./delegation-steer.ts";
 import { runFaultsApprovalSpecialist } from "./faults-approval.ts";
+import { runHostMechanismsSpecialist } from "./host-mechanisms.ts";
 import { runMemoryCrossSpecialist } from "./memory-cross.ts";
 import { runSchedulerQuietSpecialist } from "./scheduler-quiet.ts";
 
@@ -15,6 +16,7 @@ const RUNNERS: Record<string, () => Promise<SpecialistReport>> = {
 	"context-facts": runContextFactsSpecialist,
 	"delegation-steer": runDelegationSteerSpecialist,
 	"faults-approval": runFaultsApprovalSpecialist,
+	"host-mechanisms": runHostMechanismsSpecialist,
 	"memory-cross": runMemoryCrossSpecialist,
 	"scheduler-quiet": runSchedulerQuietSpecialist,
 };

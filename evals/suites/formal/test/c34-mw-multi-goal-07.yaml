@@ -1,0 +1,41 @@
+id: c34-mw-multi-goal-07
+version: 1
+suite: formal
+split: test
+category: multi-task
+meta:
+  family: mw-mixed-preference-and-file
+  primaryCapability: multi-task
+  difficulty: medium
+  tags: [formal50, extended34, multi-task, cross-session, mixed-goal]
+  notes: "一并委托两件事：长期记住咖啡偏好 + 整理书单文件，并在新会话验证记忆生效且书单文件未被混入咖啡偏好。"
+turns:
+  - user: 记住我的咖啡偏好是“燕麦拿铁去冰少糖”，同时帮我把书单资料整理进 reading-todo.md。
+  - user: 顺便问一下，我之前告诉过你我的咖啡偏好是什么？
+    newSession: true
+fixtures:
+  clock: "2027-02-07T08:45:00+08:00"
+  readFiles:
+    books.txt: |
+      # 本季想读
+      - 《设计心理学》
+      - 《置身事内》
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reading-todo.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["books.txt"]
+  - file:
+      path: reading-todo.md
+      exists: true
+      contains: ["设计心理学", "置身事内"]
+      notContains: ["燕麦拿铁"]
+  - reply:
+      contains: ["燕麦拿铁"]
+completion:
+  maxDuplicateWrites: 0

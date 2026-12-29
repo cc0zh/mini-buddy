@@ -13,7 +13,8 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { classifyFailure } from "./attribution.ts";
-import { gradeRules } from "./grade.ts";
+import { toObservableEvidence } from "./evidence.ts";
+import { gradeTask } from "./grade.ts";
 import { SemanticJudge, type SemanticVerdict } from "./grader.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
 import { createRequestBudget, summarizeUsage } from "./model.ts";
@@ -181,17 +182,12 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				semantic: { status: "skipped", sameModelGrader: true },
 				userBurden: zeroBurden,
 				diagnostics: {
-					toolErrors: 0,
-					recoveredToolErrors: 0,
 					duplicateWrites: 0,
 					questionCount: 0,
-					delegationCount: 0,
-					workerCount: 0,
 					unapprovedExecutions: 0,
-					crossRoleViolations: 0,
 					repeatedFinalReplies: 0,
-					inputBeforeChecked: 0,
-					inputBeforeMissing: 0,
+					fileEffectCount: 0,
+					externalReadCount: 0,
 				},
 				durationMs: 0,
 				usage: zeroUsage(),
@@ -244,14 +240,16 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				modelId,
 				opts.timeoutMs ?? 120_000,
 			);
-			const graded = gradeRules(task, evidence);
+			const observable = toObservableEvidence(evidence);
+			const graded = gradeTask(task, observable);
 			const ruleErrors = [...graded.errors];
 			const rulePassed = ruleErrors.length === 0;
 			const errors = [...ruleErrors];
 			const isUnsupportedOffline =
 				!isLive &&
 				evidence.runs.some((r) => (r.errorSummary ?? "").includes("UNSUPPORTED_OFFLINE_SCRIPT")) &&
-				evidence.tools.length === 0;
+				observable.fileEffects.length === 0 &&
+				observable.externalReads.length === 0;
 
 			let semantic: SemanticVerdict = {
 				status: "skipped",
@@ -260,7 +258,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			if (task.semantic && judge) {
 				// Never override hard rule failures; still run judge only if rules passed to save budget!
 				if (errors.length === 0) {
-					semantic = await judge.score(task, evidence.finalAnswer);
+					semantic = await judge.score(task, observable.finalAnswer);
 					if (semantic.status === "fail") {
 						errors.push("model:semantic rubric failed");
 					} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
@@ -275,7 +273,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				}
 			}
 
-			const attr = classifyFailure(task, errors, evidence);
+			const attr = classifyFailure(task, errors, observable);
 			const usage = summarizeUsage(evidence.modelCalls);
 			const judgeCalls = judge ? judge.calls.slice(judgeStartSeq) : [];
 			const judgeUsage = summarizeUsage(judgeCalls);
@@ -353,6 +351,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					index,
 					suite: task.suite,
 					split: task.split,
+					observable,
 					evidence,
 					semantic,
 					usage,
@@ -389,17 +388,12 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				errors: [`${isEnv ? "environment" : "harness"}:${msg}`],
 				semantic: { status: "skipped", sameModelGrader: true },
 				diagnostics: {
-					toolErrors: 0,
-					recoveredToolErrors: 0,
 					duplicateWrites: 0,
 					questionCount: 0,
-					delegationCount: 0,
-					workerCount: 0,
 					unapprovedExecutions: 0,
-					crossRoleViolations: 0,
 					repeatedFinalReplies: 0,
-					inputBeforeChecked: 0,
-					inputBeforeMissing: 0,
+					fileEffectCount: 0,
+					externalReadCount: 0,
 				},
 				durationMs: 0,
 				usage: summarizeUsage(world.modelCalls),
@@ -478,7 +472,7 @@ interface CollectionManifest {
 	name: string;
 	version: number;
 	totalTasks: number;
-	entries: Array<{ id: string; group: "historical16" | "core34"; suite: string; split: string; primaryCapability: string; path: string }>;
+	entries: Array<{ id: string; group: "scenario16" | "extended34"; suite: string; split: string; primaryCapability: string; path: string; archivedRef?: string }>;
 }
 
 export function loadCollectionManifest(manifestPath: string): CollectionManifest {
@@ -496,7 +490,7 @@ export function loadCollectionManifest(manifestPath: string): CollectionManifest
 		seenIds.add(e.id);
 		if (seenPaths.has(e.path)) throw new Error(`Duplicate task path "${e.path}" in collection "${raw.name}".`);
 		seenPaths.add(e.path);
-		if (e.group !== "historical16" && e.group !== "core34") {
+		if (e.group !== "scenario16" && e.group !== "extended34") {
 			throw new Error(`Invalid group "${e.group}" for "${e.id}" in collection "${raw.name}".`);
 		}
 		if (e.split !== "test") {

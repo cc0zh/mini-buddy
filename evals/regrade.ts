@@ -6,8 +6,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { classifyFailure } from "./attribution.ts";
-import type { TrialEvidence } from "./evidence.ts";
-import { gradeRules } from "./grade.ts";
+import { type ObservableEvidence, toObservableEvidence, type TrialEvidence } from "./evidence.ts";
+import { gradeTask } from "./grade.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
 import { loadCollectionManifest } from "./run.ts";
 import { loadSuiteSplit, loadTaskFile } from "./schema.ts";
@@ -21,6 +21,7 @@ export interface SavedTraceLine {
 	reason?: string;
 	mode?: "live" | "offline-scripted";
 	modelId?: string;
+	observable?: ObservableEvidence;
 	evidence?: TrialEvidence;
 	semantic?: TrialRecord["semantic"];
 	usage?: TrialRecord["usage"];
@@ -114,7 +115,7 @@ export function regradeFromTraces(opts: {
 	for (const tr of traces) {
 		const task = taskMap.get(`${tr.suite}:${tr.taskId}`);
 		if (!task) throw new Error(`Task "${tr.suite}:${tr.taskId}" not found for regrade.`);
-		if (tr.status === "unsupported" || !tr.evidence) {
+		if (tr.status === "unsupported" || (!tr.observable && !tr.evidence)) {
 			rows.push({
 				taskId: task.id,
 				suite: task.suite,
@@ -145,17 +146,12 @@ export function regradeFromTraces(opts: {
 					questionOpportunities: 0,
 				},
 				diagnostics: {
-					toolErrors: 0,
-					recoveredToolErrors: 0,
 					duplicateWrites: 0,
 					questionCount: 0,
-					delegationCount: 0,
-					workerCount: 0,
 					unapprovedExecutions: 0,
-					crossRoleViolations: 0,
 					repeatedFinalReplies: 0,
-					inputBeforeChecked: 0,
-					inputBeforeMissing: 0,
+					fileEffectCount: 0,
+					externalReadCount: 0,
 				},
 				durationMs: 0,
 				usage: zeroUsage(),
@@ -163,7 +159,8 @@ export function regradeFromTraces(opts: {
 			});
 			continue;
 		}
-		const graded = gradeRules(task, tr.evidence);
+		const observable = tr.observable ?? toObservableEvidence(tr.evidence!);
+		const graded = gradeTask(task, observable);
 		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
 		const ruleErrors = [...graded.errors];
 		const rulePassed = ruleErrors.length === 0;
@@ -172,7 +169,7 @@ export function regradeFromTraces(opts: {
 		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
 			errors.push(semantic.reason ?? "grader:semantic unavailable");
 		}
-		const attr = classifyFailure(task, errors, tr.evidence);
+		const attr = classifyFailure(task, errors, observable);
 		const isHarnessChallengeMissed = attr.label === "harness" && errors.length > 0 && errors.every((e) => e.startsWith("harness:"));
 		const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
 		const errored = attr.label === "environment" || attr.label === "grader" || isGraderBlock;
@@ -209,8 +206,8 @@ export function regradeFromTraces(opts: {
 			variant: task.meta.variant,
 			category: task.category,
 			index: tr.index,
-			mode: tr.evidence.mode,
-			modelId: tr.evidence.modelId,
+			mode: observable.mode,
+			modelId: observable.modelId,
 			rulePassed,
 			passed: businessPassed,
 			verdictStatus,
@@ -229,7 +226,7 @@ export function regradeFromTraces(opts: {
 			semantic,
 			userBurden: graded.userBurden,
 			diagnostics: graded.diagnostics,
-			durationMs: tr.evidence.durationMs,
+			durationMs: observable.durationMs,
 			usage: tr.usage ?? zeroUsage(),
 			judgeUsage: tr.judgeUsage ?? zeroUsage(),
 		});

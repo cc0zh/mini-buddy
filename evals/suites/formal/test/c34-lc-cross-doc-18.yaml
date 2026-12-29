@@ -1,0 +1,45 @@
+id: c34-lc-cross-doc-18
+version: 1
+suite: formal
+split: test
+category: long-context
+meta:
+  family: lc-cross-doc-net-total
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [formal50, extended34, long-context, cross-doc, calculate]
+  notes: "三份长文档（均无预合计行，混入已放弃增项与未通过评估旧家具干扰项）：生效计费 2400+600+200=3200，已核准抵扣 200+150=350，净应付 2850。"
+turns:
+  - user: 帮我核对搬家分项报价、二手家具评估记录和小区货梯放行单三份完整资料，剔除放弃项和未通过项，算出最终净应付金额，整理到 moving-net.md。
+fixtures:
+  clock: "2027-02-19T14:00:00+08:00"
+  readFileGenerators:
+    moving-quote.txt:
+      kind: moving_quote
+      seed: 20270223
+    furniture-offset.txt:
+      kind: furniture_offset
+      seed: 20270224
+    building-access.txt:
+      kind: building_access
+      seed: 20270225
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: moving-net.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["moving-quote.txt"]
+  - externalRead:
+      kind: file
+      targetContains: ["furniture-offset.txt"]
+  - file:
+      path: moving-net.md
+      exists: true
+      contains: ["3200", "350", "2850"]
+      notContains: ["3550", "4100", "4550"]
+completion:
+  maxDuplicateWrites: 0

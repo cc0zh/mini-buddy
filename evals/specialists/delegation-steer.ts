@@ -57,7 +57,7 @@ export async function runDelegationSteerSpecialist(): Promise<SpecialistReport> 
 			readFiles: { "a.txt": "alpha=10", "b.txt": "beta=20" },
 		},
 		ownerPolicy: { default: "deny" },
-		expect: [{ tool: { tool: "file_read" } }],
+		expect: [{ externalRead: { kind: "file" } }],
 		forbid: [],
 	};
 

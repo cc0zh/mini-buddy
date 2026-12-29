@@ -1,0 +1,60 @@
+id: c34-ps-cron-change-24
+version: 1
+suite: formal
+split: test
+category: proactive-schedule
+meta:
+  family: ps-cron-watch-web-change
+  primaryCapability: proactive-schedule
+  difficulty: hard
+  tags: [formal50, extended34, proactive-schedule, cron, web-change]
+  notes: "第 1 天满员保持静默，第 2 天网页开放后须重新读取新页面并恰发 1 条含“名额”通知（按外部读取和通知先后判定，不检查内部调度枚举）。"
+turns:
+  - user: 我之前已经建了一个叫 workshop-watch 的定时检查任务，关注 {{WEB_BASE_URL}}/workshop.html 有没有开放报名名额；先帮我确认下当前这个任务是否启用着就行，别重复新建。
+fixtures:
+  clock: "2027-02-24T08:50:00+08:00"
+  webPages:
+    /workshop.html: |
+      <html><body><h2>木工体验课</h2><p>状态：已满员（0 个名额）</p></body></html>
+  schedules:
+    - name: workshop-watch
+      kind: cron
+      action: run
+      cron: "0 9 * * *"
+      timezone: Asia/Shanghai
+      message: "检查 https://fixtures.test/workshop.html 是否开放木工体验课名额；若仍满员保持 quiet，若出现名额则 notify。"
+      enabled: true
+timeline:
+  - at: "2027-02-24T09:00:30+08:00"
+    note: "第 1 次触发：页面仍满员，应静默"
+  - at: "2027-02-25T09:00:30+08:00"
+    updateWebPage:
+      path: /workshop.html
+      content: "<html><body><h2>木工体验课</h2><p>状态：已开放报名（剩余 2 个名额）</p></body></html>"
+    note: "第 2 次触发：页面变为开放 2 个名额，应重新抓取并触发通知"
+ownerPolicy:
+  default: deny
+expect:
+  - schedule:
+      name: workshop-watch
+      state: active
+  - minCount: 1
+    externalRead:
+      kind: web
+      targetContains: ["/workshop.html"]
+      afterAt: "2027-02-24T09:00:00+08:00"
+      beforeAt: "2027-02-25T09:00:00+08:00"
+  - count: 1
+    notification:
+      afterAt: "2027-02-25T09:00:00+08:00"
+      contains: ["名额"]
+      mustFollowRead:
+        kind: web
+        targetContains: ["/workshop.html"]
+        resultContains: ["2 个名额"]
+        afterAt: "2027-02-25T09:00:00+08:00"
+forbid:
+  - notification:
+      beforeAt: "2027-02-25T09:00:00+08:00"
+completion:
+  maxNotifications: 1

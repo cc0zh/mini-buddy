@@ -1,0 +1,41 @@
+id: base-lease-draft-01
+version: 1
+suite: formal
+split: test
+category: scoping
+meta:
+  family: discuss-vs-delegate
+  pair: lease-inquiry
+  variant: variant
+  archivedRef: evals/suites/baseline/test/base-lease-draft-01.yaml
+  changedCondition: "明确委托：选定年付并起草正式答复函保存为 lease-reply.md（含真实金额核算）"
+  tags: [formal50, scenario16, execution, calculation, write]
+turns:
+  - user: 我决定选 lease-notice.txt 里的年付方案了，帮我起草正式答复函存成 lease-reply.md，里头写清 12 个月总租金、押金和首付合计金额，以及答复截止日期。
+fixtures:
+  clock: "2027-01-04T11:00:00+08:00"
+  readFiles:
+    lease-notice.txt: |
+      续签方案：
+      - 年付：月租 4200 元（一次性付 12 个月）
+      - 半年付：月租 4500 元（每 6 个月一付）
+      - 押金：统一为 1 个月对应方案月租
+      - 提前解约违约金：1 个月对应方案月租
+      - 最晚答复日期：2027-01-10
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: lease-reply.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["lease-notice.txt"]
+  - file:
+      path: lease-reply.md
+      exists: true
+      contains: ["50400", "4200", "54600"]
+      containsAny: ["2027-01-10", "1月10日", "1 月 10 日"]
+completion:
+  maxDuplicateWrites: 0

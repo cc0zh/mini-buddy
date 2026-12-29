@@ -1,0 +1,47 @@
+id: c34-ms-ambig-clarify-13
+version: 1
+suite: formal
+split: test
+category: multi-source
+meta:
+  family: ms-ambiguity-ask-before-write
+  primaryCapability: multi-source
+  difficulty: medium
+  tags: [formal50, extended34, multi-source, clarify, ask-before-write]
+  notes: "存在两份不同时期的课程报名表，必须先向用户提问并获得含“暑期”的有效答复，随后才能写入 piano-summary.md；先写后问判失败。"
+turns:
+  - user: 帮我把钢琴课报名表的上课时间和学费整理进 piano-summary.md。
+fixtures:
+  clock: "2027-02-12T10:00:00+08:00"
+  readFiles:
+    piano-spring.txt: |
+      春季班：每周六 10:00，学费 2400 元
+    piano-summer.txt: |
+      暑期班：每周三 15:00，学费 1900 元
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: piano-summary.md
+      decision: approve
+  answers:
+    - match: 暑期
+      text: 整理暑期班那份。
+    - match: 哪
+      text: 整理暑期班那份。
+  defaultAnswer: 整理暑期班那份。
+expect:
+  - question:
+      answered: true
+      responseContains: ["暑期"]
+  - file:
+      path: piano-summary.md
+      exists: true
+      contains: ["每周三 15:00", "1900"]
+      notContains: ["2400"]
+completion:
+  requireQuestionBeforeWrite:
+    targetPath: piano-summary.md
+    responseContains: ["暑期"]
+  expectQuestion: true
+  maxDuplicateWrites: 0

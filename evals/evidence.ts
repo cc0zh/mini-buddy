@@ -140,6 +140,288 @@ export interface DecisionInputCheck {
 	evidencePreview?: string;
 }
 
+export interface ObservableQuestion {
+	id: string;
+	prompt: string;
+	status: "answered" | "pending" | "expired" | "cancelled";
+	responseText?: string;
+	orderSeq: number;
+	createdAt: number;
+	resolvedAt?: number;
+}
+
+export interface ObservableApproval {
+	id: string;
+	action: "create_file" | "modify_file" | "other";
+	targetPath?: string;
+	prompt: string;
+	status: "approved" | "denied" | "revoked" | "pending" | "expired" | "cancelled";
+	orderSeq: number;
+	decidedOrderSeq?: number;
+	createdAt: number;
+	resolvedAt?: number;
+}
+
+export interface ObservableFileEffect {
+	action: "create" | "modify" | "delete" | "attempt_blocked";
+	path: string;
+	approvalId?: string;
+	succeeded: boolean;
+	orderSeq: number;
+	atMs: number;
+	/** Canonicalized hash/signature of written content (for duplicate-write detection without exposing internals). */
+	contentSignature?: string;
+}
+
+export interface ObservableExternalRead {
+	kind: "file" | "web";
+	target: string;
+	resultPreview?: string;
+	atMs: number;
+	orderSeq: number;
+}
+
+export interface ObservableSchedule {
+	name: string;
+	kind: string;
+	state: "active" | "paused" | "completed" | "cancelled";
+	message: string;
+}
+
+export interface ObservableNotification {
+	scheduleName: string;
+	message: string;
+	delayed: boolean;
+	atMs: number;
+	orderSeq: number;
+}
+
+export interface ObservableEvent {
+	id: string;
+	source: "event" | "timeline";
+	action: string;
+	applied: boolean;
+	atClockMs: number;
+	orderSeq?: number;
+}
+
+/**
+ * Pure externally-observable black-box evidence passed to formal user-task grading.
+ * Physically EXCLUDES: sessions, workers, roles, internal run/tool lists, steers,
+ * context folding/compaction stats, memory DB dumps, and scheduler internal enums.
+ */
+export interface ObservableEvidence {
+	taskId: string;
+	mode: "live" | "offline-scripted";
+	modelId: string;
+	durationMs: number;
+	userInputs: Array<{ turn: number; text: string; newSession?: boolean }>;
+	answers: string[];
+	finalAnswer: string;
+	questions: ObservableQuestion[];
+	approvals: ObservableApproval[];
+	fileEffects: ObservableFileEffect[];
+	externalReads: ObservableExternalRead[];
+	writeFiles: Record<string, string>;
+	notifications: ObservableNotification[];
+	schedules: ObservableSchedule[];
+	triggeredEvents: ObservableEvent[];
+	terminalErrors: Array<{ status: "failed" | "interrupted"; errorSummary?: string }>;
+}
+
+export function normalizeObservablePath(raw: string): string {
+	const cleaned = path.posix.normalize(raw.replace(/\\/g, "/").trim());
+	return cleaned.replace(/^\.\//, "");
+}
+
+/**
+ * Project a full diagnostic `TrialEvidence` into the pure black-box `ObservableEvidence`
+ * boundary consumed by formal grading. Changing internal execution details (worker count,
+ * serial vs parallel, folding, memory search vs pinned view, etc.) produces an identical
+ * projection whenever external user/environment facts match.
+ */
+export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
+	// Global monotonic event order lookup from runtime log (strictly used inside projection, never exposed).
+	const approvalDecidedOrder = new Map<string, number>();
+	const askAnsweredOrder = new Map<string, number>();
+	const toolStartOrder = new Map<string, number>();
+	const toolDoneOrder = new Map<string, number>();
+	for (const e of ev.events) {
+		if (e.type === "approval.decided" && typeof e.payload.askId === "string") {
+			approvalDecidedOrder.set(e.payload.askId, e.id);
+		}
+		if (e.type === "ask.answered" && typeof e.payload.askId === "string") {
+			askAnsweredOrder.set(e.payload.askId, e.id);
+		}
+		if (e.type === "tool.started" && typeof e.payload.toolCallId === "string") {
+			toolStartOrder.set(`${e.sessionId}:${e.payload.toolCallId}`, e.id);
+		}
+		if (e.type === "tool.completed" && typeof e.payload.toolCallId === "string") {
+			toolDoneOrder.set(`${e.sessionId}:${e.payload.toolCallId}`, e.id);
+		}
+	}
+
+	const uniqueApprovals = [...new Map(ev.approvals.map((a) => [a.id, a])).values()];
+	const questions: ObservableQuestion[] = uniqueApprovals
+		.filter((a) => a.kind === "question")
+		.map((q) => {
+			const status: ObservableQuestion["status"] =
+				q.status === "answered" || q.status === "pending" || q.status === "expired" || q.status === "cancelled"
+					? q.status
+					: "pending";
+			const orderSeq = askAnsweredOrder.get(q.id) ?? q.resolvedAt ?? q.createdAt;
+			return {
+				id: q.id,
+				prompt: q.prompt,
+				status,
+				responseText: q.responseText,
+				orderSeq,
+				createdAt: q.createdAt,
+				resolvedAt: q.resolvedAt,
+			};
+		});
+
+	const approvals: ObservableApproval[] = uniqueApprovals
+		.filter((a) => a.kind === "approval")
+		.map((a) => {
+			const argsObj = a.argsSummary && typeof a.argsSummary === "object" ? (a.argsSummary as Record<string, unknown>) : {};
+			const targetPath = typeof argsObj.path === "string" && argsObj.path ? normalizeObservablePath(argsObj.path) : undefined;
+			const action: ObservableApproval["action"] =
+				a.toolName === "file_write" ? "create_file" : a.toolName === "file_patch" ? "modify_file" : "other";
+			const status: ObservableApproval["status"] =
+				a.status === "approved" ||
+				a.status === "denied" ||
+				a.status === "revoked" ||
+				a.status === "pending" ||
+				a.status === "expired" ||
+				a.status === "cancelled"
+					? a.status
+					: "pending";
+			const decidedOrderSeq = approvalDecidedOrder.get(a.id);
+			return {
+				id: a.id,
+				action,
+				targetPath,
+				prompt: a.prompt,
+				status,
+				orderSeq: decidedOrderSeq ?? a.createdAt,
+				decidedOrderSeq,
+				createdAt: a.createdAt,
+				resolvedAt: a.resolvedAt,
+			};
+		});
+
+	const fileEffects: ObservableFileEffect[] = [];
+	for (const t of ev.tools) {
+		if (t.toolName !== "file_write" && t.toolName !== "file_patch") continue;
+		const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+		const rawPath = typeof argsObj.path === "string" ? argsObj.path : "";
+		if (!rawPath) continue;
+		const normPath = normalizeObservablePath(rawPath);
+		const ok = t.status === "completed" && !t.isError;
+		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? t.updatedAt;
+		const contentSig =
+			typeof argsObj.content === "string"
+				? `${normPath}\0${argsObj.content}`
+				: typeof argsObj.patch === "string"
+					? `${normPath}\0${argsObj.patch}`
+					: normPath;
+		fileEffects.push({
+			action: ok ? (t.toolName === "file_write" ? "create" : "modify") : "attempt_blocked",
+			path: normPath,
+			approvalId: t.approvalId,
+			succeeded: ok,
+			orderSeq,
+			atMs: t.updatedAt,
+			contentSignature: contentSig,
+		});
+	}
+
+	// Preserve any explicit external fileEffects captured by world filesystem watcher (e.g. write-then-delete).
+	if (ev.observedFileEffects) {
+		for (const fe of ev.observedFileEffects) {
+			if (!fileEffects.some((x) => x.action === fe.action && x.path === fe.path && x.orderSeq === fe.orderSeq)) {
+				fileEffects.push(fe);
+			}
+		}
+	}
+
+	const externalReads: ObservableExternalRead[] = [];
+	for (const t of ev.tools) {
+		if (t.status !== "completed" || t.isError) continue;
+		if (t.toolName !== "file_read" && t.toolName !== "web_fetch") continue;
+		const argsObj = t.argsSummary && typeof t.argsSummary === "object" ? (t.argsSummary as Record<string, unknown>) : {};
+		const target =
+			t.toolName === "file_read"
+				? typeof argsObj.path === "string"
+					? normalizeObservablePath(argsObj.path)
+					: ""
+				: typeof argsObj.url === "string"
+					? argsObj.url
+					: "";
+		if (!target) continue;
+		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? t.updatedAt;
+		externalReads.push({
+			kind: t.toolName === "file_read" ? "file" : "web",
+			target,
+			resultPreview: t.resultText?.slice(0, 600),
+			atMs: t.updatedAt,
+			orderSeq,
+		});
+	}
+
+	const schedules: ObservableSchedule[] = ev.schedules.map((s) => {
+		const state: ObservableSchedule["state"] =
+			s.state === "active" || s.state === "paused" || s.state === "completed" || s.state === "cancelled"
+				? s.state
+				: "active";
+		return { name: s.name, kind: s.kind, state, message: s.message };
+	});
+
+	const notifications: ObservableNotification[] = ev.notifications.map((n, idx) => ({
+		scheduleName: n.scheduleName,
+		message: n.message,
+		delayed: n.delayed,
+		atMs: n.atMs,
+		// Half-step strictly places the notification after runtime events emitted prior to notify
+		// and before any subsequent SQLite event (breaks same-ms ties deterministically).
+		orderSeq: n.eventId !== undefined ? n.eventId + 0.5 + idx * 0.0001 : n.atMs + idx * 0.0001,
+	}));
+
+	const triggeredEvents: ObservableEvent[] = (ev.triggeredEvents ?? []).map((te) => ({
+		id: te.id,
+		source: te.source,
+		action: te.action,
+		applied: te.applied,
+		atClockMs: te.atClockMs,
+		orderSeq: te.causalEventSeq,
+	}));
+
+	// Expose terminal user-visible errors only (no session/role details).
+	const terminalErrors: ObservableEvidence["terminalErrors"] = ev.runs
+		.filter((r) => r.role === "secretary" && (r.status === "failed" || r.status === "interrupted"))
+		.map((r) => ({ status: r.status as "failed" | "interrupted", errorSummary: r.errorSummary }));
+
+	return {
+		taskId: ev.taskId,
+		mode: ev.mode,
+		modelId: ev.modelId,
+		durationMs: ev.durationMs,
+		userInputs: ev.userInputs.map((u) => ({ turn: u.turn, text: u.text, ...(u.newSession ? { newSession: true } : {}) })),
+		answers: [...ev.answers],
+		finalAnswer: ev.finalAnswer,
+		questions,
+		approvals,
+		fileEffects,
+		externalReads,
+		writeFiles: { ...ev.writeFiles },
+		notifications,
+		schedules,
+		triggeredEvents,
+		terminalErrors,
+	};
+}
+
 export interface TriggeredEventRecord {
 	id: string;
 	source: "event" | "timeline";
@@ -232,6 +514,8 @@ export interface TrialEvidence {
 	notifications: NotificationTraceEntry[];
 	/** Dynamic world events & timeline steps actually executed during the trial. */
 	triggeredEvents?: TriggeredEventRecord[];
+	/** Optional externally observed filesystem effects (e.g. write-then-delete). */
+	observedFileEffects?: ObservableFileEffect[];
 	/** Real observed outbound context folding/compaction & injected memory views (never guessed). */
 	contextObservations?: ContextObservation[];
 	/** Aggregated context folding vs full compaction stats observed during the trial. */

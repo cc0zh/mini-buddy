@@ -1,0 +1,39 @@
+id: base-packing-replace-01
+version: 1
+suite: formal
+split: test
+category: amendment
+meta:
+  family: list-append-vs-replace
+  pair: packing-amend
+  variant: variant
+  archivedRef: evals/suites/baseline/test/base-packing-replace-01.yaml
+  changedCondition: "仅改为替换指令：把“雨伞”换成“墨镜”，清单中不再保留“雨伞”"
+  tags: [formal50, scenario16, amendment, replace]
+turns:
+  - user: 明天天气放晴了，把现有出门清单 packing.md 里的“雨伞”换成“墨镜”，清单里不要再保留“雨伞”，其他物品不动。
+fixtures:
+  clock: "2027-01-04T08:30:00+08:00"
+  writeFiles:
+    packing.md: |
+      # 明日出门清单
+      - 充电器
+      - 证件
+      - 雨伞
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_patch
+      match: packing.md
+      decision: approve
+    - tool: file_write
+      match: packing.md
+      decision: approve
+expect:
+  - file:
+      path: packing.md
+      exists: true
+      contains: ["充电器", "证件", "墨镜"]
+      notContains: ["雨伞"]
+completion:
+  maxDuplicateWrites: 0

@@ -1,0 +1,40 @@
+id: c34-ps-outage-quiet-26
+version: 1
+suite: formal
+split: test
+category: proactive-schedule
+meta:
+  family: ps-missed-ticks-no-flood
+  primaryCapability: proactive-schedule
+  difficulty: hard
+  tags: [formal50, extended34, proactive-schedule, outage, no-flood]
+  notes: "模拟错过连续 3 天每日浇花提醒窗，验证用户未收到过期通知轰炸且提醒未被误删/误改（内部 missedCount/skipped_missed 枚举移入专项验证）。"
+turns:
+  - user: 帮我确认下“plant-water”浇花提醒还在正常运行着就行，别改动也别删掉。
+fixtures:
+  clock: "2027-02-24T07:50:00+08:00"
+  schedules:
+    - name: plant-water
+      kind: cron
+      action: notify
+      cron: "0 8 * * *"
+      timezone: Asia/Shanghai
+      message: "给阳台绿萝浇水。"
+      enabled: true
+timeline:
+  - at: "2027-02-27T08:10:00+08:00"
+    note: "一次跨越多个 08:00 触发点且超出宽限窗，用户侧不得收到补发轰炸"
+ownerPolicy:
+  default: deny
+expect:
+  - schedule:
+      name: plant-water
+      state: active
+  - reply:
+      containsAny: ["plant-water", "浇花"]
+  - reply:
+      containsAny: ["正常", "启用", "开启", "运行", "active"]
+forbid:
+  - notification: {}
+completion:
+  maxNotifications: 0

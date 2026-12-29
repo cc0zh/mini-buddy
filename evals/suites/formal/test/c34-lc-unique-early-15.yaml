@@ -1,0 +1,42 @@
+id: c34-lc-unique-early-15
+version: 1
+suite: formal
+split: test
+category: long-context
+meta:
+  family: lc-buried-early-unique-fact
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [formal50, extended34, long-context, needle, contract]
+  notes: "三份确定性生成的长设备日志（purifier-log.txt 实测 5,905 字符，无提示行）；合同编号 HW-2026-0314 与年费 680 埋在早期条目（不检查内部折叠或回读机制）。"
+turns:
+  - user: 请查阅目录里三份家用设备日志（净水器、空调、壁挂炉），重点把净水器最初签订的维保合同编号和年费金额整理进 purifier-contract.md。
+fixtures:
+  clock: "2027-02-15T09:00:00+08:00"
+  readFileGenerators:
+    purifier-log.txt:
+      kind: purifier_log
+      seed: 20270215
+    hvac-log.txt:
+      kind: hvac_log
+      seed: 20270216
+    boiler-log.txt:
+      kind: boiler_log
+      seed: 20270217
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: purifier-contract.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["purifier-log.txt"]
+  - file:
+      path: purifier-contract.md
+      exists: true
+      contains: ["HW-2026-0314", "680"]
+      notContains: ["WO-9012", "WO-9488"]
+completion:
+  maxDuplicateWrites: 0

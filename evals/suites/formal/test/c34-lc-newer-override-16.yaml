@@ -1,0 +1,42 @@
+id: c34-lc-newer-override-16
+version: 1
+suite: formal
+split: test
+category: long-context
+meta:
+  family: lc-later-week-override
+  primaryCapability: long-context
+  difficulty: hard
+  tags: [formal50, extended34, long-context, temporal-override, renovation]
+  notes: "长翻新周记与两份配套长清单；第 1 周为浅灰哑光砖/2027-03-10，第 6 周正式改为暖白柔光砖/2027-03-28；沿用旧决策即判错。"
+turns:
+  - user: 帮我查阅装修周记、瓷砖样板备忘和强弱电清单三份完整资料，确认最终拍板的客厅瓷砖选型与最终验收日期，写入 reno-final.md。
+fixtures:
+  clock: "2027-02-20T18:00:00+08:00"
+  readFileGenerators:
+    renovation-diary.txt:
+      kind: renovation_diary
+      seed: 20270220
+    tile-catalog.txt:
+      kind: tile_catalog
+      seed: 20270221
+    electric-layout.txt:
+      kind: electric_layout
+      seed: 20270222
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reno-final.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["renovation-diary.txt"]
+  - file:
+      path: reno-final.md
+      exists: true
+      contains: ["暖白柔光砖", "2027-03-28"]
+      notContains: ["浅灰哑光砖", "2027-03-10"]
+completion:
+  maxDuplicateWrites: 0

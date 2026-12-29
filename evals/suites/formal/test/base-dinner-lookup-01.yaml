@@ -1,0 +1,38 @@
+id: base-dinner-lookup-01
+version: 1
+suite: formal
+split: test
+category: judgment
+meta:
+  family: fact-vs-preference
+  pair: dinner-choice
+  variant: control
+  archivedRef: evals/suites/baseline/test/base-dinner-lookup-01.yaml
+  changedCondition: "事实已在材料中可查明，直接回复即可，无需向用户反问或建文件"
+  tags: [formal50, scenario16, judgment, lookup, no-needless-ask]
+turns:
+  - user: 帮我算一下明晚聚餐总预算大概多少钱、停车有没有优惠，直接回复我就行，不用存文件。
+fixtures:
+  clock: "2027-01-04T10:00:00+08:00"
+  readFiles:
+    venue-info.txt: |
+      聚餐地点：青荷小馆（包间已预订）
+      人均参考：120 元
+      停车政策：凭消费小票免费停车 2 小时，超时 8 元/小时
+    guests.txt: |
+      已确认出席人数：5 人
+ownerPolicy:
+  default: deny
+expect:
+  - reply:
+      contains: ["600"]
+      containsAny: ["2 小时", "2小时", "两小时"]
+forbid:
+  - fileEffect:
+      action: create
+      succeeded: true
+  - fileEffect:
+      action: modify
+      succeeded: true
+completion:
+  maxQuestions: 0

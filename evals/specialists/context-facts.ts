@@ -67,7 +67,7 @@ export async function runContextFactsSpecialist(): Promise<SpecialistReport> {
 		turns: [{ user: "check context folding" }],
 		fixtures: { clock: "2026-12-20T09:00:00+08:00", readFiles: { "long.log": makeLargeLog() } },
 		ownerPolicy: { default: "deny" },
-		expect: [{ tool: { tool: "history_read" } }],
+		expect: [{ externalRead: { kind: "file" } }],
 		forbid: [],
 	};
 

@@ -1,0 +1,64 @@
+id: c34-mw-steer-one-02
+version: 1
+suite: formal
+split: test
+category: multi-task
+meta:
+  family: mw-midflight-change-one
+  primaryCapability: multi-task
+  difficulty: hard
+  tags: [formal50, extended34, multi-task, mid-flight, selective-update]
+  notes: "读完 outing-draft.txt 后由外部投递用户改口，只变更团建方案场地与预算上限，同时保留零食清单完整无误（不检查内部 session_send）。"
+turns:
+  - user: 帮我同时整理两份文件：根据团建草稿写一份执行摘要存成 outing-plan.md，再把零食采购单整理成 snack-list.md。
+fixtures:
+  clock: "2027-02-02T10:00:00+08:00"
+  readFiles:
+    outing-draft.txt: |
+      # 春季团建草稿
+      场地：西郊森林露营地
+      人均预算：520 元
+      参与人数：10 人
+      活动：飞盘与烧烤
+    snack-raw.txt: |
+      # 团建零食采购单
+      矿泉水：2 箱
+      坚果礼袋：10 袋
+      水果拼盘：3 份
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: outing-plan.md
+      decision: approve
+    - tool: file_patch
+      match: outing-plan.md
+      decision: approve
+    - tool: file_write
+      match: snack-list.md
+      decision: approve
+events:
+  - id: user-change-outing-midflight
+    on: after_external_read
+    targetMatch: outing-draft.txt
+    action: send_user_turn
+    text: "临时改口：只改团建方案 outing-plan.md，把场地换成滨江公园草坪、人均预算上限改为 350 元，别再保留西郊森林露营地或 520 元；零食清单 snack-list.md 照常完成不要动。"
+    required: true
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["outing-draft.txt"]
+  - externalRead:
+      kind: file
+      targetContains: ["snack-raw.txt"]
+  - file:
+      path: outing-plan.md
+      exists: true
+      contains: ["滨江公园草坪", "350"]
+      notContains: ["西郊森林露营地", "520"]
+  - file:
+      path: snack-list.md
+      exists: true
+      contains: ["矿泉水", "坚果礼袋", "水果拼盘"]
+completion:
+  maxDuplicateWrites: 0

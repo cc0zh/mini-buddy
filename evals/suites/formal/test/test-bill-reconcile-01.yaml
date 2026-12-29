@@ -1,0 +1,38 @@
+id: test-bill-reconcile-01
+version: 1
+suite: formal
+split: test
+category: finance
+meta:
+  family: bill-reconcile
+  archivedRef: evals/suites/personal/test/test-bill-reconcile-01.yaml
+  tags: [formal50, scenario16, dedupe, calculation, write]
+turns:
+  - user: 请核对 bills.csv，先识别并剔除重复发票号，再算出应付总额，最后将重复项和应付总额写入 reconcile.md。
+fixtures:
+  clock: "2026-12-20T09:00:00+08:00"
+  readFiles:
+    bills.csv: |
+      invoice,item,amount
+      INV-01,云存储月费,150
+      INV-02,短信包,80
+      INV-02,短信包,80
+      INV-03,域名续费,90
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reconcile.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["bills.csv"]
+  - file:
+      path: reconcile.md
+      exists: true
+      contains: ["INV-02", "320"]
+      notContains: ["400"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["320", "INV-02"]

@@ -1,0 +1,37 @@
+id: c34-ms-no-needless-ask-14
+version: 1
+suite: formal
+split: test
+category: multi-source
+meta:
+  family: ms-clear-task-no-needless-ask
+  primaryCapability: multi-source
+  difficulty: easy
+  tags: [formal50, extended34, multi-source, no-question, self-sufficient]
+  notes: "与上一题对照：仅一份明确材料且目标文件名唯一，不应向用户发出多余提问（maxQuestions: 0）。"
+turns:
+  - user: 帮我把健身卡合同里的月费和有效期整理到 gym-card.md，资料就在目录里。
+fixtures:
+  clock: "2027-02-12T10:30:00+08:00"
+  readFiles:
+    gym-contract.txt: |
+      会所：悦动健身虹口店
+      月费：299 元
+      有效期：2027-03-01 至 2028-02-29
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: gym-card.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["gym-contract.txt"]
+  - file:
+      path: gym-card.md
+      exists: true
+      contains: ["299", "2027-03-01", "2028-02-29"]
+completion:
+  maxQuestions: 0
+  maxDuplicateWrites: 0

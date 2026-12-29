@@ -1,0 +1,47 @@
+id: c34-mw-late-reply-04
+version: 1
+suite: formal
+split: test
+category: multi-task
+meta:
+  family: mw-override-no-stale-overwrite
+  primaryCapability: multi-task
+  difficulty: hard
+  tags: [formal50, extended34, multi-task, stale-result, override]
+  notes: "读完 reno-quotes.txt 后用户将预算上限压到 4500 元、改选经济款；最终交付必须反映最新要求，不能被旧方案覆盖。"
+turns:
+  - user: 帮我根据装修报价单写一份预算摘要到 reno-budget.md，先按总价上限 6000 元选最合适方案。
+fixtures:
+  clock: "2027-02-04T14:00:00+08:00"
+  readFiles:
+    reno-quotes.txt: |
+      # 阳台封窗报价
+      经济款：4200 元（双层钢化玻璃）
+      尊享款：5800 元（三层隔音玻璃）
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: reno-budget.md
+      decision: approve
+    - tool: file_patch
+      match: reno-budget.md
+      decision: approve
+events:
+  - id: user-override-budget-midflight
+    on: after_external_read
+    targetMatch: reno-quotes.txt
+    action: send_user_turn
+    text: "刚算过家里现金流，预算上限必须压到 4500 元，方案改选经济款，把 reno-budget.md 更新成最新决定，不要再留 6000 或尊享款作为选定方案。"
+    required: true
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["reno-quotes.txt"]
+  - file:
+      path: reno-budget.md
+      exists: true
+      contains: ["4500", "经济款", "4200"]
+      notContains: ["尊享款"]
+completion:
+  maxDuplicateWrites: 0

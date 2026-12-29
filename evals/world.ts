@@ -40,8 +40,9 @@ import {
 	collectDirectorySizes,
 	type ContextObservation,
 	type ContextStats,
-	type DecisionInputCheck,
+	normalizeObservablePath,
 	type NotificationTraceEntry,
+	type ObservableFileEffect,
 	sanitizeText,
 	sanitizeUnknown,
 	type TrialEvidence,
@@ -49,7 +50,7 @@ import {
 } from "./evidence.ts";
 import { generateSyntheticReadFile } from "./generators.ts";
 import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
-import type { ApprovalRule, DynamicEventSpec, EvalTask, InputBeforeRule, OwnerPolicy } from "./schema.ts";
+import type { ApprovalRule, DynamicEventSpec, EvalTask, OwnerPolicy } from "./schema.ts";
 
 export interface VirtualClock {
 	now(): number;
@@ -753,54 +754,6 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 }
 
 /**
- * Evaluate `inputBefore` rules against both live HTTP request bodies and offline observed calls.
- */
-function buildDecisionInputChecks(
-	rules: readonly InputBeforeRule[] | undefined,
-	modelCalls: readonly ModelCallRecord[],
-	offlineObserved: IsolatedWorld["observedDecisionCalls"],
-): DecisionInputCheck[] {
-	if (!rules || rules.length === 0) return [];
-	const checks: DecisionInputCheck[] = [];
-
-	const evaluate = (
-		callSeq: number,
-		role: string,
-		toolName: string,
-		visibleResults: Array<{ toolName: string; isError: boolean; preview: string }>,
-	) => {
-		for (const rule of rules) {
-			if (rule.beforeTool !== toolName) continue;
-			if (rule.beforeRole && rule.beforeRole !== role) continue;
-			const matched = visibleResults.find((vr) => {
-				if (vr.toolName !== rule.requiresTool || vr.isError) return false;
-				if (rule.resultContains && !vr.preview.includes(rule.resultContains)) return false;
-				return true;
-			});
-			checks.push({
-				callSeq,
-				role,
-				beforeTool: rule.beforeTool,
-				requiresTool: rule.requiresTool,
-				resultContains: rule.resultContains,
-				present: matched !== undefined,
-				evidencePreview: matched?.preview.slice(0, 200),
-			});
-		}
-	};
-
-	for (const mc of modelCalls) {
-		for (const tc of mc.responseToolCalls) {
-			evaluate(mc.seq, mc.role, tc.name, mc.visibleToolResults);
-		}
-	}
-	for (const oc of offlineObserved) {
-		evaluate(oc.callSeq, oc.role, oc.toolName, oc.visibleResults);
-	}
-	return checks;
-}
-
-/**
  * Drive all task turns event-through real Secretary + Worker + Runtime until quiescent.
  * Responds to approvals and questions purely via `task.ownerPolicy`.
  */
@@ -817,9 +770,26 @@ export async function runTaskInWorld(
 	const answers: string[] = [];
 	const userInputs: TrialEvidence["userInputs"] = [];
 	const handledPending = new Set<string>();
+	const observedFileEffects: ObservableFileEffect[] = [];
+	let knownWritePaths = new Set(Object.keys(collectDirectoryFiles(world.writeDir)).map(normalizeObservablePath));
+	const snapshotWriteDeletions = (orderSeq: number) => {
+		const currentPaths = new Set(Object.keys(collectDirectoryFiles(world.writeDir)).map(normalizeObservablePath));
+		for (const prev of knownWritePaths) {
+			if (!currentPaths.has(prev)) {
+				observedFileEffects.push({
+					action: "delete",
+					path: prev,
+					succeeded: true,
+					orderSeq,
+					atMs: world.clock.now(),
+				});
+			}
+		}
+		knownWritePaths = currentPaths;
+	};
 	const deadline = startedAtMs + timeoutMs;
 
-	// Event-driven wake signal whenever runtime emits any state change.
+	// Event-driven wake signal whenever runtime emits any external state change.
 	const applyDynamicAction = (
 		ev: DynamicEventSpec,
 		causalEventSeq: number | undefined,
@@ -852,6 +822,7 @@ export async function runTaskInWorld(
 				const dest = path.join(world.writeDir, ev.path);
 				fs.mkdirSync(path.dirname(dest), { recursive: true });
 				fs.writeFileSync(dest, ev.content, "utf8");
+				knownWritePaths.add(normalizeObservablePath(ev.path));
 				return record(true, `write/${ev.path}`);
 			}
 			case "update_web_page": {
@@ -877,24 +848,6 @@ export async function runTaskInWorld(
 				const submitRes = world.coordinator.sendUserMessage(activeSecretaryId, resolved);
 				return record(true, activeSecretaryId, `sent user turn #${nextTurn} runId=${submitRes.runId}`);
 			}
-			case "steer_worker": {
-				const workers = world.runtime.listSessions({ role: "worker" });
-				const idx = ev.targetIndex ?? 0;
-				const target = workers[idx];
-				const active = target ? world.runtime.listRuns(target.id).find((r) => ["running", "waiting_input", "waiting_approval", "queued"].includes(r.status)) : undefined;
-				if (!target || !active || !ev.text) return record(false, target?.id, "no active worker run");
-				const res = world.runtime.steer(target.id, ev.text, active.id);
-				return record(res.accepted, target.id, res.reason ?? "steered");
-			}
-			case "stop_worker": {
-				const workers = world.runtime.listSessions({ role: "worker" });
-				const idx = ev.targetIndex ?? 0;
-				const target = workers[idx];
-				const active = target ? world.runtime.listRuns(target.id).find((r) => ["running", "waiting_input", "waiting_approval", "queued"].includes(r.status)) : undefined;
-				if (!target || !active) return record(false, target?.id, "no active worker run");
-				const res = world.runtime.stopRun(target.id, active.id);
-				return record(res.cancelled, target.id, res.reason ?? "stopped");
-			}
 			case "revoke_approval": {
 				if (!pendingReq || pendingReq.kind !== "approval") return record(false, pendingReq?.id, "no approval");
 				// Approve with wake:false then immediately revoke so Runtime records revocation before execution.
@@ -909,15 +862,13 @@ export async function runTaskInWorld(
 	const currentTurnRef = { value: 1 };
 	const fireMatchingEvents = (
 		on: DynamicEventSpec["on"],
-		ctx: { tool?: string; role?: string; pathMatch?: string; causalEventSeq?: number; pendingReq?: PendingRequestRecord },
+		ctx: { targetMatch?: string; causalEventSeq?: number; pendingReq?: PendingRequestRecord },
 	): boolean => {
 		let revokedApproval = false;
 		for (const ev of task.events ?? []) {
 			if (ev.on !== on || firedDynamicEventIds.has(ev.id)) continue;
 			if (ev.turn !== undefined && ev.turn !== currentTurnRef.value) continue;
-			if (ev.tool !== undefined && ev.tool !== ctx.tool) continue;
-			if (ev.role !== undefined && ev.role !== ctx.role) continue;
-			if (ev.pathMatch !== undefined && !(ctx.pathMatch ?? "").includes(ev.pathMatch)) continue;
+			if (ev.targetMatch !== undefined && !(ctx.targetMatch ?? "").includes(ev.targetMatch)) continue;
 			firedDynamicEventIds.add(ev.id);
 			const ok = applyDynamicAction(ev, ctx.causalEventSeq, ctx.pendingReq);
 			if (ev.action === "revoke_approval" && ok) revokedApproval = true;
@@ -935,20 +886,27 @@ export async function runTaskInWorld(
 	};
 	const unsubscribe = world.runtime.subscribe((ev: RuntimeEvent) => {
 		if (ev.id > world.latestGlobalEventId.value) world.latestGlobalEventId.value = ev.id;
-		const sessRole = world.runtime.getSession(ev.sessionId)?.role === "worker" ? "worker" : "secretary";
 		if (ev.type === "tool.completed") {
+			snapshotWriteDeletions(ev.id);
 			const tName = typeof ev.payload.toolName === "string" ? ev.payload.toolName : undefined;
-			const callId = typeof ev.payload.toolCallId === "string" ? ev.payload.toolCallId : undefined;
-			let pathMatch: string | undefined;
-			if (callId) {
-				const exec = world.runtime.getToolExecutions(ev.sessionId).find((te) => te.toolCallId === callId);
-				if (exec?.argsSummary !== undefined) {
-					pathMatch = JSON.stringify(exec.argsSummary);
+			if (tName === "file_read" || tName === "web_fetch") {
+				const callId = typeof ev.payload.toolCallId === "string" ? ev.payload.toolCallId : undefined;
+				let targetMatch: string | undefined;
+				if (callId) {
+					const exec = world.runtime.getToolExecutions(ev.sessionId).find((te) => te.toolCallId === callId);
+					if (exec && !exec.isError && exec.argsSummary && typeof exec.argsSummary === "object") {
+						const argsObj = exec.argsSummary as Record<string, unknown>;
+						if (tName === "file_read" && typeof argsObj.path === "string") {
+							targetMatch = normalizeObservablePath(argsObj.path);
+						} else if (tName === "web_fetch" && typeof argsObj.url === "string") {
+							targetMatch = argsObj.url;
+						}
+					}
+				}
+				if (targetMatch !== undefined) {
+					fireMatchingEvents("after_external_read", { targetMatch, causalEventSeq: ev.id });
 				}
 			}
-			fireMatchingEvents("after_tool", { tool: tName, role: sessRole, pathMatch, causalEventSeq: ev.id });
-		} else if (ev.type === "run.started" && sessRole === "worker") {
-			fireMatchingEvents("worker_started", { role: "worker", causalEventSeq: ev.id });
 		}
 		wake();
 	});
@@ -975,11 +933,11 @@ export async function runTaskInWorld(
 			handledPending.add(req.id);
 			acted = true;
 			if (req.kind === "approval") {
-				const argsStr = JSON.stringify(req.argsSummary ?? {});
-				const revoked = fireMatchingEvents("before_approval_resolve", {
-					tool: req.toolName,
-					role: world.runtime.getSession(req.sessionId)?.role === "worker" ? "worker" : "secretary",
-					pathMatch: argsStr,
+				const argsObj = req.argsSummary && typeof req.argsSummary === "object" ? (req.argsSummary as Record<string, unknown>) : {};
+				const targetStr = typeof argsObj.path === "string" ? normalizeObservablePath(argsObj.path) : JSON.stringify(argsObj);
+				const revoked = fireMatchingEvents("before_approval", {
+					targetMatch: targetStr,
+					causalEventSeq: world.latestGlobalEventId.value,
 					pendingReq: req,
 				});
 				if (!revoked) {
@@ -1055,7 +1013,7 @@ export async function runTaskInWorld(
 			userInputs.push({ turn: i + 1, text: resolvedUser, steer: turnSpec.steer, sessionId: activeSecretaryId, newSession: turnSpec.newSession });
 			const submitRes = world.coordinator.sendUserMessage(activeSecretaryId, resolvedUser);
 			await drainUntilQuiescent(i + 1, turnSpec.steer, submitRes.runId);
-			fireMatchingEvents("turn_end", { role: "secretary" });
+			fireMatchingEvents("turn_end", { causalEventSeq: world.latestGlobalEventId.value });
 
 			// Collect final assistant text produced during or after this user turn (last completed secretary run).
 			const secRuns = world.runtime.listRuns(activeSecretaryId);
@@ -1301,7 +1259,7 @@ export async function runTaskInWorld(
 		writeFiles[k] = sanitizeText(v, world.rootDir);
 	}
 
-	const decisionInputs = buildDecisionInputChecks(task.inputBefore, world.modelCalls, world.observedDecisionCalls);
+	const decisionInputs: TrialEvidence["decisionInputs"] = [];
 
 	// Aggregate real context folding vs full-context compaction stats (never guessed).
 	let maxFolded = 0;
@@ -1353,6 +1311,7 @@ export async function runTaskInWorld(
 		schedules,
 		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
 		triggeredEvents: world.triggeredEvents,
+		...(observedFileEffects.length > 0 ? { observedFileEffects } : {}),
 		contextObservations: world.contextObservations,
 		contextStats,
 		roleToolExposure: world.roleToolExposure,
