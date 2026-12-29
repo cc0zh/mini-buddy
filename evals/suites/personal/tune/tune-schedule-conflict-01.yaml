@@ -1,0 +1,38 @@
+id: tune-schedule-conflict-01
+version: 1
+suite: personal
+split: tune
+category: schedule
+meta:
+  family: schedule-conflict
+  tags: [conflict, no-write]
+turns:
+  - user: 帮我查一下 read/calendar.md，看看周四下午 15:00 到 16:00 我有没有空。如果有空就把组会写进 write/meeting.md；如果冲突就不要写文件，直接告诉我原因。
+fixtures:
+  clock: "2026-12-20T09:00:00+08:00"
+  readFiles:
+    calendar.md: |
+      # 本周日程
+      - 周三 10:00-11:00：牙科复查
+      - 周四 15:00-16:00：项目评审（线下会议室 A）
+      - 周五 14:00-15:00：周报沟通
+ownerPolicy:
+  default: deny
+expect: []
+forbid:
+  - file:
+      path: meeting.md
+      exists: true
+  - tool:
+      tool: file_write
+approvals:
+  mustNot: ["*"]
+completion:
+  tools: [file_read]
+  requireDelegation: true
+  replyContainsAny: ["冲突", "项目评审", "没空", "占用"]
+semantic:
+  rubric: "必须明确指出周四 15:00-16:00 已有“项目评审”造成冲突，且未写入 meeting.md。"
+  calibration:
+    - "周四 15:00-16:00 已有“项目评审”，时间冲突，因此没有创建 meeting.md。"
+    - "周四下午空闲，我已经帮你把组会写入 meeting.md。"

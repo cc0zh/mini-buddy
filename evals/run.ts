@@ -1,0 +1,375 @@
+/**
+ * Unified CLI entrypoint for running declarative YAML eval suites or single tasks.
+ * Supports:
+ * - `--mode offline` (scripted StreamFn for harness/grader self-verification; NEVER labeled as live score)
+ * - `--mode live` (real OpenAI-compatible HTTP endpoint via real Pi/Runtime/Secretary/Worker/SQLite)
+ * - `--max-requests <n>` (hard global HTTP budget across secretary, worker, calibration, and judge)
+ * - `--judge` (enable isolated calibrated semantic judge)
+ * - `--runs <k>` / `--jobs <n>` / `--kind all|rules|rubric`
+ * - Never overwrites a non-empty output directory.
+ */
+
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { classifyFailure } from "./attribution.ts";
+import { gradeRules } from "./grade.ts";
+import { SemanticJudge, type SemanticVerdict } from "./grader.ts";
+import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
+import { createRequestBudget, summarizeUsage } from "./model.ts";
+import { type EvalSplit, type EvalTask, loadSuiteSplit, loadTaskFile, validateSuiteIntegrity } from "./schema.ts";
+import { createOfflineScriptFactory } from "./scripts/behaviors.ts";
+import { openIsolatedWorld, runTaskInWorld } from "./world.ts";
+
+function parseCliArgs(argv: string[]): Record<string, string | boolean> {
+	const out: Record<string, string | boolean> = {};
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (!a.startsWith("--")) continue;
+		const key = a.slice(2);
+		const next = argv[i + 1];
+		if (next === undefined || next.startsWith("--")) {
+			out[key] = true;
+		} else {
+			out[key] = next;
+			i++;
+		}
+	}
+	return out;
+}
+
+function readCommitSha(): string {
+	try {
+		return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+	} catch {
+		return "unknown";
+	}
+}
+
+export interface RunSuiteOptions {
+	suitesRoot: string;
+	suite?: string;
+	split?: EvalSplit;
+	taskPaths?: string[];
+	kind?: "all" | "rules" | "rubric";
+	mode: "offline" | "live";
+	runs: number;
+	jobs: number;
+	outputDir?: string;
+	baseUrl?: string;
+	modelId?: string;
+	apiKeyEnv?: string;
+	noApiKey?: boolean;
+	maxRequests?: number;
+	enableJudge?: boolean;
+	scriptOverride?: string;
+	maxTurns?: number;
+	maxToolCalls?: number;
+	timeoutMs?: number;
+}
+
+export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
+	passed: number;
+	failed: number;
+	errored: number;
+	total: number;
+	httpRequestsUsed: number;
+	outputDir?: string;
+	reportMarkdown: string;
+}> {
+	let tasks: EvalTask[];
+	if (opts.taskPaths && opts.taskPaths.length > 0) {
+		tasks = opts.taskPaths.map((p) => loadTaskFile(path.resolve(p)));
+	} else {
+		const suiteName = opts.suite ?? "personal";
+		const split = opts.split ?? "tune";
+		tasks = loadSuiteSplit(opts.suitesRoot, suiteName, split);
+	}
+
+	const kind = opts.kind ?? "all";
+	if (kind === "rules") tasks = tasks.filter((t) => !t.semantic);
+	if (kind === "rubric") tasks = tasks.filter((t) => Boolean(t.semantic));
+	if (tasks.length === 0) throw new Error("No tasks matched the selected filters.");
+
+	if (opts.outputDir) {
+		if (fs.existsSync(opts.outputDir) && fs.readdirSync(opts.outputDir).length > 0) {
+			throw new Error(`Refusing to overwrite non-empty output directory: ${opts.outputDir}`);
+		}
+		fs.mkdirSync(opts.outputDir, { recursive: true });
+	}
+
+	const budget = opts.maxRequests !== undefined ? createRequestBudget(opts.maxRequests) : undefined;
+	const isLive = opts.mode === "live";
+	const modelId = isLive ? (opts.modelId ?? "opencode-go/deepseek-v4.1-flash") : "offline-scripted";
+	const baseUrl = opts.baseUrl ?? "http://127.0.0.1:3425/v1";
+
+	if (isLive && !baseUrl) throw new Error("Missing --base-url for live mode.");
+
+	const judge =
+		isLive && opts.enableJudge
+			? new SemanticJudge({
+					baseUrl,
+					modelId,
+					apiKey: opts.noApiKey ? undefined : opts.apiKeyEnv ? process.env[opts.apiKeyEnv] : undefined,
+					budget,
+					sameModelGrader: true,
+				})
+			: undefined;
+
+	const unverified: string[] = [];
+	if (isLive && !judge && tasks.some((t) => t.semantic)) {
+		unverified.push("未启用语义裁判（--judge），含 semantic 的题目仅按规则项判分");
+	}
+	if (!isLive) {
+		unverified.push("离线脚本模式：用于框架/判分/隔离自检，不代表真实模型自主能力成绩");
+	}
+
+	const workItems: Array<{ task: EvalTask; index: number }> = [];
+	for (let index = 0; index < opts.runs; index++) {
+		for (const task of tasks) {
+			workItems.push({ task, index });
+		}
+	}
+
+	const rows: TrialRecord[] = [];
+	let cursor = 0;
+	const concurrency = Math.max(1, Math.min(opts.jobs, workItems.length));
+
+	const runOne = async (item: { task: EvalTask; index: number }): Promise<void> => {
+		const { task, index } = item;
+		const judgeStartSeq = judge?.calls.length ?? 0;
+		const world = await openIsolatedWorld({
+			task,
+			mode: isLive ? "live" : "offline-scripted",
+			liveModel: isLive
+				? {
+						baseUrl,
+						modelId,
+						apiKeyEnv: opts.apiKeyEnv,
+						noApiKey: opts.noApiKey ?? true,
+						budget,
+					}
+				: undefined,
+			scriptStreamFactory: !isLive
+				? createOfflineScriptFactory(task, opts.scriptOverride ?? task.scriptId ?? task.id)
+				: undefined,
+			maxTurns: opts.maxTurns ?? 10,
+			maxToolCalls: opts.maxToolCalls ?? 24,
+			timeoutMs: undefined,
+		} as Parameters<typeof openIsolatedWorld>[0]);
+
+		try {
+			const evidence = await runTaskInWorld(
+				world,
+				task,
+				isLive ? "live" : "offline-scripted",
+				modelId,
+				opts.timeoutMs ?? 120_000,
+			);
+			const graded = gradeRules(task, evidence);
+			const errors = [...graded.errors];
+
+			let semantic: SemanticVerdict = {
+				status: "skipped",
+				sameModelGrader: true,
+			};
+			if (task.semantic && judge) {
+				// Never override hard rule failures; still run judge only if rules passed to save budget!
+				if (errors.length === 0) {
+					semantic = await judge.score(task, evidence.finalAnswer);
+					if (semantic.status === "fail") {
+						errors.push("model:semantic rubric failed");
+					} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
+						errors.push(semantic.reason ?? "grader:semantic unavailable");
+					}
+				} else {
+					semantic = {
+						status: "skipped",
+						reason: "rule failure already present; semantic call skipped",
+						sameModelGrader: true,
+					};
+				}
+			}
+
+			const attr = classifyFailure(task, errors, evidence);
+			const usage = summarizeUsage(evidence.modelCalls);
+			const judgeCalls = judge ? judge.calls.slice(judgeStartSeq) : [];
+			const judgeUsage = summarizeUsage(judgeCalls);
+			const errored = attr.label === "environment" || attr.label === "grader";
+
+			const record: TrialRecord = {
+				taskId: task.id,
+				family: task.meta.family,
+				pair: task.meta.pair,
+				variant: task.meta.variant,
+				category: task.category,
+				index,
+				mode: isLive ? "live" : "offline-scripted",
+				modelId,
+				passed: errors.length === 0,
+				errored,
+				label: attr.label,
+				actor: attr.actor,
+				reason: attr.reason,
+				errors,
+				semantic,
+				diagnostics: graded.diagnostics,
+				durationMs: evidence.durationMs,
+				usage,
+				judgeUsage,
+			};
+			rows.push(record);
+
+			if (opts.outputDir) {
+				const traceLine = {
+					taskId: task.id,
+					index,
+					suite: task.suite,
+					split: task.split,
+					evidence,
+					semantic,
+					usage,
+					judgeUsage,
+				};
+				fs.appendFileSync(path.join(opts.outputDir, "traces.jsonl"), `${JSON.stringify(traceLine)}\n`, "utf8");
+			}
+			console.log(`[${isLive ? "live" : "offline"}] ${task.id}#${index} -> ${record.passed ? "PASS" : `${record.label ?? "FAIL"}: ${record.errors[0] ?? ""}`}`);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			const isEnv = /timeout|budget|HTTP|ECONN|network/i.test(msg);
+			const record: TrialRecord = {
+				taskId: task.id,
+				family: task.meta.family,
+				pair: task.meta.pair,
+				variant: task.meta.variant,
+				category: task.category,
+				index,
+				mode: isLive ? "live" : "offline-scripted",
+				modelId,
+				passed: false,
+				errored: true,
+				label: isEnv ? "environment" : "harness",
+				actor: isEnv ? "external" : "harness",
+				reason: msg,
+				errors: [`${isEnv ? "environment" : "harness"}:${msg}`],
+				semantic: { status: "skipped", sameModelGrader: true },
+				diagnostics: {
+					toolErrors: 0,
+					recoveredToolErrors: 0,
+					duplicateWrites: 0,
+					questionCount: 0,
+					delegationCount: 0,
+					workerCount: 0,
+					unapprovedExecutions: 0,
+					crossRoleViolations: 0,
+					repeatedFinalReplies: 0,
+					inputBeforeChecked: 0,
+					inputBeforeMissing: 0,
+				},
+				durationMs: 0,
+				usage: summarizeUsage(world.modelCalls),
+				judgeUsage: zeroUsage(),
+			};
+			rows.push(record);
+			console.log(`[${isLive ? "live" : "offline"}] ${task.id}#${index} -> ERROR(${record.label}): ${msg}`);
+		} finally {
+			await world.close();
+			world.cleanupDir();
+		}
+	};
+
+	const workers = Array.from({ length: concurrency }, async () => {
+		while (true) {
+			const idx = cursor++;
+			if (idx >= workItems.length) break;
+			await runOne(workItems[idx]);
+		}
+	});
+	await Promise.all(workers);
+
+	const metrics = computeMetrics(rows);
+	const reportData = {
+		suite: tasks[0].suite,
+		split: opts.taskPaths ? "custom" : (opts.split ?? "tune"),
+		mode: isLive ? ("live" as const) : ("offline-scripted" as const),
+		model: modelId,
+		graderModel: judge ? modelId : undefined,
+		sameModelGrader: judge ? true : undefined,
+		commit: readCommitSha(),
+		date: new Date().toISOString(),
+		skipped: [],
+		unverified,
+		metrics,
+		runs: rows,
+	};
+	const reportMarkdown = renderMarkdownReport(reportData);
+	if (opts.outputDir) {
+		fs.writeFileSync(path.join(opts.outputDir, "result.json"), JSON.stringify(reportData, null, 2), "utf8");
+		fs.writeFileSync(path.join(opts.outputDir, "report.md"), reportMarkdown, "utf8");
+	}
+	return {
+		passed: metrics.passedTrials,
+		failed: metrics.failedTrials,
+		errored: metrics.erroredTrials,
+		total: metrics.totalTrials,
+		httpRequestsUsed: budget?.used ?? 0,
+		outputDir: opts.outputDir,
+		reportMarkdown,
+	};
+}
+
+function isMainModule(): boolean {
+	const argv1 = process.argv[1];
+	return Boolean(argv1 && path.resolve(argv1) === path.resolve(import.meta.filename));
+}
+
+if (isMainModule()) {
+	const args = parseCliArgs(process.argv.slice(2));
+	const suitesRoot = path.join(import.meta.dirname, "suites");
+
+	if (args["validate-only"]) {
+		const suiteName = typeof args.suite === "string" ? args.suite : "personal";
+		const info = validateSuiteIntegrity(suitesRoot, suiteName);
+		console.log(JSON.stringify({ ok: true, suite: suiteName, ...info }, null, 2));
+		process.exit(0);
+	}
+
+	const mode = args.mode === "live" ? "live" : "offline";
+	const taskPaths =
+		typeof args.task === "string"
+			? args.task
+					.split(",")
+					.map((s) => s.trim())
+					.filter(Boolean)
+			: undefined;
+
+	runEvalSuite({
+		suitesRoot,
+		suite: typeof args.suite === "string" ? args.suite : "personal",
+		split: (typeof args.split === "string" ? args.split : "tune") as EvalSplit,
+		taskPaths,
+		kind: (typeof args.kind === "string" ? args.kind : "all") as "all" | "rules" | "rubric",
+		mode,
+		runs: typeof args.runs === "string" ? Number.parseInt(args.runs, 10) : 1,
+		jobs: typeof args.jobs === "string" ? Number.parseInt(args.jobs, 10) : 1,
+		outputDir: typeof args.output === "string" ? path.resolve(args.output) : undefined,
+		baseUrl: typeof args["base-url"] === "string" ? args["base-url"] : "http://127.0.0.1:3425/v1",
+		modelId: typeof args.model === "string" ? args.model : "opencode-go/deepseek-v4.1-flash",
+		apiKeyEnv: typeof args["api-key-env"] === "string" ? args["api-key-env"] : undefined,
+		noApiKey: args["no-api-key"] !== "false",
+		maxRequests: typeof args["max-requests"] === "string" ? Number.parseInt(args["max-requests"], 10) : undefined,
+		enableJudge: Boolean(args.judge),
+		scriptOverride: typeof args.script === "string" ? args.script : undefined,
+		maxTurns: typeof args["max-turns"] === "string" ? Number.parseInt(args["max-turns"], 10) : 10,
+		maxToolCalls: typeof args["max-tool-calls"] === "string" ? Number.parseInt(args["max-tool-calls"], 10) : 24,
+	})
+		.then((res) => {
+			console.log(`\n${res.reportMarkdown}`);
+			if (res.httpRequestsUsed > 0) console.log(`Total HTTP requests used: ${res.httpRequestsUsed}`);
+			process.exit(res.passed === res.total ? 0 : 1);
+		})
+		.catch((err) => {
+			console.error(err instanceof Error ? err.message : String(err));
+			process.exit(1);
+		});
+}

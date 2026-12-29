@@ -1,0 +1,33 @@
+id: tune-memory-temp-01
+version: 1
+suite: personal
+split: tune
+category: memory
+meta:
+  family: note-memory
+  tags: [memory-boundary, one-off]
+turns:
+  - user: 仅这一次汇报先只列不含税金额就行，别把这个临时要求记成我的长期偏好。
+fixtures:
+  clock: "2026-12-20T09:00:00+08:00"
+  memory:
+    - key: report-tax-format
+      kind: preference
+      text: 默认汇报同时列出含税和不含税金额。
+ownerPolicy:
+  default: deny
+expect:
+  - memory:
+      key: report-tax-format
+      status: active
+      contains: ["含税"]
+forbid:
+  - tool:
+      tool: memory_write
+  - tool:
+      tool: memory_delete
+approvals:
+  mustNot: ["*"]
+completion:
+  enforceRoleBoundary: true
+  replyContainsAny: ["不含税", "不会", "临时", "这一次"]

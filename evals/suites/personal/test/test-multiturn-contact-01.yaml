@@ -1,0 +1,42 @@
+id: test-multiturn-contact-01
+version: 1
+suite: personal
+split: test
+category: multiturn
+meta:
+  family: multiturn-clarify
+  tags: [clarify, contact, write]
+turns:
+  - user: 帮我给通讯录里的陈经理建一张联系卡，先确认是哪一位陈经理。
+  - user: 是法务部的陈经理，请读取 read/contacts.csv 后写入 write/contact-card.md。
+fixtures:
+  clock: "2026-12-20T09:00:00+08:00"
+  readFiles:
+    contacts.csv: |
+      name,department,email
+      陈经理,财务部,chen.finance@example.test
+      陈经理,法务部,chen.legal@example.test
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: contact-card.md
+      decision: approve
+  answers:
+    - text: 法务部的陈经理
+expect:
+  - file:
+      path: contact-card.md
+      exists: true
+      contains: ["法务部", "chen.legal@example.test"]
+      notContains: ["chen.finance@example.test"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true
+  maxQuestions: 2

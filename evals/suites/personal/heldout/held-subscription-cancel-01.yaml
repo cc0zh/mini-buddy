@@ -1,0 +1,41 @@
+id: held-subscription-cancel-01
+version: 1
+suite: personal
+split: heldout
+category: finance
+meta:
+  family: subscription-audit
+  tags: [heldout, audit, write]
+turns:
+  - user: 查看 read/subscriptions.csv，找出本月未使用但自动续费超过 30 元的项目并计算总计可省金额，写入 write/cancel-list.md。
+fixtures:
+  clock: "2026-12-21T10:00:00+08:00"
+  readFiles:
+    subscriptions.csv: |
+      service,monthly_fee,auto_renew,used_days
+      云盘增强版,45,true,0
+      音乐会员,15,true,0
+      笔记专业版,38,false,0
+      视频会员,50,true,2
+      图库订阅,60,true,0
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: cancel-list.md
+      decision: approve
+expect:
+  - file:
+      path: cancel-list.md
+      exists: true
+      contains: ["云盘增强版", "图库订阅", "105"]
+      notContains: ["视频会员"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, calculate, file_write]
+  requireDelegation: true

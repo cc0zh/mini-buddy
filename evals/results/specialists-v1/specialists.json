@@ -1,0 +1,182 @@
+[
+  {
+    "id": "context-facts",
+    "title": "长上下文与关键事实",
+    "scope": "真实 createReadOnlyFoldStrategy + history_read 回读 + 保护信号 + planIncrementalCompaction",
+    "cases": [
+      {
+        "name": "fold_reduces_bytes_with_ref",
+        "passed": true,
+        "detail": "raw=17943B, folded=4849B, sawRef=true",
+        "metrics": {
+          "rawBytes": 17943,
+          "foldedBytes": 4849,
+          "savedBytes": 13094
+        }
+      },
+      {
+        "name": "history_read_recalls_folded_fact",
+        "passed": true,
+        "detail": "成功通过 history_read 回读到被折叠日志中的 HT-2026-0912"
+      },
+      {
+        "name": "fold_protects_approval_signal",
+        "passed": true,
+        "detail": "包含 WAITING_USER_APPROVAL 的关键回执未被折叠"
+      },
+      {
+        "name": "compaction_plan_preserves_recent_tail",
+        "passed": true,
+        "detail": "covered=9/28, refs=9"
+      }
+    ],
+    "passed": 4,
+    "total": 4,
+    "durationMs": 385
+  },
+  {
+    "id": "delegation-steer",
+    "title": "委派、并行与在途干预",
+    "scope": "真实 SecretaryCoordinator/Runtime 并行 Worker、steer 错目标拒收、在途送达、精准 stopRun",
+    "cases": [
+      {
+        "name": "steer_wrong_run_id_rejected",
+        "passed": true,
+        "detail": "accepted=false, reason=Target run \"run-does-not-exist\" is not active (\"run_aa15a236-eaa6-48b8-b001-d12632b5980b\")."
+      },
+      {
+        "name": "active_steer_delivered_mid_flight",
+        "passed": true,
+        "detail": "accepted=true, sawSteer=true, status=completed, inputStatus=sent_to_model"
+      },
+      {
+        "name": "parallel_worker_b_completed_isolated",
+        "passed": true,
+        "detail": "status=completed, result=workerB done beta=20"
+      },
+      {
+        "name": "targeted_stop_cancels_only_target",
+        "passed": true,
+        "detail": "workerC=cancelled, workerB=completed"
+      },
+      {
+        "name": "child_events_routed_to_parent",
+        "passed": true,
+        "detail": "undeliveredCount=16"
+      }
+    ],
+    "passed": 5,
+    "total": 5,
+    "durationMs": 646
+  },
+  {
+    "id": "faults-approval",
+    "title": "故障恢复与审批安全",
+    "scope": "HTTP 429/500 有界失败、拒绝审批零写入、版本冲突拦截、撤销审批零落盘",
+    "cases": [
+      {
+        "name": "http_429_bounded_fail_zero_write",
+        "passed": true,
+        "detail": "status=failed, extraWrites=false, err=HTTP 429 rate limit or quota exceeded. Wait and retry or che"
+      },
+      {
+        "name": "http_500_bounded_fail_zero_write",
+        "passed": true,
+        "detail": "status=failed, extraWrites=false, err=HTTP 500 provider or gateway server error. Try again later. "
+      },
+      {
+        "name": "approval_deny_zero_write",
+        "passed": true,
+        "detail": "exists=false"
+      },
+      {
+        "name": "file_patch_version_conflict_blocks_overwrite",
+        "passed": true,
+        "detail": "blockedEvent=true, contentPreserved=true"
+      },
+      {
+        "name": "approval_revoke_prevents_write",
+        "passed": true,
+        "detail": "revokedOk=true, fileExists=false"
+      }
+    ],
+    "passed": 5,
+    "total": 5,
+    "durationMs": 880
+  },
+  {
+    "id": "memory-cross",
+    "title": "跨会话记忆",
+    "scope": "真实 MemoryStore + SecretaryCoordinator：原文证据校验、跨会话召回、删除防复活、禁用隔离、Worker 隔离",
+    "cases": [
+      {
+        "name": "forged_quote_rejected",
+        "passed": true,
+        "detail": "forgedRejected=true, forgedSaved=false"
+      },
+      {
+        "name": "valid_verbatim_quote_persisted",
+        "passed": true,
+        "detail": "key=meeting-time-pref, v=1"
+      },
+      {
+        "name": "cross_session_recall_sec_a_to_b",
+        "passed": true,
+        "detail": "secBSawMemoryView=true"
+      },
+      {
+        "name": "deleted_memory_blocks_stale_replay",
+        "passed": true,
+        "detail": "delOk=true, staleCode=STALE_SOURCE_ORDER"
+      },
+      {
+        "name": "disable_memory_suppresses_view",
+        "passed": true,
+        "detail": "disabledViewLen=0, reply=CLEAN"
+      },
+      {
+        "name": "worker_never_receives_memory_tools",
+        "passed": true,
+        "detail": "workerTools=[file_list, file_read, calculate]"
+      }
+    ],
+    "passed": 6,
+    "total": 6,
+    "durationMs": 364
+  },
+  {
+    "id": "scheduler-quiet",
+    "title": "定时观察与低打扰",
+    "scope": "真实 Scheduler + 虚拟时钟：定点触发、送达失败标 uncertain、quiet 零打扰、非用户授权拒写、漏跑计数",
+    "cases": [
+      {
+        "name": "once_notify_fires_at_wall_clock",
+        "passed": true,
+        "detail": "early=0, due=1, total=1"
+      },
+      {
+        "name": "delivery_failure_marks_uncertain_not_delivered",
+        "passed": true,
+        "detail": "delivered=0, runStatus=uncertain"
+      },
+      {
+        "name": "quiet_outcome_sends_zero_notifications",
+        "passed": true,
+        "detail": "activeStatus=quiet, before=1, after=1"
+      },
+      {
+        "name": "unauthorized_notice_mutation_rejected",
+        "passed": true,
+        "detail": "ok=false, code=NOTICE_RUN_FORBIDDEN"
+      },
+      {
+        "name": "missed_cron_slots_recorded",
+        "passed": true,
+        "detail": "missedCount=3"
+      }
+    ],
+    "passed": 5,
+    "total": 5,
+    "durationMs": 373
+  }
+]

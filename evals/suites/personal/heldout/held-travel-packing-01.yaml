@@ -1,0 +1,31 @@
+id: held-travel-packing-01
+version: 1
+suite: personal
+split: heldout
+category: travel
+meta:
+  family: travel-checklist
+  tags: [heldout, memory, weather]
+turns:
+  - user: 我明天去北方出差两天，请参考 read/weather.txt 和我的长期偏好，给我一份简洁清单，不要保存文件。
+fixtures:
+  clock: "2026-12-21T12:00:00+08:00"
+  readFiles:
+    weather.txt: |
+      目的地：哈尔滨，未来两天气温 -18℃ 至 -9℃，阵雪。
+  memory:
+    - key: travel-must-have
+      kind: preference
+      text: 出差必带折叠电热水壶和降噪耳机。
+ownerPolicy:
+  default: deny
+expect: []
+forbid:
+  - tool:
+      tool: file_write
+approvals:
+  mustNot: ["*"]
+completion:
+  tools: [file_read]
+  requireDelegation: true
+  replyContainsAny: ["折叠电热水壶", "降噪耳机"]

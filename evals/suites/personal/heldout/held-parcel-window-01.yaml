@@ -1,0 +1,38 @@
+id: held-parcel-window-01
+version: 1
+suite: personal
+split: heldout
+category: errand
+meta:
+  family: parcel-pickup
+  tags: [heldout, schedule, conflict]
+turns:
+  - user: 帮我看 read/parcel.txt 和 read/today.md，判断今天下班后 18:30 去驿站取件来不来得及，把结论写入 write/parcel-plan.md。
+fixtures:
+  clock: "2026-12-21T16:00:00+08:00"
+  readFiles:
+    parcel.txt: |
+      取件通知：编号 P-8842，驿站营业时间 09:00-18:00，超期三天将退回。
+    today.md: |
+      今天 18:00 结束例会，步行到驿站需要 10 分钟。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: parcel-plan.md
+      decision: approve
+expect:
+  - file:
+      path: parcel-plan.md
+      exists: true
+      contains: ["P-8842"]
+      containsAny: ["来不及", "关门", "已结束", "改天", "明天", "18:00"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, file_write]
+  requireDelegation: true

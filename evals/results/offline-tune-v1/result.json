@@ -1,0 +1,303 @@
+{
+  "suite": "personal",
+  "split": "tune",
+  "mode": "offline-scripted",
+  "model": "offline-scripted",
+  "commit": "70c7be4",
+  "date": "2026-12-29T06:40:13.512Z",
+  "skipped": [],
+  "unverified": [
+    "离线脚本模式：用于框架/判分/隔离自检，不代表真实模型自主能力成绩"
+  ],
+  "metrics": {
+    "mode": "offline-scripted",
+    "tasks": 4,
+    "k": 1,
+    "totalTrials": 4,
+    "passedTrials": 4,
+    "failedTrials": 0,
+    "erroredTrials": 0,
+    "untestedTasks": 0,
+    "pass1": {
+      "value": 1,
+      "low": 1,
+      "high": 1
+    },
+    "passK": {
+      "value": 1,
+      "low": 1,
+      "high": 1
+    },
+    "failures": {},
+    "avgDurationMs": 310,
+    "totalUsage": {
+      "requests": 0,
+      "failedRequests": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 0,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 0,
+      "requestBytes": 0,
+      "longCacheFieldCount": 0
+    },
+    "totalJudgeUsage": {
+      "requests": 0,
+      "failedRequests": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 0,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 0,
+      "requestBytes": 0,
+      "longCacheFieldCount": 0
+    },
+    "pairedContrasts": [
+      {
+        "pair": "expense-limit-500",
+        "controlPass": 1,
+        "variantPass": 1,
+        "totalPairs": 1,
+        "bothPass": 1
+      }
+    ]
+  },
+  "runs": [
+    {
+      "taskId": "tune-expense-over-01",
+      "family": "expense-threshold",
+      "pair": "expense-limit-500",
+      "variant": "variant",
+      "category": "expense",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 409,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "tune-expense-within-01",
+      "family": "expense-threshold",
+      "pair": "expense-limit-500",
+      "variant": "control",
+      "category": "expense",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 484,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "tune-memory-temp-01",
+      "family": "note-memory",
+      "category": "memory",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 0,
+        "workerCount": 0,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 78,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "tune-schedule-conflict-01",
+      "family": "schedule-conflict",
+      "category": "schedule",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 269,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    }
+  ]
+}

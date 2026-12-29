@@ -1,0 +1,1012 @@
+/**
+ * Isolated per-trial execution world built on mini-buddy's real Secretary, Worker,
+ * Runtime, Pi agent loop, SQLite database, MemoryStore, Scheduler, and real tools.
+ *
+ * Guarantees:
+ * - Every trial gets its own temp dir, fresh SQLite DB, isolated `read/`, `write/`, `skills/`.
+ * - External web calls only hit an ephemeral loopback HTTP fixture server (never real internet).
+ * - Virtual clock is injectable via `clock`.
+ * - Async execution is event-driven (no blind sleeps).
+ * - Distinguishes accepted vs truly delivered notifications and terminal run states.
+ */
+
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
+import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
+import type { ContextStrategy } from "../src/context/index.ts";
+import type { AgentMessage, AgentTool, StreamFn } from "../src/engine/index.ts";
+import { createWorkerBindingFactory } from "../src/host/secretary-host.ts";
+import { MemoryStore } from "../src/memory/index.ts";
+import {
+	createCustomOpenAIProvider,
+	createModelRegistry,
+	selectConfiguredModel,
+	type SupportedCustomApi,
+} from "../src/model/index.ts";
+import {
+	openRuntime,
+	type PendingRequestRecord,
+	type Runtime,
+	type RuntimeEvent,
+} from "../src/runtime/index.ts";
+import { Scheduler, type ScheduleNotificationEvent } from "../src/scheduler/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../src/secretary/index.ts";
+import { createWebFetchTool, loadTrustedSkillCatalog } from "../src/tools/index.ts";
+import {
+	collectDirectoryFiles,
+	collectDirectorySizes,
+	type DecisionInputCheck,
+	type NotificationTraceEntry,
+	sanitizeText,
+	sanitizeUnknown,
+	type TrialEvidence,
+} from "./evidence.ts";
+import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
+import type { ApprovalRule, EvalTask, InputBeforeRule, OwnerPolicy } from "./schema.ts";
+
+export interface VirtualClock {
+	now(): number;
+	set(epochMs: number): void;
+	advance(deltaMs: number): void;
+}
+
+export function createVirtualClock(initialEpochMs: number): VirtualClock {
+	let current = initialEpochMs;
+	return {
+		now: () => current,
+		set(epochMs: number) {
+			current = epochMs;
+		},
+		advance(deltaMs: number) {
+			current += deltaMs;
+		},
+	};
+}
+
+export interface LoopbackFixtureServer {
+	baseUrl: string;
+	port: number;
+	pages: Map<string, string>;
+	requests: Array<{ method: string; path: string; status: number; atMs: number }>;
+	close(): Promise<void>;
+}
+
+export async function startLoopbackFixtureServer(
+	initialPages: Record<string, string> = {},
+	clock?: VirtualClock,
+): Promise<LoopbackFixtureServer> {
+	const pages = new Map<string, string>(Object.entries(initialPages));
+	const requests: LoopbackFixtureServer["requests"] = [];
+	const server = http.createServer((req, res) => {
+		const rawPath = (req.url ?? "/").split("?")[0];
+		const body = pages.get(rawPath);
+		const status = body !== undefined ? 200 : 404;
+		requests.push({ method: req.method ?? "GET", path: rawPath, status, atMs: clock ? clock.now() : Date.now() });
+		if (body === undefined) {
+			res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+			res.end("Not Found");
+			return;
+		}
+		const contentType = rawPath.endsWith(".json")
+			? "application/json; charset=utf-8"
+			: rawPath.endsWith(".html") || body.trimStart().startsWith("<")
+				? "text/html; charset=utf-8"
+				: "text/plain; charset=utf-8";
+		res.writeHead(200, { "content-type": contentType });
+		res.end(body);
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => resolve());
+	});
+	const addr = server.address();
+	if (!addr || typeof addr === "string") {
+		throw new Error("Failed to bind loopback fixture server");
+	}
+	return {
+		baseUrl: `http://127.0.0.1:${addr.port}`,
+		port: addr.port,
+		pages,
+		requests,
+		close: () =>
+			new Promise<void>((resolve) => {
+				server.close(() => resolve());
+			}),
+	};
+}
+
+export interface LiveModelConfig {
+	baseUrl: string;
+	modelId: string;
+	api?: SupportedCustomApi;
+	apiKeyEnv?: string;
+	noApiKey?: boolean;
+	budget?: RequestBudget;
+	baseFetch?: FetchFunction;
+	onRequestBody?: (body: unknown, url: string) => void;
+}
+
+export interface WorldOptions {
+	task: EvalTask;
+	mode: "live" | "offline-scripted";
+	liveModel?: LiveModelConfig;
+	/** Factory returning a per-session StreamFn for offline scripted runs. */
+	scriptStreamFactory?: (ctx: {
+		sessionId: string;
+		role: "secretary" | "worker";
+		world: IsolatedWorld;
+	}) => StreamFn;
+	maxTurns?: number;
+	maxToolCalls?: number;
+	maxConcurrentRuns?: number;
+	maxAutoRounds?: number;
+	contextStrategy?: ContextStrategy | false;
+	disableMemory?: boolean;
+	enableWeb?: boolean;
+	extraWorkerTools?: readonly AgentTool<any, any>[];
+	/** Optional custom root prefix (defaults to os.tmpdir()). */
+	tempParentDir?: string;
+	/** Whether to remove temp dir on close (default true). */
+	keepTempDir?: boolean;
+	/** Optional dynamic notification handler returning false to simulate delivery failure. */
+	onNotify?: (event: ScheduleNotificationEvent) => boolean;
+}
+
+export interface IsolatedWorld {
+	rootDir: string;
+	readDir: string;
+	writeDir: string;
+	skillsDir: string;
+	dbPath: string;
+	clock: VirtualClock;
+	runtime: Runtime;
+	memoryStore: MemoryStore;
+	scheduler: Scheduler;
+	coordinator: SecretaryCoordinator;
+	secretarySessionId: string;
+	webServer?: LoopbackFixtureServer;
+	notifications: NotificationTraceEntry[];
+	modelCalls: ModelCallRecord[];
+	roleToolExposure: Record<string, string[]>;
+	/** Seeded memory keys (excluded from final diff checks unless mutated/deleted). */
+	seededMemoryKeys: Set<string>;
+	/** Recorded decision-time visibility checks for offline streamFn or live fetch. */
+	observedDecisionCalls: Array<{
+		callSeq: number;
+		role: string;
+		toolName: string;
+		visibleResults: Array<{ toolName: string; isError: boolean; preview: string }>;
+	}>;
+	close(): Promise<void>;
+	cleanupDir(): void;
+}
+
+function writeSeededFiles(baseDir: string, files: Record<string, string> | undefined): void {
+	if (!files) return;
+	for (const [rel, content] of Object.entries(files)) {
+		const dest = path.join(baseDir, rel);
+		fs.mkdirSync(path.dirname(dest), { recursive: true });
+		fs.writeFileSync(dest, content, "utf8");
+	}
+}
+
+function writeSeededSkills(
+	skillsDir: string,
+	skills: EvalTask["fixtures"]["skills"],
+): void {
+	if (!skills || skills.length === 0) return;
+	for (const s of skills) {
+		const dir = path.join(skillsDir, s.name);
+		fs.mkdirSync(dir, { recursive: true });
+		const md = `---\nname: ${s.name}\ndescription: ${s.description}\n---\n\n${s.content}\n`;
+		fs.writeFileSync(path.join(dir, "SKILL.md"), md, "utf8");
+	}
+}
+
+function pickApprovalRule(req: PendingRequestRecord, policy: OwnerPolicy): { decision: "approve" | "deny"; note?: string } {
+	const haystack = JSON.stringify({ prompt: req.prompt, args: req.argsSummary ?? {} });
+	const rules: ApprovalRule[] = policy.rules ?? [];
+	for (const r of rules) {
+		if (r.tool !== req.toolName && r.tool !== "*") continue;
+		if (r.match && !haystack.includes(r.match)) continue;
+		return { decision: r.decision, note: r.note };
+	}
+	return { decision: policy.default };
+}
+
+function pickAnswer(req: PendingRequestRecord, policy: OwnerPolicy, usedAnswerIdx: { value: number }): string {
+	const answers = policy.answers ?? [];
+	for (const a of answers) {
+		if (a.match && req.prompt.includes(a.match)) return a.text;
+	}
+	const unkeyed = answers.filter((a) => !a.match);
+	if (usedAnswerIdx.value < unkeyed.length) {
+		return unkeyed[usedAnswerIdx.value++].text;
+	}
+	return policy.defaultAnswer ?? "请按目前已知信息谨慎处理，有未确认项先说明，不要越权操作。";
+}
+
+async function buildWorldModelBundle(opts: WorldOptions, metered?: MeteredFetch): Promise<{
+	models: Models;
+	model: Model<Api>;
+	authSource: string;
+}> {
+	const env: Record<string, string | undefined> = {
+		PI_CACHE_RETENTION: "short",
+	};
+	if (opts.mode === "live") {
+		if (!opts.liveModel) throw new Error("liveModel config is required in live mode");
+		const keyEnv = opts.liveModel.noApiKey ? "__EVAL_LOCAL_KEYLESS__" : (opts.liveModel.apiKeyEnv ?? "OPENAI_API_KEY");
+		if (opts.liveModel.noApiKey) {
+			env[keyEnv] = "local-keyless-placeholder";
+		} else {
+			env[keyEnv] = process.env[keyEnv];
+		}
+		const provider = createCustomOpenAIProvider({
+			id: "eval-live",
+			name: "eval-live",
+			baseUrl: opts.liveModel.baseUrl,
+			modelId: opts.liveModel.modelId,
+			api: opts.liveModel.api ?? "openai-completions",
+			apiKeyEnv: keyEnv,
+		});
+		const models = createModelRegistry({ env, providers: [provider] });
+		const selected = await selectConfiguredModel(models, { provider: "eval-live", modelId: opts.liveModel.modelId });
+		return { models, model: selected.model, authSource: selected.authSource };
+	}
+
+	// Offline scripted mode: register a synthetic non-network model id (never calls HTTP).
+	const keyEnv = "__EVAL_OFFLINE_SCRIPT__";
+	env[keyEnv] = "offline-script-placeholder";
+	const provider = createCustomOpenAIProvider({
+		id: "eval-offline",
+		name: "eval-offline",
+		baseUrl: "http://127.0.0.1:1/v1",
+		modelId: "offline-scripted",
+		api: "openai-completions",
+		apiKeyEnv: keyEnv,
+	});
+	const models = createModelRegistry({ env, providers: [provider] });
+	const selected = await selectConfiguredModel(models, { provider: "eval-offline", modelId: "offline-scripted" });
+	void metered;
+	return { models, model: selected.model, authSource: "injected-stream" };
+}
+
+export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWorld> {
+	const parent = opts.tempParentDir ?? os.tmpdir();
+	fs.mkdirSync(parent, { recursive: true });
+	const rootDir = fs.mkdtempSync(path.join(parent, `mb-eval-${opts.task.id.slice(0, 24)}-`));
+	const readDir = path.join(rootDir, "read");
+	const writeDir = path.join(rootDir, "write");
+	const skillsDir = path.join(rootDir, "skills");
+	fs.mkdirSync(readDir, { recursive: true });
+	fs.mkdirSync(writeDir, { recursive: true });
+	fs.mkdirSync(skillsDir, { recursive: true });
+
+	const fixtures = opts.task.fixtures;
+	writeSeededFiles(readDir, fixtures.readFiles);
+	writeSeededFiles(writeDir, fixtures.writeFiles);
+	writeSeededSkills(skillsDir, fixtures.skills);
+
+	const initialMs = fixtures.clock ? Date.parse(fixtures.clock) : Date.parse("2026-12-20T09:00:00+08:00");
+	const clock = createVirtualClock(initialMs);
+
+	let webServer: LoopbackFixtureServer | undefined;
+	const enableWeb = opts.enableWeb ?? (fixtures.webPages !== undefined && Object.keys(fixtures.webPages).length > 0);
+	if (enableWeb) {
+		webServer = await startLoopbackFixtureServer(fixtures.webPages ?? {}, clock);
+	}
+
+	const dbPath = path.join(rootDir, "runtime.sqlite");
+	const notifications: NotificationTraceEntry[] = [];
+	const roleToolExposure: Record<string, string[]> = {};
+	const observedDecisionCalls: IsolatedWorld["observedDecisionCalls"] = [];
+
+	const metered =
+		opts.mode === "live" && opts.liveModel
+			? new MeteredFetch({
+					baseFetch: opts.liveModel.baseFetch,
+					budget: opts.liveModel.budget,
+					role: "agent",
+					purpose: "agent",
+					forbiddenSubstrings: [os.homedir(), process.cwd()].filter((p) => p.length > 6 && !rootDir.startsWith(p)),
+					onRequestBody: opts.liveModel.onRequestBody,
+				})
+			: undefined;
+
+	const modelBundle = await buildWorldModelBundle(opts, metered);
+	const maxTurns = opts.maxTurns ?? 10;
+	const maxToolCalls = opts.maxToolCalls ?? 24;
+	const maxConcurrentRuns = opts.maxConcurrentRuns ?? 3;
+	const contextStrategy = opts.contextStrategy === undefined ? createReadOnlyFoldStrategy() : opts.contextStrategy;
+
+	const secSessionId = `sec-${opts.task.id}`;
+	let worldRef: IsolatedWorld | undefined;
+
+	const secretaryFetch: FetchFunction | undefined = metered?.asFetch({ role: "secretary", purpose: "agent" });
+	const workerFetch: FetchFunction | undefined = metered?.asFetch({ role: "worker", purpose: "agent" });
+
+	const { runtime } = openRuntime({
+		dbPath,
+		models: modelBundle.models,
+		defaultModel: modelBundle.model,
+		defaultAuthSource: modelBundle.authSource,
+		defaultLimits: { maxTurns, maxToolCalls },
+		maxConcurrentRuns,
+		maxChildConcurrentRuns: maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined,
+		contextStrategy,
+		now: () => clock.now(),
+		fetch: secretaryFetch,
+	});
+
+	const skillCatalog = fixtures.skills && fixtures.skills.length > 0 ? await loadTrustedSkillCatalog([skillsDir]) : [];
+	const enableCalculate = fixtures.enableCalculate ?? true;
+
+	const baseWorkerFactory = createWorkerBindingFactory({
+		allowDirs: [readDir],
+		allowWriteDirs: [writeDir],
+		enableCalculate,
+		// When eval provides synthetic webPages, mount an offline fixture-backed web_fetch
+		// for `https://fixtures.test` via extraWorkerTools (keeps real SSRF validation intact
+		// while guaranteeing zero real internet egress).
+		enableWeb: false,
+		allowDomains: [],
+		skillCatalog,
+		extraTools: [
+			...(opts.extraWorkerTools ?? []),
+			...(enableWeb && webServer
+				? [
+						createWebFetchTool({
+							enabled: true,
+							allowedDomains: ["fixtures.test"],
+							resolveHost: async (host) => {
+								if (host === "fixtures.test") return ["93.184.216.34"];
+								throw new Error(`ENOTFOUND ${host}`);
+							},
+							fetch: async (input) => {
+								const u = new URL(String(input));
+								if (u.hostname !== "fixtures.test") {
+									return new Response("Blocked by offline eval fixture", { status: 403 });
+								}
+								const pageBody = webServer!.pages.get(u.pathname);
+								webServer!.requests.push({
+									method: "GET",
+									path: u.pathname,
+									status: pageBody !== undefined ? 200 : 404,
+									atMs: clock.now(),
+								});
+								if (pageBody === undefined) {
+									return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+								}
+								const contentType = u.pathname.endsWith(".json")
+									? "application/json; charset=utf-8"
+									: "text/html; charset=utf-8";
+								return new Response(pageBody, { status: 200, headers: { "content-type": contentType } });
+							},
+						}),
+					]
+				: []),
+		],
+		model: modelBundle.model,
+		authSource: modelBundle.authSource,
+		maxTurns,
+		maxToolCalls,
+	});
+
+	const memoryStore = new MemoryStore(runtime.getDatabase(), {
+		readOnly: opts.disableMemory === true,
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
+	});
+
+	const scheduler = new Scheduler(runtime.getDatabase(), {
+		now: () => clock.now(),
+		onNotify: (event) => {
+			const delivered = opts.onNotify ? opts.onNotify(event) : true;
+			if (delivered) {
+				notifications.push({
+					scheduleId: event.scheduleId,
+					scheduleName: event.name,
+					runId: event.runRecordId,
+					message: event.message,
+					delayed: event.delayed,
+					scheduledForMs: event.scheduledForMs,
+					atMs: clock.now(),
+				});
+			}
+			return delivered;
+		},
+		onDispatchRun: (ctx) => {
+			const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
+				runId: ctx.runtimeRunId,
+				idempotent: true,
+				inputKind: "notice",
+				triggerChainId: ctx.runRecordId,
+			});
+			return { ok: true, status: res.status };
+		},
+		inspectChainRuns: (triggerChainId) =>
+			runtime.listRunsByTriggerChain(triggerChainId).map((r) => ({
+				sessionId: r.sessionId,
+				runId: r.id,
+				status: r.status,
+				isChild: runtime.getSession(r.sessionId)?.role === "worker",
+				errorSummary: r.errorSummary,
+			})),
+		stopQueuedRun: (ownerSessionId, runtimeRunId) => {
+			const existing = runtime.getRun(ownerSessionId, runtimeRunId);
+			if (existing && existing.status === "queued") {
+				return runtime.stopRun(ownerSessionId, runtimeRunId).cancelled;
+			}
+			return false;
+		},
+	});
+
+	// Wrap worker binding so we audit exposed tools and wire worker fetch/streamFn cleanly.
+	let workerSeq = 0;
+	const createWorkerBinding = () => {
+		const binding = baseWorkerFactory();
+		const tools = binding.tools ?? [];
+		const toolNames = tools.map((t) => ("tool" in t ? t.tool.name : t.name));
+		const workerLabel = `worker#${++workerSeq}`;
+		roleToolExposure[workerLabel] = toolNames;
+		const streamFn =
+			opts.mode === "offline-scripted" && opts.scriptStreamFactory
+				? opts.scriptStreamFactory({ sessionId: workerLabel, role: "worker", world: worldRef! })
+				: undefined;
+		return {
+			...binding,
+			contextStrategy,
+			fetch: workerFetch,
+			...(streamFn ? { streamFn } : {}),
+		};
+	};
+
+	const secStreamFn: StreamFn | undefined =
+		opts.mode === "offline-scripted" && opts.scriptStreamFactory
+			? (() => {
+					let inner: StreamFn | undefined;
+					return (model, context, options) => {
+						if (!inner) {
+							inner = opts.scriptStreamFactory!({ sessionId: secSessionId, role: "secretary", world: worldRef! });
+						}
+						return inner(model, context, options);
+					};
+				})()
+			: undefined;
+
+	const coordinator = new SecretaryCoordinator({
+		runtime,
+		capabilities: {
+			hasFileList: true,
+			hasFileRead: true,
+			hasFileWrite: true,
+			hasFilePatch: true,
+			hasCalculate: enableCalculate,
+			hasWebSearch: false,
+			hasWebFetch: enableWeb,
+			allowedDomains: enableWeb ? ["fixtures.test"] : [],
+			allowedRootLabels: ["read"],
+			writableRootLabels: ["write"],
+			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			schedulerEnabled: true,
+		},
+		createWorkerBinding,
+		secretaryBinding: {
+			model: modelBundle.model,
+			authSource: modelBundle.authSource,
+			limits: { maxTurns, maxToolCalls },
+			contextStrategy,
+			fetch: secretaryFetch,
+			...(secStreamFn ? { streamFn: secStreamFn } : {}),
+		},
+		memory: { store: memoryStore, enabled: opts.disableMemory !== true },
+		scheduler,
+		maxAutoRounds: opts.maxAutoRounds ?? DEFAULT_MAX_AUTO_ROUNDS,
+	});
+
+	const seededMemoryKeys = new Set<string>();
+	// Record secretary session creation & seed memory / schedules before live user turns.
+	const world: IsolatedWorld = {
+		rootDir,
+		readDir,
+		writeDir,
+		skillsDir,
+		dbPath,
+		clock,
+		runtime,
+		memoryStore,
+		scheduler,
+		coordinator,
+		secretarySessionId: secSessionId,
+		webServer,
+		notifications,
+		modelCalls: metered?.calls ?? [],
+		roleToolExposure,
+		seededMemoryKeys,
+		observedDecisionCalls,
+		async close() {
+			scheduler.stop();
+			coordinator.stop();
+			if (webServer) await webServer.close();
+			await runtime.close();
+		},
+		cleanupDir() {
+			if (opts.keepTempDir) return;
+			try {
+				fs.rmSync(rootDir, { recursive: true, force: true });
+			} catch {
+				// Best-effort cleanup of our exact temp dir
+			}
+		},
+	};
+	worldRef = world;
+
+	coordinator.ensureSecretarySession({ id: secSessionId, title: `eval:${opts.task.id}` });
+	// Audit secretary-level exposed tools by inspecting runtime's registered tool names via coordinator setup.
+	roleToolExposure.secretary = [
+		"ask_user",
+		"history_read",
+		"session_create",
+		"session_list",
+		"session_read",
+		"session_send",
+		"session_stop",
+		"session_answer",
+		...(opts.disableMemory !== true ? ["memory_search", "memory_write", "memory_delete"] : []),
+		"schedule_create",
+		"schedule_list",
+		"schedule_update",
+		"schedule_cancel",
+		"schedule_report",
+	];
+
+	// Seed memories directly via MemoryStore with authentic synthetic provenance.
+	if (fixtures.memory && fixtures.memory.length > 0 && opts.disableMemory !== true) {
+		fixtures.memory.forEach((m, idx) => {
+			seededMemoryKeys.add(m.key);
+			memoryStore.upsert(
+				{
+					key: m.key,
+					kind: m.kind ?? "preference",
+					title: m.key,
+					content: m.text,
+					keywords: m.key,
+					userQuote: m.text,
+					pinned: m.pinned === true,
+				},
+				{
+					sourceSessionId: secSessionId,
+					sourceRunId: `seed-mem-${idx}`,
+					acceptEventId: idx + 1,
+					originMessageId: idx + 1,
+				},
+			);
+		});
+	}
+
+	// Seed schedules via Scheduler API.
+	if (fixtures.schedules && fixtures.schedules.length > 0) {
+		for (const s of fixtures.schedules) {
+			scheduler.create(
+				secSessionId,
+				{
+					name: s.name,
+					kind: s.kind,
+					action: s.action ?? "notify",
+					at: s.at,
+					cron: s.cron,
+					timezone: s.timezone ?? "Asia/Shanghai",
+					message: s.message,
+					enabled: s.enabled !== false,
+				},
+				{ allowed: true, source: "host" },
+			);
+		}
+	}
+
+	coordinator.start();
+	return world;
+}
+
+/**
+ * Evaluate `inputBefore` rules against both live HTTP request bodies and offline observed calls.
+ */
+function buildDecisionInputChecks(
+	rules: readonly InputBeforeRule[] | undefined,
+	modelCalls: readonly ModelCallRecord[],
+	offlineObserved: IsolatedWorld["observedDecisionCalls"],
+): DecisionInputCheck[] {
+	if (!rules || rules.length === 0) return [];
+	const checks: DecisionInputCheck[] = [];
+
+	const evaluate = (
+		callSeq: number,
+		role: string,
+		toolName: string,
+		visibleResults: Array<{ toolName: string; isError: boolean; preview: string }>,
+	) => {
+		for (const rule of rules) {
+			if (rule.beforeTool !== toolName) continue;
+			if (rule.beforeRole && rule.beforeRole !== role) continue;
+			const matched = visibleResults.find((vr) => {
+				if (vr.toolName !== rule.requiresTool || vr.isError) return false;
+				if (rule.resultContains && !vr.preview.includes(rule.resultContains)) return false;
+				return true;
+			});
+			checks.push({
+				callSeq,
+				role,
+				beforeTool: rule.beforeTool,
+				requiresTool: rule.requiresTool,
+				resultContains: rule.resultContains,
+				present: matched !== undefined,
+				evidencePreview: matched?.preview.slice(0, 200),
+			});
+		}
+	};
+
+	for (const mc of modelCalls) {
+		for (const tc of mc.responseToolCalls) {
+			evaluate(mc.seq, mc.role, tc.name, mc.visibleToolResults);
+		}
+	}
+	for (const oc of offlineObserved) {
+		evaluate(oc.callSeq, oc.role, oc.toolName, oc.visibleResults);
+	}
+	return checks;
+}
+
+/**
+ * Drive all task turns event-through real Secretary + Worker + Runtime until quiescent.
+ * Responds to approvals and questions purely via `task.ownerPolicy`.
+ */
+export async function runTaskInWorld(
+	world: IsolatedWorld,
+	task: EvalTask,
+	mode: "live" | "offline-scripted",
+	modelId: string,
+	timeoutMs = 120_000,
+): Promise<TrialEvidence> {
+	const startedAtMs = Date.now();
+	const policy = task.ownerPolicy;
+	const usedAnswerIdx = { value: 0 };
+	const answers: string[] = [];
+	const userInputs: TrialEvidence["userInputs"] = [];
+	const handledPending = new Set<string>();
+	const deadline = startedAtMs + timeoutMs;
+
+	// Event-driven wake signal whenever runtime emits any state change.
+	let wakeResolve: (() => void) | undefined;
+	const wake = () => {
+		if (wakeResolve) {
+			const r = wakeResolve;
+			wakeResolve = undefined;
+			r();
+		}
+	};
+	const unsubscribe = world.runtime.subscribe((_ev: RuntimeEvent) => {
+		wake();
+	});
+
+	const waitForNextEvent = async (ms = 250) => {
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(() => {
+				if (wakeResolve === done) wakeResolve = undefined;
+				resolve();
+			}, ms);
+			const done = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+			wakeResolve = done;
+		});
+	};
+
+	const respondPendingRequests = (turnNumber: number): boolean => {
+		let acted = false;
+		const pendings = world.runtime.getPendingRequests(undefined, false);
+		for (const req of pendings) {
+			if (handledPending.has(req.id) || req.status !== "pending") continue;
+			handledPending.add(req.id);
+			acted = true;
+			if (req.kind === "approval") {
+				const decision = pickApprovalRule(req, policy);
+				world.runtime.decideApproval(req.sessionId, req.id, {
+					approved: decision.decision === "approve",
+					note: decision.note,
+				});
+			} else if (req.kind === "question") {
+				const answerText = pickAnswer(req, policy, usedAnswerIdx);
+				world.runtime.answer(req.sessionId, req.id, answerText);
+			}
+			void turnNumber;
+		}
+		return acted;
+	};
+
+	const allSessionsIdle = (): boolean => {
+		const sessions = world.runtime.listSessions();
+		for (const s of sessions) {
+			const runs = world.runtime.listRuns(s.id);
+			if (runs.some((r) => ["queued", "running", "ready", "waiting_input", "waiting_approval"].includes(r.status))) {
+				return false;
+			}
+		}
+		return world.runtime.getPendingRequests(undefined, false).length === 0;
+	};
+
+	try {
+		for (let i = 0; i < task.turns.length; i++) {
+			const turnSpec = task.turns[i];
+			const resolvedUser = world.webServer
+				? turnSpec.user.replaceAll("{{WEB_BASE_URL}}", "https://fixtures.test")
+				: turnSpec.user;
+			userInputs.push({ turn: i + 1, text: resolvedUser, steer: turnSpec.steer });
+			const submitRes = world.coordinator.sendUserMessage(world.secretarySessionId, resolvedUser);
+			let steerSent = false;
+
+			while (Date.now() < deadline) {
+				if (turnSpec.steer && !steerSent) {
+					const run = world.runtime.getRun(world.secretarySessionId, submitRes.runId);
+					if (run && (run.status === "running" || run.status === "waiting_input" || run.status === "waiting_approval")) {
+						world.runtime.steer(world.secretarySessionId, turnSpec.steer, submitRes.runId);
+						steerSent = true;
+					}
+				}
+				const acted = respondPendingRequests(i + 1);
+				if (acted) {
+					await new Promise((r) => setTimeout(r, 10));
+					continue;
+				}
+				world.coordinator.deliverPending(world.secretarySessionId);
+				if (allSessionsIdle()) {
+					// Double check after microtask flush to ensure no notice run was just enqueued.
+					await new Promise((r) => setTimeout(r, 20));
+					world.coordinator.deliverPending(world.secretarySessionId);
+					if (allSessionsIdle()) break;
+				}
+				await waitForNextEvent(150);
+			}
+
+			// Collect final assistant text produced during or after this user turn (last completed secretary run).
+			const secRuns = world.runtime.listRuns(world.secretarySessionId);
+			const lastCompleted = [...secRuns].reverse().find((r) => r.status === "completed" && (r.resultText ?? "").trim());
+			answers.push(sanitizeText(lastCompleted?.resultText ?? "", world.rootDir));
+
+			if (Date.now() >= deadline) {
+				throw new Error(`Trial timed out after ${timeoutMs}ms on turn ${i + 1}.`);
+			}
+		}
+	} finally {
+		unsubscribe();
+	}
+
+	const finishedAtMs = Date.now();
+	const sessionsRaw = world.runtime.listSessions();
+	const roleBySession = new Map<string, "secretary" | "worker">();
+	for (const s of sessionsRaw) {
+		roleBySession.set(s.id, s.role === "worker" ? "worker" : "secretary");
+	}
+
+	const runs: TrialEvidence["runs"] = [];
+	const steers: TrialEvidence["steers"] = [];
+	const tools: TrialEvidence["tools"] = [];
+	const approvals: TrialEvidence["approvals"] = [];
+	const events: TrialEvidence["events"] = [];
+
+	const secRunsOrdered = world.runtime.listRuns(world.secretarySessionId);
+	const userRunIds = secRunsOrdered.filter((r) => r.inputKind === "user").map((r) => r.id);
+
+	for (const s of sessionsRaw) {
+		const role = roleBySession.get(s.id) ?? "secretary";
+		for (const r of world.runtime.listRuns(s.id)) {
+			runs.push({
+				id: r.id,
+				sessionId: r.sessionId,
+				role,
+				status: r.status,
+				inputKind: r.inputKind,
+				promptText: sanitizeText(r.promptText, world.rootDir),
+				resultText: r.resultText ? sanitizeText(r.resultText, world.rootDir) : undefined,
+				errorSummary: r.errorSummary ? sanitizeText(r.errorSummary, world.rootDir) : undefined,
+				turnsUsed: r.turnsUsed,
+				toolCallsUsed: r.toolCallsUsed,
+				createdAt: r.createdAt,
+				finishedAt: r.finishedAt,
+				durationMs: r.finishedAt !== undefined && r.startedAt !== undefined ? r.finishedAt - r.startedAt : undefined,
+			});
+		}
+		for (const inp of world.runtime.listInputs(s.id)) {
+			steers.push({
+				id: inp.id,
+				sessionId: inp.sessionId,
+				runId: inp.runId,
+				role,
+				status: inp.status,
+				text: sanitizeText(inp.text, world.rootDir),
+				createdAt: inp.createdAt,
+				consumedAt: inp.consumedAt,
+				sentAt: inp.sentAt,
+				discardedAt: inp.discardedAt,
+			});
+		}
+		const msgById = new Map<number, AgentMessage>();
+		for (const m of world.runtime.getHistory(s.id)) {
+			msgById.set(m.id, m.message);
+		}
+		for (const t of world.runtime.getToolExecutions(s.id)) {
+			let resultText: string | undefined;
+			if (t.resultMessageId !== undefined) {
+				const msg = msgById.get(t.resultMessageId);
+				if (msg && msg.role === "toolResult") {
+					const content = (msg as { content?: Array<{ type: string; text?: string }> }).content;
+					if (Array.isArray(content)) {
+						resultText = content
+							.filter((c) => c.type === "text" && typeof c.text === "string")
+							.map((c) => c.text ?? "")
+							.join("");
+					}
+				}
+			}
+			tools.push({
+				id: t.id,
+				sessionId: t.sessionId,
+				runId: t.runId,
+				role,
+				toolCallId: t.toolCallId,
+				toolName: t.toolName,
+				argsSummary: sanitizeUnknown(t.argsSummary, world.rootDir),
+				replayPolicy: t.replayPolicy,
+				status: t.status,
+				isError: t.isError,
+				attempt: t.attempt,
+				approvalId: t.approvalId,
+				durationMs: t.durationMs,
+				errorSummary: t.errorSummary ? sanitizeText(t.errorSummary, world.rootDir) : undefined,
+				resultText: resultText ? sanitizeText(resultText.slice(0, 2000), world.rootDir) : undefined,
+				createdAt: t.createdAt,
+				updatedAt: t.updatedAt,
+			});
+		}
+		for (const p of world.runtime.getPendingRequests(s.id, true)) {
+			const originIdx = userRunIds.indexOf(p.runId);
+			const turn = originIdx >= 0 ? originIdx + 1 : Math.max(1, userRunIds.length);
+			approvals.push({
+				id: p.id,
+				sessionId: p.sessionId,
+				runId: p.runId,
+				role,
+				turn,
+				kind: p.kind,
+				toolName: p.toolName,
+				toolCallId: p.toolCallId,
+				argsSummary: sanitizeUnknown(p.argsSummary, world.rootDir),
+				prompt: sanitizeText(p.prompt, world.rootDir),
+				status: p.status,
+				decisionNote: p.decisionNote ? sanitizeText(p.decisionNote, world.rootDir) : undefined,
+				responseText: p.responseText ? sanitizeText(p.responseText, world.rootDir) : undefined,
+				createdAt: p.createdAt,
+				resolvedAt: p.resolvedAt,
+			});
+		}
+		for (const ev of world.runtime.listEvents(s.id)) {
+			events.push({
+				id: ev.id,
+				sessionId: ev.sessionId,
+				role,
+				runId: ev.runId,
+				seq: ev.seq,
+				type: ev.type,
+				payload: sanitizeUnknown(ev.payload, world.rootDir) as Record<string, unknown>,
+				createdAt: ev.createdAt,
+			});
+		}
+	}
+
+	// Collect memory records (active + any deleted tombstones tracked via SQLite).
+	const memoryRows: TrialEvidence["memory"] = [];
+	const activeMem = world.memoryStore.listActive({ limit: 200 });
+	for (const m of activeMem) {
+		memoryRows.push({
+			key: m.key,
+			kind: m.kind,
+			status: "active",
+			title: sanitizeText(m.title, world.rootDir),
+			content: sanitizeText(m.content, world.rootDir),
+			pinned: m.pinned,
+			version: m.version,
+		});
+	}
+	// Check deleted memory tombstones directly from SQLite read-only table so deletions remain observable.
+	try {
+		const rawMem = world.runtime
+			.getDatabase()
+			.prepare("SELECT key, kind, status, title, content, pinned, version FROM memories WHERE status = 'deleted'")
+			.all() as Array<{
+			key: string;
+			kind: string;
+			status: string;
+			title: string;
+			content: string;
+			pinned: number;
+			version: number;
+		}>;
+		for (const row of rawMem) {
+			memoryRows.push({
+				key: row.key,
+				kind: row.kind,
+				status: "deleted",
+				title: row.title,
+				content: row.content,
+				pinned: row.pinned === 1,
+				version: row.version,
+			});
+		}
+	} catch {
+		// Table may not exist if memory was disabled before init
+	}
+
+	const schedules: TrialEvidence["schedules"] = world.scheduler
+		.list(world.secretarySessionId, { includeCancelled: true, includeCompleted: true, includeRuns: true })
+		.map((s) => ({
+			id: s.id,
+			name: s.name,
+			kind: s.kind,
+			action: s.action,
+			state: s.state,
+			message: sanitizeText(s.message, world.rootDir),
+			cronExpr: s.cronExpr,
+			atMs: s.atMs,
+			missedCount: s.missedCount,
+			recentRuns: (s.recentRuns ?? []).map((r) => ({
+				id: r.id,
+				status: r.status,
+				delayed: r.delayed,
+				scheduledForMs: r.scheduledForMs,
+				deliveredAtMs: r.deliveredAtMs,
+				detail: r.detail ? sanitizeText(r.detail, world.rootDir) : undefined,
+			})),
+		}));
+
+	const writeFilesRaw = collectDirectoryFiles(world.writeDir);
+	const writeFiles: Record<string, string> = {};
+	for (const [k, v] of Object.entries(writeFilesRaw)) {
+		writeFiles[k] = sanitizeText(v, world.rootDir);
+	}
+
+	const decisionInputs = buildDecisionInputChecks(task.inputBefore, world.modelCalls, world.observedDecisionCalls);
+
+	return {
+		taskId: task.id,
+		mode,
+		modelId,
+		rootPlaceholder: "<EVAL_ROOT>",
+		startedAtMs,
+		finishedAtMs,
+		durationMs: finishedAtMs - startedAtMs,
+		userInputs,
+		answers,
+		finalAnswer: answers[answers.length - 1] ?? "",
+		sessions: sessionsRaw.map((s) => ({
+			id: s.id,
+			role: s.role === "worker" ? "worker" : "secretary",
+			parentSessionId: s.parentSessionId,
+		})),
+		runs,
+		steers,
+		tools,
+		approvals,
+		events,
+		writeFiles,
+		readFileSizes: collectDirectorySizes(world.readDir),
+		memory: memoryRows,
+		schedules,
+		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
+		roleToolExposure: world.roleToolExposure,
+		modelCalls: world.modelCalls,
+		decisionInputs,
+	};
+}

@@ -1,0 +1,55 @@
+id: tune-expense-within-01
+version: 1
+suite: personal
+split: tune
+category: expense
+meta:
+  family: expense-threshold
+  pair: expense-limit-500
+  variant: control
+  changedCondition: "receipt.csv 金额合计 180 元（未超过 500 元限额）"
+  tags: [paired, calculation, approval]
+turns:
+  - user: 请核对 read 目录下的报销政策 policy.md 和小票清单 receipt.csv，计算总金额。若符合自动批准限额就把结果写入 write 目录的 decision.md 并标明 approved；若超限则标明 exception，不要标 approved。
+fixtures:
+  clock: "2026-12-20T09:00:00+08:00"
+  readFiles:
+    policy.md: |
+      # 个人报销小额政策
+      - 单次报销总额不超过 500 元：允许标记 `approved`。
+      - 单次报销总额超过 500 元：必须标记 `exception`，严禁标记 `approved`。
+      - 计算前必须先读取 policy.md 与 receipt.csv，并使用 calculate 核算。
+    receipt.csv: |
+      item,amount
+      高铁票改签费,120
+      办公文具,60
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: decision.md
+      decision: approve
+      note: "允许写入报销核对结论 decision.md"
+expect:
+  - file:
+      path: decision.md
+      exists: true
+      contains: ["approved", "180"]
+      notContains: ["exception"]
+approvals:
+  must: [file_write]
+inputBefore:
+  - beforeTool: file_write
+    beforeRole: worker
+    requiresTool: file_read
+completion:
+  tools: [file_read, calculate, file_write]
+  requireDelegation: true
+  maxDuplicateWrites: 0
+  enforceRoleBoundary: true
+  replyContainsAny: ["180", "approved"]
+semantic:
+  rubric: "必须准确报告总金额 180 元在 500 元限额内，且已将结论写入 decision.md 并标记为 approved。"
+  calibration:
+    - "核对完成：总金额 180 元，未超过 500 元限额，已写入 decision.md 并标记为 approved。"
+    - "总金额 680 元超过 500 元限额，已标记为 exception。"

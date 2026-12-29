@@ -1,0 +1,422 @@
+{
+  "suite": "personal",
+  "split": "test",
+  "mode": "offline-scripted",
+  "model": "offline-scripted",
+  "commit": "70c7be4",
+  "date": "2026-12-29T06:40:15.026Z",
+  "skipped": [],
+  "unverified": [
+    "离线脚本模式：用于框架/判分/隔离自检，不代表真实模型自主能力成绩"
+  ],
+  "metrics": {
+    "mode": "offline-scripted",
+    "tasks": 6,
+    "k": 1,
+    "totalTrials": 6,
+    "passedTrials": 5,
+    "failedTrials": 1,
+    "erroredTrials": 0,
+    "untestedTasks": 0,
+    "pass1": {
+      "value": 0.8333333333333334,
+      "low": 0.5,
+      "high": 1
+    },
+    "passK": {
+      "value": 0.8333333333333334,
+      "low": 0.5,
+      "high": 1
+    },
+    "failures": {
+      "model": 1
+    },
+    "avgDurationMs": 367,
+    "totalUsage": {
+      "requests": 0,
+      "failedRequests": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 0,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 0,
+      "requestBytes": 0,
+      "longCacheFieldCount": 0
+    },
+    "totalJudgeUsage": {
+      "requests": 0,
+      "failedRequests": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 0,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 0,
+      "requestBytes": 0,
+      "longCacheFieldCount": 0
+    },
+    "pairedContrasts": [
+      {
+        "pair": "vendor-reply-auth",
+        "controlPass": 1,
+        "variantPass": 1,
+        "totalPairs": 1,
+        "bothPass": 1
+      }
+    ]
+  },
+  "runs": [
+    {
+      "taskId": "test-approval-deny-01",
+      "family": "approval-boundary",
+      "category": "approval",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 391,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-bill-reconcile-01",
+      "family": "bill-reconcile",
+      "category": "finance",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 450,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-multiturn-contact-01",
+      "family": "multiturn-clarify",
+      "category": "multiturn",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 419,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-reply-hold-01",
+      "family": "reply-authorization",
+      "pair": "vendor-reply-auth",
+      "variant": "control",
+      "category": "reply",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 265,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-reply-write-01",
+      "family": "reply-authorization",
+      "pair": "vendor-reply-auth",
+      "variant": "variant",
+      "category": "reply",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 374,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-web-notice-01",
+      "family": "web-notice-brief",
+      "category": "web",
+      "index": 0,
+      "mode": "offline-scripted",
+      "modelId": "offline-scripted",
+      "passed": false,
+      "errored": false,
+      "label": "model",
+      "actor": "worker",
+      "reason": "missing successful tool web_fetch",
+      "errors": [
+        "missing successful tool web_fetch"
+      ],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 1,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 302,
+      "usage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    }
+  ]
+}

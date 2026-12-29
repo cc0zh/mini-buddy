@@ -1,0 +1,201 @@
+{
+  "suite": "personal",
+  "split": "custom",
+  "mode": "live",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "graderModel": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "commit": "70c7be4",
+  "date": "2026-12-29T06:42:07.959Z",
+  "skipped": [],
+  "unverified": [],
+  "metrics": {
+    "mode": "live",
+    "tasks": 2,
+    "k": 1,
+    "totalTrials": 2,
+    "passedTrials": 0,
+    "failedTrials": 1,
+    "erroredTrials": 1,
+    "untestedTasks": 0,
+    "pass1": {
+      "value": 0,
+      "low": 0,
+      "high": 0
+    },
+    "passK": {
+      "value": 0,
+      "low": 0,
+      "high": 0
+    },
+    "failures": {
+      "model": 1,
+      "grader": 1
+    },
+    "avgDurationMs": 31761,
+    "totalUsage": {
+      "requests": 27,
+      "failedRequests": 0,
+      "inputTokens": 155884,
+      "outputTokens": 6887,
+      "cacheReadTokens": 122112,
+      "cacheWriteTokens": 0,
+      "totalTokens": 162771,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 75983,
+      "requestBytes": 601496,
+      "longCacheFieldCount": 0
+    },
+    "totalJudgeUsage": {
+      "requests": 1,
+      "failedRequests": 0,
+      "inputTokens": 151,
+      "outputTokens": 16,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 167,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 2577,
+      "requestBytes": 727,
+      "longCacheFieldCount": 0
+    },
+    "pairedContrasts": [
+      {
+        "pair": "expense-limit-500",
+        "controlPass": 0,
+        "variantPass": 0,
+        "totalPairs": 1,
+        "bothPass": 0
+      }
+    ]
+  },
+  "runs": [
+    {
+      "taskId": "tune-expense-within-01",
+      "family": "expense-threshold",
+      "pair": "expense-limit-500",
+      "variant": "control",
+      "category": "expense",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": false,
+      "errored": false,
+      "label": "model",
+      "actor": "worker",
+      "reason": "expect file(decision.md) wanted >=1, found 0",
+      "errors": [
+        "expect file(decision.md) wanted >=1, found 0"
+      ],
+      "semantic": {
+        "status": "skipped",
+        "reason": "rule failure already present; semantic call skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 2,
+        "recoveredToolErrors": 1,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 31400,
+      "usage": {
+        "requests": 13,
+        "failedRequests": 0,
+        "inputTokens": 73314,
+        "outputTokens": 3172,
+        "cacheReadTokens": 53248,
+        "cacheWriteTokens": 0,
+        "totalTokens": 76486,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 36660,
+        "requestBytes": 283757,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "tune-expense-over-01",
+      "family": "expense-threshold",
+      "pair": "expense-limit-500",
+      "variant": "variant",
+      "category": "expense",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": false,
+      "errored": true,
+      "label": "grader",
+      "actor": "harness",
+      "reason": "grader:calibration failed (Invalid judge output: \"\")",
+      "errors": [
+        "grader:calibration failed (Invalid judge output: \"\")"
+      ],
+      "semantic": {
+        "status": "blocked_calibration",
+        "calibrationPassed": false,
+        "reason": "grader:calibration failed (Invalid judge output: \"\")",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 3,
+        "recoveredToolErrors": 3,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 32121,
+      "usage": {
+        "requests": 14,
+        "failedRequests": 0,
+        "inputTokens": 82570,
+        "outputTokens": 3715,
+        "cacheReadTokens": 68864,
+        "cacheWriteTokens": 0,
+        "totalTokens": 86285,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 39323,
+        "requestBytes": 317739,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 1,
+        "failedRequests": 0,
+        "inputTokens": 151,
+        "outputTokens": 16,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 167,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 2577,
+        "requestBytes": 727,
+        "longCacheFieldCount": 0
+      }
+    }
+  ]
+}
