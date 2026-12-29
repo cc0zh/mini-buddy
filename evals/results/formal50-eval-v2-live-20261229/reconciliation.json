@@ -1,0 +1,41 @@
+{
+  "physicalHttpRequests": 70,
+  "judgeAuditLines": 70,
+  "uniqueCallIdsInMemory": 70,
+  "uniqueCallIdsInAuditFile": 70,
+  "budgetUsed": 70,
+  "slotsAttempted": 70,
+  "slotsPlanned": 70,
+  "cacheHits": 0,
+  "countsMatch3Way": true,
+  "physicalTotals": {
+    "inputTokens": 75313,
+    "outputTokens": 29750,
+    "cacheReadTokens": 12800,
+    "cacheWriteTokens": 0,
+    "totalTokens": 105063,
+    "failedRequests": 0,
+    "unknownUsageCount": 0,
+    "longCacheFieldCount": 0
+  },
+  "auditTotals": {
+    "requests": 70,
+    "failedRequests": 0,
+    "inputTokens": 75313,
+    "outputTokens": 29750,
+    "cacheReadTokens": 12800,
+    "cacheWriteTokens": 0,
+    "totalTokens": 105063,
+    "unknownUsageCount": 0,
+    "totalDurationMs": 291009,
+    "requestBytes": 287304,
+    "longCacheFieldCount": 0
+  },
+  "returnedModelsObserved": [
+    "opencode-go/deepseek-v4.1-flash"
+  ],
+  "finishReasonsObserved": {
+    "stop": 70
+  },
+  "systematicAbortReason": null
+}

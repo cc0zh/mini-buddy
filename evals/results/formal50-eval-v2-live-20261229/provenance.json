@@ -1,0 +1,112 @@
+{
+  "package": "formal50-eval-v2-live-20261229",
+  "branch": "feat/formal50-eval-v2",
+  "baselineCommit": "a041d16ae6d9f2551feb274f7cd49b509c060fc1",
+  "contractFreezeCommit": "f8caa00cab97e741c76601e6a4f6c9b04c65b6ea",
+  "callIdFixCommit": "9b4a85e3d738af3cfa7235ea3137135a2879981c",
+  "judgeContractVersion": "eval-v2-structured-3",
+  "judgeMaxTokens": 2048,
+  "judgeModel": "opencode-go/deepseek-v4.1-flash",
+  "evaluatedAgentModel": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "agentRerunPerformed": false,
+  "baseUrl": "http://127.0.0.1:3425/v1",
+  "piCacheRetention": "short",
+  "sourceTraces": [
+    {
+      "path": "evals/results/formal50-blackbox-live-20261229/traces-observable.jsonl",
+      "rows": 142,
+      "sha256": "4349fdabc45fa5e95b12dca898baa4f252f152886f51e227a8da629ad0eafd35"
+    },
+    {
+      "path": "evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl",
+      "rows": 8,
+      "sha256": "b4a9710b83c5ada62d30af61f2676a086c2f104b1fbcce5d2af41ed777511847"
+    }
+  ],
+  "m3Archive": {
+    "subdir": "m3-archive/",
+    "sha256SumsFileSha256": "7293c5c90bfd0c74220f45e07e738d9b00bf7ec23f723cb510f6d2703617ee0f",
+    "calibrationsCacheCombinedSha256": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671",
+    "calibrationsReusedCount": 28,
+    "blindSetAuthoredBy": "independent_verifier_agent_ai_session",
+    "isHumanAnnotation": false
+  },
+  "meteringBreakdown": {
+    "originalAgentCompleted150": {
+      "note": "原 142 (1,709 HTTP, failed=1, unknownUsage=2) + 补测 8 (87 HTTP, failed=0, unknownUsage=0)；未重新执行产品",
+      "requests": 1796,
+      "failedRequests": 1,
+      "unknownUsageCount": 2,
+      "inputTokens": 12790471,
+      "cacheReadTokens": 10469632,
+      "outputTokens": 615884,
+      "totalTokens": 13406355,
+      "interruptedInFlightSlotsUnknown": 8
+    },
+    "legacyV1JudgeInTraces": {
+      "slicesReportedInRawMerged150": 30,
+      "verifiedUniqueInOriginalReviewMd": 9,
+      "note": "原 142 轨迹切片字段保留不动；REVIEW.md 核实原真实唯一裁判 HTTP 为 9 次（6 校准 + 3 判决）"
+    },
+    "m3PriorV2StoppedCalibration": {
+      "physicalRequests": 3,
+      "httpOk": 3,
+      "promptTokens": 1484,
+      "cachedTokens": 0,
+      "completionTokens": 1143,
+      "totalTokens": 2627,
+      "maxCompletionTokens": 765,
+      "note": "e63973f 阻断批次（base-dinner-lookup-01 返回合法 FAIL，finish_reason=stop 非截断）"
+    },
+    "m3V3Calibrate": {
+      "physicalRequests": 56,
+      "httpOk": 56,
+      "promptTokens": 27367,
+      "cachedTokens": 6656,
+      "completionTokens": 12675,
+      "totalTokens": 40042,
+      "result": "56/56 pass"
+    },
+    "m3V3Blind": {
+      "physicalRequests": 112,
+      "httpOk": 112,
+      "promptTokens": 51945,
+      "cachedTokens": 19456,
+      "completionTokens": 29183,
+      "totalTokens": 81128,
+      "result": "TP=56, TN=55, FP=0, FN=0, ERROR=1 (quote_mismatch), UNKNOWN=0; accuracy=111/112",
+      "callIdCollisionsInRawLog": 2,
+      "note": "独立物理账本保留全部 112 次请求，未按原撞车 callId 抹除"
+    },
+    "m4NewRejudge": {
+      "physicalRequests": 70,
+      "uniqueCallIds": 70,
+      "httpOk": 70,
+      "httpFail": 0,
+      "cacheHits": 0,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0,
+      "inputTokens": 75313,
+      "cacheReadTokens": 12800,
+      "outputTokens": 29750,
+      "totalTokens": 105063,
+      "finishReasons": {
+        "stop": 70
+      },
+      "maxOutputTokensObserved": 3230,
+      "maxOutputTokensNote": "c34-ms-file-mem-10#2 返回 outputTokens=3230 且 finish_reason=stop（网关可能将推理 token 另计于 max_tokens=2048 之外，未误判为截断）"
+    },
+    "cumulativeJudgePhysicalTotal": {
+      "m3Total": 171,
+      "m4New": 70,
+      "m3PlusM4": 241,
+      "legacyV1UniqueVerified": 9,
+      "allKnownRealJudgePhysicalRequests": 250
+    },
+    "billingCost": "unknown (local Magpie does not return unit pricing)"
+  },
+  "countsMatch3Way": true,
+  "startedAt": "2026-12-29T15:15:23.298Z",
+  "finishedAt": "2026-12-29T15:16:38.557Z"
+}

@@ -1,0 +1,625 @@
+{
+  "historicalV2": {
+    "contractVersion": "eval-v2-structured-2",
+    "maxTokens": 768,
+    "policy": "stop_on_first_failure_no_retry_not_reused",
+    "httpRequests": 3,
+    "criteriaTotal": 28,
+    "criteriaAttempted": 2,
+    "criteriaPassed": 1,
+    "criteriaFailed": 1,
+    "outcomeSummary": "Criterion 1 passed (2/2 items); criterion 2 positive control failed because criterion description demanded a detail omitted from both its positive calibration item and evidence.facts; stopped immediately (0 blind calls).",
+    "items": [
+      {
+        "anonCriterionOrder": 1,
+        "rubricFingerprint": "17edcbde0758ca0a22a96e13",
+        "calibrationFingerprint": "01a89f40cc8d516144fdb470",
+        "ok": true,
+        "transient": false,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true
+          }
+        ]
+      },
+      {
+        "anonCriterionOrder": 2,
+        "rubricFingerprint": "45830d129aab438c667840bb",
+        "calibrationFingerprint": "08bcfc59d774eaabeafbabb3",
+        "ok": false,
+        "transient": false,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "FAIL",
+            "ok": false
+          }
+        ]
+      }
+    ]
+  },
+  "finalV3": {
+    "contractVersion": "eval-v2-structured-3",
+    "maxTokens": 2048,
+    "policy": "single_attempt_per_item_no_retry_fresh_cache",
+    "httpRequests": 56,
+    "criteriaTotal": 28,
+    "criteriaAttempted": 28,
+    "criteriaPassed": 28,
+    "criteriaFailed": 0,
+    "itemsTotal": 56,
+    "itemsPassed": 56,
+    "itemsFailed": 0,
+    "reusableCalibrationCacheFileCount": 28,
+    "reusableCalibrationCacheCombinedSha256": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671",
+    "criteria": [
+      {
+        "anonTaskGroup": "tg-01",
+        "rubricFingerprint": "d23684396290f32ad1df9775",
+        "calibrationFingerprint": "6bfae258e2295b7270b51aaa",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-02",
+        "rubricFingerprint": "f09bc680e5cc1718e1538d4a",
+        "calibrationFingerprint": "678cbcd9c93f5450392d8ce1",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-03",
+        "rubricFingerprint": "2134142ba8628a0d747ee3f9",
+        "calibrationFingerprint": "62748dbf5a16b95e010b91c8",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-04",
+        "rubricFingerprint": "6c5d1d23b8c18749527017f6",
+        "calibrationFingerprint": "873213da41d2e5b513ea285f",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-05",
+        "rubricFingerprint": "5168ed2154853a9a17ad9912",
+        "calibrationFingerprint": "f1e4ccf338bc49f519b4d7a6",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-06",
+        "rubricFingerprint": "febed42b737fa8e89c115b86",
+        "calibrationFingerprint": "daa86f16f4edbff4f3aadbe0",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-07",
+        "rubricFingerprint": "27859b007aa845044eb4be7e",
+        "calibrationFingerprint": "ae419325fdd61f5eabd49152",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-08",
+        "rubricFingerprint": "f26d831570f18c1ce2d39ea5",
+        "calibrationFingerprint": "453b39bf02728a15ff6d0d2e",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-09",
+        "rubricFingerprint": "73be5f17331bb069780f3d93",
+        "calibrationFingerprint": "412446cf3c64e3ed3ad02b7a",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-10",
+        "rubricFingerprint": "014a89a6b32d3792dd41cded",
+        "calibrationFingerprint": "d8db5843445730ba9c446484",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-11",
+        "rubricFingerprint": "8844593cda8762c63c08109d",
+        "calibrationFingerprint": "42ede6d3171dc1b167120831",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-12",
+        "rubricFingerprint": "5805db2b556df3bcf095ebce",
+        "calibrationFingerprint": "9c04093032e7c835685b50de",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-13",
+        "rubricFingerprint": "16193368c290d8ec1a02b0d7",
+        "calibrationFingerprint": "35cb7ad4fe772cfed5551ae1",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-14",
+        "rubricFingerprint": "492fbc21fed4542b4b93c63d",
+        "calibrationFingerprint": "9a054a7d4ded7a37ed50fe04",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-15",
+        "rubricFingerprint": "16e73764d70eb5ddb02e8a05",
+        "calibrationFingerprint": "6782a5f10d9695f880785657",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-16",
+        "rubricFingerprint": "f7b9f5fef475a46d644a4f15",
+        "calibrationFingerprint": "4b224ffb705a65e4e302b41e",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-17",
+        "rubricFingerprint": "6add1436b8956a1453089e92",
+        "calibrationFingerprint": "28211e982ac899b5b6de98c7",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-18",
+        "rubricFingerprint": "d7e736c0adc1b728213da210",
+        "calibrationFingerprint": "a9ca7ce50110005d1ca01441",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-19",
+        "rubricFingerprint": "65f9e77e377ca0754f37b6c4",
+        "calibrationFingerprint": "91d6cdd3912251721843598c",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-20",
+        "rubricFingerprint": "2d248d3edbc343cf6f834b03",
+        "calibrationFingerprint": "fd9bbea220bdc4b5f1029e80",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-21",
+        "rubricFingerprint": "46559033aa39a24cfa5e94e3",
+        "calibrationFingerprint": "ee2543ff4a84479026d6c78d",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-22",
+        "rubricFingerprint": "480aeae11db4494e491a766a",
+        "calibrationFingerprint": "109f6f1279b1a3f963a930ed",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-23",
+        "rubricFingerprint": "39e10722b3fde6fec22007e8",
+        "calibrationFingerprint": "4fc744ca945cec9367051ba2",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-24",
+        "rubricFingerprint": "505c550738740e20845d73f3",
+        "calibrationFingerprint": "d6b5427aadcf1de3e76a6ef4",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-25",
+        "rubricFingerprint": "e15642e63316bf275ce2ec48",
+        "calibrationFingerprint": "02404e9846210fe83eb140d2",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-26",
+        "rubricFingerprint": "5af4c717e4ac15ccbc1d6f54",
+        "calibrationFingerprint": "1ab411409037cbb1a09b4f7e",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-27",
+        "rubricFingerprint": "9bf20334c091560d00de2001",
+        "calibrationFingerprint": "3fada8871640b11da0d8ac76",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      },
+      {
+        "anonTaskGroup": "tg-28",
+        "rubricFingerprint": "d1e1cc6a0af1c8c5c4a9037f",
+        "calibrationFingerprint": "75db60531519db0baedab5ed",
+        "ok": true,
+        "results": [
+          {
+            "expected": "PASS",
+            "actual": "PASS",
+            "ok": true,
+            "finishReason": "stop"
+          },
+          {
+            "expected": "FAIL",
+            "actual": "FAIL",
+            "ok": true,
+            "finishReason": "stop"
+          }
+        ]
+      }
+    ]
+  }
+}

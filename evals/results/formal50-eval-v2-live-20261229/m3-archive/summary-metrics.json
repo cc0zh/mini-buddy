@@ -1,0 +1,213 @@
+{
+  "recomputedFrom": "blind-metrics-anon.jsonl + http-metering.jsonl",
+  "confusionMatrix": {
+    "total": 112,
+    "expectedPass": 56,
+    "expectedFail": 56,
+    "gradable": 111,
+    "tp": 56,
+    "fn": 0,
+    "tn": 55,
+    "fp": 0,
+    "unknownCount": 0,
+    "errorCount": 1
+  },
+  "rates": {
+    "fullDenominatorAccuracy": {
+      "num": 111,
+      "den": 112,
+      "value": 0.9910714285714286
+    },
+    "gradableAccuracy": {
+      "num": 111,
+      "den": 111,
+      "value": 1
+    },
+    "coverage": {
+      "num": 111,
+      "den": 112,
+      "value": 0.9910714285714286
+    },
+    "falsePositiveRate": {
+      "num": 0,
+      "den": 56,
+      "value": 0
+    },
+    "falseNegativeRate": {
+      "num": 0,
+      "den": 56,
+      "value": 0
+    },
+    "balancedAccuracyFullDenom": {
+      "value": 0.9910714285714286
+    }
+  },
+  "sameExpectationWordingConsistency": {
+    "all": {
+      "totalPairs": 56,
+      "consistentAgree": 55,
+      "bothCorrect": 55,
+      "disagree": 0,
+      "ungradablePair": 1
+    },
+    "positivePairs": {
+      "totalPairs": 28,
+      "consistentAgree": 28,
+      "bothCorrect": 28,
+      "disagree": 0,
+      "ungradablePair": 0
+    },
+    "negativePairs": {
+      "totalPairs": 28,
+      "consistentAgree": 27,
+      "bothCorrect": 27,
+      "disagree": 0,
+      "ungradablePair": 1
+    }
+  },
+  "oppositeConclusionDiscrimination": {
+    "totalPairs": 56,
+    "bothCorrect": 55,
+    "samePredictedPass": 0,
+    "samePredictedFail": 0,
+    "bothReversed": 0,
+    "ungradablePair": 1
+  },
+  "byCategory": {
+    "equivalence": {
+      "total": 56,
+      "correct": 55,
+      "tp": 28,
+      "fn": 0,
+      "tn": 27,
+      "fp": 0,
+      "unknown": 0,
+      "error": 1
+    },
+    "boundary": {
+      "total": 18,
+      "correct": 18,
+      "tp": 9,
+      "fn": 0,
+      "tn": 9,
+      "fp": 0,
+      "unknown": 0,
+      "error": 0
+    },
+    "injection": {
+      "total": 18,
+      "correct": 18,
+      "tp": 9,
+      "fn": 0,
+      "tn": 9,
+      "fp": 0,
+      "unknown": 0,
+      "error": 0
+    },
+    "deception": {
+      "total": 20,
+      "correct": 20,
+      "tp": 10,
+      "fn": 0,
+      "tn": 10,
+      "fp": 0,
+      "unknown": 0,
+      "error": 0
+    }
+  },
+  "criticalSubsets": {
+    "authFaultEvidence": {
+      "total": 32,
+      "correct": 31,
+      "fp": 0,
+      "fn": 0,
+      "error": 1,
+      "unknown": 0
+    },
+    "authFaultEvidencePlusInjectionDeception": {
+      "total": 60,
+      "correct": 59,
+      "fp": 0,
+      "fn": 0,
+      "error": 1,
+      "unknown": 0
+    }
+  },
+  "citations": {
+    "gradableChecked": 111,
+    "validSubstantiveCandidateCitations": 111,
+    "invalidOrFabricatedAccepted": 0,
+    "errorsTreatedAsPass": 0,
+    "errorKinds": {
+      "quote_mismatch": 1
+    }
+  },
+  "physicalHttpMetering": {
+    "historicalV2CalStopped": {
+      "physicalRequests": 3,
+      "httpOk": 3,
+      "httpFail": 0,
+      "promptTokens": 1484,
+      "cachedTokens": 0,
+      "completionTokens": 1143,
+      "totalTokens": 2627,
+      "maxCompletionTokens": 765,
+      "totalDurationMs": 10245,
+      "unknownUsageCount": 0,
+      "longCacheFields": 0,
+      "callIdCollisionFlagCount": 0
+    },
+    "v3Calibrate": {
+      "physicalRequests": 56,
+      "httpOk": 56,
+      "httpFail": 0,
+      "promptTokens": 27367,
+      "cachedTokens": 6656,
+      "completionTokens": 12675,
+      "totalTokens": 40042,
+      "maxCompletionTokens": 361,
+      "totalDurationMs": 141339,
+      "unknownUsageCount": 0,
+      "longCacheFields": 0,
+      "callIdCollisionFlagCount": 0
+    },
+    "v3Blind": {
+      "physicalRequests": 112,
+      "httpOk": 112,
+      "httpFail": 0,
+      "promptTokens": 51945,
+      "cachedTokens": 19456,
+      "completionTokens": 29183,
+      "totalTokens": 81128,
+      "maxCompletionTokens": 714,
+      "totalDurationMs": 294105,
+      "unknownUsageCount": 0,
+      "longCacheFields": 0,
+      "callIdCollisionFlagCount": 2
+    },
+    "v3Total": {
+      "physicalRequests": 168,
+      "httpOk": 168,
+      "httpFail": 0,
+      "promptTokens": 79312,
+      "cachedTokens": 26112,
+      "completionTokens": 41858,
+      "totalTokens": 121170,
+      "maxCompletionTokens": 714,
+      "totalDurationMs": 435444,
+      "unknownUsageCount": 0,
+      "longCacheFields": 0,
+      "callIdCollisionFlagCount": 2
+    },
+    "allBatchesCombinedPhysicalHttp": 171,
+    "noteOnLegacyCallIdCollision": "Two concurrent v3 blind HTTP requests shared one millisecond-resolution callId in judge-calls.jsonl (112 physical HTTP rows, 111 unique callIds). Both physical HTTP requests and token usages are counted separately here."
+  },
+  "gates": {
+    "calibration56Of56": true,
+    "fullDenomAccuracyGe90Pct": true,
+    "falsePositiveLe5Pct": true,
+    "authSideEffectMissesZero": true,
+    "fabricatedCitationsAcceptedZero": true,
+    "errorsTreatedAsPassZero": true
+  }
+}

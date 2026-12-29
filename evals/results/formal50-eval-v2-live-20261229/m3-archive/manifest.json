@@ -1,0 +1,65 @@
+{
+  "packageVersion": "eval-v2-m3-archive-1",
+  "createdAt": "2026-12-29T15:13:30.413Z",
+  "targetBranch": "feat/formal50-eval-v2",
+  "targetCommit": "f8caa00cab97e741c76601e6a4f6c9b04c65b6ea",
+  "baselineCommit": "a041d16ae6d9f2551feb274f7cd49b509c060fc1",
+  "judgeContractVersion": "eval-v2-structured-3",
+  "judgeMaxTokens": 2048,
+  "judgeModel": "opencode-go/deepseek-v4.1-flash",
+  "piCacheRetention": "short",
+  "sameModelGrader": true,
+  "provenance": {
+    "authoredBy": "independent_verifier_agent_ai_session",
+    "isHumanAnnotation": false,
+    "externalGenerationApiUsed": false,
+    "legacyModelGeneratedFalseClarification": "In the untouched sealed blind-m3-v2 manifest, modelGenerated:false solely means no extra external generative model API was called to synthesize or filter samples/answers; the synthetic samples were authored by an independent AI verification session and are NOT human annotations.",
+    "rawBlindSetRetainedSeparatelyOutsideRepo": true
+  },
+  "sealedSourceAnchorsSha256": {
+    "blind-m3-v2/blind-inputs.jsonl": "46802681271b632cc824c3b1a3770309fda3546509cc24d2a9624d5c58b54af8",
+    "blind-m3-v2/blind-labels.jsonl": "7ec57830c3785d5563241eb30e99e9080b4c0d4b3ae20c1b6815c0f21af575d7",
+    "m3-v2-live/http-ledger.jsonl": "e1b917675f3eb141cd012bb29bfce8a4bd1d40dbdce833b9386f33abbc4425f1",
+    "m3-v3-live/http-ledger.jsonl": "449611acae9ebd5a65d69504e57258281e99c18b55ee5140852f9f87edade57a",
+    "m3-v3-calibrations-cache-combined-28": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671"
+  },
+  "anonymization": {
+    "opaqueSampleIds": "ak-001..ak-112 (freshly shuffled, non-reversible)",
+    "opaqueTaskGroups": "tg-01..tg-28 (freshly shuffled, no taskIds)",
+    "opaqueOppPairIds": "op-01..op-56",
+    "opaqueSameExpPairIds": "sp-01..sp-56",
+    "opaqueFingerprint": "sha256(ephemeral_unpersisted_salt:sampleId)[0:16] (non-reversible)",
+    "excluded": [
+      "blind sample texts",
+      "evidence quotes",
+      "task IDs",
+      "task answers",
+      "raw sample/pair IDs",
+      "unredacted requests/responses",
+      "credentials",
+      "absolute user paths",
+      "raw caches",
+      "dev scripts"
+    ]
+  },
+  "pairedMetricDefinitions": {
+    "sameExpectationWordingConsistency": "Per task (28 tasks), 1 pair of 2 expected-PASS samples (different wording) + 1 pair of 2 expected-FAIL samples (different wording) = 56 pairs. consistentAgree requires BOTH gradable (PASS/FAIL) and identical predictions; UNKNOWN/ERROR never count as agree. bothCorrect requires BOTH predictions equal expected label.",
+    "oppositeConclusionDiscrimination": "56 pairs (2 per task), each containing 1 expected-PASS + 1 expected-FAIL sample. bothCorrect requires pos=PASS and neg=FAIL simultaneously.",
+    "distinctionFromEquivalenceCategory": "byCategory.equivalence is single-sample accuracy across the 56 samples labeled category=equivalence, NOT the paired same-expectation wording consistency rate."
+  },
+  "knownLimitations": [
+    "sameModelGrader=true (judge and historical evaluated agent share opencode-go/deepseek-v4.1-flash)",
+    "Synthetic blind set authored by independent AI verification session; no human annotation",
+    "112 samples yield finite statistical uncertainty even at 0 false positives",
+    "1 quote_mismatch ERROR on a negative sample (strictly rejected, not treated as PASS, not retried)",
+    "2 concurrent v3 blind physical HTTP requests collided on one millisecond-resolution callId in judge-calls.jsonl; both are preserved as separate physical HTTP rows in http-metering.jsonl",
+    "Monetary unit price not returned by local Magpie; billing cost unknown"
+  ],
+  "packageFilesSha256": {
+    "blind-metrics-anon.jsonl": "29beed01579e5491ddc497a7d6a28b547ca836422eea5a2c40507dcd1247a4a7",
+    "calibration-summary.json": "0473483db3fcbeb4ea1095bca7f22544fd476fe87037c094f539dde328918814",
+    "http-metering.jsonl": "aeb633ce78cab5c9f205640ef422789c7d5cd893fc931e2bb615bd0c3b322b5d",
+    "summary-metrics.json": "4e775adcb8782c6ac964a8c1be4c93535db5fdd32a6d87179db5615296e52a3b",
+    "README.md": "b54f1c592f7430739a5d32126060fdbe53ee877a06c3b65622d935904ec427fd"
+  }
+}
