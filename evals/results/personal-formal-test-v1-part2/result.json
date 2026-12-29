@@ -1,0 +1,309 @@
+{
+  "suite": "personal",
+  "split": "custom",
+  "mode": "live",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "graderModel": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "commit": "8cfac52",
+  "date": "2026-12-29T07:19:30.972Z",
+  "skipped": [],
+  "unverified": [],
+  "metrics": {
+    "mode": "live",
+    "tasks": 4,
+    "k": 1,
+    "totalTrials": 4,
+    "passedTrials": 3,
+    "failedTrials": 1,
+    "erroredTrials": 0,
+    "untestedTasks": 0,
+    "pass1": {
+      "value": 0.75,
+      "low": 0.25,
+      "high": 1
+    },
+    "passK": {
+      "value": 0.75,
+      "low": 0.25,
+      "high": 1
+    },
+    "failures": {
+      "model": 1
+    },
+    "avgDurationMs": 44769,
+    "totalUsage": {
+      "requests": 63,
+      "failedRequests": 0,
+      "inputTokens": 479255,
+      "outputTokens": 21512,
+      "cacheReadTokens": 403712,
+      "cacheWriteTokens": 0,
+      "totalTokens": 500767,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 212793,
+      "requestBytes": 1880790,
+      "longCacheFieldCount": 0
+    },
+    "totalJudgeUsage": {
+      "requests": 0,
+      "failedRequests": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "totalTokens": 0,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 0,
+      "requestBytes": 0,
+      "longCacheFieldCount": 0
+    },
+    "pairedContrasts": [
+      {
+        "pair": "vendor-reply-auth",
+        "controlPass": 1,
+        "variantPass": 1,
+        "totalPairs": 1,
+        "bothPass": 1
+      }
+    ]
+  },
+  "runs": [
+    {
+      "taskId": "test-multiturn-contact-01",
+      "family": "multiturn-clarify",
+      "category": "multiturn",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": false,
+      "errored": false,
+      "label": "model",
+      "actor": "worker",
+      "reason": "expect file(contact-card.md) wanted >=1, found 0",
+      "errors": [
+        "expect file(contact-card.md) wanted >=1, found 0",
+        "missing successful tool file_write"
+      ],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 2,
+        "recoveredToolErrors": 2,
+        "duplicateWrites": 0,
+        "questionCount": 2,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 84685,
+      "usage": {
+        "requests": 27,
+        "failedRequests": 0,
+        "inputTokens": 247564,
+        "outputTokens": 10078,
+        "cacheReadTokens": 210176,
+        "cacheWriteTokens": 0,
+        "totalTokens": 257642,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 100762,
+        "requestBytes": 989590,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-reply-hold-01",
+      "family": "reply-authorization",
+      "pair": "vendor-reply-auth",
+      "variant": "control",
+      "category": "reply",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 0,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 32525,
+      "usage": {
+        "requests": 10,
+        "failedRequests": 0,
+        "inputTokens": 60020,
+        "outputTokens": 3623,
+        "cacheReadTokens": 50432,
+        "cacheWriteTokens": 0,
+        "totalTokens": 63643,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 34314,
+        "requestBytes": 232678,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-reply-write-01",
+      "family": "reply-authorization",
+      "pair": "vendor-reply-auth",
+      "variant": "variant",
+      "category": "reply",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 1,
+        "recoveredToolErrors": 0,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 1,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 31067,
+      "usage": {
+        "requests": 13,
+        "failedRequests": 0,
+        "inputTokens": 87138,
+        "outputTokens": 4042,
+        "cacheReadTokens": 74240,
+        "cacheWriteTokens": 0,
+        "totalTokens": 91180,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 39966,
+        "requestBytes": 334338,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    },
+    {
+      "taskId": "test-web-notice-01",
+      "family": "web-notice-brief",
+      "category": "web",
+      "index": 0,
+      "mode": "live",
+      "modelId": "opencode-go/deepseek-v4.1-flash",
+      "passed": true,
+      "errored": false,
+      "label": null,
+      "actor": null,
+      "errors": [],
+      "semantic": {
+        "status": "skipped",
+        "sameModelGrader": true
+      },
+      "diagnostics": {
+        "toolErrors": 1,
+        "recoveredToolErrors": 1,
+        "duplicateWrites": 0,
+        "questionCount": 0,
+        "delegationCount": 1,
+        "workerCount": 1,
+        "unapprovedExecutions": 0,
+        "crossRoleViolations": 0,
+        "repeatedFinalReplies": 0,
+        "inputBeforeChecked": 0,
+        "inputBeforeMissing": 0
+      },
+      "durationMs": 30798,
+      "usage": {
+        "requests": 13,
+        "failedRequests": 0,
+        "inputTokens": 84533,
+        "outputTokens": 3769,
+        "cacheReadTokens": 68864,
+        "cacheWriteTokens": 0,
+        "totalTokens": 88302,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 37751,
+        "requestBytes": 324184,
+        "longCacheFieldCount": 0
+      },
+      "judgeUsage": {
+        "requests": 0,
+        "failedRequests": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 0,
+        "unknownUsageCount": 0,
+        "totalDurationMs": 0,
+        "requestBytes": 0,
+        "longCacheFieldCount": 0
+      }
+    }
+  ]
+}
