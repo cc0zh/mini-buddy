@@ -87,9 +87,29 @@ node evals/v2-tools.ts rejudge --collection formal50 --k 3 `
 
 ## 6. 残余风险与未解决项
 
-- 本轮未启动 M3，真实裁判在 `eval-v2-structured-3` 下的校准通过率、盲样准确率、误杀率与漏判率待原独立会话复验后实测确认。
-- 若实际裁判模型在 `max_tokens=2048` 内仍因长推理耗尽输出，系统会显式以 `finish_reason=length` 报错（`transient: true`，不写入永久缓存、不自动重试），不会默认为过或误判；届时需人工决定是否调整仅 Judge 的上限或更换裁判。
-- 本次改动前 `e63973f` 的第 3 条校准失败批次为历史阻断记录，切换至 `eval-v2-structured-3` 后必须重新执行完整 M3 校准（56 或 52 次），不可复用旧契约缓存。
-- 未来真实裁判与历史执行同型号（`sameModelGrader: true`），报告会显式标注。
 - `c34-mw-handoff-05#2` 与 `c34-ms-file-web-09#1` 因历史 `ownerPolicy` 仅批 `file_write` 未批 `file_patch` 留有 11B 占位文件，依红线未改 `ownerPolicy`，仍如实计为硬规则失败（不误标为矛盾汇报）。
+- `c34-ms-file-mem-10`（花生过敏）三轮均保守列“待确认 / 安全清单 0 道”，裁判给出 `#0 FAIL / #1 PASS / #2 FAIL`，存在判据张力（只诊断，未改题/改分）；`c34-mw-steer-one-02#2` 文件已更新但收尾回复仍过时，该题 `PASS` 不能证明收尾汇报可靠。
+- M3 盲验（112 条，111/112）由独立 AI 验收会话构造，**非人工标注**；`sameModelGrader = true`。
+- M4 单笔 `outputTokens=3230`（超过 `max_tokens=2048`）但 `finish_reason="stop"`，原因未知。
 - 旧轨迹 2 次 `AbortError` 的 token 用量、8 个原中断在途请求数及货币单价依然未知。
+
+## 7. 仓库根目录无缓存离线精确复现（150/150 零差异）
+
+无需临时脚本、凭据或运行缓存，在仓库根目录直接执行：
+
+```powershell
+# 从冻结 142+8 轨迹 + 归档 70 条语义判决重新运行确定性规则、指纹校验与程序化短引裁决（零外部请求）
+node evals/v2-tools.ts rejudge --collection formal50 --k 3 `
+  --traces evals/results/formal50-blackbox-live-20261229/traces-observable.jsonl,evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl `
+  --semantic-verdicts evals/results/formal50-eval-v2-live-20261229/semantic-verdicts.jsonl `
+  --output <empty-dir>
+
+# 逐键（suite:taskId#index）比对归档 result.json，预期 changedCount = 0
+node evals/v2-tools.ts compare-results `
+  --baseline evals/results/formal50-eval-v2-live-20261229/result.json `
+  --candidate <empty-dir>\result.json
+```
+
+- `--semantic-verdicts` **严禁**与 `--rejudge-semantic` 或 `--live` 混用，也拒绝覆盖非空输出目录。
+- 加载与重放均 fail-closed：拒绝空/缺失/非法 JSON、重复或冲突槽位、`slotKey` 与 `suite:taskId#index` 不符、额外错槽；逐槽重新核验 `judgeVersion`、`rubricFingerprint`、`calibrationFingerprint`、`inputFingerprint` 并调用 `parseAndAdjudicateJudgeResponse` 复判原文短引（缺项、旧版本、伪造引用或篡改 `status` 均判 `error`，绝不默认为过）。
+- 归档结果报告勘误（分位算法对照、29 条翻转中 28 有据 / `c34-ms-file-mem-10#1` 有争议、`c34-mw-steer-one-02#2` 收尾回复过时、`outputTokens=3230` 原因未知、M3 独立 AI 来源）详见 [EVAL_V2_ERRATA.md](./EVAL_V2_ERRATA.md) 与归档报告 [report.md](./results/formal50-eval-v2-live-20261229/report.md)。

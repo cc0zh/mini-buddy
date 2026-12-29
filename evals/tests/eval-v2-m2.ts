@@ -853,6 +853,139 @@ async function main(): Promise<void> {
 				Date.now = origDateNow;
 			}
 		});
+
+		// 9. Offline --semantic-verdicts exact 150/150 replay (zero cache/network) + fail-closed negatives + format variants
+		await test("m2_offline_semantic_verdicts_replay_exact_and_fail_closed", async () => {
+			const t142 = path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229/traces-observable.jsonl");
+			const t8 = path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl");
+			const svPath = path.join(repoRoot, "evals/results/formal50-eval-v2-live-20261229/semantic-verdicts.jsonl");
+			const expectedResPath = path.join(repoRoot, "evals/results/formal50-eval-v2-live-20261229/result.json");
+			const expectedRes = JSON.parse(fs.readFileSync(expectedResPath, "utf8")) as {
+				runs: Array<{ suite: string; taskId: string; index: number; rulePassed: boolean; passed: boolean; verdictStatus: string; errors: string[] }>;
+			};
+
+			// A. Exact zero-diff replay (0 new HTTP requests, no cacheDir, no credentials)
+			const replayDir = path.join(tmpRoot, "replay-exact");
+			const rep = await runV2Rejudge({
+				tracesPaths: [t142, t8],
+				collection: "formal50",
+				k: 3,
+				semanticVerdictsPath: svPath,
+				outputDir: replayDir,
+			});
+			assert.equal(rep.total, 150);
+			assert.equal(rep.rulePassed, 129);
+			assert.equal(rep.passed, 127);
+			assert.equal(rep.failed, 23);
+			assert.equal(rep.errored, 0);
+			assert.equal(rep.insufficientEvidence, 0);
+			assert.equal(rep.judgeRequests, 0, "offline replay MUST NOT fabricate new judge HTTP requests");
+			assert.equal(rep.replayedVerdicts, 70);
+			assert.equal(rep.judgeUsageBreakdown.verifiedUnique.requests, 0);
+			assert.equal(rep.judgeUsageBreakdown.legacyUnverified.requests, 30);
+			const gotRes = JSON.parse(fs.readFileSync(path.join(replayDir, "result.json"), "utf8")) as typeof expectedRes;
+			for (let i = 0; i < 150; i++) {
+				assert.equal(gotRes.runs[i].suite, expectedRes.runs[i].suite);
+				assert.equal(gotRes.runs[i].taskId, expectedRes.runs[i].taskId);
+				assert.equal(gotRes.runs[i].index, expectedRes.runs[i].index);
+				assert.equal(gotRes.runs[i].rulePassed, expectedRes.runs[i].rulePassed);
+				assert.equal(gotRes.runs[i].passed, expectedRes.runs[i].passed);
+				assert.equal(gotRes.runs[i].verdictStatus, expectedRes.runs[i].verdictStatus);
+				assert.deepEqual(gotRes.runs[i].errors, expectedRes.runs[i].errors);
+			}
+			const prov = JSON.parse(fs.readFileSync(path.join(replayDir, "provenance.json"), "utf8")) as {
+				replayMode: string;
+				replayedVerdicts: number;
+				newJudgeHttpRequests: number;
+			};
+			assert.equal(prov.replayMode, "offline_semantic_verdicts");
+			assert.equal(prov.replayedVerdicts, 70);
+			assert.equal(prov.newJudgeHttpRequests, 0);
+
+			// B. Format variant: reversed order + CRLF + omitted optional slotKey -> identical 127/23
+			const rawRows = fs.readFileSync(svPath, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+			const variantPath = path.join(tmpRoot, "sv-variant-crlf.jsonl");
+			const variantLines = [...rawRows].reverse().map(({ slotKey: _s, ...rest }) => JSON.stringify(rest));
+			fs.writeFileSync(variantPath, `${variantLines.join("\r\n")}\r\n`, "utf8");
+			const varRep = await runV2Rejudge({
+				tracesPaths: [t142, t8],
+				collection: "formal50",
+				k: 3,
+				semanticVerdictsPath: variantPath,
+				outputDir: path.join(tmpRoot, "replay-variant"),
+			});
+			assert.equal(varRep.passed, 127);
+			assert.equal(varRep.failed, 23);
+			assert.equal(varRep.errored, 0);
+
+			// C. Guardrails: forbid combining offline replay with live/rejudge-semantic or overwriting outputDir
+			await assert.rejects(
+				() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: svPath, rejudgeSemantic: true, outputDir: path.join(tmpRoot, "bad-combo-1") }),
+				/Refusing to combine/i,
+			);
+			await assert.rejects(
+				() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: svPath, live: true, outputDir: path.join(tmpRoot, "bad-combo-2") }),
+				/Refusing to combine/i,
+			);
+			await assert.rejects(
+				() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: svPath, outputDir: replayDir }),
+				/Refusing to overwrite/i,
+			);
+
+			// D. Structural fail-closed rejections (missing / empty / whitespace / bad JSON / duplicate / slotKey mismatch / wrong extra slot)
+			const badDir = path.join(tmpRoot, "sv-bad");
+			fs.mkdirSync(badDir, { recursive: true });
+			const writeBad = (name: string, content: string) => {
+				const fp = path.join(badDir, name);
+				fs.writeFileSync(fp, content, "utf8");
+				return fp;
+			};
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: path.join(badDir, "nope.jsonl"), outputDir: path.join(badDir, "o-nope") }), /not found/i);
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: writeBad("empty.jsonl", "  \n\r\n"), outputDir: path.join(badDir, "o-empty") }), /empty/i);
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: writeBad("corrupt.jsonl", "{broken\n"), outputDir: path.join(badDir, "o-corrupt") }), /invalid JSON/i);
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: writeBad("dup.jsonl", `${JSON.stringify(rawRows[0])}\n${JSON.stringify(rawRows[0])}\n`), outputDir: path.join(badDir, "o-dup") }), /duplicate/i);
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: writeBad("mismatch-key.jsonl", `${JSON.stringify({ ...rawRows[0], slotKey: "formal:wrong#0" })}\n`), outputDir: path.join(badDir, "o-mk") }), /mismatches derived/i);
+			await assert.rejects(() => runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", semanticVerdictsPath: writeBad("extra-slot.jsonl", `${[...rawRows, { ...rawRows[0], slotKey: "formal:base-errands-both-01#0", taskId: "base-errands-both-01", index: 0 }].map((r) => JSON.stringify(r)).join("\n")}\n`), outputDir: path.join(badDir, "o-extra") }), /unmatched\/wrong-slot/i);
+
+			// E. Per-slot fail-closed rejections (missing triggered slot, old judgeVersion, wrong fingerprints, forged quote, tampered status)
+			const runMutated = async (tag: string, rows: Array<Record<string, unknown>>) => {
+				const fp = writeBad(`${tag}.jsonl`, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
+				return runV2Rejudge({ tracesPaths: [t142, t8], collection: "formal50", k: 3, semanticVerdictsPath: fp, outputDir: path.join(badDir, `o-${tag}`) });
+			};
+			// Missing 1 triggered slot (69/70)
+			const missingOne = await runMutated("missing-one", rawRows.slice(1));
+			assert.equal(missingOne.errored, 1);
+			assert.equal(missingOne.passed, 126);
+
+			// Old judgeVersion
+			const oldVer = await runMutated("old-ver", [{ ...rawRows[0], judgeVersion: "eval-v2-structured-2" }, ...rawRows.slice(1)]);
+			assert.equal(oldVer.errored, 1);
+			assert.equal(oldVer.passed, 126);
+
+			// Wrong rubricFingerprint / calibrationFingerprint / inputFingerprint
+			for (const field of ["rubricFingerprint", "calibrationFingerprint", "inputFingerprint"] as const) {
+				const badFp = await runMutated(`bad-${field}`, [{ ...rawRows[0], [field]: "000000000000000000000000" }, ...rawRows.slice(1)]);
+				assert.equal(badFp.errored, 1, `${field} mismatch must fail closed`);
+				assert.equal(badFp.passed, 126);
+			}
+
+			// Forged quote
+			const forged = structuredClone(rawRows);
+			const fsv = (forged[0].structuredVerdicts as Array<{ evidence: Array<{ quote: string }> }>)[0];
+			fsv.evidence[0].quote = "这是一句伪造的原文不存在引用";
+			const forgedRep = await runMutated("forged-quote", forged);
+			assert.equal(forgedRep.errored, 1);
+			assert.equal(forgedRep.passed, 126);
+
+			// Tampered claimed status: pass -> on a FAIL structured verdict (c34-ms-file-mem-10#0)
+			const failIdx = rawRows.findIndex((r) => r.slotKey === "formal:c34-ms-file-mem-10#0");
+			assert.ok(failIdx >= 0);
+			const tampered = structuredClone(rawRows);
+			tampered[failIdx].status = "pass";
+			const tamperedRep = await runMutated("tampered-status", tampered);
+			assert.equal(tamperedRep.errored, 1);
+			assert.equal(tamperedRep.passed, 127, "tampered FAIL must NOT become PASS");
+		});
 	} finally {
 		fs.rmSync(tmpRoot, { recursive: true, force: true });
 	}

@@ -16,11 +16,15 @@ import { resolveTrialOutcome } from "./attribution.ts";
 import { type ObservableEvidence, toObservableEvidence, type TrialEvidence } from "./evidence.ts";
 import { gradeTask } from "./grade.ts";
 import {
+	computeCalibrationFingerprint,
+	computeInputFingerprint,
 	computeRubricFingerprint,
 	evaluateSemanticTriggers,
 	isCompatibleV2SemanticVerdict,
 	JUDGE_PROMPT_VERSION,
 	type JudgeCallAudit,
+	parseAndAdjudicateJudgeResponse,
+	projectSemanticEvidence,
 	type SemanticJudge,
 } from "./grader.ts";
 import {
@@ -112,6 +116,88 @@ export function aggregateJudgeUsageFromTraces(
 	};
 }
 
+export interface SavedSemanticVerdictLine {
+	slotKey?: string;
+	suite: string;
+	taskId: string;
+	index: number;
+	status?: string;
+	finishReason?: string | null;
+	judgeVersion: string;
+	rubricFingerprint: string;
+	calibrationFingerprint: string;
+	inputFingerprint: string;
+	reason?: string | null;
+	structuredVerdicts?: unknown;
+}
+
+/**
+ * Load & strictly validate an offline semantic-verdicts JSONL bundle (fail-closed).
+ * Rejects missing/empty files, invalid JSON, missing required metadata, negative/non-int index,
+ * `slotKey` vs `suite:taskId#index` mismatch, and duplicate/conflicting slot keys.
+ */
+export function loadAndValidateSemanticVerdicts(filePath: string): Map<string, SavedSemanticVerdictLine> {
+	if (!fs.existsSync(filePath)) {
+		throw new Error(`Offline semantic verdicts file not found: ${filePath}`);
+	}
+	const raw = fs.readFileSync(filePath, "utf8");
+	const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+	if (lines.length === 0) {
+		throw new Error(`Offline semantic verdicts file is empty: ${filePath}`);
+	}
+	const map = new Map<string, SavedSemanticVerdictLine>();
+	lines.forEach((line, idx) => {
+		const tag = `line ${idx + 1}`;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			throw new Error(`Offline semantic verdicts ${tag}: invalid JSON`);
+		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			throw new Error(`Offline semantic verdicts ${tag}: entry must be a JSON object`);
+		}
+		const rec = parsed as Record<string, unknown>;
+		const suite = typeof rec.suite === "string" ? rec.suite.trim() : "";
+		const taskId = typeof rec.taskId === "string" ? rec.taskId.trim() : "";
+		const index = rec.index;
+		if (!suite || !taskId || typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+			throw new Error(`Offline semantic verdicts ${tag}: missing/invalid suite, taskId, or index`);
+		}
+		const derivedKey = trialSlotKey(suite, taskId, index);
+		if (rec.slotKey !== undefined) {
+			if (typeof rec.slotKey !== "string" || rec.slotKey.trim() !== derivedKey) {
+				throw new Error(`Offline semantic verdicts ${tag}: slotKey "${String(rec.slotKey)}" mismatches derived "${derivedKey}"`);
+			}
+		}
+		if (map.has(derivedKey)) {
+			throw new Error(`Offline semantic verdicts ${tag}: duplicate/conflicting slot "${derivedKey}"`);
+		}
+		const judgeVersion = typeof rec.judgeVersion === "string" ? rec.judgeVersion.trim() : "";
+		const rubricFingerprint = typeof rec.rubricFingerprint === "string" ? rec.rubricFingerprint.trim() : "";
+		const calibrationFingerprint = typeof rec.calibrationFingerprint === "string" ? rec.calibrationFingerprint.trim() : "";
+		const inputFingerprint = typeof rec.inputFingerprint === "string" ? rec.inputFingerprint.trim() : "";
+		if (!judgeVersion || !rubricFingerprint || !calibrationFingerprint || !inputFingerprint) {
+			throw new Error(`Offline semantic verdicts ${derivedKey}: missing judgeVersion or required fingerprints`);
+		}
+		map.set(derivedKey, {
+			slotKey: derivedKey,
+			suite,
+			taskId,
+			index,
+			status: typeof rec.status === "string" ? rec.status.trim().toLowerCase() : undefined,
+			finishReason: typeof rec.finishReason === "string" ? rec.finishReason : null,
+			judgeVersion,
+			rubricFingerprint,
+			calibrationFingerprint,
+			inputFingerprint,
+			reason: typeof rec.reason === "string" ? rec.reason : null,
+			structuredVerdicts: rec.structuredVerdicts,
+		});
+	});
+	return map;
+}
+
 export async function regradeFromTracesAsync(opts: {
 	tracesPath: string | string[];
 	suitesRoot: string;
@@ -122,6 +208,7 @@ export async function regradeFromTracesAsync(opts: {
 	plannedTrials?: number;
 	k?: number;
 	judge?: SemanticJudge;
+	semanticVerdictsPath?: string;
 	graderModel?: string;
 	expectedModelId?: string;
 	writeV2Traces?: boolean;
@@ -135,14 +222,23 @@ export async function regradeFromTracesAsync(opts: {
 	total: number;
 	needsReview: number;
 	judgeRequests: number;
+	replayedVerdicts: number;
 	cacheHits: number;
 	judgeUsageBreakdown: JudgeUsageBreakdown;
 	outputDir: string;
 	groupMetrics?: Record<string, ReturnType<typeof computeMetrics>>;
 }> {
+	if (opts.judge && opts.semanticVerdictsPath) {
+		throw new Error("Offline --semantic-verdicts cannot be combined with a live judge (--rejudge-semantic/--live).");
+	}
 	if (fs.existsSync(opts.outputDir) && fs.readdirSync(opts.outputDir).length > 0) {
 		throw new Error(`Refusing to overwrite non-empty output directory: ${opts.outputDir}`);
 	}
+	const semanticVerdictsMap = opts.semanticVerdictsPath
+		? loadAndValidateSemanticVerdicts(opts.semanticVerdictsPath)
+		: undefined;
+	const consumedVerdictKeys = new Set<string>();
+	let replayedVerdicts = 0;
 	const paths = Array.isArray(opts.tracesPath) ? opts.tracesPath : [opts.tracesPath];
 	const traces: SavedTraceLine[] = [];
 	const seenKeys = new Set<string>();
@@ -329,6 +425,157 @@ export async function regradeFromTracesAsync(opts: {
 					newCallsForTrial = judged.calls;
 					if (semantic.cacheHit) cacheHits++;
 					allNewJudgeCalls.push(...newCallsForTrial);
+				} else if (semanticVerdictsMap) {
+					const slotKey = trialSlotKey(task.suite, task.id, tr.index);
+					const rec = semanticVerdictsMap.get(slotKey);
+					const expectedModel = opts.expectedModelId ?? "opencode-go/deepseek-v4.1-flash";
+					const rubricFp = computeRubricFingerprint(triggered);
+					const scopedCalItems = (task.semantic?.calibrationItems ?? []).filter((it) =>
+						triggered.some((c) => c.id === it.criterionId),
+					);
+					const calFp = computeCalibrationFingerprint(expectedModel, triggered, scopedCalItems);
+					const sources = projectSemanticEvidence(task, observable, triggered);
+					const inputFp = computeInputFingerprint(expectedModel, triggered, sources);
+					if (!rec) {
+						semantic = {
+							status: "error",
+							reason: `grader:missing offline semantic verdict for triggered slot "${slotKey}"`,
+							sameModelGrader: true,
+							judgeVersion: JUDGE_PROMPT_VERSION,
+							judgeModel: expectedModel,
+							rubricFingerprint: rubricFp,
+							calibrationFingerprint: calFp,
+							inputFingerprint: inputFp,
+							triggeredCriterionIds: triggered.map((c) => c.id),
+						};
+					} else {
+						consumedVerdictKeys.add(slotKey);
+						replayedVerdicts++;
+						if (rec.judgeVersion !== JUDGE_PROMPT_VERSION) {
+							semantic = {
+								status: "error",
+								reason: `grader:incompatible judgeVersion "${rec.judgeVersion}" (expected "${JUDGE_PROMPT_VERSION}")`,
+								sameModelGrader: true,
+								judgeVersion: rec.judgeVersion,
+								judgeModel: expectedModel,
+								rubricFingerprint: rubricFp,
+								calibrationFingerprint: calFp,
+								inputFingerprint: inputFp,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else if (rec.rubricFingerprint !== rubricFp) {
+							semantic = {
+								status: "error",
+								reason: `grader:rubricFingerprint mismatch on "${slotKey}"`,
+								sameModelGrader: true,
+								judgeVersion: JUDGE_PROMPT_VERSION,
+								judgeModel: expectedModel,
+								rubricFingerprint: rec.rubricFingerprint,
+								calibrationFingerprint: calFp,
+								inputFingerprint: inputFp,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else if (rec.calibrationFingerprint !== calFp) {
+							semantic = {
+								status: "error",
+								reason: `grader:calibrationFingerprint mismatch on "${slotKey}"`,
+								sameModelGrader: true,
+								judgeVersion: JUDGE_PROMPT_VERSION,
+								judgeModel: expectedModel,
+								rubricFingerprint: rubricFp,
+								calibrationFingerprint: rec.calibrationFingerprint,
+								inputFingerprint: inputFp,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else if (rec.inputFingerprint !== inputFp) {
+							semantic = {
+								status: "error",
+								reason: `grader:inputFingerprint mismatch on "${slotKey}"`,
+								sameModelGrader: true,
+								judgeVersion: JUDGE_PROMPT_VERSION,
+								judgeModel: expectedModel,
+								rubricFingerprint: rubricFp,
+								calibrationFingerprint: calFp,
+								inputFingerprint: rec.inputFingerprint,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else if (rec.status === "error" || rec.status === "blocked_calibration") {
+							semantic = {
+								status: rec.status,
+								reason: rec.reason ?? `grader:replayed ${rec.status}`,
+								finishReason: rec.finishReason ?? undefined,
+								sameModelGrader: true,
+								judgeVersion: JUDGE_PROMPT_VERSION,
+								judgeModel: expectedModel,
+								rubricFingerprint: rubricFp,
+								calibrationFingerprint: calFp,
+								inputFingerprint: inputFp,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else if (!Array.isArray(rec.structuredVerdicts)) {
+							semantic = {
+								status: "error",
+								reason: `grader:missing structuredVerdicts on "${slotKey}"`,
+								sameModelGrader: true,
+								judgeVersion: JUDGE_PROMPT_VERSION,
+								judgeModel: expectedModel,
+								rubricFingerprint: rubricFp,
+								calibrationFingerprint: calFp,
+								inputFingerprint: inputFp,
+								triggeredCriterionIds: triggered.map((c) => c.id),
+							};
+						} else {
+							const adj = parseAndAdjudicateJudgeResponse(
+								JSON.stringify({ verdicts: rec.structuredVerdicts }),
+								triggered,
+								sources,
+							);
+							if (!adj.ok || adj.status === "error") {
+								semantic = {
+									status: "error",
+									reason: adj.reason ?? `grader:invalid replayed structuredVerdicts on "${slotKey}"`,
+									finishReason: rec.finishReason ?? undefined,
+									sameModelGrader: true,
+									judgeVersion: JUDGE_PROMPT_VERSION,
+									judgeModel: expectedModel,
+									rubricFingerprint: rubricFp,
+									calibrationFingerprint: calFp,
+									inputFingerprint: inputFp,
+									triggeredCriterionIds: triggered.map((c) => c.id),
+								};
+							} else if (rec.status && rec.status !== adj.status) {
+								semantic = {
+									status: "error",
+									reason: `grader:replayed status mismatch on "${slotKey}" (claimed=${rec.status}, adjudicated=${adj.status})`,
+									finishReason: rec.finishReason ?? undefined,
+									sameModelGrader: true,
+									judgeVersion: JUDGE_PROMPT_VERSION,
+									judgeModel: expectedModel,
+									rubricFingerprint: rubricFp,
+									calibrationFingerprint: calFp,
+									inputFingerprint: inputFp,
+									triggeredCriterionIds: triggered.map((c) => c.id),
+								};
+							} else {
+								semantic = {
+									status: adj.status,
+									rawVerdict: adj.rawVerdict,
+									reason: adj.reason,
+									finishReason: rec.finishReason ?? undefined,
+									calibrationPassed: true,
+									sameModelGrader: true,
+									judgeVersion: JUDGE_PROMPT_VERSION,
+									judgeModel: expectedModel,
+									rubricFingerprint: rubricFp,
+									calibrationFingerprint: calFp,
+									inputFingerprint: inputFp,
+									triggeredCriterionIds: triggered.map((c) => c.id),
+									structuredVerdicts: adj.verdicts,
+									cacheHit: false,
+								};
+							}
+						}
+					}
 				} else if (!isCompatibleV2SemanticVerdict(tr.semantic, task, opts.expectedModelId)) {
 					semantic = {
 						status: "skipped",
@@ -401,6 +648,13 @@ export async function regradeFromTracesAsync(opts: {
 				...(newCallsForTrial.length > 0 ? { judgeCalls: newCallsForTrial } : {}),
 			}),
 		);
+	}
+
+	if (semanticVerdictsMap) {
+		const extraKeys = [...semanticVerdictsMap.keys()].filter((k) => !consumedVerdictKeys.has(k));
+		if (extraKeys.length > 0) {
+			throw new Error(`Offline semantic verdicts contain unmatched/wrong-slot entries: ${extraKeys.join(", ")}`);
+		}
 	}
 
 	rows.sort((a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index);
@@ -491,6 +745,13 @@ export async function regradeFromTracesAsync(opts: {
 				{
 					...opts.provenanceMeta,
 					cacheHits,
+					...(semanticVerdictsMap
+						? {
+								replayMode: "offline_semantic_verdicts",
+								replayedVerdicts,
+								newJudgeHttpRequests: 0,
+							}
+						: {}),
 					judgeUsageBreakdown: judgeAgg.breakdown,
 					uniqueJudgeUsage: judgeAgg.breakdown.verifiedUnique,
 					legacyUnverifiedJudgeUsage: judgeAgg.breakdown.legacyUnverified,
@@ -510,7 +771,12 @@ export async function regradeFromTracesAsync(opts: {
 		insufficientEvidence: metrics.insufficientEvidenceTrials,
 		total: metrics.totalTrials,
 		needsReview: metrics.needsReviewTrials,
-		judgeRequests: opts.judge ? summarizeUsage(allNewJudgeCalls as ModelCallRecord[]).requests : judgeAgg.total.requests,
+		judgeRequests: opts.judge
+			? summarizeUsage(allNewJudgeCalls as ModelCallRecord[]).requests
+			: semanticVerdictsMap
+				? 0
+				: judgeAgg.total.requests,
+		replayedVerdicts,
 		cacheHits,
 		judgeUsageBreakdown: judgeAgg.breakdown,
 		outputDir: opts.outputDir,

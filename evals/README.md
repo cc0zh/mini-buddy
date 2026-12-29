@@ -4,6 +4,7 @@
 正式用户任务评分（`formal50`）与白盒技术专项（`specialists/`）彻底分离，默认完全离线、每题隔离临时 SQLite 与目录、零真实账户与外网访问。
 
 > 正式 50 题黑盒清单、舍弃/保留边界与题号映射详见 [FORMAL50.md](./FORMAL50.md)。
+> Eval V2 契约、仓库根目录无缓存离线复现命令与归档勘误详见 [EVAL_V2.md](./EVAL_V2.md) 与 [EVAL_V2_ERRATA.md](./EVAL_V2_ERRATA.md)。
 > 如需复现黑盒重构前的旧架构约束分数，请检出精确 Git 提交 `0cf7874e6eb8a656eb645029cd0e66a115f6216e`；历史归档 `evals/suites/baseline/`、`evals/suites/personal/` 与 `evals/results/` 原样保留未修改。
 
 ## 最短运行路径

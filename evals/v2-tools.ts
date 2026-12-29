@@ -993,6 +993,7 @@ export async function runV2Rejudge(opts: {
 	outputDir: string;
 	k?: number;
 	rejudgeSemantic?: boolean;
+	semanticVerdictsPath?: string;
 	live?: boolean;
 	calibrationsPath?: string;
 	cacheDir?: string;
@@ -1001,6 +1002,9 @@ export async function runV2Rejudge(opts: {
 	apiKey?: string;
 	baseFetch?: FetchFunction;
 }) {
+	if (opts.semanticVerdictsPath && (opts.rejudgeSemantic || opts.live || opts.baseFetch)) {
+		throw new Error("Refusing to combine offline --semantic-verdicts with --rejudge-semantic, --live, or remote judge fetch.");
+	}
 	if (opts.rejudgeSemantic && !opts.live && !opts.baseFetch) {
 		throw new Error("Refusing to invoke real judge for --rejudge-semantic without explicit --live flag.");
 	}
@@ -1034,7 +1038,8 @@ export async function runV2Rejudge(opts: {
 		commit: readCommit(),
 		k: opts.k,
 		judge,
-		graderModel: judge ? modelId : undefined,
+		semanticVerdictsPath: opts.semanticVerdictsPath,
+		graderModel: judge ? modelId : opts.semanticVerdictsPath ? modelId : undefined,
 		expectedModelId: modelId,
 		writeV2Traces: true,
 		provenanceMeta: {
@@ -1046,7 +1051,12 @@ export async function runV2Rejudge(opts: {
 			judgeVersion: JUDGE_PROMPT_VERSION,
 			judgeMaxTokens: JUDGE_MAX_TOKENS,
 			rejudgeSemantic: Boolean(opts.rejudgeSemantic),
-			modelId: judge ? modelId : null,
+			...(opts.semanticVerdictsPath
+				? {
+						semanticVerdictsSource: path.basename(opts.semanticVerdictsPath),
+					}
+				: {}),
+			modelId: judge || opts.semanticVerdictsPath ? modelId : null,
 			baseUrl: judge ? (opts.baseFetch ? "<stub>" : baseUrl) : null,
 		},
 	});
@@ -1174,7 +1184,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 			}
 			case "rejudge": {
 				if (!tracesPaths || typeof args.output !== "string") {
-					throw new Error("Usage: node evals/v2-tools.ts rejudge --traces <t1[,t2]> --output <empty-dir> [--k 3] [--rejudge-semantic --live]");
+					throw new Error("Usage: node evals/v2-tools.ts rejudge --traces <t1[,t2]> --output <empty-dir> [--k 3] [--semantic-verdicts <file.jsonl> | --rejudge-semantic --live]");
 				}
 				const res = await runV2Rejudge({
 					tracesPaths,
@@ -1182,6 +1192,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 					outputDir: path.resolve(args.output),
 					k: typeof args.k === "string" ? Number.parseInt(args.k, 10) : undefined,
 					rejudgeSemantic: Boolean(args["rejudge-semantic"]),
+					semanticVerdictsPath: typeof args["semantic-verdicts"] === "string" ? path.resolve(args["semantic-verdicts"]) : undefined,
 					live: Boolean(args.live),
 					calibrationsPath: typeof args.calibrations === "string" ? path.resolve(args.calibrations) : undefined,
 					cacheDir,
