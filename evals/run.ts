@@ -15,9 +15,9 @@ import path from "node:path";
 import { resolveTrialOutcome } from "./attribution.ts";
 import { toObservableEvidence } from "./evidence.ts";
 import { gradeTask } from "./grade.ts";
-import { SemanticJudge, type SemanticVerdict } from "./grader.ts";
+import { evaluateSemanticTriggers, type JudgeCallAudit, SemanticJudge, type SemanticVerdict } from "./grader.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
-import { createRequestBudget, summarizeUsage } from "./model.ts";
+import { createRequestBudget, type ModelCallRecord, summarizeUsage } from "./model.ts";
 import { type EvalSplit, type EvalTask, loadSuiteSplit, loadTaskFile, validateSuiteIntegrity } from "./schema.ts";
 import { createOfflineScriptFactory, hasOfflineScript } from "./scripts/behaviors.ts";
 import { DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL, openIsolatedWorld, runTaskInWorld } from "./world.ts";
@@ -108,6 +108,8 @@ export interface RunSuiteOptions {
 	noApiKey?: boolean;
 	maxRequests?: number;
 	enableJudge?: boolean;
+	judgeCacheDir?: string;
+	judgeAuditLogPath?: string;
 	scriptOverride?: string;
 	maxTurns?: number;
 	maxToolCalls?: number;
@@ -183,6 +185,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					apiKey: opts.noApiKey ? undefined : opts.apiKeyEnv ? process.env[opts.apiKeyEnv] : undefined,
 					budget,
 					sameModelGrader: true,
+					cacheDir: opts.judgeCacheDir,
+					auditLogPath: opts.judgeAuditLogPath,
 				})
 			: undefined;
 
@@ -208,6 +212,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	}
 
 	const rows: TrialRecord[] = [];
+	const uniqueJudgeCalls = new Map<string, JudgeCallAudit>();
 	const seenResultKeys = new Set<string>();
 	const inFlightKeys = new Set<string>();
 	let startedCount = 0;
@@ -329,7 +334,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			return;
 		}
 		let world: Awaited<ReturnType<typeof openIsolatedWorld>> | undefined;
-		let judgeCalls: ReturnType<SemanticJudge["calls"]["slice"]> = [];
+		let judgeCalls: JudgeCallAudit[] = [];
 		try {
 			world = await openIsolatedWorld({
 				task,
@@ -371,18 +376,49 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				status: "skipped",
 				sameModelGrader: true,
 			};
-			if (task.semantic && judge) {
-				// Never override hard rule failures; still run judge only if rules passed to save budget!
-				if (errors.length === 0) {
-					const judged = await judge.scoreWithCalls(task, observable.finalAnswer);
-					semantic = judged.verdict;
-					judgeCalls = judged.calls;
-					if (semantic.status === "fail") {
-						errors.push("model:semantic rubric failed");
-					} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
-						errors.push(semantic.reason ?? "grader:semantic unavailable");
+			if (task.semantic) {
+				if (task.semantic.criteria && task.semantic.criteria.length > 0 && errors.length === 0) {
+					const triggered = evaluateSemanticTriggers(task, observable);
+					if (triggered.length === 0) {
+						semantic = {
+							status: "not_triggered",
+							sameModelGrader: true,
+							triggeredCriterionIds: [],
+						};
+					} else if (judge) {
+						const judged = await judge.scoreObservableWithCalls(task, observable, index);
+						semantic = judged.verdict;
+						judgeCalls = judged.calls;
+						for (const jc of judgeCalls) {
+							if (jc.callId && !uniqueJudgeCalls.has(jc.callId)) uniqueJudgeCalls.set(jc.callId, jc);
+						}
+						if (semantic.status === "fail") {
+							errors.push("model:semantic rubric failed");
+						} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
+							errors.push(semantic.reason ?? "grader:semantic unavailable");
+						}
 					}
-				} else {
+				} else if (judge) {
+					if (errors.length === 0) {
+						const judged = await judge.scoreObservableWithCalls(task, observable, index);
+						semantic = judged.verdict;
+						judgeCalls = judged.calls;
+						for (const jc of judgeCalls) {
+							if (jc.callId && !uniqueJudgeCalls.has(jc.callId)) uniqueJudgeCalls.set(jc.callId, jc);
+						}
+						if (semantic.status === "fail") {
+							errors.push("model:semantic rubric failed");
+						} else if (semantic.status === "blocked_calibration" || semantic.status === "error") {
+							errors.push(semantic.reason ?? "grader:semantic unavailable");
+						}
+					} else {
+						semantic = {
+							status: "skipped",
+							reason: "rule failure already present; semantic call skipped",
+							sameModelGrader: true,
+						};
+					}
+				} else if (errors.length > 0) {
 					semantic = {
 						status: "skipped",
 						reason: "rule failure already present; semantic call skipped",
@@ -552,7 +588,16 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	const aborted = Boolean(opts.signal?.aborted) && rows.length < workItems.length;
 	rows.sort(compareTrialRecords);
 
-	const metrics = computeMetrics(rows, 0, 42, workItems.length);
+	const dedupedJudgeUsage =
+		uniqueJudgeCalls.size > 0
+			? summarizeUsage([...uniqueJudgeCalls.values()] as ModelCallRecord[])
+			: judge
+				? zeroUsage()
+				: undefined;
+	const metrics = computeMetrics(rows, 0, 42, workItems.length, {
+		judgeUsageDeduped: Boolean(judge),
+		...(dedupedJudgeUsage ? { totalJudgeUsageOverride: dedupedJudgeUsage } : {}),
+	});
 	appendProgress({
 		event: "summary",
 		plannedTrials: workItems.length,

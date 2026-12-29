@@ -8,7 +8,15 @@ import path from "node:path";
 import { resolveTrialOutcome } from "./attribution.ts";
 import { type ObservableEvidence, toObservableEvidence, type TrialEvidence } from "./evidence.ts";
 import { gradeTask } from "./grade.ts";
+import {
+	computeRubricFingerprint,
+	evaluateSemanticTriggers,
+	isCompatibleV2SemanticVerdict,
+	JUDGE_PROMPT_VERSION,
+	type JudgeCallAudit,
+} from "./grader.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
+import { type ModelCallRecord, summarizeUsage } from "./model.ts";
 import { loadCollectionManifest } from "./run.ts";
 import { loadSuiteSplit, loadTaskFile } from "./schema.ts";
 
@@ -116,7 +124,22 @@ export function regradeFromTraces(opts: {
 	}
 
 	const rows: TrialRecord[] = [];
+	const uniqueJudgeCalls = new Map<string, JudgeCallAudit>();
+	let sawAnyJudgeCallId = false;
+	let sawAnyLegacyJudgeUsage = false;
 	for (const tr of traces) {
+		if (Array.isArray(tr.judgeCalls)) {
+			for (const jc of tr.judgeCalls) {
+				if (jc && typeof jc === "object" && "callId" in jc && typeof (jc as { callId?: unknown }).callId === "string") {
+					sawAnyJudgeCallId = true;
+					const audit = jc as JudgeCallAudit;
+					if (!uniqueJudgeCalls.has(audit.callId)) uniqueJudgeCalls.set(audit.callId, audit);
+				}
+			}
+		}
+		if ((tr.judgeUsage?.requests ?? 0) > 0 && !sawAnyJudgeCallId) {
+			sawAnyLegacyJudgeUsage = true;
+		}
 		const task = taskMap.get(`${tr.suite}:${tr.taskId}`);
 		if (!task) throw new Error(`Task "${tr.suite}:${tr.taskId}" not found for regrade.`);
 		if (tr.status === "error") {
@@ -200,13 +223,54 @@ export function regradeFromTraces(opts: {
 		}
 		const observable = tr.observable ?? toObservableEvidence(tr.evidence!);
 		const graded = gradeTask(task, observable);
-		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
 		const ruleErrors = [...graded.errors];
 		const errors = [...ruleErrors];
+		let semantic: TrialRecord["semantic"] = tr.semantic ?? { status: "skipped", sameModelGrader: true };
+
+		// V2 structured semantic trigger & legacy-verdict isolation check.
+		if (task.semantic?.criteria && task.semantic.criteria.length > 0) {
+			if (ruleErrors.length > 0) {
+				// Preserve already-recorded grader errors for secondary diagnostics; otherwise mark skipped.
+				if (semantic.status !== "blocked_calibration" && semantic.status !== "error") {
+					semantic = {
+						status: "skipped",
+						reason: "rule failure already present; semantic call skipped",
+						sameModelGrader: true,
+						judgeVersion: JUDGE_PROMPT_VERSION,
+						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
+					};
+				}
+			} else {
+				const triggered = evaluateSemanticTriggers(task, observable);
+				if (triggered.length === 0) {
+					semantic = {
+						status: "not_triggered",
+						sameModelGrader: true,
+						judgeVersion: JUDGE_PROMPT_VERSION,
+						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
+						triggeredCriterionIds: [],
+					};
+				} else if (!isCompatibleV2SemanticVerdict(tr.semantic, task)) {
+					// Never reuse legacy V1 binary verdicts or mismatched rubric/prompt versions!
+					semantic = {
+						status: "skipped",
+						reason:
+							tr.semantic && tr.semantic.status !== "skipped"
+								? "incompatible legacy/versioned semantic verdict rejected; requires V2 rejudgment"
+								: "V2 semantic verdict missing (offline regrade made 0 judge calls)",
+						sameModelGrader: true,
+						judgeVersion: JUDGE_PROMPT_VERSION,
+						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
+						triggeredCriterionIds: triggered.map((c) => c.id),
+					};
+				}
+			}
+		}
+
 		if (semantic.status === "fail" && !errors.includes("model:semantic rubric failed")) {
 			errors.push("model:semantic rubric failed");
 		}
-		if ((semantic.status === "blocked_calibration" || semantic.status === "error")) {
+		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
 			const msg = semantic.reason ?? "grader:semantic unavailable";
 			if (!errors.includes(msg)) errors.push(msg);
 		}
@@ -251,7 +315,10 @@ export function regradeFromTraces(opts: {
 
 	rows.sort((a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index);
 	const plannedTrials = opts.plannedTrials ?? collectionPlannedTotal;
-	const metrics = computeMetrics(rows, 0, 42, plannedTrials);
+	const metrics = computeMetrics(rows, 0, 42, plannedTrials, {
+		judgeUsageDeduped: sawAnyJudgeCallId ? true : sawAnyLegacyJudgeUsage ? false : undefined,
+		...(sawAnyJudgeCallId ? { totalJudgeUsageOverride: summarizeUsage([...uniqueJudgeCalls.values()] as ModelCallRecord[]) } : {}),
+	});
 	let groupMetrics: Record<string, ReturnType<typeof computeMetrics>> | undefined;
 	if (collectionGroupByKey && collectionGroupCounts) {
 		const grouped = new Map<string, TrialRecord[]>();

@@ -459,7 +459,7 @@ function formatTaskOutcomeCell(group: readonly TrialRecord[]): string {
 export function renderMarkdownReport(data: RunReportData): string {
 	const m = data.metrics;
 	const modeLabel = data.mode === "live" ? "自主真实模型评测 (live)" : "离线脚本回归 (offline-scripted — 不计入自主成绩)";
-	const usedSemanticRows = data.runs.filter((r) => r.semantic.status !== "skipped");
+	const usedSemanticRows = data.runs.filter((r) => r.semantic.status !== "skipped" && r.semantic.status !== "not_triggered");
 	const hasSavedJudgeEvidence = usedSemanticRows.length > 0 || m.totalJudgeUsage.requests > 0;
 	let judgeLine: string;
 	if (data.regrade) {

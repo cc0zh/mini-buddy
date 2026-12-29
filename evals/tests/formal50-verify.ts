@@ -24,6 +24,7 @@ import type { StreamFn } from "../../src/engine/index.ts";
 import { resolveTrialOutcome } from "../attribution.ts";
 import { compareOrderedPoints, type ObservableEvidence, toObservableEvidence, type TrialEvidence } from "../evidence.ts";
 import { gradeTask } from "../grade.ts";
+import { computeRubricFingerprint, JUDGE_PROMPT_VERSION } from "../grader.ts";
 import { computeMetrics } from "../metrics.ts";
 import { regradeFromTraces } from "../regrade.ts";
 import { loadCollectionManifest, runEvalSuite } from "../run.ts";
@@ -145,7 +146,19 @@ function checkDirectAndRegrade(task: EvalTask, obs: ObservableEvidence, expectPa
 			suite: task.suite,
 			split: task.split,
 			observable: obs,
-			semantic: task.semantic ? { status: "pass", sameModelGrader: true } : { status: "skipped", sameModelGrader: true },
+			semantic: task.semantic?.criteria
+				? {
+						status: "pass",
+						rawVerdict: "PASS",
+						calibrationPassed: true,
+						sameModelGrader: true,
+						judgeVersion: JUDGE_PROMPT_VERSION,
+						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
+						structuredVerdicts: task.semantic.criteria.map((c) => ({ id: c.id, verdict: "PASS", evidence: [{ source: "stub", quote: "ok" }], reason: "stub" })),
+					}
+				: task.semantic
+					? { status: "pass", sameModelGrader: true }
+					: { status: "skipped", sameModelGrader: true },
 		})}\n`,
 		"utf8",
 	);
@@ -1323,9 +1336,10 @@ async function run(): Promise<void> {
 			assert.equal(runJson.metrics.totalTrials, 50);
 			assert.equal(runJson.groupMetrics.scenario16.tasks, 16);
 			assert.equal(runJson.groupMetrics.extended34.tasks, 34);
-			// V2: 4 deterministic scripted formal tasks pass offline; 2 semantic-gated scripted tasks are unverified_semantic; 44 others are unsupported (never faked!)
-			assert.equal(runJson.metrics.passedTrials, 4);
-			assert.equal(runJson.metrics.insufficientEvidenceTrials, 46);
+			// V2: 4 plain deterministic + 1 clean on_mention (test-bill-reconcile-01 not_triggered) pass offline;
+			// test-approval-deny-01 is unverified_semantic; 44 others are unsupported (never faked!).
+			assert.equal(runJson.metrics.passedTrials, 5);
+			assert.equal(runJson.metrics.insufficientEvidenceTrials, 45);
 
 			const rgOut = path.join(tmpRoot, "f50-regrade");
 			const rg = regradeFromTraces({
@@ -1334,8 +1348,8 @@ async function run(): Promise<void> {
 				collectionPath,
 				outputDir: rgOut,
 			});
-			assert.equal(rg.passed, 4);
-			assert.equal(rg.insufficientEvidence, 46);
+			assert.equal(rg.passed, 5);
+			assert.equal(rg.insufficientEvidence, 45);
 			assert.equal(rg.total, 50);
 			assert.equal(rg.groupMetrics?.scenario16.tasks, 16);
 			assert.equal(rg.groupMetrics?.extended34.tasks, 34);
