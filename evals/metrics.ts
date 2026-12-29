@@ -317,6 +317,20 @@ export interface RunReportData {
 	runs: TrialRecord[];
 }
 
+function formatTaskOutcomeCell(group: readonly TrialRecord[]): string {
+	const gradable = group.filter((r) => !r.errored && !r.insufficientEvidence);
+	const passCount = gradable.filter((r) => r.passed).length;
+	const unjudged = group.length - gradable.length;
+	if (gradable.length === 0) {
+		const tags = [...new Set(group.map((r) => r.verdictStatus ?? (r.errored ? "error" : "unjudged")))].join(",");
+		return `未判(${tags})`;
+	}
+	if (unjudged > 0) {
+		return `${passCount}/${gradable.length}（未判 ${unjudged}）`;
+	}
+	return `${passCount}/${gradable.length}`;
+}
+
 export function renderMarkdownReport(data: RunReportData): string {
 	const m = data.metrics;
 	const modeLabel = data.mode === "live" ? "自主真实模型评测 (live)" : "离线脚本回归 (offline-scripted — 不计入自主成绩)";
@@ -358,7 +372,7 @@ export function renderMarkdownReport(data: RunReportData): string {
 	const taskIds = [...new Set(data.runs.map((r) => r.taskId))].sort();
 	for (const tid of taskIds) {
 		const group = data.runs.filter((r) => r.taskId === tid);
-		const passCount = group.filter((r) => r.passed).length;
+		const outcomeCell = formatTaskOutcomeCell(group);
 		const sem = group.map((r) => r.semantic.status).join(",");
 		const avgMs = Math.round(group.reduce((s, r) => s + r.durationMs, 0) / group.length);
 		const reqs = group.reduce((s, r) => s + r.usage.requests, 0);
@@ -367,13 +381,16 @@ export function renderMarkdownReport(data: RunReportData): string {
 		const tokOut = group.reduce((s, r) => s + r.usage.outputTokens, 0);
 		const labels = [...new Set(group.map((r) => r.label).filter(Boolean))].join(",") || "—";
 		const actors = [...new Set(group.map((r) => r.actor).filter(Boolean))].join(",") || "—";
-		const errText = group
-			.flatMap((r) => r.errors)
-			.slice(0, 2)
-			.join("; ")
-			.replace(/\|/g, "/")
-			.slice(0, 80) || "—";
-		lines.push(`| ${tid} | ${passCount}/${group.length} | ${sem} | ${avgMs} | ${reqs} | ${tokIn}/${tokCache}/${tokOut} | ${labels} | ${actors} | ${errText} |`);
+		const summaryParts = group.flatMap((r) => r.errors);
+		if (summaryParts.length === 0) {
+			for (const r of group) {
+				if (r.verdictStatus === "unverified_semantic" || r.verdictStatus === "needs_review" || r.verdictStatus === "unsupported") {
+					summaryParts.push(r.reason ?? r.verdictStatus);
+				}
+			}
+		}
+		const errText = summaryParts.slice(0, 2).join("; ").replace(/\|/g, "/").slice(0, 80) || "—";
+		lines.push(`| ${tid} | ${outcomeCell} | ${sem} | ${avgMs} | ${reqs} | ${tokIn}/${tokCache}/${tokOut} | ${labels} | ${actors} | ${errText} |`);
 	}
 
 	return `${lines.join("\n")}\n`;

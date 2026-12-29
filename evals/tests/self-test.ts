@@ -23,7 +23,7 @@ import { sanitizeText, type TrialEvidence } from "../evidence.ts";
 import { buildDraftFromEvidence, writeDraftFile } from "../from-trace.ts";
 import { gradeRules, textMatchesToken } from "../grade.ts";
 import { SemanticJudge } from "../grader.ts";
-import { computeMetrics, zeroUsage } from "../metrics.ts";
+import { computeMetrics, renderMarkdownReport, zeroUsage } from "../metrics.ts";
 import { createRequestBudget, MeteredFetch, RequestBudgetExceededError } from "../model.ts";
 import { regradeFromTraces } from "../regrade.ts";
 import { runEvalSuite } from "../run.ts";
@@ -627,6 +627,105 @@ arr: [1, "a: b", {k: true}]
 			// 8. Nested unknown key inside expect.tool & completion.orderedCalls rejected
 			assert.throws(() => validateTask({ id: "v2-n8", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ tool: { tool: "file_read", badNested: 1 } }] }), /Unknown key/i);
 			assert.throws(() => validateTask({ id: "v2-n9", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [], completion: { orderedCalls: [{ tool: "file_read", badNested: 1 }] } }), /Unknown key/i);
+		});
+
+		await test("regression_v3_rulePassed_parity_and_unjudged_report_rendering", async () => {
+			// Synthetic loopback: agent reply passes hard rule; judge passes calibration (PASS, FAIL) then returns FAIL!
+			let judgeCall = 0;
+			const srv = http.createServer((req, res) => {
+				let body = "";
+				req.on("data", (c) => (body += c));
+				req.on("end", () => {
+					const parsed = JSON.parse(body) as { stream?: boolean };
+					if (parsed.stream) {
+						res.writeHead(200, { "content-type": "text/event-stream" });
+						res.write(`data: ${JSON.stringify({ id: "1", model: "sim", choices: [{ index: 0, delta: { role: "assistant", content: "符合要求" } }] })}\n\n`);
+						res.write(`data: ${JSON.stringify({ id: "1", model: "sim", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } })}\n\n`);
+						res.end("data: [DONE]\n\n");
+						return;
+					}
+					judgeCall++;
+					const verdict = judgeCall === 1 ? "PASS" : "FAIL";
+					res.writeHead(200, { "content-type": "application/json" });
+					res.end(JSON.stringify({ model: "sim", choices: [{ message: { content: verdict } }], usage: { prompt_tokens: 5, completion_tokens: 1 } }));
+				});
+			});
+			await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+			const port = (srv.address() as { port: number }).port;
+			try {
+				const sRoot = path.join(tmpRoot, "rp-suites");
+				fs.mkdirSync(path.join(sRoot, "demo", "test"), { recursive: true });
+				const semPath = path.join(sRoot, "demo", "test", "sem.yaml");
+				const ruleOnlyPath = path.join(sRoot, "demo", "test", "rule.yaml");
+				fs.writeFileSync(semPath, dumpYaml({
+					id: "rp-sem-01", version: 1, suite: "demo", split: "test", category: "c",
+					meta: { family: "f1" }, turns: [{ user: "hi" }], fixtures: {}, ownerPolicy: { default: "deny" },
+					expect: [{ reply: { contains: ["符合"] } }],
+					semantic: { rubric: "must explain why", calibration: ["good", "bad"] },
+				}), "utf8");
+				fs.writeFileSync(ruleOnlyPath, dumpYaml({
+					id: "rp-rule-01", version: 1, suite: "demo", split: "test", category: "c",
+					meta: { family: "f2" }, turns: [{ user: "hi" }], fixtures: {}, ownerPolicy: { default: "deny" },
+					expect: [{ reply: { contains: ["符合"] } }],
+				}), "utf8");
+
+				const runOut = path.join(tmpRoot, "rp-run");
+				await runEvalSuite({ suitesRoot: sRoot, taskPaths: [semPath, ruleOnlyPath], mode: "live", runs: 1, jobs: 1, outputDir: runOut, baseUrl: `http://127.0.0.1:${port}/v1`, modelId: "sim", enableJudge: true });
+				const rgOut = path.join(tmpRoot, "rp-regrade");
+				regradeFromTraces({ tracesPath: path.join(runOut, "traces.jsonl"), suitesRoot: sRoot, outputDir: rgOut });
+
+				const runRows = (JSON.parse(fs.readFileSync(path.join(runOut, "result.json"), "utf8")) as { runs: any[] }).runs;
+				const rgRows = (JSON.parse(fs.readFileSync(path.join(rgOut, "result.json"), "utf8")) as { runs: any[] }).runs;
+				const rSem = runRows.find((r) => r.taskId === "rp-sem-01");
+				const gSem = rgRows.find((r) => r.taskId === "rp-sem-01");
+				const rRule = runRows.find((r) => r.taskId === "rp-rule-01");
+				const gRule = rgRows.find((r) => r.taskId === "rp-rule-01");
+				// Rule passed while semantic failed => BOTH entrypoints agree: rulePassed=true, passed=false, verdictStatus="fail"
+				assert.equal(rSem.rulePassed, true);
+				assert.equal(gSem.rulePassed, true);
+				assert.equal(rSem.passed, false);
+				assert.equal(gSem.passed, false);
+				assert.equal(rSem.verdictStatus, "fail");
+				assert.equal(gSem.verdictStatus, "fail");
+				// No semantic required => BOTH pass cleanly
+				assert.equal(rRule.passed, true);
+				assert.equal(gRule.passed, true);
+				assert.equal(rRule.verdictStatus, "pass");
+				assert.equal(gRule.verdictStatus, "pass");
+			} finally {
+				await new Promise<void>((r) => srv.close(() => r()));
+			}
+
+			// Report rendering: unverified_semantic => 未判(...), NOT 0/1; mixed k => 1/2（未判 1）; explicit fail => 0/1; empty => N/A
+			const mkRow = (id: string, idx: number, overrides: Record<string, unknown>) => ({
+				taskId: id, family: "f", category: "c", index: idx, mode: "live" as const, modelId: "m",
+				rulePassed: true, passed: false, errored: false, insufficientEvidence: false,
+				label: null, actor: null, errors: [], needsReview: [],
+				semantic: { status: "skipped" as const, sameModelGrader: true },
+				diagnostics: { toolErrors: 0, recoveredToolErrors: 0, duplicateWrites: 0, questionCount: 0, delegationCount: 0, workerCount: 0, unapprovedExecutions: 0, crossRoleViolations: 0, repeatedFinalReplies: 0, inputBeforeChecked: 0, inputBeforeMissing: 0 },
+				durationMs: 10, usage: zeroUsage(), judgeUsage: zeroUsage(),
+				...overrides,
+			});
+			const rows = [
+				mkRow("t-unjudged", 0, { verdictStatus: "unverified_semantic", insufficientEvidence: true, reason: "required semantic check not verified" }),
+				mkRow("t-mixed", 0, { verdictStatus: "pass", passed: true }),
+				mkRow("t-mixed", 1, { verdictStatus: "fail", passed: false, rulePassed: false, errors: ["model:bad"], label: "model" }),
+				mkRow("t-mixed", 2, { verdictStatus: "unverified_semantic", insufficientEvidence: true, reason: "missing semantic" }),
+				mkRow("t-fail", 0, { verdictStatus: "fail", passed: false, rulePassed: false, errors: ["model:bad"], label: "model" }),
+			];
+			const md = renderMarkdownReport({
+				suite: "s", split: "test", mode: "live", model: "m", commit: "c", date: "d",
+				skipped: [], unverified: [], metrics: computeMetrics(rows), runs: rows,
+			});
+			assert.ok(md.includes("| t-unjudged | 未判(unverified_semantic) |"), `bad unjudged cell:\n${md}`);
+			assert.ok(md.includes("required semantic check not verified"), `missing unjudged reason:\n${md}`);
+			assert.ok(md.includes("| t-mixed | 1/2（未判 1） |"), `bad mixed cell:\n${md}`);
+			assert.ok(md.includes("| t-fail | 0/1 |"), `bad explicit fail cell:\n${md}`);
+			const emptyMd = renderMarkdownReport({
+				suite: "s", split: "test", mode: "live", model: "m", commit: "c", date: "d",
+				skipped: [], unverified: [], metrics: computeMetrics([]), runs: [],
+			});
+			assert.ok(emptyMd.includes("N/A（分母为 0 或无完整 k）"));
 		});
 
 		// 11. Metrics & attribution checks

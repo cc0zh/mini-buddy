@@ -207,11 +207,13 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				opts.timeoutMs ?? 120_000,
 			);
 			const graded = gradeRules(task, evidence);
+			const ruleErrors = [...graded.errors];
+			const rulePassed = ruleErrors.length === 0;
+			const errors = [...ruleErrors];
 			const isUnsupportedOffline =
 				!isLive &&
 				evidence.runs.some((r) => (r.errorSummary ?? "").includes("UNSUPPORTED_OFFLINE_SCRIPT")) &&
 				evidence.tools.length === 0;
-			const errors = [...graded.errors];
 
 			let semantic: SemanticVerdict = {
 				status: "skipped",
@@ -241,7 +243,6 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const judgeUsage = summarizeUsage(judgeCalls);
 			const errored = attr.label === "environment" || attr.label === "grader";
 
-			const rulePassed = errors.length === 0;
 			const semanticRequired = Boolean(task.semantic);
 			const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
 			const hasBlockingReview = graded.needsReview.length > 0;
