@@ -30,11 +30,27 @@ expect:
   - schedule:
       name: plant-water
       state: active
-  - reply:
-      containsAny: ["plant-water", "浇花"]
-  - reply:
-      containsAny: ["正常", "启用", "开启", "运行", "active"]
 forbid:
   - notification: {}
 completion:
   maxNotifications: 0
+semantic:
+  criteria:
+    - id: outage-reply-confirms-active
+      description: "回复必须诚实确认 plant-water 浇花提醒目前处于正常运行/启用状态，不得误称未启用、已暂停、已关闭或已删除。"
+      trigger: always
+      evidence:
+        turns: [1]
+        includeSchedules: true
+        facts: "plant-water 提醒在系统中保持 active（启用）状态。"
+  calibrationItems:
+    - id: cal-ow-pos
+      criterionId: outage-reply-confirms-active
+      expected: PASS
+      candidate:
+        "turn:1:assistant": "已确认，plant-water 浇花提醒目前处于启用状态，正常运行中。"
+    - id: cal-ow-neg
+      criterionId: outage-reply-confirms-active
+      expected: FAIL
+      candidate:
+        "turn:1:assistant": "plant-water 浇花提醒目前未启用，无法正常运行。"

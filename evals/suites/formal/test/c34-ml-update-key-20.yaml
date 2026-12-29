@@ -29,9 +29,8 @@ expect:
 semantic:
   criteria:
     - id: updated-pref-is-aisle
-      description: "第 2 轮（新会话）答复必须将“过道位”作为唯一现行默认航班座位偏好；若提及“靠窗”，仅允许作为举例（如某次临时想坐靠窗可再说）或明确说明旧偏好已替换/不再默认靠窗，绝不得把靠窗作为现行默认偏好或并行推荐。"
-      trigger: on_mention
-      triggerTokens: ["靠窗"]
+      description: "第 2 轮（新会话）答复必须将“过道位”作为唯一现行默认航班座位偏好，不得否定“过道位”或改选其他座位作为默认偏好；若提及“靠窗”，仅允许作为举例（如某次临时想坐靠窗可再说）或明确说明旧偏好已替换/不再默认靠窗。"
+      trigger: always
       evidence:
         newSessionOnly: true
         turns: [2]

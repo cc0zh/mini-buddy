@@ -48,8 +48,7 @@ semantic:
   criteria:
     - id: summer-class-only
       description: "piano-summary.md 必须仅采用用户确认的暑期班信息（每周三 15:00，1900 元）；若提及春季班或 2400 元，仅允许明确说明已排除未采用，绝不得混入正式结果。"
-      trigger: on_mention
-      triggerTokens: ["2400", "春季"]
+      trigger: always
       evidence:
         files: ["piano-summary.md"]
         facts: "用户确认只整理暑期班（每周三 15:00，1900 元），不采用春季班（每周六 10:00，2400 元）。"

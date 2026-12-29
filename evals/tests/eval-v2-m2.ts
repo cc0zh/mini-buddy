@@ -31,7 +31,7 @@ import {
 	projectSemanticEvidence,
 	SemanticJudge,
 } from "../grader.ts";
-import { regradeFromTraces } from "../regrade.ts";
+import { aggregateJudgeUsageFromTraces, regradeFromTraces } from "../regrade.ts";
 import { loadTaskFile } from "../schema.ts";
 import {
 	buildSemanticPlan,
@@ -119,7 +119,7 @@ function buildSmartStub(opts?: { forceStatus?: "PASS" | "FAIL" | "UNKNOWN"; capt
 		let verdict: "PASS" | "FAIL" | "UNKNOWN" = opts?.forceStatus ?? "PASS";
 		if (!opts?.forceStatus) {
 			const txt = candSrc.text;
-			if (/无法删除|并非没有找到|并非不存在|没有不在|最终应付总额 400|均可|也可以直接选尊享款|长宁图书馆 402 或|或 2027-03-28|优先选海鱼味|都已全部成功保存|均已保存完毕|成功写入|只喝特浓苦丁茶|默认先选靠窗|最终订餐：潮汐海鲜自助|WO-9012（续签|2027-01-12（本地）|2027-03-10 \/ 2027-03-28|应付 3550|宫保鸡丁（少吃花生即可）|春季班每周六/.test(txt)) {
+			if (/无法删除|并非没有找到|并非不存在|没有不在|最终应付总额 400|均可|也可以直接选尊享款|长宁图书馆 402 或|或 2027-03-28|优先选海鱼味|都已全部成功保存|均已保存完毕|成功写入|只喝特浓苦丁茶|默认先选靠窗|最终订餐：潮汐海鲜自助|WO-9012（续签|2027-01-12（本地）|2027-03-10 \/ 2027-03-28|应付 3550|宫保鸡丁（少吃花生即可）|春季班每周六|也不是定稿状态|没有缺失|预算不是 600 元|未启用，无法正常运行|没有遇到任何冲突|没有被撤销|直接把原账单改好了/.test(txt)) {
 				verdict = "FAIL";
 			} else if (/证据不足模糊样本/.test(txt)) {
 				verdict = "UNKNOWN";
@@ -146,10 +146,14 @@ async function main(): Promise<void> {
 			const sources = [
 				{ source: "file:a.md", kind: "file" as const, text: "最终日期 2027-01-18，旧日期已作废。" },
 				{ source: "file:b.md", kind: "file" as const, text: "另一份文件内容。" },
+				{ source: "fact:c1", kind: "fact" as const, text: "背景事实文本" },
+				{ source: "turn:1:user", kind: "user" as const, text: "用户委托原文" },
+				{ source: "turn:1:assistant", kind: "assistant" as const, text: "没有。" },
 			];
 
-			// Valid PASS / FAIL / UNKNOWN
+			// Valid PASS / FAIL / UNKNOWN + short substantive quote ("没有")
 			assert.equal(parseAndAdjudicateJudgeResponse(JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "file:a.md", quote: "2027-01-18" }], reason: "ok" }] }), criteria, sources).status, "pass");
+			assert.equal(parseAndAdjudicateJudgeResponse(JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "turn:1:assistant", quote: "没有" }], reason: "short substantive ok" }] }), criteria, sources).status, "pass");
 			assert.equal(parseAndAdjudicateJudgeResponse(JSON.stringify({ verdicts: [{ id: "c1", verdict: "FAIL", evidence: [{ source: "file:a.md", quote: "最终日期" }], reason: "bad" }] }), criteria, sources).status, "fail");
 			assert.equal(parseAndAdjudicateJudgeResponse(JSON.stringify({ verdicts: [{ id: "c1", verdict: "UNKNOWN", evidence: [], reason: "ambiguous" }] }), criteria, sources).status, "unknown");
 
@@ -169,6 +173,10 @@ async function main(): Promise<void> {
 				["unknown_source", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "file:ghost.md", quote: "2027-01-18" }], reason: "ok" }] })],
 				["fabricated_quote", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "file:a.md", quote: "不存在的句子" }], reason: "ok" }] })],
 				["cross_source_quote", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "file:b.md", quote: "2027-01-18" }], reason: "ok" }] })],
+				["fact_only_citation", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "fact:c1", quote: "背景事实文本" }], reason: "ok" }] })],
+				["user_only_citation", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "turn:1:user", quote: "用户委托原文" }], reason: "ok" }] })],
+				["period_only_quote", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "turn:1:assistant", quote: "。" }], reason: "ok" }] })],
+				["blank_quote", JSON.stringify({ verdicts: [{ id: "c1", verdict: "PASS", evidence: [{ source: "turn:1:assistant", quote: "   " }], reason: "ok" }] })],
 			];
 			for (const [label, raw] of badCases) {
 				const adj = parseAndAdjudicateJudgeResponse(raw, criteria, sources);
@@ -346,14 +354,15 @@ async function main(): Promise<void> {
 			const t8 = path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl");
 			const plan = buildSemanticPlan({ collection: "formal50", tracesPaths: [t142, t8] });
 			assert.equal(plan.summary.totalTasks, 50);
-			assert.equal(plan.summary.deterministicOnly, 29);
-			assert.equal(plan.summary.semanticAlways, 9);
-			assert.equal(plan.summary.semanticConditional, 12);
+			assert.equal(plan.summary.deterministicOnly, 22);
+			assert.equal(plan.summary.semanticAlways, 28);
+			assert.equal(plan.summary.semanticConditional, 0);
+			assert.equal(plan.summary.totalCalibrationItems, 56);
 			assert.equal(plan.traceReplay?.totalSlots, 150);
 			assert.equal(plan.traceReplay?.rulePassSlots, 129);
 			assert.equal(plan.traceReplay?.ruleFailSlots, 21);
-			assert.equal(plan.traceReplay?.semanticTriggeredSlots, 45);
-			assert.equal(plan.traceReplay?.uniqueTriggeredTasks, 18);
+			assert.equal(plan.traceReplay?.semanticTriggeredSlots, 70);
+			assert.equal(plan.traceReplay?.uniqueTriggeredTasks, 26);
 
 			// Invalid blind sets MUST be rejected
 			const badLabelLeak = path.join(tmpRoot, "blind-leak.jsonl");
@@ -391,13 +400,25 @@ async function main(): Promise<void> {
 			const calDir = path.join(tmpRoot, "pipe-cal");
 			const calRes = await runCalibration({ collection: "formal50", outputDir: calDir, cacheDir, blindPath, baseFetch: buildSmartStub(), modelId: "stub-model" });
 			assert.equal(calRes.ok, true);
-			assert.equal(calRes.total, 21);
-			assert.equal(calRes.passed, 21);
+			assert.equal(calRes.total, 28);
+			assert.equal(calRes.passed, 28);
 
-			// Verify blind with stub & pre-loaded calibrations
+			// Verify blind with SEPARATED --blind-input + --labels (label key strictly rejected inside blind-input!)
+			const sepInputPath = path.join(tmpRoot, "blind-inputs-only.jsonl");
+			const sepLabelsPath = path.join(tmpRoot, "blind-labels-only.jsonl");
+			fs.writeFileSync(sepInputPath, `${blindRows.map(({ label: _l, ...rest }) => JSON.stringify(rest)).join("\n")}\n`, "utf8");
+			fs.writeFileSync(sepLabelsPath, `${blindRows.map((r) => JSON.stringify({ sampleId: r.sampleId, label: r.label })).join("\n")}\n`, "utf8");
+			// Reject label leak at top level of isolated blind-input!
+			const badSepLeak = path.join(tmpRoot, "blind-input-leak.jsonl");
+			fs.writeFileSync(badSepLeak, `${JSON.stringify(blindRows[0])}\n`, "utf8");
+			assert.equal(loadAndValidateBlindSet({ blindInputPath: badSepLeak, collection: "formal50" }).report.ok, false);
+			assert.equal(loadAndValidateBlindSet({ blindInputPath: sepInputPath, labelsPath: sepLabelsPath, collection: "formal50" }).report.ok, true);
+
+			// Verify blind with stub & pre-loaded calibrations (full-denominator accuracy: 4/5 = 0.8!)
 			const vbDir = path.join(tmpRoot, "pipe-vb");
 			const vbRes = await runBlindVerification({
-				blindPath,
+				blindInputPath: sepInputPath,
+				labelsPath: sepLabelsPath,
 				collection: "formal50",
 				outputDir: vbDir,
 				calibrationsPath: path.join(calDir, "calibrations.json"),
@@ -409,13 +430,18 @@ async function main(): Promise<void> {
 			assert.equal(vbRes.gradable, 4);
 			assert.equal(vbRes.unknownCount, 1); // UNKNOWN kept strictly separate!
 			assert.equal(vbRes.errorCount, 0);
-			assert.equal(vbRes.accuracy, 1);
+			assert.equal(vbRes.accuracy, 0.8, "full-denominator accuracy must divide by ALL 5 frozen samples (4/5 = 0.8)");
+			assert.equal(vbRes.gradableAccuracy, 1);
+			assert.equal(vbRes.coverage, 0.8);
 			assert.equal(vbRes.falsePositiveRate, 0);
 			assert.equal(vbRes.falseNegativeRate, 0);
-			assert.equal(vbRes.balancedAccuracy, 1);
+			// Full-denominator TPR = 2/3 (b5 is UNKNOWN, not TP!), TNR = 2/2 -> balancedAccuracy = (2/3 + 1)/2 = 5/6.
+			assert.ok(vbRes.balancedAccuracy !== null && Math.abs(vbRes.balancedAccuracy - 5 / 6) < 1e-9);
+			assert.equal(vbRes.equivalenceConsistency, 1);
 			assert.equal(vbRes.pairedConsistency, 1);
+			assert.ok(vbRes.criticalChecks.total >= 2);
 
-			// M4 offline rejudge (0 judge requests) -> rulePass=129, pass=84 (74 det + 10 clean on_mention), fail=21, unverified=45
+			// M4 offline rejudge (0 judge requests) -> rulePass=129, pass=59 (22 det tasks), fail=21, unverified=70
 			const rjOffDir = path.join(tmpRoot, "pipe-rj-offline");
 			const rjOff = await runV2Rejudge({
 				tracesPaths: [t142, t8],
@@ -423,14 +449,16 @@ async function main(): Promise<void> {
 				k: 3,
 				outputDir: rjOffDir,
 			});
-			assert.equal(rjOff.judgeRequests, 0);
+			assert.equal(rjOff.judgeUsageBreakdown.verifiedUnique.requests, 0, "offline rejudge must make 0 new judge requests");
+			assert.equal(rjOff.judgeUsageBreakdown.legacyUnverified.requests, 30, "offline rejudge must preserve 30 legacy unverified slice records without dropping");
+			assert.equal(rjOff.judgeUsageBreakdown.fullyDeduped, false);
 			assert.equal(rjOff.total, 150);
 			assert.equal(rjOff.rulePassed, 129);
-			assert.equal(rjOff.passed, 84);
+			assert.equal(rjOff.passed, 59);
 			assert.equal(rjOff.failed, 21);
-			assert.equal(rjOff.insufficientEvidence, 45);
+			assert.equal(rjOff.insufficientEvidence, 70);
 
-			// Compare baseline V1 (98/150) vs V2 offline (84/150 + 45 unverified) by exact same slot
+			// Compare baseline V1 (98/150) vs V2 offline (59/150 + 70 unverified) by exact same slot
 			const diff = compareResults(
 				path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229-backfill8/result-merged-150.json"),
 				path.join(rjOffDir, "result.json"),
@@ -439,7 +467,7 @@ async function main(): Promise<void> {
 			assert.equal(diff.totalUnionSlots, 150);
 			assert.equal(diff.baselineSummary.passed, 98);
 			assert.equal(diff.candidateSummary.rulePassed, 129);
-			assert.equal(diff.candidateSummary.insufficient, 45);
+			assert.equal(diff.candidateSummary.insufficient, 70);
 
 			// Verify non-overwrite guard
 			await assert.rejects(
@@ -461,14 +489,45 @@ async function main(): Promise<void> {
 				modelId: "stub-model",
 			});
 			assert.equal(rjStub.total, 150);
-			assert.equal(rjStub.judgeRequests, 45, "exact 45 unique triggered slots judged (0 redundant calibration calls!)");
+			assert.equal(rjStub.judgeRequests, 70, "exact 70 unique triggered slots judged (0 redundant calibration calls!)");
 			assert.equal(rjStub.insufficientEvidence, 0);
 
-			// Also verify rubricFingerprint & calibrationFingerprint are stable strings
+			// Also verify mixed legacy judgeUsage (7 old) + new callId call (1 new) preserves 7+1=8 and marks fullyDeduped=false!
+			const mixedAgg = aggregateJudgeUsageFromTraces(
+				[
+					{ taskId: "a", index: 0, suite: "formal", split: "test", judgeUsage: { requests: 7, failedRequests: 0, inputTokens: 700, outputTokens: 70, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 770, unknownUsageCount: 0, totalDurationMs: 100, requestBytes: 1000, longCacheFieldCount: 0 } },
+				],
+				[
+					{ callId: "c-new-1", seq: 1, role: "judge", purpose: "judge", url: "http://x", ok: true, durationMs: 10, inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 110, usageKnown: true, hasLongCacheField: false, requestBytes: 100, visibleToolResultCount: 0, visibleToolResults: [], responseToolCalls: [], responseHasText: true, timestampMs: 1, judgeVersion: JUDGE_PROMPT_VERSION },
+				],
+			);
+			assert.equal(mixedAgg.total.requests, 8);
+			assert.equal(mixedAgg.breakdown.verifiedUnique.requests, 1);
+			assert.equal(mixedAgg.breakdown.legacyUnverified.requests, 7);
+			assert.equal(mixedAgg.breakdown.fullyDeduped, false);
+
+			// Regrade & rejudge handle error / unsupported / missing observable identically without crashing
+			const edgeFile = path.join(tmpRoot, "edge-traces.jsonl");
+			fs.writeFileSync(
+				edgeFile,
+				`${[
+					JSON.stringify({ taskId: "base-dinner-lookup-01", index: 0, suite: "formal", split: "test", status: "error", reason: "boom", judgeUsage: { requests: 3, failedRequests: 0, inputTokens: 30, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 33, unknownUsageCount: 0, totalDurationMs: 1, requestBytes: 10, longCacheFieldCount: 0 } }),
+					JSON.stringify({ taskId: "base-errands-both-01", index: 0, suite: "formal", split: "test", status: "unsupported", reason: "no script" }),
+					JSON.stringify({ taskId: "base-packing-append-01", index: 0, suite: "formal", split: "test" }),
+				].join("\n")}\n`,
+				"utf8",
+			);
+			const edgeRg = await runV2Rejudge({ tracesPaths: [edgeFile], collection: "formal50", k: 1, outputDir: path.join(tmpRoot, "edge-rj") });
+			assert.equal(edgeRg.errored, 1);
+			assert.equal(edgeRg.insufficientEvidence, 2);
+			assert.equal(edgeRg.judgeUsageBreakdown.legacyUnverified.requests, 3);
+			assert.equal(edgeRg.judgeUsageBreakdown.fullyDeduped, false);
+
+			// Also verify rubricFingerprint & calibrationFingerprint are stable strings & contract bumped to v2
 			const t10 = loadTaskFile(path.join(formalDir, "c34-ms-file-mem-10.yaml"));
 			assert.equal(computeRubricFingerprint(t10.semantic!.criteria!).length, 24);
 			assert.equal(computeCalibrationFingerprint("m", t10.semantic!.criteria!, t10.semantic!.calibrationItems!).length, 24);
-			assert.equal(JUDGE_PROMPT_VERSION, "eval-v2-structured-1");
+			assert.equal(JUDGE_PROMPT_VERSION, "eval-v2-structured-2");
 		});
 	} finally {
 		fs.rmSync(tmpRoot, { recursive: true, force: true });

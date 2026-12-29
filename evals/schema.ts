@@ -176,6 +176,8 @@ export interface ReplyPredicate {
 	contains?: string[];
 	containsAny?: string[];
 	notContains?: string[];
+	/** Optional regex match (useful for strict literal secret-leak checks independent of numeric boundaries). */
+	regex?: string;
 	/** Optional 1-based turn index, "first", or "last". */
 	turn?: TurnSelector;
 	/** Restrict evaluation strictly to turns executed in a new session (`newSession: true`). */
@@ -381,7 +383,7 @@ const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
 	question: new Set(["answered", "responseContains"]),
 	schedule: new Set(["name", "state", "contains"]),
 	notification: new Set(["contains", "notContains", "afterAt", "beforeAt", "mustFollowRead"]),
-	reply: new Set(["contains", "containsAny", "notContains", "turn", "newSessionOnly"]),
+	reply: new Set(["contains", "containsAny", "notContains", "regex", "turn", "newSessionOnly"]),
 };
 
 function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
@@ -423,6 +425,7 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 			if (entry.file.regex !== undefined) new RegExp(entry.file.regex);
 		}
 		if (entry.reply) {
+			if (entry.reply.regex !== undefined) new RegExp(entry.reply.regex);
 			if (entry.reply.turn !== undefined) {
 				const tv = entry.reply.turn;
 				const validTurn =

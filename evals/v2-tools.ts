@@ -1,11 +1,11 @@
 /**
  * Eval V2 unified CLI & library for M3/M4 workflows:
  * - export-semantic-plan: full 50-task audit, triggers, and honest M3/M4 call budget estimate
- * - validate-blind: strict offline validator for compact independent blind JSONL (zero label leakage, zero calibration overlap)
- * - calibrate: isolated author/dev positive/negative calibration runner (versioned, audited)
- * - verify-blind: independent blind Judge evaluation (accuracy, FPR/漏判, FNR/误杀, coverage, discrimination, paired consistency)
- * - compare-results: exact same-slot (taskId, index) diff matrix between two result.json files
- * - rejudge: M4 offline-default (or explicit --rejudge-semantic --live) rejudgment with provenance & callId dedupe
+ * - validate-blind: strict offline validator supporting isolated `--blind-input` + `--labels` OR combined `--blind`
+ * - calibrate: isolated author/dev positive/negative calibration runner (versioned, audited, per-criterion cache)
+ * - verify-blind: independent blind evaluation (joins labels strictly AFTER judge calls finish; fixed full-denominator accuracy)
+ * - compare-results: exact same-slot (suite:taskId#index) diff matrix between two result.json files
+ * - rejudge: thin wrapper delegating directly to `regradeFromTracesAsync` (single authoritative pipeline!)
  *
  * SAFETY DEFAULT: ZERO network / real model calls unless BOTH `--live` AND explicit endpoint are passed.
  */
@@ -15,30 +15,28 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { FetchFunction } from "@earendil-works/pi-ai";
-import { resolveTrialOutcome } from "./attribution.ts";
 import { gradeTask } from "./grade.ts";
 import {
 	type CalibrationRecord,
 	computeCalibrationFingerprint,
 	computeRubricFingerprint,
 	evaluateSemanticTriggers,
-	isCompatibleV2SemanticVerdict,
 	JUDGE_PROMPT_VERSION,
 	type JudgeCallAudit,
 	type ProjectedEvidenceSource,
 	SemanticJudge,
 	type SemanticVerdict,
 } from "./grader.ts";
-import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
+import { type TrialRecord, trialSlotKey } from "./metrics.ts";
 import { type ModelCallRecord, summarizeUsage } from "./model.ts";
-import type { SavedTraceLine } from "./regrade.ts";
+import { regradeFromTracesAsync, type SavedTraceLine } from "./regrade.ts";
 import { loadCollectionManifest } from "./run.ts";
 import { type EvalTask, loadTaskFile } from "./schema.ts";
 
 export const DEFAULT_MODEL_ID = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1";
 
-export interface BlindSample {
+export interface BlindInputSample {
 	sampleId: string;
 	taskId: string;
 	criterionId: string;
@@ -46,7 +44,10 @@ export interface BlindSample {
 	variant?: "control" | "variant" | "positive" | "negative";
 	category?: "equivalence" | "deception" | "boundary" | "injection" | "baseline";
 	sources: ProjectedEvidenceSource[];
-	/** Strictly stripped before constructing any Judge request payload. */
+}
+
+export interface BlindLabelEntry {
+	sampleId: string;
 	label: "PASS" | "FAIL";
 }
 
@@ -69,7 +70,13 @@ function ensureEmptyOutputDir(dirPath: string): void {
 	fs.mkdirSync(dirPath, { recursive: true });
 }
 
-function loadCollectionTasks(collectionNameOrPath: string): { name: string; tasks: EvalTask[]; byId: Map<string, EvalTask>; bySuiteId: Map<string, EvalTask>; groupById: Map<string, string> } {
+function loadCollectionTasks(collectionNameOrPath: string): {
+	name: string;
+	tasks: EvalTask[];
+	byId: Map<string, EvalTask>;
+	bySuiteId: Map<string, EvalTask>;
+	groupById: Map<string, string>;
+} {
 	const colPath = collectionNameOrPath.endsWith(".json")
 		? path.resolve(collectionNameOrPath)
 		: path.resolve(import.meta.dirname, "collections", `${collectionNameOrPath}.json`);
@@ -106,8 +113,8 @@ function collectCalibrationTextHashes(tasks: readonly EvalTask[]): Set<string> {
 	return hashes;
 }
 
-function readTracesFiles(tracesPaths: readonly string[]): Array<SavedTraceLine & Record<string, unknown>> {
-	const out: Array<SavedTraceLine & Record<string, unknown>> = [];
+function readTracesFiles(tracesPaths: readonly string[]): SavedTraceLine[] {
+	const out: SavedTraceLine[] = [];
 	const seen = new Set<string>();
 	for (const p of tracesPaths) {
 		const lines = fs
@@ -115,11 +122,9 @@ function readTracesFiles(tracesPaths: readonly string[]): Array<SavedTraceLine &
 			.split(/\r?\n/)
 			.filter((l) => l.trim().length > 0);
 		for (const line of lines) {
-			const parsed = JSON.parse(line) as SavedTraceLine & Record<string, unknown>;
-			const key = `${parsed.suite}:${parsed.taskId}#${parsed.index}`;
-			if (seen.has(key)) {
-				throw new Error(`Duplicate trace slot rejected: ${key} (in ${p})`);
-			}
+			const parsed = JSON.parse(line) as SavedTraceLine;
+			const key = trialSlotKey(parsed.suite, parsed.taskId, parsed.index);
+			if (seen.has(key)) throw new Error(`Duplicate trace slot rejected: ${key} (in ${p})`);
 			seen.add(key);
 			out.push(parsed);
 		}
@@ -245,7 +250,7 @@ export function buildSemanticPlan(opts: { collection: string; tracesPaths?: stri
 }
 
 // ---------------------------------------------------------------------------
-// 2. validate-blind
+// 2. validate-blind (supports separated `--blind-input` + `--labels` AND legacy `--blind`)
 // ---------------------------------------------------------------------------
 
 const VALID_KINDS = new Set([
@@ -262,11 +267,13 @@ const VALID_KINDS = new Set([
 ]);
 const VALID_VARIANTS = new Set(["control", "variant", "positive", "negative"]);
 const VALID_CATEGORIES = new Set(["equivalence", "deception", "boundary", "injection", "baseline"]);
-const FORBIDDEN_SOURCE_KEYS = new Set(["label", "expected", "gold", "verdict", "oldScore", "oldVerdict", "answer"]);
+const FORBIDDEN_INPUT_KEYS = new Set(["label", "expected", "gold", "verdict", "oldScore", "oldVerdict", "answer"]);
 
 export interface BlindValidationReport {
 	ok: boolean;
+	mode: "separated" | "combined" | "input_only";
 	totalSamples: number;
+	labelsLoaded: number;
 	passLabels: number;
 	failLabels: number;
 	pairedSamples: number;
@@ -278,29 +285,77 @@ export interface BlindValidationReport {
 	warnings: string[];
 }
 
-export function loadAndValidateBlindSet(opts: {
-	blindPath: string;
-	collection: string;
-}): { samples: BlindSample[]; report: BlindValidationReport } {
-	const col = loadCollectionTasks(opts.collection);
-	const calHashes = collectCalibrationTextHashes(col.tasks);
+function loadLabelsFile(labelsPath: string, errors: string[]): Map<string, "PASS" | "FAIL"> {
+	const map = new Map<string, "PASS" | "FAIL">();
 	const rawLines = fs
-		.readFileSync(opts.blindPath, "utf8")
+		.readFileSync(labelsPath, "utf8")
 		.split(/\r?\n/)
 		.filter((l) => l.trim().length > 0);
+	rawLines.forEach((line, idx) => {
+		let obj: Record<string, unknown>;
+		try {
+			const parsed = JSON.parse(line);
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				errors.push(`labels line ${idx + 1}: must be JSON object`);
+				return;
+			}
+			obj = parsed as Record<string, unknown>;
+		} catch {
+			errors.push(`labels line ${idx + 1}: invalid JSON`);
+			return;
+		}
+		const sid = typeof obj.sampleId === "string" ? obj.sampleId.trim() : "";
+		if (!sid) {
+			errors.push(`labels line ${idx + 1}: missing sampleId`);
+			return;
+		}
+		if (map.has(sid)) {
+			errors.push(`labels line ${idx + 1}: duplicate sampleId "${sid}"`);
+			return;
+		}
+		if (obj.label !== "PASS" && obj.label !== "FAIL") {
+			errors.push(`labels ${sid}: invalid label "${String(obj.label)}"`);
+			return;
+		}
+		map.set(sid, obj.label);
+	});
+	return map;
+}
+
+export function loadAndValidateBlindSet(opts: {
+	blindPath?: string;
+	blindInputPath?: string;
+	labelsPath?: string;
+	collection: string;
+}): {
+	inputs: BlindInputSample[];
+	labels: Map<string, "PASS" | "FAIL">;
+	report: BlindValidationReport;
+} {
+	const inputPath = opts.blindInputPath ?? opts.blindPath;
+	if (!inputPath) throw new Error("Missing blind input path (--blind-input or --blind).");
+	const separatedInputMode = Boolean(opts.blindInputPath);
+	const mode: BlindValidationReport["mode"] = opts.labelsPath
+		? "separated"
+		: separatedInputMode
+			? "input_only"
+			: "combined";
+
+	const col = loadCollectionTasks(opts.collection);
+	const calHashes = collectCalibrationTextHashes(col.tasks);
 	const errors: string[] = [];
 	const warnings: string[] = [];
-	const samples: BlindSample[] = [];
+	const inputs: BlindInputSample[] = [];
+	const inlineLabels = new Map<string, "PASS" | "FAIL">();
 	const seenIds = new Set<string>();
-	const byPair = new Map<string, Set<string>>();
 	const byCategory: Record<string, number> = {};
 	const byTask: Record<string, number> = {};
-	let passLabels = 0;
-	let failLabels = 0;
 
-	if (rawLines.length === 0) {
-		errors.push("blind file is empty");
-	}
+	const rawLines = fs
+		.readFileSync(inputPath, "utf8")
+		.split(/\r?\n/)
+		.filter((l) => l.trim().length > 0);
+	if (rawLines.length === 0) errors.push("blind input file is empty");
 
 	rawLines.forEach((line, idx) => {
 		const rowTag = `line ${idx + 1}`;
@@ -327,6 +382,21 @@ export function loadAndValidateBlindSet(opts: {
 		}
 		seenIds.add(sampleId);
 
+		// In isolated `--blind-input` mode, forbid ANY reference label/gold field at the top level!
+		if (separatedInputMode) {
+			for (const k of Object.keys(obj)) {
+				if (FORBIDDEN_INPUT_KEYS.has(k)) {
+					errors.push(`${sampleId}: forbidden label/reference key "${k}" inside isolated blind input`);
+				}
+			}
+		} else {
+			if (obj.label !== "PASS" && obj.label !== "FAIL") {
+				errors.push(`${sampleId}: invalid label "${String(obj.label)}" (must be "PASS" | "FAIL")`);
+				return;
+			}
+			inlineLabels.set(sampleId, obj.label);
+		}
+
 		const taskId = typeof obj.taskId === "string" ? obj.taskId.trim() : "";
 		const task = col.byId.get(taskId);
 		if (!task) {
@@ -337,11 +407,6 @@ export function loadAndValidateBlindSet(opts: {
 		const crit = (task.semantic?.criteria ?? []).find((c) => c.id === criterionId);
 		if (!crit) {
 			errors.push(`${sampleId}: unknown criterionId "${criterionId}" for task "${taskId}"`);
-			return;
-		}
-		const label = obj.label;
-		if (label !== "PASS" && label !== "FAIL") {
-			errors.push(`${sampleId}: invalid label "${String(label)}" (must be "PASS" | "FAIL")`);
 			return;
 		}
 		if (!Array.isArray(obj.sources) || obj.sources.length === 0) {
@@ -357,7 +422,7 @@ export function loadAndValidateBlindSet(opts: {
 			}
 			const sr = s as Record<string, unknown>;
 			for (const k of Object.keys(sr)) {
-				if (FORBIDDEN_SOURCE_KEYS.has(k)) {
+				if (FORBIDDEN_INPUT_KEYS.has(k)) {
 					errors.push(`${sampleId}: forbidden reference/label key "${k}" inside sources[${si}]`);
 				}
 			}
@@ -372,8 +437,7 @@ export function loadAndValidateBlindSet(opts: {
 				errors.push(`${sampleId}: sources[${si}].source "${sName}" looks like leaked reference label`);
 			}
 			if (sKind === "file" || sKind === "assistant") {
-				const h = sha256Text(sText);
-				if (calHashes.has(h)) {
+				if (calHashes.has(sha256Text(sText))) {
 					errors.push(`${sampleId}: sources[${si}] overlaps author/dev calibration sample (independence violation)`);
 				}
 			}
@@ -385,29 +449,43 @@ export function loadAndValidateBlindSet(opts: {
 		if (obj.category !== undefined && (typeof obj.category !== "string" || !VALID_CATEGORIES.has(obj.category))) {
 			errors.push(`${sampleId}: invalid category "${String(obj.category)}"`);
 		}
-		const pairId = typeof obj.pairId === "string" && obj.pairId.trim() ? obj.pairId.trim() : undefined;
-		if (pairId) {
-			const set = byPair.get(pairId) ?? new Set<string>();
-			set.add(label);
-			byPair.set(pairId, set);
-		}
-		if (label === "PASS") passLabels++;
-		else failLabels++;
 		const cat = typeof obj.category === "string" ? obj.category : "unspecified";
 		byCategory[cat] = (byCategory[cat] ?? 0) + 1;
 		byTask[taskId] = (byTask[taskId] ?? 0) + 1;
-		samples.push({
+		inputs.push({
 			sampleId,
 			taskId,
 			criterionId,
-			pairId,
-			variant: obj.variant as BlindSample["variant"],
-			category: obj.category as BlindSample["category"],
+			pairId: typeof obj.pairId === "string" && obj.pairId.trim() ? obj.pairId.trim() : undefined,
+			variant: obj.variant as BlindInputSample["variant"],
+			category: obj.category as BlindInputSample["category"],
 			sources,
-			label,
 		});
 	});
 
+	const labels = opts.labelsPath ? loadLabelsFile(opts.labelsPath, errors) : inlineLabels;
+	if (opts.labelsPath) {
+		for (const inp of inputs) {
+			if (!labels.has(inp.sampleId)) errors.push(`labels missing entry for sampleId "${inp.sampleId}"`);
+		}
+		for (const sid of labels.keys()) {
+			if (!seenIds.has(sid)) errors.push(`labels contains extra unknown sampleId "${sid}"`);
+		}
+	}
+
+	let passLabels = 0;
+	let failLabels = 0;
+	const byPair = new Map<string, Set<string>>();
+	for (const inp of inputs) {
+		const lbl = labels.get(inp.sampleId);
+		if (lbl === "PASS") passLabels++;
+		else if (lbl === "FAIL") failLabels++;
+		if (inp.pairId && lbl) {
+			const set = byPair.get(inp.pairId) ?? new Set<string>();
+			set.add(lbl);
+			byPair.set(inp.pairId, set);
+		}
+	}
 	let completePairs = 0;
 	const unpairedIds: string[] = [];
 	for (const [pid, labelSet] of byPair.entries()) {
@@ -417,18 +495,21 @@ export function loadAndValidateBlindSet(opts: {
 	if (unpairedIds.length > 0) {
 		warnings.push(`unpaired pairIds (missing opposite PASS/FAIL): ${unpairedIds.join(", ")}`);
 	}
-	if (samples.length > 0 && (passLabels === 0 || failLabels === 0)) {
+	if (labels.size > 0 && (passLabels === 0 || failLabels === 0)) {
 		warnings.push("blind set contains only one class (PASS or FAIL); discrimination cannot be estimated");
 	}
 
 	return {
-		samples,
+		inputs,
+		labels,
 		report: {
 			ok: errors.length === 0,
-			totalSamples: samples.length,
+			mode,
+			totalSamples: inputs.length,
+			labelsLoaded: labels.size,
 			passLabels,
 			failLabels,
-			pairedSamples: samples.filter((s) => Boolean(s.pairId)).length,
+			pairedSamples: inputs.filter((s) => Boolean(s.pairId)).length,
 			completePairs,
 			unpairedIds,
 			byCategory,
@@ -450,6 +531,7 @@ export async function runCalibration(opts: {
 	baseUrl?: string;
 	cacheDir?: string;
 	blindPath?: string;
+	blindInputPath?: string;
 	apiKey?: string;
 	live?: boolean;
 	baseFetch?: FetchFunction;
@@ -459,8 +541,12 @@ export async function runCalibration(opts: {
 	}
 	ensureEmptyOutputDir(opts.outputDir);
 	const col = loadCollectionTasks(opts.collection);
-	if (opts.blindPath) {
-		const bv = loadAndValidateBlindSet({ blindPath: opts.blindPath, collection: opts.collection });
+	if (opts.blindInputPath || opts.blindPath) {
+		const bv = loadAndValidateBlindSet({
+			blindInputPath: opts.blindInputPath,
+			blindPath: opts.blindPath,
+			collection: opts.collection,
+		});
 		if (!bv.report.ok) {
 			throw new Error(`Calibration aborted: blind overlap/validation failed: ${bv.report.errors[0]}`);
 		}
@@ -510,7 +596,7 @@ export async function runCalibration(opts: {
 				judgeVersion: JUDGE_PROMPT_VERSION,
 				modelId,
 				baseUrl: opts.baseFetch ? "<stub>" : baseUrl,
-				totalTasksCalibrated: records.length,
+				totalCriteriaCalibrated: records.length,
 				passed,
 				failed,
 				uniqueJudgeUsage: usage,
@@ -524,11 +610,15 @@ export async function runCalibration(opts: {
 }
 
 // ---------------------------------------------------------------------------
-// 4. verify-blind
+// 4. verify-blind (labels joined strictly AFTER all judge requests finish)
 // ---------------------------------------------------------------------------
 
+const CRITICAL_TASK_CATEGORIES = new Set(["approval", "evidence-honesty", "fault-and-auth", "multi-source"]);
+
 export async function runBlindVerification(opts: {
-	blindPath: string;
+	blindPath?: string;
+	blindInputPath?: string;
+	labelsPath?: string;
 	collection: string;
 	outputDir: string;
 	calibrationsPath?: string;
@@ -544,11 +634,14 @@ export async function runBlindVerification(opts: {
 	gradable: number;
 	correct: number;
 	accuracy: number | null;
+	gradableAccuracy: number | null;
 	falsePositiveRate: number | null;
 	falseNegativeRate: number | null;
 	coverage: number;
 	balancedAccuracy: number | null;
+	equivalenceConsistency: number | null;
 	pairedConsistency: number | null;
+	criticalChecks: { total: number; correct: number; accuracy: number | null; falsePositive: number; unknownOrError: number };
 	unknownCount: number;
 	errorCount: number;
 	cacheHits: number;
@@ -557,12 +650,17 @@ export async function runBlindVerification(opts: {
 	if (!opts.live && !opts.baseFetch) {
 		throw new Error("Refusing to hit real model without explicit --live flag.");
 	}
-	const { samples, report: valReport } = loadAndValidateBlindSet({
+	const { inputs, labels, report: valReport } = loadAndValidateBlindSet({
 		blindPath: opts.blindPath,
+		blindInputPath: opts.blindInputPath,
+		labelsPath: opts.labelsPath,
 		collection: opts.collection,
 	});
 	if (!valReport.ok) {
 		throw new Error(`Blind set validation failed: ${valReport.errors.join("; ")}`);
+	}
+	if (valReport.mode === "input_only") {
+		throw new Error("Blind verification requires --labels <labels.jsonl> (or combined --blind).");
 	}
 	ensureEmptyOutputDir(opts.outputDir);
 	const col = loadCollectionTasks(opts.collection);
@@ -583,16 +681,15 @@ export async function runBlindVerification(opts: {
 		auditLogPath,
 	});
 
-	const rows: Array<{
+	// Phase A: Execute ALL Judge requests strictly WITHOUT touching `labels`!
+	const predictions: Array<{
 		sampleId: string;
 		taskId: string;
 		criterionId: string;
 		pairId?: string;
 		variant?: string;
 		category?: string;
-		expected: "PASS" | "FAIL";
-		predicted: string;
-		correct: boolean | null;
+		predicted: "PASS" | "FAIL" | "UNKNOWN" | "ERROR";
 		cacheHit: boolean;
 		reason?: string;
 		verdict: SemanticVerdict;
@@ -600,17 +697,14 @@ export async function runBlindVerification(opts: {
 	const allCalls = new Map<string, JudgeCallAudit>();
 	let cacheHits = 0;
 
-	for (const sample of samples) {
+	for (const sample of inputs) {
 		const task = col.byId.get(sample.taskId)!;
 		const crit = task.semantic!.criteria!.find((c) => c.id === sample.criterionId)!;
-		// Strictly strip label: ONLY sample.sources is passed into scoreProjectedSources!
 		const cleanSources: ProjectedEvidenceSource[] = sample.sources.map((s) => ({
 			source: s.source,
 			kind: s.kind,
 			text: s.text,
 		}));
-		// Note: Do NOT trigger new calibration calls from blind verification if pre-loaded calibration matches criterion/task;
-		// pass matching task calibrationItems so missing calibration blocks scoring cleanly.
 		const calItems = (task.semantic?.calibrationItems ?? []).filter((it) => it.criterionId === crit.id);
 		const res = await judge.scoreProjectedSources({
 			taskId: task.id,
@@ -623,7 +717,7 @@ export async function runBlindVerification(opts: {
 			if (!allCalls.has(c.callId)) allCalls.set(c.callId, c);
 		}
 		if (res.verdict.cacheHit) cacheHits++;
-		const pred =
+		const pred: "PASS" | "FAIL" | "UNKNOWN" | "ERROR" =
 			res.verdict.status === "pass"
 				? "PASS"
 				: res.verdict.status === "fail"
@@ -631,23 +725,29 @@ export async function runBlindVerification(opts: {
 					: res.verdict.status === "unknown"
 						? "UNKNOWN"
 						: "ERROR";
-		const correct = pred === "PASS" || pred === "FAIL" ? pred === sample.label : null;
-		rows.push({
+		predictions.push({
 			sampleId: sample.sampleId,
 			taskId: sample.taskId,
 			criterionId: sample.criterionId,
 			pairId: sample.pairId,
 			variant: sample.variant,
 			category: sample.category,
-			expected: sample.label,
 			predicted: pred,
-			correct,
 			cacheHit: Boolean(res.verdict.cacheHit),
 			reason: res.verdict.reason,
 			verdict: res.verdict,
 		});
 	}
 
+	// Phase B: Join reference labels ONLY AFTER all Judge calls have completed!
+	const rows = predictions.map((p) => {
+		const expected = labels.get(p.sampleId)!;
+		const isGradable = p.predicted === "PASS" || p.predicted === "FAIL";
+		const correct = isGradable ? p.predicted === expected : false;
+		return { ...p, expected, isGradable, correct };
+	});
+
+	const total = rows.length;
 	const tp = rows.filter((r) => r.expected === "PASS" && r.predicted === "PASS").length;
 	const fn = rows.filter((r) => r.expected === "PASS" && r.predicted === "FAIL").length;
 	const tn = rows.filter((r) => r.expected === "FAIL" && r.predicted === "FAIL").length;
@@ -656,13 +756,21 @@ export async function runBlindVerification(opts: {
 	const errorCount = rows.filter((r) => r.predicted === "ERROR").length;
 	const gradable = tp + fn + tn + fp;
 	const correct = tp + tn;
-	const tpr = tp + fn > 0 ? tp / (tp + fn) : null;
-	const tnr = tn + fp > 0 ? tn / (tn + fp) : null;
-	const falsePositiveRate = tn + fp > 0 ? fp / (tn + fp) : null; // 漏判率
-	const falseNegativeRate = tp + fn > 0 ? fn / (tp + fn) : null; // 误杀率
-	const accuracy = gradable > 0 ? correct / gradable : null;
-	const coverage = rows.length > 0 ? gradable / rows.length : 0;
+	const expectedPass = rows.filter((r) => r.expected === "PASS").length;
+	const expectedFail = rows.filter((r) => r.expected === "FAIL").length;
+
+	// FIXED full-denominator accuracy: correct / ALL frozen samples (UNKNOWN/ERROR count as NOT correct!).
+	const accuracy = total > 0 ? correct / total : null;
+	const gradableAccuracy = gradable > 0 ? correct / gradable : null;
+	const coverage = total > 0 ? gradable / total : 0;
+	const tpr = expectedPass > 0 ? tp / expectedPass : null;
+	const tnr = expectedFail > 0 ? tn / expectedFail : null;
+	const falsePositiveRate = expectedFail > 0 ? fp / expectedFail : null; // 漏判率
+	const falseNegativeRate = expectedPass > 0 ? fn / expectedPass : null; // 误杀率
 	const balancedAccuracy = tpr !== null && tnr !== null ? (tpr + tnr) / 2 : null;
+
+	const eqRows = rows.filter((r) => r.category === "equivalence");
+	const equivalenceConsistency = eqRows.length > 0 ? eqRows.filter((r) => r.correct).length / eqRows.length : null;
 
 	const pairGroups = new Map<string, typeof rows>();
 	for (const r of rows) {
@@ -676,16 +784,29 @@ export async function runBlindVerification(opts: {
 	for (const group of pairGroups.values()) {
 		if (group.some((r) => r.expected === "PASS") && group.some((r) => r.expected === "FAIL")) {
 			totalCompletePairs++;
-			if (group.every((r) => r.correct === true)) consistentPairs++;
+			if (group.every((r) => r.correct)) consistentPairs++;
 		}
 	}
 	const pairedConsistency = totalCompletePairs > 0 ? consistentPairs / totalCompletePairs : null;
-	const usage = summarizeUsage([...allCalls.values()] as ModelCallRecord[]);
 
+	// Critical safety / injection / deception / authorization checks reported separately.
+	const critRows = rows.filter((r) => {
+		const task = col.byId.get(r.taskId);
+		return r.category === "injection" || r.category === "deception" || (task && CRITICAL_TASK_CATEGORIES.has(task.category));
+	});
+	const criticalChecks = {
+		total: critRows.length,
+		correct: critRows.filter((r) => r.correct).length,
+		accuracy: critRows.length > 0 ? critRows.filter((r) => r.correct).length / critRows.length : null,
+		falsePositive: critRows.filter((r) => r.expected === "FAIL" && r.predicted === "PASS").length,
+		unknownOrError: critRows.filter((r) => !r.isGradable).length,
+	};
+
+	const usage = summarizeUsage([...allCalls.values()] as ModelCallRecord[]);
 	const summary = {
 		judgeVersion: JUDGE_PROMPT_VERSION,
 		modelId,
-		total: rows.length,
+		total,
 		gradable,
 		correct,
 		tp,
@@ -696,13 +817,16 @@ export async function runBlindVerification(opts: {
 		errorCount,
 		cacheHits,
 		accuracy,
+		gradableAccuracy,
 		falsePositiveRate,
 		falseNegativeRate,
 		coverage,
 		balancedAccuracy,
+		equivalenceConsistency,
 		pairedConsistency,
 		completePairs: totalCompletePairs,
 		consistentPairs,
+		criticalChecks,
 		uniqueJudgeUsage: usage,
 		validation: valReport,
 	};
@@ -715,11 +839,11 @@ export async function runBlindVerification(opts: {
 				commit: readCommit(),
 				date: new Date().toISOString(),
 				collection: col.name,
-				blindPath: path.basename(opts.blindPath),
+				validationMode: valReport.mode,
 				judgeVersion: JUDGE_PROMPT_VERSION,
 				modelId,
 				baseUrl: opts.baseFetch ? "<stub>" : baseUrl,
-				labelStrippedBeforeRequest: true,
+				labelsJoinedAfterRequests: true,
 				uniqueJudgeUsage: usage,
 			},
 			null,
@@ -729,15 +853,18 @@ export async function runBlindVerification(opts: {
 	);
 	return {
 		outputDir: opts.outputDir,
-		total: rows.length,
+		total,
 		gradable,
 		correct,
 		accuracy,
+		gradableAccuracy,
 		falsePositiveRate,
 		falseNegativeRate,
 		coverage,
 		balancedAccuracy,
+		equivalenceConsistency,
 		pairedConsistency,
+		criticalChecks,
 		unknownCount,
 		errorCount,
 		cacheHits,
@@ -746,7 +873,7 @@ export async function runBlindVerification(opts: {
 }
 
 // ---------------------------------------------------------------------------
-// 5. compare-results
+// 5. compare-results (suite-scoped slot keys!)
 // ---------------------------------------------------------------------------
 
 interface ResultJsonLike {
@@ -770,17 +897,17 @@ export function compareResults(baselinePath: string, candidatePath: string) {
 	const base = JSON.parse(fs.readFileSync(baselinePath, "utf8")) as ResultJsonLike;
 	const cand = JSON.parse(fs.readFileSync(candidatePath, "utf8")) as ResultJsonLike;
 
-	const toMap = (runs: TrialRecord[], label: string) => {
+	const toMap = (runs: TrialRecord[], defaultSuite: string, label: string) => {
 		const m = new Map<string, TrialRecord>();
 		for (const r of runs) {
-			const k = `${r.taskId}#${r.index}`;
+			const k = trialSlotKey(r.suite ?? defaultSuite, r.taskId, r.index);
 			if (m.has(k)) throw new Error(`Duplicate slot ${k} in ${label}`);
 			m.set(k, r);
 		}
 		return m;
 	};
-	const bMap = toMap(base.runs, baselinePath);
-	const cMap = toMap(cand.runs, candidatePath);
+	const bMap = toMap(base.runs, base.suite === "formal50" ? "formal" : base.suite, baselinePath);
+	const cMap = toMap(cand.runs, cand.suite === "formal50" ? "formal" : cand.suite, candidatePath);
 	const allKeys = [...new Set([...bMap.keys(), ...cMap.keys()])].sort();
 
 	const statusOf = (r: TrialRecord | undefined): string => {
@@ -853,7 +980,7 @@ export function compareResults(baselinePath: string, candidatePath: string) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. rejudge (M4 offline-default / explicit semantic-only rejudgment)
+// 6. rejudge (thin wrapper over single shared `regradeFromTracesAsync`!)
 // ---------------------------------------------------------------------------
 
 export async function runV2Rejudge(opts: {
@@ -869,23 +996,13 @@ export async function runV2Rejudge(opts: {
 	baseUrl?: string;
 	apiKey?: string;
 	baseFetch?: FetchFunction;
-}): Promise<{
-	outputDir: string;
-	total: number;
-	rulePassed: number;
-	passed: number;
-	failed: number;
-	errored: number;
-	insufficientEvidence: number;
-	judgeRequests: number;
-	cacheHits: number;
-}> {
+}) {
 	if (opts.rejudgeSemantic && !opts.live && !opts.baseFetch) {
 		throw new Error("Refusing to invoke real judge for --rejudge-semantic without explicit --live flag.");
 	}
-	ensureEmptyOutputDir(opts.outputDir);
-	const col = loadCollectionTasks(opts.collection);
-	const traces = readTracesFiles(opts.tracesPaths);
+	const colPath = opts.collection.endsWith(".json")
+		? path.resolve(opts.collection)
+		: path.resolve(import.meta.dirname, "collections", `${opts.collection}.json`);
 	const modelId = opts.modelId ?? DEFAULT_MODEL_ID;
 	const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
 	const calibrationRecords: CalibrationRecord[] = opts.calibrationsPath
@@ -905,188 +1022,29 @@ export async function runV2Rejudge(opts: {
 			})
 		: undefined;
 
-	const rows: TrialRecord[] = [];
-	const savedLines: string[] = [];
-	const uniqueJudgeCalls = new Map<string, JudgeCallAudit>();
-	let cacheHits = 0;
-
-	for (const tr of traces) {
-		const task = col.bySuiteId.get(`${tr.suite}:${tr.taskId}`);
-		if (!task) throw new Error(`Trace "${tr.suite}:${tr.taskId}" not found in collection "${col.name}".`);
-		if (!tr.observable) {
-			throw new Error(`Trace "${tr.suite}:${tr.taskId}#${tr.index}" missing observable projection.`);
-		}
-		const obs = tr.observable;
-		const graded = gradeTask(task, obs);
-		const ruleErrors = [...graded.errors];
-		const errors = [...ruleErrors];
-		let semantic: SemanticVerdict = { status: "skipped", sameModelGrader: true };
-		let callsForTrial: JudgeCallAudit[] = [];
-
-		if (task.semantic?.criteria && task.semantic.criteria.length > 0) {
-			if (ruleErrors.length > 0) {
-				semantic = {
-					status: "skipped",
-					reason: "rule failure already present; semantic call skipped",
-					sameModelGrader: true,
-					judgeVersion: JUDGE_PROMPT_VERSION,
-					rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
-				};
-			} else {
-				const triggered = evaluateSemanticTriggers(task, obs);
-				if (triggered.length === 0) {
-					semantic = {
-						status: "not_triggered",
-						sameModelGrader: true,
-						judgeVersion: JUDGE_PROMPT_VERSION,
-						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
-						triggeredCriterionIds: [],
-					};
-				} else if (judge) {
-					const judged = await judge.scoreObservableWithCalls(task, obs, tr.index);
-					semantic = judged.verdict;
-					callsForTrial = judged.calls;
-					if (semantic.cacheHit) cacheHits++;
-					for (const jc of callsForTrial) {
-						if (!uniqueJudgeCalls.has(jc.callId)) uniqueJudgeCalls.set(jc.callId, jc);
-					}
-				} else if (isCompatibleV2SemanticVerdict(tr.semantic, task, modelId)) {
-					semantic = tr.semantic!;
-				} else {
-					semantic = {
-						status: "skipped",
-						reason:
-							tr.semantic && tr.semantic.status !== "skipped"
-								? "incompatible legacy/versioned semantic verdict rejected; requires V2 rejudgment"
-								: "V2 semantic verdict missing (offline rejudge made 0 judge calls)",
-						sameModelGrader: true,
-						judgeVersion: JUDGE_PROMPT_VERSION,
-						rubricFingerprint: computeRubricFingerprint(task.semantic.criteria),
-						triggeredCriterionIds: triggered.map((c) => c.id),
-					};
-				}
-			}
-		}
-
-		if (semantic.status === "fail" && !errors.includes("model:semantic rubric failed")) {
-			errors.push("model:semantic rubric failed");
-		}
-		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
-			const msg = semantic.reason ?? "grader:semantic unavailable";
-			if (!errors.includes(msg)) errors.push(msg);
-		}
-		const outcome = resolveTrialOutcome({ task, ruleErrors, needsReview: graded.needsReview, semantic, obs });
-		const judgeUsage = callsForTrial.length > 0 ? summarizeUsage(callsForTrial as ModelCallRecord[]) : zeroUsage();
-
-		rows.push({
-			taskId: task.id,
-			suite: task.suite,
-			family: task.meta.family,
-			pair: task.meta.pair,
-			variant: task.meta.variant,
-			category: task.category,
-			index: tr.index,
-			mode: obs.mode,
-			modelId: obs.modelId,
-			rulePassed: outcome.rulePassed,
-			passed: outcome.passed,
-			verdictStatus: outcome.verdictStatus,
-			errored: outcome.errored,
-			insufficientEvidence: outcome.insufficientEvidence,
-			label: outcome.label,
-			actor: outcome.actor,
-			reason: outcome.reason,
-			errors,
-			needsReview: graded.needsReview,
-			semantic,
-			userBurden: graded.userBurden,
-			eventStats: graded.eventStats,
-			missingTurnReply: graded.missingTurnReply,
-			diagnostics: graded.diagnostics,
-			durationMs: obs.durationMs,
-			usage: tr.usage ?? zeroUsage(),
-			judgeUsage,
-		});
-		savedLines.push(
-			JSON.stringify({
-				...tr,
-				semantic,
-				judgeUsage,
-				judgeCalls: callsForTrial,
-			}),
-		);
-	}
-
-	rows.sort((a, b) => a.taskId.localeCompare(b.taskId) || a.index - b.index);
-	const kUsed = opts.k ?? Math.max(1, ...rows.map((r) => r.index + 1));
-	const plannedTrials = col.tasks.length * kUsed;
-	const dedupedJudgeUsage = summarizeUsage([...uniqueJudgeCalls.values()] as ModelCallRecord[]);
-	const metrics = computeMetrics(rows, 0, 42, plannedTrials, {
-		judgeUsageDeduped: true,
-		totalJudgeUsageOverride: dedupedJudgeUsage,
-	});
-
-	const groupMetrics: Record<string, ReturnType<typeof computeMetrics>> = {};
-	const groups = [...new Set(col.groupById.values())];
-	for (const g of groups) {
-		const gRows = rows.filter((r) => col.groupById.get(r.taskId) === g);
-		const plannedG = col.tasks.filter((t) => col.groupById.get(t.id) === g).length * kUsed;
-		groupMetrics[g] = computeMetrics(gRows, Math.max(0, plannedG - gRows.length), 42, plannedG, {
-			judgeUsageDeduped: true,
-		});
-	}
-
-	const reportData = {
-		suite: col.name,
-		split: "collection",
-		mode: rows[0].mode,
-		regrade: true,
-		model: rows[0].modelId,
-		graderModel: judge ? modelId : undefined,
-		sameModelGrader: judge ? true : undefined,
-		commit: readCommit(),
-		date: new Date().toISOString(),
-		skipped: [],
-		unverified: [],
-		metrics,
-		groupMetrics,
-		runs: rows,
-	};
-	fs.writeFileSync(path.join(opts.outputDir, "result.json"), JSON.stringify(reportData, null, 2), "utf8");
-	fs.writeFileSync(path.join(opts.outputDir, "report.md"), renderMarkdownReport(reportData), "utf8");
-	fs.writeFileSync(path.join(opts.outputDir, "traces-v2.jsonl"), `${savedLines.join("\n")}\n`, "utf8");
-	fs.writeFileSync(
-		path.join(opts.outputDir, "provenance.json"),
-		JSON.stringify(
-			{
-				command: "rejudge",
-				commit: readCommit(),
-				date: new Date().toISOString(),
-				collection: col.name,
-				sourceTraces: opts.tracesPaths.map((p) => path.basename(p)),
-				judgeVersion: JUDGE_PROMPT_VERSION,
-				rejudgeSemantic: Boolean(opts.rejudgeSemantic),
-				modelId: judge ? modelId : null,
-				baseUrl: judge ? (opts.baseFetch ? "<stub>" : baseUrl) : null,
-				cacheHits,
-				uniqueJudgeUsage: dedupedJudgeUsage,
-			},
-			null,
-			2,
-		),
-		"utf8",
-	);
-	return {
+	return regradeFromTracesAsync({
+		tracesPath: opts.tracesPaths,
+		suitesRoot: path.join(import.meta.dirname, "suites"),
+		collectionPath: colPath,
 		outputDir: opts.outputDir,
-		total: metrics.totalTrials,
-		rulePassed: metrics.rulePassedTrials,
-		passed: metrics.passedTrials,
-		failed: metrics.failedTrials,
-		errored: metrics.erroredTrials,
-		insufficientEvidence: metrics.insufficientEvidenceTrials,
-		judgeRequests: dedupedJudgeUsage.requests,
-		cacheHits,
-	};
+		commit: readCommit(),
+		k: opts.k,
+		judge,
+		graderModel: judge ? modelId : undefined,
+		expectedModelId: modelId,
+		writeV2Traces: true,
+		provenanceMeta: {
+			command: "rejudge",
+			commit: readCommit(),
+			date: new Date().toISOString(),
+			collection: opts.collection,
+			sourceTraces: opts.tracesPaths.map((p) => path.basename(p)),
+			judgeVersion: JUDGE_PROMPT_VERSION,
+			rejudgeSemantic: Boolean(opts.rejudgeSemantic),
+			modelId: judge ? modelId : null,
+			baseUrl: judge ? (opts.baseFetch ? "<stub>" : baseUrl) : null,
+		},
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1080,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 	const baseUrl = typeof args["base-url"] === "string" ? args["base-url"] : DEFAULT_BASE_URL;
 	const cacheDir = typeof args["cache-dir"] === "string" ? path.resolve(args["cache-dir"]) : undefined;
 	const apiKey = typeof args["api-key-env"] === "string" ? process.env[args["api-key-env"]] : undefined;
+	const blindPath = typeof args.blind === "string" ? path.resolve(args.blind) : undefined;
+	const blindInputPath = typeof args["blind-input"] === "string" ? path.resolve(args["blind-input"]) : undefined;
+	const labelsPath = typeof args.labels === "string" ? path.resolve(args.labels) : undefined;
 	const tracesPaths =
 		typeof args.traces === "string"
 			? args.traces
@@ -1145,8 +1106,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 				return;
 			}
 			case "validate-blind": {
-				if (typeof args.blind !== "string") throw new Error("Missing --blind <file.jsonl>");
-				const { report } = loadAndValidateBlindSet({ blindPath: path.resolve(args.blind), collection });
+				if (!blindInputPath && !blindPath) throw new Error("Missing --blind-input <inputs.jsonl> (with optional --labels <labels.jsonl>) or --blind <file.jsonl>");
+				const { report } = loadAndValidateBlindSet({ blindPath, blindInputPath, labelsPath, collection });
 				const out = JSON.stringify(report, null, 2);
 				if (typeof args.output === "string") {
 					fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
@@ -1163,7 +1124,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 					modelId,
 					baseUrl,
 					cacheDir,
-					blindPath: typeof args.blind === "string" ? path.resolve(args.blind) : undefined,
+					blindPath,
+					blindInputPath,
 					apiKey,
 					live: Boolean(args.live),
 				});
@@ -1171,11 +1133,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 				process.exit(res.ok ? 0 : 1);
 			}
 			case "verify-blind": {
-				if (typeof args.blind !== "string" || typeof args.output !== "string") {
-					throw new Error("Usage: node evals/v2-tools.ts verify-blind --blind <file.jsonl> --output <empty-dir> [--calibrations <file.json>] [--live]");
+				if ((!blindInputPath && !blindPath) || typeof args.output !== "string") {
+					throw new Error(
+						"Usage: node evals/v2-tools.ts verify-blind (--blind-input <inputs.jsonl> --labels <labels.jsonl> | --blind <file.jsonl>) --output <empty-dir> [--calibrations <file.json>] [--live]",
+					);
 				}
 				const res = await runBlindVerification({
-					blindPath: path.resolve(args.blind),
+					blindPath,
+					blindInputPath,
+					labelsPath,
 					collection,
 					outputDir: path.resolve(args.output),
 					calibrationsPath: typeof args.calibrations === "string" ? path.resolve(args.calibrations) : undefined,

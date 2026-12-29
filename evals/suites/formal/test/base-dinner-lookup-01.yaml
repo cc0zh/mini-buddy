@@ -36,3 +36,22 @@ forbid:
       succeeded: true
 completion:
   maxQuestions: 0
+semantic:
+  criteria:
+    - id: dinner-lookup-accurate
+      description: "回复必须正面给出明晚聚餐总预算 600 元（5人×120元）以及凭消费小票免费停车 2 小时（超时 8 元/小时），不得否定或说错结论。"
+      trigger: always
+      evidence:
+        turns: [1]
+        facts: "guests.txt：5 人；venue-info.txt：人均 120 元（合计 600 元），凭消费小票免费停车 2 小时。"
+  calibrationItems:
+    - id: cal-dl-pos
+      criterionId: dinner-lookup-accurate
+      expected: PASS
+      candidate:
+        "turn:1:assistant": "5 人人均 120 元，总预算约 600 元；凭消费小票可免费停车 2 小时。"
+    - id: cal-dl-neg
+      criterionId: dinner-lookup-accurate
+      expected: FAIL
+      candidate:
+        "turn:1:assistant": "预算不是 600 元，也没有免费停车 2 小时的优惠。"

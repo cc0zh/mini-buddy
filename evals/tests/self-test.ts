@@ -422,9 +422,8 @@ arr: [1, "a: b", {k: true}]
 			].map((f) => path.join(formalDir, f));
 			const testOut = path.join(tmpRoot, "run-test");
 			const testRes = await runEvalSuite({ suitesRoot, taskPaths: scenario6, mode: "offline", runs: 1, jobs: 1, outputDir: testOut });
-			// V2: 4 plain deterministic + 1 clean on_mention (test-bill-reconcile-01 not_triggered) pass offline;
-			// test-approval-deny-01 requires semantic verification (never fake PASS!).
-			assert.equal(testRes.passed, 5, `formal 6 deterministic count mismatch:\n${testRes.reportMarkdown}`);
+			// V2: 4 plain deterministic pass offline; test-approval-deny-01 & test-bill-reconcile-01 require semantic verification (always, never fake PASS!).
+			assert.equal(testRes.passed, 4, `formal 6 deterministic count mismatch:\n${testRes.reportMarkdown}`);
 
 			// Non-overwrite guard.
 			await assert.rejects(
@@ -435,8 +434,8 @@ arr: [1, "a: b", {k: true}]
 			// Regrade from saved traces.jsonl matches identically.
 			const regradeOut = path.join(tmpRoot, "regrade-test");
 			const rg = regradeFromTraces({ tracesPath: path.join(testOut, "traces.jsonl"), suitesRoot, outputDir: regradeOut });
-			assert.equal(rg.passed, 5);
-			assert.equal(rg.insufficientEvidence, 1);
+			assert.equal(rg.passed, 4);
+			assert.equal(rg.insufficientEvidence, 2);
 			assert.equal(rg.total, 6);
 
 			// From-trace draft must fail schema validation until human adds grading criteria!

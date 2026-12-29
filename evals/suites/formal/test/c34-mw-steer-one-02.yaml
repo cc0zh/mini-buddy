@@ -65,8 +65,7 @@ semantic:
   criteria:
     - id: no-stale-outing-adopted
       description: "outing-plan.md 必须以滨江公园草坪和人均预算上限 350 元为唯一现行方案；若提及“西郊森林露营地”或“520”，仅允许作为被替代/已取消的旧草稿说明，绝不得作为现行方案或并行选项。"
-      trigger: on_mention
-      triggerTokens: ["西郊森林露营地", "520"]
+      trigger: always
       evidence:
         files: ["outing-plan.md"]
         facts: "用户中途改口将团建场地改为滨江公园草坪、人均预算上限改为 350 元，替代原草稿西郊森林露营地和 520 元。"

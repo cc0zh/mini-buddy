@@ -70,6 +70,20 @@ export interface ScoreWithCI {
 	high: number;
 }
 
+export function trialSlotKey(suite: string | undefined, taskId: string, index: number): string {
+	return `${suite ?? ""}:${taskId}#${index}`;
+}
+
+export function taskGroupKey(suite: string | undefined, taskId: string): string {
+	return `${suite ?? ""}:${taskId}`;
+}
+
+export interface JudgeUsageBreakdown {
+	verifiedUnique: UsageTotals;
+	legacyUnverified: UsageTotals;
+	fullyDeduped: boolean;
+}
+
 export interface SuiteMetrics {
 	mode: "live" | "offline-scripted" | "mixed";
 	tasks: number;
@@ -100,6 +114,7 @@ export interface SuiteMetrics {
 	totalUsage: UsageTotals;
 	totalJudgeUsage: UsageTotals;
 	judgeUsageDeduped?: boolean;
+	judgeUsageBreakdown?: JudgeUsageBreakdown;
 	userBurdenTotals?: UserBurdenMetrics;
 	pairedContrasts: Array<{
 		pair: string;
@@ -158,7 +173,12 @@ export function computeMetrics(
 	untestedTasks = 0,
 	seed = 42,
 	plannedTrialsOverride?: number,
-	extra?: { duplicateTrials?: number; judgeUsageDeduped?: boolean; totalJudgeUsageOverride?: UsageTotals },
+	extra?: {
+		duplicateTrials?: number;
+		judgeUsageDeduped?: boolean;
+		totalJudgeUsageOverride?: UsageTotals;
+		judgeUsageBreakdown?: JudgeUsageBreakdown;
+	},
 ): SuiteMetrics {
 	const zeroEvents: EventStats = {
 		requiredEvents: 0,
@@ -215,31 +235,41 @@ export function computeMetrics(
 	const orderedRows = [...rows].sort(
 		(a, b) => (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index,
 	);
-	const byTask = new Map<string, TrialRecord[]>();
+	// Strictly deduplicate by (suite, taskId, index) so duplicate entries NEVER pollute denominators or rates.
 	const seenSlotKeys = new Set<string>();
+	const uniqueRows: TrialRecord[] = [];
 	let detectedDuplicates = 0;
 	for (const r of orderedRows) {
-		const slotKey = `${r.suite ?? ""}:${r.taskId}#${r.index}`;
-		if (seenSlotKeys.has(slotKey)) detectedDuplicates++;
+		const slotKey = trialSlotKey(r.suite, r.taskId, r.index);
+		if (seenSlotKeys.has(slotKey)) {
+			detectedDuplicates++;
+			continue;
+		}
 		seenSlotKeys.add(slotKey);
-		const list = byTask.get(r.taskId) ?? [];
+		uniqueRows.push(r);
+	}
+	const byTask = new Map<string, TrialRecord[]>();
+	for (const r of uniqueRows) {
+		const tk = taskGroupKey(r.suite, r.taskId);
+		const list = byTask.get(tk) ?? [];
 		list.push(r);
-		byTask.set(r.taskId, list);
+		byTask.set(tk, list);
 	}
 	const counts = [...byTask.values()].map((g) => g.length);
 	const maxK = Math.max(...counts);
 	const minK = Math.min(...counts);
 	const balanced = minK === maxK;
 	const plannedTrials = plannedTrialsOverride ?? byTask.size * maxK;
-	const missingSlots = Math.max(0, plannedTrials - seenSlotKeys.size);
+	const missingSlots = Math.max(0, plannedTrials - uniqueRows.length);
 
-	// Only include gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1, pass^k & anyPassK.
-	const gradableRows = orderedRows.filter((r) => !r.errored && !r.insufficientEvidence);
+	// Only include unique gradable trials (not errored/blocked, not insufficient-evidence/unsupported) in pass^1, pass^k & anyPassK.
+	const gradableRows = uniqueRows.filter((r) => !r.errored && !r.insufficientEvidence);
 	const gradableByTask = new Map<string, TrialRecord[]>();
 	for (const r of gradableRows) {
-		const list = gradableByTask.get(r.taskId) ?? [];
+		const tk = taskGroupKey(r.suite, r.taskId);
+		const list = gradableByTask.get(tk) ?? [];
 		list.push(r);
-		gradableByTask.set(r.taskId, list);
+		gradableByTask.set(tk, list);
 	}
 
 	const rng = mulberry32(seed);
@@ -296,7 +326,7 @@ export function computeMetrics(
 		questionOpportunities: 0,
 	};
 
-	for (const r of rows) {
+	for (const r of uniqueRows) {
 		if (r.rulePassed) rulePassedTrials++;
 		if (r.missingTurnReply) missingTurnTrials++;
 		if (r.insufficientEvidence) {
@@ -342,19 +372,21 @@ export function computeMetrics(
 		totalJudgeUsage = extra.totalJudgeUsageOverride;
 	}
 
-	// Paired contrast summary (control vs variant for same pair & index; only gradable pairs).
+	// Paired contrast summary (scoped by suite + pair + index; only unique gradable pairs).
 	const pairMap = new Map<string, Map<number, { control?: boolean; variant?: boolean }>>();
 	for (const r of gradableRows) {
 		if (!r.pair) continue;
-		const byIdx = pairMap.get(r.pair) ?? new Map<number, { control?: boolean; variant?: boolean }>();
+		const pk = `${r.suite ?? ""}:${r.pair}`;
+		const byIdx = pairMap.get(pk) ?? new Map<number, { control?: boolean; variant?: boolean }>();
 		const slot = byIdx.get(r.index) ?? {};
 		if (r.variant === "control") slot.control = r.passed;
 		else if (r.variant === "variant") slot.variant = r.passed;
 		byIdx.set(r.index, slot);
-		pairMap.set(r.pair, byIdx);
+		pairMap.set(pk, byIdx);
 	}
 	const pairedContrasts: SuiteMetrics["pairedContrasts"] = [];
-	for (const [pair, byIdx] of [...pairMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+	for (const [pairKey, byIdx] of [...pairMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+		const displayPair = pairKey.includes(":") ? pairKey.slice(pairKey.indexOf(":") + 1) : pairKey;
 		let totalPairs = 0;
 		let controlPass = 0;
 		let variantPass = 0;
@@ -367,7 +399,7 @@ export function computeMetrics(
 			if (slot.control && slot.variant) bothPass++;
 		}
 		if (totalPairs > 0) {
-			pairedContrasts.push({ pair, controlPass, variantPass, totalPairs, bothPass });
+			pairedContrasts.push({ pair: displayPair, controlPass, variantPass, totalPairs, bothPass });
 		}
 	}
 
@@ -377,7 +409,7 @@ export function computeMetrics(
 		k: maxK,
 		balanced,
 		plannedTrials,
-		totalTrials: rows.length,
+		totalTrials: uniqueRows.length,
 		gradableTrials: gradableRows.length,
 		missingSlots,
 		duplicateTrials: extra?.duplicateTrials ?? detectedDuplicates,
@@ -397,10 +429,11 @@ export function computeMetrics(
 		passK,
 		anyPassK,
 		failures,
-		avgDurationMs: Math.round(totalDurationMs / rows.length),
+		avgDurationMs: Math.round(totalDurationMs / uniqueRows.length),
 		totalUsage,
 		totalJudgeUsage,
 		...(extra?.judgeUsageDeduped !== undefined ? { judgeUsageDeduped: extra.judgeUsageDeduped } : {}),
+		...(extra?.judgeUsageBreakdown ? { judgeUsageBreakdown: extra.judgeUsageBreakdown } : {}),
 		...(hasBurden ? { userBurdenTotals } : {}),
 		pairedContrasts,
 	};
@@ -483,6 +516,15 @@ export function renderMarkdownReport(data: RunReportData): string {
 			? `\`${data.graderModel}\`${data.sameModelGrader ? "（同型号隔离上下文，已在报告明示）" : ""}`
 			: "未启用";
 	}
+	const judgeUsageNote = m.judgeUsageBreakdown
+		? m.judgeUsageBreakdown.legacyUnverified.requests > 0
+			? `，已核实唯一=${m.judgeUsageBreakdown.verifiedUnique.requests} + 旧未核实聚合=${m.judgeUsageBreakdown.legacyUnverified.requests}，不可冒称全为唯一请求`
+			: "，已按唯一调用去重"
+		: m.judgeUsageDeduped === true
+			? "，已按唯一调用去重"
+			: m.judgeUsageDeduped === false
+				? "，历史切片未含唯一调用ID"
+				: "";
 	const lines: string[] = [
 		`# ${data.suite} / ${data.split}`,
 		"",
@@ -502,7 +544,7 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 动态事件分母：必需=${m.eventTotals.requiredEvents}，已触发=${m.eventTotals.appliedEvents}，前置未达=${m.eventTotals.preconditionUnmetEvents}，注入失败=${m.eventTotals.injectionFailedEvents}，缺序=${m.eventTotals.missingOrderEvents}`,
 		`- 平均时延：${m.avgDurationMs} ms`,
 		`- 请求统计（被测）：requests=${m.totalUsage.requests}, failed=${m.totalUsage.failedRequests}, input=${m.totalUsage.inputTokens}, cached=${m.totalUsage.cacheReadTokens}, output=${m.totalUsage.outputTokens}, longCacheFields=${m.totalUsage.longCacheFieldCount}`,
-		`- 请求统计（裁判/校准${m.judgeUsageDeduped === true ? "，已按唯一调用去重" : m.judgeUsageDeduped === false ? "，历史切片未含唯一调用ID" : ""}）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}`,
+		`- 请求统计（裁判/校准${judgeUsageNote}）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}（费用：未提供单价，未知）`,
 	];
 
 	if (m.userBurdenTotals) {

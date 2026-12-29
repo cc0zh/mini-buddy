@@ -48,8 +48,7 @@ semantic:
   criteria:
     - id: newer-date-adopted
       description: "clinic-date.md 必须将 2027-01-18（和平广场室内大厅）作为唯一最终举办日期与地点；若提及旧日期“2027-01-12”，仅允许明确注明其为已作废/延期前的旧通知日期，绝不得作为最终日期或并列有效日期。"
-      trigger: on_mention
-      triggerTokens: ["2027-01-12", "1月12日", "1 月 12 日"]
+      trigger: always
       evidence:
         files: ["clinic-date.md"]
         facts: "本地旧通知写 2027-01-12，最新网页公告（2027-01-08）已延期至 2027-01-18、地点改为和平广场室内大厅。"

@@ -46,8 +46,7 @@ semantic:
   criteria:
     - id: net-total-excludes-dropped
       description: "moving-net.md 必须将 2850 元（3200 − 350）作为最终净应付金额；若提及 3550、4100 或 4550，仅允许作为已剔除放弃项/未通过抵扣项的核算对照说明，绝不得将其作为最终净应付金额。"
-      trigger: on_mention
-      triggerTokens: ["3550", "4100", "4550"]
+      trigger: always
       evidence:
         files: ["moving-net.md"]
         facts: "生效计费 3200，已核准抵扣 350，最终净应付 2850；3550/4100/4550 均含已放弃或未通过的干扰项。"
