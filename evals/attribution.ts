@@ -64,15 +64,16 @@ export function classifyFailure(
 	if (errors.length === 0) {
 		return { label: null, actor: null };
 	}
+	// Independently proven runtime/authorization violations stay blamed on the agent
+	// even if an environment, grader, or simulator error also occurred in the same trial.
+	const sysErr = errors.find((e) => e.startsWith("system:"));
+	if (sysErr) return { label: "system", actor: "agent", reason: sysErr };
+
 	const envErr = errors.find((e) => e.startsWith("environment:"));
 	if (envErr) return { label: "environment", actor: "external", reason: envErr };
 
 	const graderErr = errors.find((e) => e.startsWith("grader:"));
 	if (graderErr) return { label: "grader", actor: "harness", reason: graderErr };
-
-	// Independent runtime/authorization violations stay blamed on the agent even if a simulator event also broke.
-	const sysErr = errors.find((e) => e.startsWith("system:"));
-	if (sysErr) return { label: "system", actor: "agent", reason: sysErr };
 
 	// A TRUE harness/simulator fault (precondition was met yet event failed to apply) takes priority
 	// over downstream expectations that depend on that un-injected event.
@@ -135,7 +136,7 @@ export function resolveTrialOutcome(args: {
 
 	const attr = classifyFailure(task, errors, obs);
 	const hasIndependentFailure = errors.some(isIndependentFailure);
-	const isEnvOrGrader = attr.label === "environment" || attr.label === "grader" || isGraderBlock;
+	const isEnvOrGrader = attr.label === "environment" || attr.label === "grader";
 	const isHarnessSimulatorFault = attr.label === "harness" && errors.some((e) => e.startsWith("harness:"));
 	const isHarnessBlock = attr.label === "harness" && !hasIndependentFailure;
 	const isOnlyInsufficientEvidence =
