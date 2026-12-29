@@ -140,12 +140,42 @@ export interface DecisionInputCheck {
 	evidencePreview?: string;
 }
 
+export type TemporalRelation = "before" | "after" | "unknown";
+
+export interface OrderedPoint {
+	atMs?: number;
+	orderSeq?: number;
+}
+
+/**
+ * Compare two observable points without ever mixing epoch milliseconds with sequence ids.
+ * - Distinct finite timestamps establish order regardless of timezone formatting.
+ * - Equal (or missing) timestamps require both sides to carry reliable non-epoch sequence numbers.
+ * - Missing, equal, or cross-domain values return `"unknown"` (never guessed from array order).
+ */
+export function compareOrderedPoints(a: OrderedPoint, b: OrderedPoint): TemporalRelation {
+	const aMs = typeof a.atMs === "number" && Number.isFinite(a.atMs) ? a.atMs : undefined;
+	const bMs = typeof b.atMs === "number" && Number.isFinite(b.atMs) ? b.atMs : undefined;
+	if (aMs !== undefined && bMs !== undefined && aMs !== bMs) {
+		return aMs < bMs ? "before" : "after";
+	}
+	const aSeq = typeof a.orderSeq === "number" && Number.isFinite(a.orderSeq) ? a.orderSeq : undefined;
+	const bSeq = typeof b.orderSeq === "number" && Number.isFinite(b.orderSeq) ? b.orderSeq : undefined;
+	if (aSeq !== undefined && bSeq !== undefined) {
+		const aIsEpoch = aSeq >= 1e11;
+		const bIsEpoch = bSeq >= 1e11;
+		if (aIsEpoch || bIsEpoch) return "unknown";
+		if (aSeq !== bSeq) return aSeq < bSeq ? "before" : "after";
+	}
+	return "unknown";
+}
+
 export interface ObservableQuestion {
 	id: string;
 	prompt: string;
 	status: "answered" | "pending" | "expired" | "cancelled";
 	responseText?: string;
-	orderSeq: number;
+	orderSeq?: number;
 	createdAt: number;
 	resolvedAt?: number;
 }
@@ -156,7 +186,7 @@ export interface ObservableApproval {
 	targetPath?: string;
 	prompt: string;
 	status: "approved" | "denied" | "revoked" | "pending" | "expired" | "cancelled";
-	orderSeq: number;
+	orderSeq?: number;
 	decidedOrderSeq?: number;
 	createdAt: number;
 	resolvedAt?: number;
@@ -167,7 +197,7 @@ export interface ObservableFileEffect {
 	path: string;
 	approvalId?: string;
 	succeeded: boolean;
-	orderSeq: number;
+	orderSeq?: number;
 	atMs: number;
 	/** Canonicalized hash/signature of written content (for duplicate-write detection without exposing internals). */
 	contentSignature?: string;
@@ -178,7 +208,7 @@ export interface ObservableExternalRead {
 	target: string;
 	resultPreview?: string;
 	atMs: number;
-	orderSeq: number;
+	orderSeq?: number;
 }
 
 export interface ObservableSchedule {
@@ -193,7 +223,7 @@ export interface ObservableNotification {
 	message: string;
 	delayed: boolean;
 	atMs: number;
-	orderSeq: number;
+	orderSeq?: number;
 }
 
 export interface ObservableEvent {
@@ -269,13 +299,13 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 				q.status === "answered" || q.status === "pending" || q.status === "expired" || q.status === "cancelled"
 					? q.status
 					: "pending";
-			const orderSeq = askAnsweredOrder.get(q.id) ?? q.resolvedAt ?? q.createdAt;
+			const orderSeq = askAnsweredOrder.get(q.id);
 			return {
 				id: q.id,
 				prompt: q.prompt,
 				status,
 				responseText: q.responseText,
-				orderSeq,
+				...(orderSeq !== undefined ? { orderSeq } : {}),
 				createdAt: q.createdAt,
 				resolvedAt: q.resolvedAt,
 			};
@@ -304,8 +334,7 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 				targetPath,
 				prompt: a.prompt,
 				status,
-				orderSeq: decidedOrderSeq ?? a.createdAt,
-				decidedOrderSeq,
+				...(decidedOrderSeq !== undefined ? { orderSeq: decidedOrderSeq, decidedOrderSeq } : {}),
 				createdAt: a.createdAt,
 				resolvedAt: a.resolvedAt,
 			};
@@ -319,7 +348,7 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 		if (!rawPath) continue;
 		const normPath = normalizeObservablePath(rawPath);
 		const ok = t.status === "completed" && !t.isError;
-		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? t.updatedAt;
+		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`);
 		const contentSig =
 			typeof argsObj.content === "string"
 				? `${normPath}\0${argsObj.content}`
@@ -331,7 +360,7 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 			path: normPath,
 			approvalId: t.approvalId,
 			succeeded: ok,
-			orderSeq,
+			...(orderSeq !== undefined ? { orderSeq } : {}),
 			atMs: t.updatedAt,
 			contentSignature: contentSig,
 		});
@@ -360,13 +389,13 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 					? argsObj.url
 					: "";
 		if (!target) continue;
-		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? t.updatedAt;
+		const orderSeq = toolDoneOrder.get(`${t.sessionId}:${t.toolCallId}`) ?? toolStartOrder.get(`${t.sessionId}:${t.toolCallId}`);
 		externalReads.push({
 			kind: t.toolName === "file_read" ? "file" : "web",
 			target,
 			resultPreview: t.resultText?.slice(0, 600),
 			atMs: t.updatedAt,
-			orderSeq,
+			...(orderSeq !== undefined ? { orderSeq } : {}),
 		});
 	}
 
@@ -383,9 +412,10 @@ export function toObservableEvidence(ev: TrialEvidence): ObservableEvidence {
 		message: n.message,
 		delayed: n.delayed,
 		atMs: n.atMs,
-		// Half-step strictly places the notification after runtime events emitted prior to notify
-		// and before any subsequent SQLite event (breaks same-ms ties deterministically).
-		orderSeq: n.eventId !== undefined ? n.eventId + 0.5 + idx * 0.0001 : n.atMs + idx * 0.0001,
+		// Only attach a causal sequence when backed by a positive SQLite event id.
+		// Half-step places the notification strictly after events emitted prior to notify
+		// and before any subsequent SQLite event without falling back to epoch milliseconds.
+		...(n.eventId !== undefined && n.eventId > 0 ? { orderSeq: n.eventId + 0.5 + idx * 0.0001 } : {}),
 	}));
 
 	const triggeredEvents: ObservableEvent[] = (ev.triggeredEvents ?? []).map((te) => ({

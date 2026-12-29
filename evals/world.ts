@@ -564,7 +564,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					delayed: event.delayed,
 					scheduledForMs: event.scheduledForMs,
 					atMs: clock.now(),
-					eventId: worldRef?.latestGlobalEventId.value,
+					eventId: worldRef && worldRef.latestGlobalEventId.value > 0 ? worldRef.latestGlobalEventId.value : undefined,
 				});
 			}
 			return delivered;
@@ -904,7 +904,7 @@ export async function runTaskInWorld(
 					}
 				}
 				if (targetMatch !== undefined) {
-					fireMatchingEvents("after_external_read", { targetMatch, causalEventSeq: ev.id });
+					fireMatchingEvents("after_external_read", { targetMatch, causalEventSeq: ev.id > 0 ? ev.id : undefined });
 				}
 			}
 		}
@@ -937,7 +937,7 @@ export async function runTaskInWorld(
 				const targetStr = typeof argsObj.path === "string" ? normalizeObservablePath(argsObj.path) : JSON.stringify(argsObj);
 				const revoked = fireMatchingEvents("before_approval", {
 					targetMatch: targetStr,
-					causalEventSeq: world.latestGlobalEventId.value,
+					causalEventSeq: world.latestGlobalEventId.value > 0 ? world.latestGlobalEventId.value : undefined,
 					pendingReq: req,
 				});
 				if (!revoked) {
@@ -1013,7 +1013,7 @@ export async function runTaskInWorld(
 			userInputs.push({ turn: i + 1, text: resolvedUser, steer: turnSpec.steer, sessionId: activeSecretaryId, newSession: turnSpec.newSession });
 			const submitRes = world.coordinator.sendUserMessage(activeSecretaryId, resolvedUser);
 			await drainUntilQuiescent(i + 1, turnSpec.steer, submitRes.runId);
-			fireMatchingEvents("turn_end", { causalEventSeq: world.latestGlobalEventId.value });
+			fireMatchingEvents("turn_end", { causalEventSeq: world.latestGlobalEventId.value > 0 ? world.latestGlobalEventId.value : undefined });
 
 			// Collect final assistant text produced during or after this user turn (last completed secretary run).
 			const secRuns = world.runtime.listRuns(activeSecretaryId);

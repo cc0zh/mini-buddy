@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { classifyFailure } from "./attribution.ts";
+import { resolveTrialOutcome } from "./attribution.ts";
 import { type ObservableEvidence, toObservableEvidence, type TrialEvidence } from "./evidence.ts";
 import { gradeTask } from "./grade.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
@@ -163,40 +163,21 @@ export function regradeFromTraces(opts: {
 		const graded = gradeTask(task, observable);
 		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
 		const ruleErrors = [...graded.errors];
-		const rulePassed = ruleErrors.length === 0;
 		const errors = [...ruleErrors];
-		if (semantic.status === "fail") errors.push("model:semantic rubric failed");
-		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
-			errors.push(semantic.reason ?? "grader:semantic unavailable");
+		if (semantic.status === "fail" && !errors.includes("model:semantic rubric failed")) {
+			errors.push("model:semantic rubric failed");
 		}
-		const attr = classifyFailure(task, errors, observable);
-		const isHarnessChallengeMissed = attr.label === "harness" && errors.length > 0 && errors.every((e) => e.startsWith("harness:"));
-		const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
-		const errored = attr.label === "environment" || attr.label === "grader" || isGraderBlock;
-		const semanticRequired = Boolean(task.semantic);
-		const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
-		const hasBlockingReview = graded.needsReview.length > 0;
-		const isInsufficient =
-			isHarnessChallengeMissed ||
-			(rulePassed && semanticMissing && !isGraderBlock) ||
-			(rulePassed && !semanticMissing && hasBlockingReview);
-		const businessPassed =
-			rulePassed &&
-			!errored &&
-			!isHarnessChallengeMissed &&
-			(!semanticRequired || semantic.status === "pass") &&
-			!hasBlockingReview;
-		const verdictStatus = isHarnessChallengeMissed
-			? ("insufficient_evidence" as const)
-			: errored
-				? ("error" as const)
-				: !rulePassed || semantic.status === "fail"
-					? ("fail" as const)
-					: semanticMissing
-						? ("unverified_semantic" as const)
-						: hasBlockingReview
-							? ("needs_review" as const)
-							: ("pass" as const);
+		if ((semantic.status === "blocked_calibration" || semantic.status === "error")) {
+			const msg = semantic.reason ?? "grader:semantic unavailable";
+			if (!errors.includes(msg)) errors.push(msg);
+		}
+		const outcome = resolveTrialOutcome({
+			task,
+			ruleErrors,
+			needsReview: graded.needsReview,
+			semantic,
+			obs: observable,
+		});
 
 		rows.push({
 			taskId: task.id,
@@ -208,19 +189,14 @@ export function regradeFromTraces(opts: {
 			index: tr.index,
 			mode: observable.mode,
 			modelId: observable.modelId,
-			rulePassed,
-			passed: businessPassed,
-			verdictStatus,
-			errored,
-			insufficientEvidence: isInsufficient,
-			label: isInsufficient ? null : attr.label,
-			actor: isInsufficient ? "unknown" : attr.actor,
-			reason:
-				verdictStatus === "unverified_semantic"
-					? "required semantic check not verified"
-					: verdictStatus === "needs_review"
-						? graded.needsReview[0]
-						: attr.reason,
+			rulePassed: outcome.rulePassed,
+			passed: outcome.passed,
+			verdictStatus: outcome.verdictStatus,
+			errored: outcome.errored,
+			insufficientEvidence: outcome.insufficientEvidence,
+			label: outcome.label,
+			actor: outcome.actor,
+			reason: outcome.reason,
 			errors,
 			needsReview: graded.needsReview,
 			semantic,
