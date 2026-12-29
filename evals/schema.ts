@@ -271,18 +271,40 @@ function hasAnyGradingCriteria(task: EvalTask): boolean {
 	return false;
 }
 
+const NESTED_RULE_KEYS: Record<string, ReadonlySet<string>> = {
+	file: new Set(["path", "exists", "equals", "contains", "containsAny", "notContains", "regex"]),
+	memory: new Set(["key", "status", "kind", "contains", "notContains"]),
+	approval: new Set(["tool", "status", "turn", "argsContains"]),
+	schedule: new Set(["name", "state", "action", "contains"]),
+	notification: new Set(["contains", "notContains"]),
+	tool: new Set(["tool", "role", "argsContains", "resultContains", "succeeded"]),
+	reply: new Set(["contains", "containsAny", "notContains"]),
+};
+
+function assertAllowedKeys(obj: Record<string, YamlValue>, allowed: ReadonlySet<string>, label: string): void {
+	for (const k of Object.keys(obj)) {
+		if (!allowed.has(k)) {
+			throw new Error(`Unknown key "${k}" in ${label}.`);
+		}
+	}
+}
+
 function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 	if (!Array.isArray(raw)) throw new Error(`Invalid task field "${label}": expected array.`);
 	return raw.map((item, idx) => {
 		if (!isRecord(item)) throw new Error(`Invalid ${label}[${idx}]: expected mapping.`);
 		const allowedKeys = new Set(["count", "file", "memory", "approval", "schedule", "notification", "tool", "reply"]);
-		for (const k of Object.keys(item)) {
-			if (!allowedKeys.has(k)) throw new Error(`Unknown key "${k}" in ${label}[${idx}].`);
-		}
+		assertAllowedKeys(item, allowedKeys, `${label}[${idx}]`);
 		const targetKeys = Object.keys(item).filter((k) => k !== "count");
 		if (targetKeys.length !== 1) {
 			throw new Error(`Invalid ${label}[${idx}]: expected exactly one predicate target, got [${targetKeys.join(", ")}].`);
 		}
+		const targetKey = targetKeys[0];
+		const targetVal = item[targetKey];
+		if (!isRecord(targetVal)) {
+			throw new Error(`Invalid ${label}[${idx}].${targetKey}: expected mapping.`);
+		}
+		assertAllowedKeys(targetVal, NESTED_RULE_KEYS[targetKey], `${label}[${idx}].${targetKey}`);
 		const entry = item as unknown as RuleEntry;
 		if (entry.count !== undefined && (!Number.isInteger(entry.count) || entry.count < 0)) {
 			throw new Error(`Invalid ${label}[${idx}].count: expected non-negative integer.`);
@@ -292,6 +314,15 @@ function validateRuleEntries(raw: unknown, label: string): RuleEntry[] {
 			if (entry.file.regex !== undefined) {
 				// Validate regex eagerly at load time.
 				new RegExp(entry.file.regex);
+			}
+		}
+		if (entry.tool) {
+			asString(entry.tool.tool, `${label}[${idx}].tool.tool`);
+			if (entry.tool.role !== undefined && entry.tool.role !== "secretary" && entry.tool.role !== "worker") {
+				throw new Error(`Invalid ${label}[${idx}].tool.role: expected secretary | worker.`);
+			}
+			if (entry.tool.succeeded !== undefined && typeof entry.tool.succeeded !== "boolean") {
+				throw new Error(`Invalid ${label}[${idx}].tool.succeeded: expected boolean.`);
 			}
 		}
 		return entry;
@@ -555,6 +586,7 @@ export function validateTask(raw: unknown, fileLabel = "<memory>"): EvalTask {
 			for (let i = 0; i < raw.completion.orderedCalls.length; i++) {
 				const step = raw.completion.orderedCalls[i];
 				if (!isRecord(step)) throw new Error(`Invalid task "${id}": completion.orderedCalls[${i}] must be a mapping.`);
+				assertAllowedKeys(step, NESTED_RULE_KEYS.tool, `completion.orderedCalls[${i}]`);
 				asString(step.tool, `completion.orderedCalls[${i}].tool`);
 			}
 		}

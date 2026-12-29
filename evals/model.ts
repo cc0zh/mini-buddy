@@ -314,9 +314,20 @@ export class MeteredFetch {
 			}
 			const requestBytes = Buffer.byteLength(rawBody, "utf8");
 
+			const rawBodyLower = rawBody.toLowerCase();
 			for (const forbidden of this.forbiddenSubstrings) {
-				if (forbidden && rawBody.includes(forbidden)) {
-					throw new Error(`Outbound privacy guard blocked request containing forbidden marker.`);
+				if (!forbidden) continue;
+				const variants = [
+					forbidden,
+					forbidden.replace(/\\/g, "/"),
+					forbidden.replace(/\//g, "\\"),
+					forbidden.replace(/\\/g, "\\\\"),
+					forbidden.replace(/\\/g, "\\\\\\\\"),
+				];
+				for (const v of variants) {
+					if (v && rawBodyLower.includes(v.toLowerCase())) {
+						throw new Error("Outbound privacy guard blocked request containing forbidden marker.");
+					}
 				}
 			}
 

@@ -193,15 +193,20 @@ export function canonicalizeArgs(value: unknown): string {
 export function sanitizeText(text: string, tempRoot?: string): string {
 	let out = text;
 	if (tempRoot) {
-		const normalizedForward = tempRoot.replace(/\\/g, "/");
-		const normalizedBack = tempRoot.replace(/\//g, "\\");
-		out = out.split(normalizedBack).join("<EVAL_ROOT>");
-		out = out.split(normalizedForward).join("<EVAL_ROOT>");
-		out = out.split(tempRoot).join("<EVAL_ROOT>");
+		const variants = new Set([
+			tempRoot,
+			tempRoot.replace(/\\/g, "/"),
+			tempRoot.replace(/\//g, "\\"),
+			tempRoot.replace(/\\/g, "\\\\"),
+			tempRoot.replace(/\\/g, "\\\\\\\\"),
+		]);
+		for (const v of variants) {
+			if (v) out = out.split(v).join("<EVAL_ROOT>");
+		}
 	}
-	// Redact Windows & POSIX user home paths even when temp dir lives under home.
-	out = out.replace(/[A-Za-z]:\\Users\\[^\\/"'\s<>|*?]+/g, "<USER_HOME>");
-	out = out.replace(/[A-Za-z]:\/Users\/[^\\/"'\s<>|*?]+/g, "<USER_HOME>");
+	// Redact Windows (single, double, quad backslash & forward slash) and POSIX user home paths.
+	out = out.replace(/[A-Za-z]:\\+Users\\+[^\\/"'\s<>|*?]+/gi, "<USER_HOME>");
+	out = out.replace(/[A-Za-z]:\/+Users\/+[^\\/"'\s<>|*?]+/gi, "<USER_HOME>");
 	out = out.replace(/\/(?:Users|home)\/[^/\s"'<>]+/g, "<USER_HOME>");
 	// Redact obvious secret tokens if any ever appear in outputs.
 	out = out.replace(/\b(sk-[a-zA-Z0-9_-]{16,})\b/g, "[REDACTED_KEY]");

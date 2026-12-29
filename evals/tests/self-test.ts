@@ -19,9 +19,9 @@ import os from "node:os";
 import path from "node:path";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../../src/model/index.ts";
 import { classifyFailure } from "../attribution.ts";
-import type { TrialEvidence } from "../evidence.ts";
+import { sanitizeText, type TrialEvidence } from "../evidence.ts";
 import { buildDraftFromEvidence, writeDraftFile } from "../from-trace.ts";
-import { gradeRules } from "../grade.ts";
+import { gradeRules, textMatchesToken } from "../grade.ts";
 import { SemanticJudge } from "../grader.ts";
 import { computeMetrics, zeroUsage } from "../metrics.ts";
 import { createRequestBudget, MeteredFetch, RequestBudgetExceededError } from "../model.ts";
@@ -389,8 +389,10 @@ arr: [1, "a: b", {k: true}]
 			const tuneOut = path.join(tmpRoot, "run-tune");
 			const testOut = path.join(tmpRoot, "run-test");
 
+			// Offline tune has 1 rule-only task (PASS) and 3 semantic tasks with no judge (UNVERIFIED_SEMANTIC, never fake PASS!).
 			const tuneRes = await runEvalSuite({ suitesRoot, suite: "personal", split: "tune", mode: "offline", runs: 1, jobs: 1, outputDir: tuneOut });
-			assert.equal(tuneRes.passed, 4, `tune failed:\n${tuneRes.reportMarkdown}`);
+			assert.equal(tuneRes.passed, 1, `tune unexpected passed:\n${tuneRes.reportMarkdown}`);
+			assert.ok(tuneRes.reportMarkdown.includes("证据不足或未支持 3"), `tune missing unverified_semantic count:\n${tuneRes.reportMarkdown}`);
 
 			const testRes = await runEvalSuite({ suitesRoot, suite: "personal", split: "test", mode: "offline", runs: 1, jobs: 1, outputDir: testOut });
 			assert.equal(testRes.passed, 6, `test failed:\n${testRes.reportMarkdown}`);
@@ -401,10 +403,11 @@ arr: [1, "a: b", {k: true}]
 				/Refusing to overwrite/i,
 			);
 
-			// Regrade from saved traces.jsonl.
+			// Regrade from saved traces.jsonl matches identically.
 			const regradeOut = path.join(tmpRoot, "regrade-tune");
 			const rg = regradeFromTraces({ tracesPath: path.join(tuneOut, "traces.jsonl"), suitesRoot, outputDir: regradeOut });
-			assert.equal(rg.passed, 4);
+			assert.equal(rg.passed, 1);
+			assert.equal(rg.insufficientEvidence, 3);
 			assert.equal(rg.total, 4);
 
 			// From-trace draft must fail schema validation until human adds grading criteria!
@@ -574,6 +577,56 @@ arr: [1, "a: b", {k: true}]
 			assert.equal(s.includes("real.user@corp.com"), false);
 			assert.equal(s.includes("13812345678"), false);
 			assert.equal(s.includes("synthetic@example.test"), true);
+		});
+
+		await test("regression_v2_negation_equation_boundaries_dup_trace_ci_escape_schema", async () => {
+			// 1. "exception，无误，approved" must NOT bypass notContains via "无" inside "无误"
+			const t1 = validateTask({ id: "v2-n1", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "d.md", exists: true, notContains: ["approved"] } }] });
+			assert.ok(gradeRules(t1, minimalEvidence({ writeFiles: { "d.md": "exception，无误，approved" } })).errors.length > 0);
+
+			// 2. Unrelated equation "(提示1-1=0)" must NOT bypass notContains: ["400"]
+			const t2 = validateTask({ id: "v2-n2", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "r.md", exists: true, notContains: ["400"] } }] });
+			assert.ok(gradeRules(t2, minimalEvidence({ writeFiles: { "r.md": "应付总额400（提示1-1=0），参考320" } })).errors.length > 0);
+			// Direct subtraction operand "400 − 80 = 320" flags needsReview instead of silent pass
+			const subRes = gradeRules(t2, minimalEvidence({ writeFiles: { "r.md": "全量400−80=320，去重应付320" } }));
+			assert.equal(subRes.errors.length, 0);
+			assert.ok(subRes.needsReview.length >= 1);
+
+			// 3. Exact numeric & date boundaries (504000 != 50400; 2027-01-100 != 2027-01-10)
+			assert.equal(textMatchesToken("504000", "50400"), false);
+			assert.equal(textMatchesToken("50,400", "50400"), true);
+			assert.equal(textMatchesToken("2027-01-100", "2027-01-10"), false);
+			assert.equal(textMatchesToken("2027 年 1 月 10 日", "2027-01-10"), true);
+
+			// 4. Semantic-skipped task must NOT be counted as business PASS in regrade
+			const trTmp = path.join(tmpRoot, "sem-skip.jsonl");
+			const semRaw = { id: "sem-t1", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ file: { path: "a.md", exists: true } }], semantic: { rubric: "r", calibration: ["good", "bad"] } };
+			const semYaml = path.join(tmpRoot, "sem-t1.yaml");
+			fs.writeFileSync(semYaml, dumpYaml(semRaw), "utf8");
+			const trLine = JSON.stringify({ taskId: "sem-t1", index: 0, suite: "s", split: "test", evidence: minimalEvidence({ taskId: "sem-t1", writeFiles: { "a.md": "ok" } }), semantic: { status: "skipped", sameModelGrader: true } });
+			fs.writeFileSync(trTmp, `${trLine}\n`, "utf8");
+			const rgSem = regradeFromTraces({ tracesPath: trTmp, suitesRoot: tmpRoot, taskPath: semYaml, outputDir: path.join(tmpRoot, "out-sem") });
+			assert.equal(rgSem.passed, 0);
+			assert.equal(rgSem.insufficientEvidence, 1);
+
+			// 5. Duplicate trace entries MUST be rejected
+			const dupTmp = path.join(tmpRoot, "dup-tr.jsonl");
+			fs.writeFileSync(dupTmp, `${trLine}\n${trLine}\n`, "utf8");
+			assert.throws(() => regradeFromTraces({ tracesPath: dupTmp, suitesRoot: tmpRoot, taskPath: semYaml, outputDir: path.join(tmpRoot, "out-dup") }), /Duplicate trace entry/i);
+
+			// 6. k=1 pass1 and passK must match identically (value & CI)
+			const mk = (id: string, p: boolean) => ({ taskId: id, family: "f", category: "c", index: 0, mode: "live" as const, modelId: "m", passed: p, errored: false, label: p ? null : ("model" as const), actor: null, errors: [], semantic: { status: "skipped" as const, sameModelGrader: true }, diagnostics: { toolErrors: 0, recoveredToolErrors: 0, duplicateWrites: 0, questionCount: 0, delegationCount: 0, workerCount: 0, unapprovedExecutions: 0, crossRoleViolations: 0, repeatedFinalReplies: 0, inputBeforeChecked: 0, inputBeforeMissing: 0 }, durationMs: 10, usage: zeroUsage(), judgeUsage: zeroUsage() });
+			const m1 = computeMetrics([mk("a", true), mk("b", false), mk("c", true), mk("d", true)]);
+			assert.deepEqual(m1.pass1, m1.passK);
+
+			// 7. JSON-escaped Windows home path protection in sanitizeText & MeteredFetch
+			assert.equal(sanitizeText('{"p":"C:\\\\Users\\\\alice\\\\secret.txt"}').includes("alice"), false);
+			const mf = new MeteredFetch({ role: "agent", forbiddenSubstrings: ["C:\\Users\\alice"], baseFetch: (async () => new Response("{}", { status: 200 })) as typeof fetch });
+			await assert.rejects(() => mf.asFetch()("http://127.0.0.1:1/v1", { method: "POST", body: JSON.stringify({ path: "C:\\Users\\alice\\doc.txt" }) }), /privacy/i);
+
+			// 8. Nested unknown key inside expect.tool & completion.orderedCalls rejected
+			assert.throws(() => validateTask({ id: "v2-n8", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [{ tool: { tool: "file_read", badNested: 1 } }] }), /Unknown key/i);
+			assert.throws(() => validateTask({ id: "v2-n9", suite: "s", split: "test", category: "c", meta: { family: "f" }, turns: [{ user: "u" }], fixtures: {}, ownerPolicy: { default: "deny" }, expect: [], completion: { orderedCalls: [{ tool: "file_read", badNested: 1 }] } }), /Unknown key/i);
 		});
 
 		// 11. Metrics & attribution checks

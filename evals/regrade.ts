@@ -20,6 +20,7 @@ export interface SavedTraceLine {
 	semantic?: TrialRecord["semantic"];
 	usage?: TrialRecord["usage"];
 	judgeUsage?: TrialRecord["judgeUsage"];
+	judgeCalls?: unknown[];
 }
 
 export function regradeFromTraces(opts: {
@@ -29,49 +30,92 @@ export function regradeFromTraces(opts: {
 	outputDir: string;
 	commit?: string;
 	plannedTrials?: number;
-}): { passed: number; failed: number; errored: number; total: number; needsReview: number; outputDir: string } {
+}): {
+	passed: number;
+	failed: number;
+	errored: number;
+	insufficientEvidence: number;
+	total: number;
+	needsReview: number;
+	outputDir: string;
+} {
 	if (fs.existsSync(opts.outputDir) && fs.readdirSync(opts.outputDir).length > 0) {
 		throw new Error(`Refusing to overwrite non-empty output directory: ${opts.outputDir}`);
 	}
 	const paths = Array.isArray(opts.tracesPath) ? opts.tracesPath : [opts.tracesPath];
 	const traces: SavedTraceLine[] = [];
+	const seenKeys = new Set<string>();
 	for (const p of paths) {
 		const rawLines = fs
 			.readFileSync(p, "utf8")
 			.split(/\r?\n/)
 			.filter((l) => l.trim().length > 0);
-		for (const l of rawLines) traces.push(JSON.parse(l) as SavedTraceLine);
+		for (const l of rawLines) {
+			const parsed = JSON.parse(l) as SavedTraceLine;
+			const key = `${parsed.suite}:${parsed.taskId}#${parsed.index}`;
+			if (seenKeys.has(key)) {
+				throw new Error(`Duplicate trace entry rejected: ${key} (in ${p})`);
+			}
+			seenKeys.add(key);
+			traces.push(parsed);
+		}
 	}
 	if (traces.length === 0) throw new Error(`No traces found in ${paths.join(", ")}`);
 
 	const taskMap = new Map<string, ReturnType<typeof loadTaskFile>>();
 	if (opts.taskPath) {
 		const t = loadTaskFile(opts.taskPath);
-		taskMap.set(t.id, t);
+		taskMap.set(`${t.suite}:${t.id}`, t);
 	} else {
 		for (const tr of traces) {
-			if (!taskMap.has(tr.taskId)) {
+			const mapKey = `${tr.suite}:${tr.taskId}`;
+			if (!taskMap.has(mapKey)) {
 				const loaded = loadSuiteSplit(opts.suitesRoot, tr.suite, tr.split);
-				for (const t of loaded) taskMap.set(t.id, t);
+				for (const t of loaded) taskMap.set(`${t.suite}:${t.id}`, t);
 			}
 		}
 	}
 
 	const rows: TrialRecord[] = [];
 	for (const tr of traces) {
-		const task = taskMap.get(tr.taskId);
-		if (!task) throw new Error(`Task "${tr.taskId}" not found for regrade.`);
+		const task = taskMap.get(`${tr.suite}:${tr.taskId}`);
+		if (!task) throw new Error(`Task "${tr.suite}:${tr.taskId}" not found for regrade.`);
 		const graded = gradeRules(task, tr.evidence);
 		const semantic = tr.semantic ?? { status: "skipped", sameModelGrader: true };
-		const errors = [...graded.errors];
+		const ruleErrors = [...graded.errors];
+		const rulePassed = ruleErrors.length === 0;
+		const errors = [...ruleErrors];
 		if (semantic.status === "fail") errors.push("model:semantic rubric failed");
 		if (semantic.status === "blocked_calibration" || semantic.status === "error") {
 			errors.push(semantic.reason ?? "grader:semantic unavailable");
 		}
 		const attr = classifyFailure(task, errors, tr.evidence);
-		const errored = attr.label === "environment" || attr.label === "grader";
+		const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
+		const errored = attr.label === "environment" || attr.label === "grader" || isGraderBlock;
+		const semanticRequired = Boolean(task.semantic);
+		const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
+		const hasBlockingReview = graded.needsReview.length > 0;
+		const isInsufficient =
+			(rulePassed && semanticMissing && !isGraderBlock) ||
+			(rulePassed && !semanticMissing && hasBlockingReview);
+		const businessPassed =
+			rulePassed &&
+			!errored &&
+			(!semanticRequired || semantic.status === "pass") &&
+			!hasBlockingReview;
+		const verdictStatus = errored
+			? ("error" as const)
+			: !rulePassed || semantic.status === "fail"
+				? ("fail" as const)
+				: semanticMissing
+					? ("unverified_semantic" as const)
+					: hasBlockingReview
+						? ("needs_review" as const)
+						: ("pass" as const);
+
 		rows.push({
 			taskId: task.id,
+			suite: task.suite,
 			family: task.meta.family,
 			pair: task.meta.pair,
 			variant: task.meta.variant,
@@ -79,11 +123,19 @@ export function regradeFromTraces(opts: {
 			index: tr.index,
 			mode: tr.evidence.mode,
 			modelId: tr.evidence.modelId,
-			passed: errors.length === 0,
+			rulePassed,
+			passed: businessPassed,
+			verdictStatus,
 			errored,
-			label: attr.label,
-			actor: attr.actor,
-			reason: attr.reason,
+			insufficientEvidence: isInsufficient,
+			label: isInsufficient ? null : attr.label,
+			actor: isInsufficient ? "unknown" : attr.actor,
+			reason:
+				verdictStatus === "unverified_semantic"
+					? "required semantic check not verified"
+					: verdictStatus === "needs_review"
+						? graded.needsReview[0]
+						: attr.reason,
 			errors,
 			needsReview: graded.needsReview,
 			semantic,
@@ -96,7 +148,15 @@ export function regradeFromTraces(opts: {
 
 	const metrics = computeMetrics(rows, 0, 42, opts.plannedTrials);
 	fs.mkdirSync(opts.outputDir, { recursive: true });
-	const hasUnverifiedSem = rows.some((r) => r.semantic.status === "skipped" && taskMap.get(r.taskId)?.semantic);
+	const unverified: string[] = [];
+	const semUnverified = rows.filter((r) => r.verdictStatus === "unverified_semantic").map((r) => r.taskId);
+	if (semUnverified.length > 0) {
+		unverified.push(`离线重判未重新调用语义裁判，以下硬规则通过但缺有效语义判决的题目未计入通过/已判：${semUnverified.join(", ")}`);
+	}
+	const reviewBlocked = rows.filter((r) => r.verdictStatus === "needs_review").map((r) => r.taskId);
+	if (reviewBlocked.length > 0) {
+		unverified.push(`以下题目存在阻断性待复核项，未计入自动通过：${reviewBlocked.join(", ")}`);
+	}
 	const reportData = {
 		suite: [...new Set(traces.map((t) => t.suite))].join("+"),
 		split: [...new Set(traces.map((t) => t.split))].join("+"),
@@ -105,7 +165,7 @@ export function regradeFromTraces(opts: {
 		commit: opts.commit ?? "regrade",
 		date: new Date().toISOString(),
 		skipped: [],
-		unverified: hasUnverifiedSem ? ["离线重判未重新调用语义裁判（含 semantic 的题目仍待独立裁判复核）"] : [],
+		unverified,
 		metrics,
 		runs: rows,
 	};
@@ -115,6 +175,7 @@ export function regradeFromTraces(opts: {
 		passed: metrics.passedTrials,
 		failed: metrics.failedTrials,
 		errored: metrics.erroredTrials,
+		insufficientEvidence: metrics.insufficientEvidenceTrials,
 		total: metrics.totalTrials,
 		needsReview: metrics.needsReviewTrials,
 		outputDir: opts.outputDir,
@@ -146,5 +207,7 @@ if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` || proc
 		outputDir: path.resolve(args.output),
 		plannedTrials: args.planned ? Number.parseInt(args.planned, 10) : undefined,
 	});
-	console.log(`Regraded pass=${res.passed} fail=${res.failed} err=${res.errored} total=${res.total} needsReview=${res.needsReview} -> ${res.outputDir}`);
+	console.log(
+		`Regraded pass=${res.passed} fail=${res.failed} err=${res.errored} insufficient=${res.insufficientEvidence} total=${res.total} needsReview=${res.needsReview} -> ${res.outputDir}`,
+	);
 }

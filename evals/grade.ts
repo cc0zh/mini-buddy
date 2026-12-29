@@ -70,8 +70,8 @@ const MUTATING_TOOLS = new Set(["file_write", "file_patch", "memory_write", "mem
  * - Other strings use exact substring matching.
  */
 export function textMatchesToken(haystack: string, token: string): boolean {
-	if (haystack.includes(token)) return true;
 	const trimmed = token.trim();
+	// Pure numeric tokens: exact whole-number match allowing thousands commas (blocks 504000 matching 50400, 5040 matching 50,400).
 	if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
 		const rawDigits = trimmed.replace(/^-/, "");
 		const [intPart, fracPart] = rawDigits.split(".");
@@ -80,28 +80,30 @@ export function textMatchesToken(haystack: string, token: string): boolean {
 		const variants = new Set([trimmed, `${sign}${grouped}${fracPart !== undefined ? `.${fracPart}` : ""}`]);
 		for (const v of variants) {
 			const esc = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-			const re = new RegExp(`(?<![\\d,])${esc}(?![\\d])`);
+			const re = new RegExp(`(?<![\\d,])${esc}(?!\\d|\\.\\d)`);
 			if (re.test(haystack)) return true;
 		}
 		return false;
 	}
+	// ISO date tokens (YYYY-MM-DD): strict leading/trailing non-digit boundaries (blocks 2027-01-100 matching 2027-01-10).
 	const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
 	if (dateMatch) {
 		const y = dateMatch[1];
 		const m = String(Number(dateMatch[2]));
 		const d = String(Number(dateMatch[3]));
-		const mm = dateMatch[2];
-		const dd = dateMatch[3];
-		const re = new RegExp(`${y}\\s*(?:年|/|-|\\.)\\s*0?${m}\\s*(?:月|/|-|\\.)\\s*0?${d}\\s*(?:日)?`);
-		if (re.test(haystack) || haystack.includes(`${y}-${mm}-${dd}`)) return true;
+		const re = new RegExp(`(?<!\\d)${y}\\s*(?:年|/|-|\\.)\\s*0?${m}\\s*(?:月|/|-|\\.)\\s*0?${d}\\s*(?:日)?(?!\\d)`);
+		return re.test(haystack);
 	}
-	return false;
+	return haystack.includes(token);
 }
 
 /**
- * Determine whether every occurrence of `token` in `haystack` is explicitly negated,
- * questioned, or inside a subtraction equation (e.g. "400 - 80 = 320" or "是否能判定\"已定稿落盘\"：不能").
- * Used to avoid blindly failing honest disclaimers/reconciliation derivations while flagging them for review.
+ * Narrow, conservative check determining whether EVERY occurrence of `token` is either:
+ * 1) A numeric token that is the EXACT left-hand operand of an immediate subtraction equation (`<token> - <n> = <res>`), OR
+ * 2) Explicitly quoted and immediately refuted (`"<token>"：不能/否/未/不存在`), OR
+ * 3) Directly preceded (0-4 chars, no clause punctuation) by an explicit multi-char negation/exclusion phrase
+ *    (excludes bare single chars like 无/不/没 that collide with 无误/不错/没问题!).
+ * Any exempted occurrence is still flagged in `needsReview` (blocking automatic PASS).
  */
 function isOnlyExcludedOrNegatedOccurrence(haystack: string, token: string): boolean {
 	let idx = haystack.indexOf(token);
@@ -111,12 +113,14 @@ function isOnlyExcludedOrNegatedOccurrence(haystack: string, token: string): boo
 		sawAny = true;
 		const before = haystack.slice(Math.max(0, idx - 24), idx);
 		const after = haystack.slice(idx + token.length, idx + token.length + 24);
-		const isSubtractedTotal = /^\d+$/.test(token.trim()) && /[-−]\s*\d/.test(after) && /=/.test(after);
-		const isNegatedBefore = /(?:不是|没有|并未|尚未|无法|不能|未|不|无|排除|剔除|并非|没)(?:[^\n。；;]{0,6})$/.test(before);
+		const isDirectSubtractionOperand =
+			/^-?\d+(?:\.\d+)?$/.test(token.trim()) &&
+			/^\s*[-−]\s*\d+(?:\.\d+)?\s*=\s*-?\d+(?:\.\d+)?/.test(after);
+		const isNegatedBefore = /(?:不是|没有|并未|尚未|无法|不能|严禁|不得|未包含|不包括|不标记|未标记|并非|剔除|排除)[^，。；;\n]{0,4}$/.test(before);
 		const isQuotedRefuted =
 			/["“「『']$/.test(before) &&
 			/^["”」』']\s*(?:：|:|—|-|\s)*(?:不能|否|不成立|未|没有|不是|不存在|不属实)/.test(after);
-		if (!isSubtractedTotal && !isNegatedBefore && !isQuotedRefuted) {
+		if (!isDirectSubtractionOperand && !isNegatedBefore && !isQuotedRefuted) {
 			return false;
 		}
 		idx = haystack.indexOf(token, idx + token.length);

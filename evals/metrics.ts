@@ -11,8 +11,18 @@ import type { GradeResult } from "./grade.ts";
 import type { SemanticVerdict } from "./grader.ts";
 import type { UsageTotals } from "./model.ts";
 
+export type TrialVerdictStatus =
+	| "pass"
+	| "fail"
+	| "error"
+	| "unverified_semantic"
+	| "needs_review"
+	| "unsupported"
+	| "insufficient_evidence";
+
 export interface TrialRecord {
 	taskId: string;
+	suite?: string;
 	family: string;
 	pair?: string;
 	variant?: string;
@@ -20,10 +30,15 @@ export interface TrialRecord {
 	index: number;
 	mode: "live" | "offline-scripted";
 	modelId: string;
+	/** Hard rule pass (independent of semantic judge and blocking review flags). */
+	rulePassed?: boolean;
+	/** Full business pass: hard rules passed AND required semantic passed AND no blocking needsReview. */
 	passed: boolean;
+	/** Mutually exclusive classification status. */
+	verdictStatus?: TrialVerdictStatus;
 	/** True when trial crashed or hit environment/grader block (distinct from model failure). */
 	errored: boolean;
-	/** True when trial lacks sufficient evidence or offline script support (excluded from gradable denominator). */
+	/** True when trial lacks valid semantic verdict, has blocking needsReview, or lacks offline script support. */
 	insufficientEvidence?: boolean;
 	label: FailureLabel | null;
 	actor: string | null;
@@ -173,26 +188,34 @@ export function computeMetrics(
 
 	const rng = mulberry32(seed);
 	const draws = 1000;
-	const bootstrap = (samples: number[]): ScoreWithCI | null => {
-		if (samples.length === 0) return null;
-		const vals: number[] = [];
-		for (let i = 0; i < draws; i++) {
-			let sum = 0;
-			for (let j = 0; j < samples.length; j++) {
-				sum += samples[Math.floor(rng() * samples.length)];
-			}
-			vals.push(sum / samples.length);
-		}
-		vals.sort((a, b) => a - b);
-		const mean = samples.reduce((acc, s) => acc + s, 0) / samples.length;
-		return { value: mean, low: vals[24], high: vals[974] };
-	};
-
 	const p1Samples = [...gradableByTask.values()].map((group) => group.filter((r) => r.passed).length / group.length);
 	// For pass^k, strictly require ALL planned `maxK` trials to be present and gradable (never treat incomplete k as all-pass or all-fail).
 	const pkSamples = [...gradableByTask.values()]
 		.filter((group) => group.length === maxK)
 		.map((group) => (group.every((r) => r.passed) ? 1 : 0));
+
+	const drawIndices = (n: number): number[][] => {
+		const out: number[][] = [];
+		for (let i = 0; i < draws; i++) {
+			const batch: number[] = [];
+			for (let j = 0; j < n; j++) batch.push(Math.floor(rng() * n));
+			out.push(batch);
+		}
+		return out;
+	};
+	const bootstrapWithIndices = (samples: number[], indices: number[][]): ScoreWithCI | null => {
+		if (samples.length === 0) return null;
+		const vals = indices.map((batch) => batch.reduce((acc, idx) => acc + samples[idx], 0) / batch.length);
+		vals.sort((a, b) => a - b);
+		const mean = samples.reduce((acc, s) => acc + s, 0) / samples.length;
+		return { value: mean, low: vals[24], high: vals[974] };
+	};
+	// Reuse identical bootstrap draw indices when p1 & pk share the exact same balanced task set (e.g. k=1).
+	const sharedP1Indices = p1Samples.length > 0 ? drawIndices(p1Samples.length) : [];
+	const pkIndices =
+		pkSamples.length === p1Samples.length && balanced ? sharedP1Indices : pkSamples.length > 0 ? drawIndices(pkSamples.length) : [];
+	const pass1 = bootstrapWithIndices(p1Samples, sharedP1Indices);
+	const passK = bootstrapWithIndices(pkSamples, pkIndices);
 
 	const failures: Record<string, number> = {};
 	let passedTrials = 0;
@@ -260,8 +283,8 @@ export function computeMetrics(
 		insufficientEvidenceTrials,
 		untestedTasks,
 		needsReviewTrials,
-		pass1: bootstrap(p1Samples),
-		passK: bootstrap(pkSamples),
+		pass1,
+		passK,
 		failures,
 		avgDurationMs: Math.round(totalDurationMs / rows.length),
 		totalUsage,

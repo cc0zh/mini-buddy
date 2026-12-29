@@ -987,12 +987,7 @@ export async function runTaskInWorld(
 
 	const decisionInputs = buildDecisionInputChecks(task.inputBefore, world.modelCalls, world.observedDecisionCalls);
 
-	// Replace secretary exposure placeholder with actual observed secretary tools when available.
-	const observedSecTools = [...new Set(tools.filter((t) => t.role === "secretary").map((t) => t.toolName))].sort();
-	if (world.roleToolExposure.secretary?.includes("unknown_unintrospected") && observedSecTools.length > 0) {
-		world.roleToolExposure.secretary = observedSecTools;
-	}
-
+	// Keep roleToolExposure strictly as exposed tools (do NOT conflate invoked tools with exposed tools).
 	return {
 		taskId: task.id,
 		mode,

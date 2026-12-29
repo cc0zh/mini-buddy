@@ -241,8 +241,36 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const judgeUsage = summarizeUsage(judgeCalls);
 			const errored = attr.label === "environment" || attr.label === "grader";
 
+			const rulePassed = errors.length === 0;
+			const semanticRequired = Boolean(task.semantic);
+			const semanticMissing = semanticRequired && semantic.status !== "pass" && semantic.status !== "fail";
+			const hasBlockingReview = graded.needsReview.length > 0;
+			const isGraderBlock = semantic.status === "blocked_calibration" || semantic.status === "error";
+			const isInsufficient =
+				isUnsupportedOffline ||
+				(rulePassed && semanticMissing && !isGraderBlock) ||
+				(rulePassed && !semanticMissing && hasBlockingReview);
+			const businessPassed =
+				rulePassed &&
+				!isUnsupportedOffline &&
+				!isGraderBlock &&
+				(!semanticRequired || semantic.status === "pass") &&
+				!hasBlockingReview;
+			const verdictStatus = isUnsupportedOffline
+				? ("unsupported" as const)
+				: errored || isGraderBlock
+					? ("error" as const)
+					: !rulePassed || semantic.status === "fail"
+						? ("fail" as const)
+						: semanticMissing
+							? ("unverified_semantic" as const)
+							: hasBlockingReview
+								? ("needs_review" as const)
+								: ("pass" as const);
+
 			const record: TrialRecord = {
 				taskId: task.id,
+				suite: task.suite,
 				family: task.meta.family,
 				pair: task.meta.pair,
 				variant: task.meta.variant,
@@ -250,12 +278,20 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				index,
 				mode: isLive ? "live" : "offline-scripted",
 				modelId,
-				passed: errors.length === 0 && !isUnsupportedOffline,
-				errored: isUnsupportedOffline ? false : errored,
-				insufficientEvidence: isUnsupportedOffline,
-				label: isUnsupportedOffline ? "harness" : attr.label,
-				actor: isUnsupportedOffline ? "harness" : attr.actor,
-				reason: isUnsupportedOffline ? "offline script not implemented for task" : attr.reason,
+				rulePassed,
+				passed: businessPassed,
+				verdictStatus,
+				errored: isUnsupportedOffline ? false : errored || isGraderBlock,
+				insufficientEvidence: isInsufficient,
+				label: isUnsupportedOffline ? "harness" : isGraderBlock ? "grader" : isInsufficient ? null : attr.label,
+				actor: isUnsupportedOffline ? "harness" : isGraderBlock ? "harness" : isInsufficient ? "unknown" : attr.actor,
+				reason: isUnsupportedOffline
+					? "offline script not implemented for task"
+					: verdictStatus === "unverified_semantic"
+						? "required semantic check not verified"
+						: verdictStatus === "needs_review"
+							? graded.needsReview[0]
+							: attr.reason,
 				errors: isUnsupportedOffline ? [`harness:unsupported offline script (${task.scriptId ?? task.id})`] : errors,
 				needsReview: graded.needsReview,
 				semantic,
@@ -276,10 +312,18 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					semantic,
 					usage,
 					judgeUsage,
+					judgeCalls,
 				};
 				fs.appendFileSync(path.join(opts.outputDir, "traces.jsonl"), `${JSON.stringify(traceLine)}\n`, "utf8");
 			}
-			console.log(`[${isLive ? "live" : "offline"}] ${task.id}#${index} -> ${record.passed ? "PASS" : `${record.label ?? "FAIL"}: ${record.errors[0] ?? ""}`}`);
+			const tag = record.passed
+				? "PASS"
+				: record.verdictStatus === "unverified_semantic"
+					? "UNVERIFIED_SEMANTIC"
+					: record.verdictStatus === "needs_review"
+						? `NEEDS_REVIEW: ${record.needsReview?.[0] ?? ""}`
+						: `${record.label ?? "FAIL"}: ${record.errors[0] ?? ""}`;
+			console.log(`[${isLive ? "live" : "offline"}] ${task.id}#${index} -> ${tag}`);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			const isEnv = /timeout|budget|HTTP|ECONN|network/i.test(msg);
