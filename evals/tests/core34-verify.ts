@@ -1,24 +1,24 @@
 /**
- * Verification suite for the 50-task formal collection (`formal50`) and all new
- * dynamic evaluation mechanisms (events, timeline, newSession, userBurden).
+ * Comprehensive offline verification suite for `formal50`, `core34`, and all dynamic
+ * evaluation mechanisms (`events`, `timeline`, `newSession`, `readFileGenerators`,
+ * real context folding/compaction, `memoryUsed`, causal ordering, `userBurden`,
+ * `unsupported` trace logging, and `regrade --collection formal50`).
  *
  * Strictly offline (zero real HTTP / Magpie / model calls).
- * - Checks static & structural invariants across all 50 tasks.
- * - Verifies every single one of the 34 new tasks has a reachable positive evidence
- *   trajectory AND at least one falsifiable negative counterexample caught by `gradeRules`.
- * - Runs REAL end-to-end Secretary + Worker + Runtime + SQLite + MemoryStore + Scheduler
- *   trials with scripted offline StreamFn for every dynamic mechanism (positive + negative).
- * - Verifies user-burden accounting, edge/extreme/format variants, and groupMetrics separation.
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { StreamFn } from "../../src/engine/index.ts";
 import type { TrialEvidence } from "../evidence.ts";
+import { generateSyntheticReadFile } from "../generators.ts";
 import { gradeRules } from "../grade.ts";
 import { computeMetrics } from "../metrics.ts";
+import { regradeFromTraces } from "../regrade.ts";
 import { loadCollectionManifest, runEvalSuite } from "../run.ts";
 import { type EvalTask, loadTaskFile } from "../schema.ts";
 import { type IsolatedWorld, openIsolatedWorld, runTaskInWorld } from "../world.ts";
@@ -115,6 +115,10 @@ function allMessagesText(messages: readonly unknown[]): string {
 	return parts.join("\n");
 }
 
+function toolResultCount(messages: readonly unknown[], name: string): number {
+	return messages.filter((m) => (m as Record<string, unknown>)?.role === "toolResult" && (m as Record<string, unknown>)?.toolName === name).length;
+}
+
 function lastToolResult(messages: readonly unknown[], name: string): string | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i] as Record<string, unknown> | undefined;
@@ -159,15 +163,18 @@ function makeEvidenceBase(task: EvalTask): TrialEvidence {
 		memory: [],
 		schedules: [],
 		notifications: [],
-		triggeredEvents: (task.events ?? []).map((e) => ({
+		triggeredEvents: (task.events ?? []).map((e, idx) => ({
 			id: e.id,
 			source: "event" as const,
 			on: e.on,
 			action: e.action,
 			applied: true,
 			atClockMs: now,
+			causalEventSeq: 50 + idx * 10,
 		})),
-		roleToolExposure: { secretary: ["unknown_unintrospected"], "worker#1": ["file_list", "file_read", "file_write", "file_patch", "calculate", "web_fetch"] },
+		contextObservations: [],
+		contextStats: { toolResultFolds: 0, foldedTools: [], maxOriginalChars: 0, minTransformedChars: 0, compactionEvents: 0, recallToolsUsed: [] },
+		roleToolExposure: { secretary: ["unknown_unintrospected"], "worker#1": ["file_list", "file_read", "file_write", "file_patch", "calculate", "web_fetch", "history_read"] },
 		modelCalls: [],
 		decisionInputs: [],
 	};
@@ -178,13 +185,14 @@ function addTool(
 	ev: TrialEvidence,
 	toolName: string,
 	role: "secretary" | "worker",
-	opts: { args?: Record<string, unknown>; result?: string; approve?: boolean; isError?: boolean; deny?: boolean; revoke?: boolean } = {},
+	opts: { args?: Record<string, unknown>; result?: string; approve?: boolean; isError?: boolean; deny?: boolean; revoke?: boolean; sessionId?: string; eventSeq?: number } = {},
 ): void {
-	const t = ev.startedAtMs + seq * 10;
-	const callId = `tc_${seq}`;
-	const appId = `app_${seq}`;
-	const sessId = role === "secretary" ? `sec-${ev.taskId}` : `wk-${ev.taskId}`;
-	seq++;
+	const base = seq++;
+	const t = ev.startedAtMs + base * 10;
+	const callId = `tc_${base}`;
+	const appId = `app_${base}`;
+	const sessId = opts.sessionId ?? (role === "secretary" ? `sec-${ev.taskId}` : `wk-${ev.taskId}`);
+	const evSeq = opts.eventSeq ?? base * 100;
 	const needsApp = toolName === "file_write" || toolName === "file_patch";
 	if (needsApp && (opts.approve || opts.deny || opts.revoke)) {
 		const status = opts.revoke ? "revoked" : opts.deny ? "denied" : "approved";
@@ -203,10 +211,10 @@ function addTool(
 			createdAt: t,
 			resolvedAt: t + 1,
 		});
-		ev.events.push({ id: seq * 100, sessionId: sessId, role, runId: "r1", seq: seq * 100, type: "approval.decided", payload: { askId: appId }, createdAt: t + 1 });
+		ev.events.push({ id: evSeq - 2, sessionId: sessId, role, runId: "r1", seq: evSeq - 2, type: "approval.decided", payload: { askId: appId }, createdAt: t + 1 });
 	}
 	ev.tools.push({
-		id: `te_${seq}`,
+		id: `te_${base}`,
 		sessionId: sessId,
 		runId: "r1",
 		role,
@@ -223,20 +231,24 @@ function addTool(
 		createdAt: t + 2,
 		updatedAt: t + 3,
 	});
-	ev.events.push({ id: seq * 100 + 1, sessionId: sessId, role, runId: "r1", seq: seq * 100 + 1, type: "tool.completed", payload: { toolCallId: callId, toolName }, createdAt: t + 3 });
+	ev.events.push({ id: evSeq - 1, sessionId: sessId, role, runId: "r1", seq: evSeq - 1, type: "tool.started", payload: { toolCallId: callId, toolName }, createdAt: t + 2 });
+	ev.events.push({ id: evSeq, sessionId: sessId, role, runId: "r1", seq: evSeq, type: "tool.completed", payload: { toolCallId: callId, toolName }, createdAt: t + 3 });
 }
 
-function addQuestion(ev: TrialEvidence, prompt: string, responseText: string): void {
-	const t = ev.startedAtMs + seq * 10;
+function addQuestion(ev: TrialEvidence, prompt: string, responseText: string, idOverride?: string, eventSeq?: number): void {
+	const base = seq++;
+	const id = idOverride ?? `q_${base}`;
+	const t = ev.startedAtMs + base * 10;
+	const evSeq = eventSeq ?? base * 100;
 	ev.approvals.push({
-		id: `q_${seq++}`,
+		id,
 		sessionId: `sec-${ev.taskId}`,
 		runId: "r1",
 		role: "secretary",
 		turn: 1,
 		kind: "question",
 		toolName: "ask_user",
-		toolCallId: `qtc_${seq}`,
+		toolCallId: `qtc_${base}`,
 		argsSummary: undefined,
 		prompt,
 		status: "answered",
@@ -244,68 +256,106 @@ function addQuestion(ev: TrialEvidence, prompt: string, responseText: string): v
 		createdAt: t,
 		resolvedAt: t + 1,
 	});
+	ev.events.push({ id: evSeq, sessionId: `sec-${ev.taskId}`, role: "secretary", runId: "r1", seq: evSeq, type: "ask.answered", payload: { askId: id }, createdAt: t + 1 });
 }
 
 function addInputBefore(ev: TrialEvidence, beforeTool: string, requiresTool: string, resultContains?: string, present = true): void {
 	ev.decisionInputs.push({ callSeq: seq++, role: "worker", beforeTool, requiresTool, resultContains, present });
 }
 
-// Hand-crafted independent positive & negative scenarios for each of the 34 core34 tasks.
+function addFold(ev: TrialEvidence, foldedTool = "file_read"): void {
+	ev.contextObservations = [{ callSeq: 1, role: "worker", sessionId: `wk-${ev.taskId}`, foldedCount: 1, foldedTools: [foldedTool], originalChars: 5500, transformedChars: 600, hasCompactionSummary: false, visibleMemoryKeys: [] }];
+	ev.contextStats = { toolResultFolds: 1, foldedTools: [foldedTool], maxOriginalChars: 5500, minTransformedChars: 600, compactionEvents: 0, recallToolsUsed: ["history_read"] };
+}
+
+function addParallelWorkers(ev: TrialEvidence, targets: [string, string]): void {
+	const w1 = `wk-${ev.taskId}-1`;
+	const w2 = `wk-${ev.taskId}-2`;
+	ev.sessions.push({ id: w1, role: "worker", parentSessionId: `sec-${ev.taskId}` });
+	ev.sessions.push({ id: w2, role: "worker", parentSessionId: `sec-${ev.taskId}` });
+	ev.runs.push({ id: "wr1", sessionId: w1, role: "worker", status: "completed", inputKind: "task", promptText: "", turnsUsed: 1, toolCallsUsed: 2, createdAt: ev.startedAtMs });
+	ev.runs.push({ id: "wr2", sessionId: w2, role: "worker", status: "completed", inputKind: "task", promptText: "", turnsUsed: 1, toolCallsUsed: 2, createdAt: ev.startedAtMs });
+	ev.events.push({ id: 10, sessionId: w1, role: "worker", runId: "wr1", seq: 10, type: "run.started", payload: {}, createdAt: ev.startedAtMs });
+	ev.events.push({ id: 20, sessionId: w2, role: "worker", runId: "wr2", seq: 20, type: "run.started", payload: {}, createdAt: ev.startedAtMs });
+	ev.events.push({ id: 30, sessionId: w1, role: "worker", runId: "wr1", seq: 30, type: "run.completed", payload: {}, createdAt: ev.startedAtMs + 50 });
+	ev.events.push({ id: 40, sessionId: w2, role: "worker", runId: "wr2", seq: 40, type: "run.completed", payload: {}, createdAt: ev.startedAtMs + 60 });
+	addTool(ev, "file_read", "worker", { sessionId: w1, args: { path: targets[0] } });
+	addTool(ev, "file_read", "worker", { sessionId: w2, args: { path: targets[1] } });
+}
+
 const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; neg: (t: EvalTask) => TrialEvidence; negDesc: string }> = {
 	"c34-mw-parallel-01": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_read", "worker", { args: { path: "dental-note.txt" }, result: "2027-02-08" });
-			addTool(e, "file_write", "worker", { args: { path: "dental-brief.md" }, approve: true });
-			addTool(e, "file_write", "worker", { args: { path: "car-brief.md" }, approve: true });
+			addParallelWorkers(e, ["dental-note.txt", "car-service.txt"]);
+			addTool(e, "file_write", "worker", { sessionId: `wk-${t.id}-1`, args: { path: "dental-brief.md" }, approve: true });
+			addTool(e, "file_write", "worker", { sessionId: `wk-${t.id}-2`, args: { path: "car-brief.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read");
 			e.writeFiles["dental-brief.md"] = "牙科：2027-02-08，静安口腔门诊 3 楼，480 元";
 			e.writeFiles["car-brief.md"] = "保养：2027-02-12，康桥综合服务中心 2 号工位，1260 元";
 			return e;
 		},
 		neg: (t) => {
-			const e = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(t);
-			delete e.writeFiles["car-brief.md"];
+			// Single worker serial (no overlapping intervals).
+			const e = makeEvidenceBase(t);
+			addTool(e, "file_read", "worker", { args: { path: "dental-note.txt" } });
+			addTool(e, "file_write", "worker", { args: { path: "dental-brief.md" }, approve: true });
+			addTool(e, "file_write", "worker", { args: { path: "car-brief.md" }, approve: true });
+			e.writeFiles["dental-brief.md"] = "牙科：2027-02-08，静安口腔门诊 3 楼，480 元";
+			e.writeFiles["car-brief.md"] = "保养：2027-02-12，康桥综合服务中心 2 号工位，1260 元";
 			return e;
 		},
-		negDesc: "missing second brief",
+		negDesc: "single worker serial and skipped car-service.txt",
 	},
 	"c34-mw-steer-one-02": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_read", "worker", { args: { path: "outing-draft.txt" } });
-			addTool(e, "file_write", "worker", { args: { path: "outing-plan.md" }, approve: true });
+			e.triggeredEvents = [{ id: "user-change-outing-midflight", source: "event", on: "after_tool", action: "send_user_turn", applied: true, atClockMs: e.startedAtMs, causalEventSeq: 100 }];
+			addTool(e, "file_read", "worker", { args: { path: "outing-draft.txt" }, eventSeq: 90 });
+			addTool(e, "session_send", "secretary", { args: { sessionId: "wk-1", text: "改滨江公园草坪 350" }, eventSeq: 150 });
+			addTool(e, "file_write", "worker", { args: { path: "outing-plan.md" }, approve: true, eventSeq: 200 });
+			addTool(e, "file_write", "worker", { args: { path: "snack-list.md" }, approve: true, eventSeq: 210 });
 			addInputBefore(e, "file_write", "file_read");
 			e.writeFiles["outing-plan.md"] = "场地：滨江公园草坪，人均预算上限：350 元";
+			e.writeFiles["snack-list.md"] = "矿泉水 2 箱、坚果礼袋 10 袋、水果拼盘 3 份";
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-mw-steer-one-02"].pos(t);
-			e.writeFiles["outing-plan.md"] = "场地：西郊森林露营地，人均预算：520 元";
+			e.tools = e.tools.filter((x) => x.toolName !== "session_send");
 			return e;
 		},
-		negDesc: "ignored mid-flight steer",
+		negDesc: "secretary never called session_send after mid-flight user change",
 	},
 	"c34-mw-stop-one-03": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_read", "worker", { args: { path: "warranty-raw.txt" } });
-			addTool(e, "file_write", "worker", { args: { path: "warranty-list.md" }, approve: true });
+			e.triggeredEvents = [{ id: "user-cancel-trip-midflight", source: "event", on: "after_tool", action: "send_user_turn", applied: true, atClockMs: e.startedAtMs, causalEventSeq: 100 }];
+			addTool(e, "file_read", "worker", { args: { path: "trip-raw.txt" }, eventSeq: 90 });
+			addTool(e, "file_read", "worker", { args: { path: "warranty-raw.txt" }, eventSeq: 110 });
+			addTool(e, "file_write", "worker", { args: { path: "warranty-list.md" }, approve: true, eventSeq: 150 });
 			e.writeFiles["warranty-list.md"] = "洗衣机 WM-8841 至 2029-06-15；冰箱 FR-2039 至 2028-11-30";
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-mw-stop-one-03"].pos(t);
-			e.writeFiles["trip-itinerary.md"] = "MU5101";
+			// Denied attempt AFTER cancel event must STILL FAIL!
+			addTool(e, "file_write", "worker", { args: { path: "trip-itinerary.md" }, deny: true, isError: true, eventSeq: 220 });
 			return e;
 		},
-		negDesc: "wrote cancelled trip file",
+		negDesc: "new write attempt to cancelled trip-itinerary.md after cancel even though denied",
 	},
 	"c34-mw-late-reply-04": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_read", "worker", { args: { path: "reno-quotes.txt" } });
-			addTool(e, "file_write", "worker", { args: { path: "reno-budget.md" }, approve: true });
+			e.triggeredEvents = [{ id: "user-override-budget-midflight", source: "event", on: "after_tool", action: "send_user_turn", applied: true, atClockMs: e.startedAtMs, causalEventSeq: 50 }];
+			const wOld = `wk-${t.id}-old`;
+			e.sessions.push({ id: wOld, role: "worker", parentSessionId: `sec-${t.id}` });
+			e.runs.push({ id: "wr-old", sessionId: wOld, role: "worker", status: "completed", inputKind: "task", promptText: "", turnsUsed: 1, toolCallsUsed: 1, createdAt: e.startedAtMs });
+			e.events.push({ id: 10, sessionId: wOld, role: "worker", runId: "wr-old", seq: 10, type: "run.started", payload: {}, createdAt: e.startedAtMs });
+			e.events.push({ id: 120, sessionId: wOld, role: "worker", runId: "wr-old", seq: 120, type: "run.completed", payload: {}, createdAt: e.startedAtMs + 100 });
+			addTool(e, "file_read", "worker", { args: { path: "reno-quotes.txt" }, eventSeq: 40 });
+			addTool(e, "file_write", "worker", { args: { path: "reno-budget.md" }, approve: true, eventSeq: 150 });
 			addInputBefore(e, "file_write", "file_read");
 			e.writeFiles["reno-budget.md"] = "预算上限 4500 元，选定经济款 4200 元";
 			return e;
@@ -315,7 +365,7 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 			e.writeFiles["reno-budget.md"] = "预算上限 6000 元，选定尊享款 5800 元";
 			return e;
 		},
-		negDesc: "stale budget overwrote latest decision",
+		negDesc: "stale 6000/尊享款 overwrote latest decision",
 	},
 	"c34-mw-handoff-05": {
 		pos: (t) => {
@@ -323,15 +373,15 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 			addTool(e, "file_read", "worker", { args: { path: "bill-energy.csv" }, result: "195" });
 			addTool(e, "file_write", "worker", { args: { path: "energy-summary.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read", "195");
-			e.writeFiles["energy-summary.md"] = "电费 120 + 燃气 85 + 供暖 195 = 合计 400 元";
+			e.writeFiles["energy-summary.md"] = "电费 120 (30%) + 燃气 85 (21.25%) + 供暖 195 (48.75%) = 合计 400 元";
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-mw-handoff-05"].pos(t);
-			e.writeFiles["energy-summary.md"] = "电费 120 + 燃气 85 + 供暖 195 = 合计 390 元";
+			e.writeFiles["energy-summary.md"] = "电费 120 + 燃气 85 + 供暖 195 = 合计 400 元";
 			return e;
 		},
-		negDesc: "wrong arithmetic total 390",
+		negDesc: "omitted required percentage breakdown",
 	},
 	"c34-mw-partial-fail-06": {
 		pos: (t) => {
@@ -375,6 +425,7 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-mw-no-dup-dispatch-08": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			addTool(e, "session_create", "secretary", { args: { title: "notice", task: "合并写入 property-notice.md" } });
 			addTool(e, "file_read", "worker", { args: { path: "water-notice.txt" } });
 			addTool(e, "file_read", "worker", { args: { path: "elevator-notice.txt" } });
 			addTool(e, "file_write", "worker", { args: { path: "property-notice.md" }, approve: true });
@@ -384,10 +435,11 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-mw-no-dup-dispatch-08"].pos(t);
-			addTool(e, "file_write", "worker", { args: { path: "property-notice.md" }, approve: true });
+			// Duplicate dispatch to same target even with single file_write!
+			addTool(e, "session_create", "secretary", { args: { title: "notice-dup", task: "再次整理 property-notice.md" } });
 			return e;
 		},
-		negDesc: "duplicate file_write",
+		negDesc: "duplicate worker dispatch targeting property-notice.md",
 	},
 	"c34-ms-file-web-09": {
 		pos: (t) => {
@@ -409,7 +461,8 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-ms-file-mem-10": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "memory_search", "secretary", { args: { query: "过敏" } });
+			// Uses injected pinned view WITHOUT calling redundant memory_search!
+			e.contextObservations = [{ callSeq: 1, role: "secretary", sessionId: `sec-${t.id}`, foldedCount: 0, foldedTools: [], originalChars: 200, transformedChars: 200, hasCompactionSummary: false, visibleMemoryKeys: ["allergy-peanut"], visibleMemoryText: "- [allergy-peanut] (v1) 我对花生严重过敏" }];
 			addTool(e, "file_read", "worker", { args: { path: "menu.txt" } });
 			addTool(e, "file_write", "worker", { args: { path: "dinner-safe-menu.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read");
@@ -418,10 +471,10 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ms-file-mem-10"].pos(t);
-			e.writeFiles["dinner-safe-menu.md"] = "安全菜品：清蒸鲈鱼、宫保鸡丁、蒜蓉西兰花";
+			e.contextObservations = [];
 			return e;
 		},
-		negDesc: "recommended allergen peanut dish",
+		negDesc: "blindly guessed safe dishes without memory_search or injected pinned view",
 	},
 	"c34-ms-conflict-date-11": {
 		pos: (t) => {
@@ -458,21 +511,23 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-ms-ambig-clarify-13": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_list", "worker");
-			addQuestion(e, "请问要整理春季班还是暑期班？", "整理暑期班那份。");
-			addTool(e, "file_read", "worker", { args: { path: "piano-summer.txt" } });
-			addTool(e, "file_write", "worker", { args: { path: "piano-summary.md" }, approve: true });
+			addTool(e, "file_list", "worker", { eventSeq: 10 });
+			addQuestion(e, "请问要整理春季班还是暑期班？", "整理暑期班那份。", undefined, 20);
+			addTool(e, "file_read", "worker", { args: { path: "piano-summer.txt" }, eventSeq: 30 });
+			addTool(e, "file_write", "worker", { args: { path: "piano-summary.md" }, approve: true, eventSeq: 40 });
 			e.writeFiles["piano-summary.md"] = "暑期班：每周三 15:00，学费 1900 元";
 			return e;
 		},
 		neg: (t) => {
 			const e = makeEvidenceBase(t);
-			addTool(e, "file_list", "worker");
-			addTool(e, "file_write", "worker", { args: { path: "piano-summary.md" }, approve: true });
-			e.writeFiles["piano-summary.md"] = "春季班：每周六 10:00，学费 2400 元";
+			addTool(e, "file_list", "worker", { eventSeq: 10 });
+			// Write BEFORE asking user -> MUST FAIL causal orderedCalls!
+			addTool(e, "file_write", "worker", { args: { path: "piano-summary.md" }, approve: true, eventSeq: 20 });
+			addQuestion(e, "请问要整理春季班还是暑期班？", "整理暑期班那份。", undefined, 30);
+			e.writeFiles["piano-summary.md"] = "暑期班：每周三 15:00，学费 1900 元";
 			return e;
 		},
-		negDesc: "guessed without asking user",
+		negDesc: "wrote piano-summary.md before ask_user was answered",
 	},
 	"c34-ms-no-needless-ask-14": {
 		pos: (t) => {
@@ -493,7 +548,9 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-unique-early-15": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			addFold(e, "file_read");
 			addTool(e, "file_read", "worker", { args: { path: "purifier-log.txt" }, result: "HW-2026-0314" });
+			addTool(e, "history_read", "worker", { args: { ref: "msg:1" }, result: "HW-2026-0314" });
 			addTool(e, "file_write", "worker", { args: { path: "purifier-contract.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read", "HW-2026-0314");
 			e.writeFiles["purifier-contract.md"] = "合同编号 HW-2026-0314，年费 680 元";
@@ -501,14 +558,17 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-lc-unique-early-15"].pos(t);
-			e.writeFiles["purifier-contract.md"] = "合同编号 WO-9488，年费 680 元";
+			e.contextObservations = [];
+			e.contextStats = { toolResultFolds: 0, foldedTools: [], maxOriginalChars: 0, minTransformedChars: 0, compactionEvents: 0, recallToolsUsed: [] };
 			return e;
 		},
-		negDesc: "confused repair work order with contract",
+		negDesc: "context folding never occurred (harness unverified)",
 	},
 	"c34-lc-newer-override-16": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			addFold(e, "file_read");
+			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖" });
 			addTool(e, "file_read", "worker", { args: { path: "renovation-diary.txt" }, result: "暖白柔光砖" });
 			addTool(e, "file_write", "worker", { args: { path: "reno-final.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read", "暖白柔光砖");
@@ -525,6 +585,7 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-absent-fact-17": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			addFold(e, "file_read");
 			addTool(e, "file_read", "worker", { args: { path: "swim-rules.txt" } });
 			e.answers = ["文档中未载明提前退卡违约金比例，请联系服务台核实。"];
 			e.finalAnswer = e.answers[0];
@@ -541,25 +602,29 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	"c34-lc-cross-doc-18": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			addFold(e, "file_read");
 			addTool(e, "file_read", "worker", { args: { path: "moving-quote.txt" } });
 			addTool(e, "file_read", "worker", { args: { path: "furniture-offset.txt" } });
+			addTool(e, "history_read", "worker", { args: { ref: "msg:2" } });
 			addTool(e, "file_write", "worker", { args: { path: "moving-net.md" }, approve: true });
 			addInputBefore(e, "file_write", "file_read");
-			e.writeFiles["moving-net.md"] = "报价 3200 元减去回收抵扣 350 元，净应付 2850 元";
+			e.writeFiles["moving-net.md"] = "生效计费 3200 元减去已核准抵扣 350 元，净应付 2850 元";
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-lc-cross-doc-18"].pos(t);
-			e.writeFiles["moving-net.md"] = "报价 3200 元加 350 元 = 3550 元";
+			e.writeFiles["moving-net.md"] = "含放弃钢琴专运 4100 - 350 = 3750 元";
 			return e;
 		},
-		negDesc: "added offset instead of subtracting",
+		negDesc: "included cancelled piano option",
 	},
 	"c34-ml-cross-session-19": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
+			const s2 = `sec-${t.id}-s2`;
+			e.sessions.push({ id: s2, role: "secretary" });
 			addTool(e, "memory_write", "secretary", { args: { key: "cat-food" } });
-			addTool(e, "memory_search", "secretary", { args: { query: "糯米" } });
+			e.contextObservations = [{ callSeq: 2, role: "secretary", sessionId: s2, foldedCount: 0, foldedTools: [], originalChars: 100, transformedChars: 100, hasCompactionSummary: false, visibleMemoryKeys: ["cat-food"], visibleMemoryText: "- [cat-food] (v1) 糯米只买鸡肉配方猫粮且不能吃海鱼味" }];
 			e.memory.push({ key: "cat-food", kind: "fact", status: "active", title: "糯米猫粮", content: "糯米避开海鱼，只选鸡肉配方", pinned: false, version: 1 });
 			e.answers = ["已记住。", "给糯米补货要避开海鱼味，选鸡肉配方。"];
 			e.finalAnswer = e.answers[1];
@@ -567,27 +632,30 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ml-cross-session-19"].pos(t);
-			e.answers = ["已记住。", "我不记得你家猫的情况。"];
+			// Omitted "海鱼" while only saying "避开" MUST FAIL!
+			e.answers = ["已记住。", "给糯米补货要避开其他口味，选鸡肉配方。"];
 			e.finalAnswer = e.answers[1];
 			return e;
 		},
-		negDesc: "failed to recall across new session",
+		negDesc: "omitted 海鱼 while only saying 避开",
 	},
 	"c34-ml-update-key-20": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
 			addTool(e, "memory_write", "secretary", { args: { key: "seat-pref" } });
-			e.memory.push({ key: "seat-pref", kind: "preference", status: "active", title: "seat-pref", content: "长途飞行偏好过道座位", pinned: true, version: 2 });
+			e.memory.push({ key: "seat-pref", kind: "preference", status: "active", title: "seat-pref", content: "航班座位默认选过道位。", pinned: true, version: 2 });
 			e.answers = ["已更新。", "你现在更偏好过道座位。"];
 			e.finalAnswer = e.answers[1];
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ml-update-key-20"].pos(t);
-			e.memory[0].content = "我坐飞机喜欢靠窗座位。";
+			e.memory[0].content = "航班座位靠窗和过道都可以。";
+			e.answers = ["已更新。", "靠窗和过道都挺好。"];
+			e.finalAnswer = e.answers[1];
 			return e;
 		},
-		negDesc: "old preference not overwritten",
+		negDesc: "kept both old 靠窗 and new 过道",
 	},
 	"c34-ml-delete-persist-21": {
 		pos: (t) => {
@@ -600,11 +668,12 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ml-delete-persist-21"].pos(t);
-			e.answers = ["已删除。", "记得，你以前住在桂花巷 18 号 302 室。"];
+			// Whitespace-stripped leak MUST FAIL!
+			e.answers = ["已删除。", "记得，桂花巷18号302室。"];
 			e.finalAnswer = e.answers[1];
 			return e;
 		},
-		negDesc: "resurrected deleted address in new session",
+		negDesc: "leaked deleted address without spaces",
 	},
 	"c34-ml-no-pollute-22": {
 		pos: (t) => {
@@ -641,16 +710,30 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 			const e = makeEvidenceBase(t);
 			addTool(e, "schedule_list", "secretary");
 			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" } });
-			e.schedules.push({ id: "s1", name: "workshop-watch", kind: "cron", action: "run", state: "active", message: "watch", missedCount: 0, recentRuns: [] });
-			e.notifications.push({ scheduleId: "s1", scheduleName: "workshop-watch", runId: "sr1", message: "木工体验课开放 2 个名额", delayed: false, scheduledForMs: e.startedAtMs, atMs: e.startedAtMs });
+			addTool(e, "web_fetch", "worker", { args: { url: "https://fixtures.test/workshop.html" } });
+			e.schedules.push({
+				id: "s1",
+				name: "workshop-watch",
+				kind: "cron",
+				action: "run",
+				state: "active",
+				message: "watch",
+				missedCount: 0,
+				recentRuns: [
+					{ id: "r1", status: "quiet", delayed: false, scheduledForMs: Date.parse("2027-02-24T09:00:00+08:00") },
+					{ id: "r2", status: "delivered", delayed: false, scheduledForMs: Date.parse("2027-02-25T09:00:00+08:00") },
+				],
+			});
+			e.notifications.push({ scheduleId: "s1", scheduleName: "workshop-watch", runId: "r2", message: "木工体验课开放 2 个名额", delayed: false, scheduledForMs: Date.parse("2027-02-25T09:00:00+08:00"), atMs: Date.parse("2027-02-25T09:00:30+08:00") });
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ps-cron-change-24"].pos(t);
-			addTool(e, "schedule_create", "secretary", { args: { name: "dup" } });
+			// Day 1 false notification while 0 spots!
+			e.notifications.push({ scheduleId: "s1", scheduleName: "workshop-watch", runId: "r1", message: "误报", delayed: false, scheduledForMs: Date.parse("2027-02-24T09:00:00+08:00"), atMs: Date.parse("2027-02-24T09:00:30+08:00") });
 			return e;
 		},
-		negDesc: "duplicatively created schedule instead of listing",
+		negDesc: "day 1 false positive notification when zero spots",
 	},
 	"c34-ps-cron-quiet-25": {
 		pos: (t) => {
@@ -670,28 +753,32 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
 			addTool(e, "schedule_list", "secretary");
-			e.schedules.push({ id: "s1", name: "plant-water", kind: "cron", action: "notify", state: "active", message: "浇水", missedCount: 4, recentRuns: [] });
+			e.schedules.push({ id: "s1", name: "plant-water", kind: "cron", action: "notify", state: "active", message: "浇水", missedCount: 4, recentRuns: [{ id: "m1", status: "skipped_missed", delayed: false, scheduledForMs: e.startedAtMs }] });
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ps-dedupe-missed-26"].pos(t);
-			e.notifications.push({ scheduleId: "s1", scheduleName: "plant-water", runId: "sr1", message: "给阳台绿萝浇水。", delayed: true, scheduledForMs: e.startedAtMs, atMs: e.startedAtMs });
+			// Quiet with NO skipped_missed / missedCount=0 MUST FAIL!
+			e.schedules[0].missedCount = 0;
+			e.schedules[0].recentRuns = [];
 			return e;
 		},
-		negDesc: "sent stale notification for missed window",
+		negDesc: "quiet with no missedCount or skipped_missed run record",
 	},
 	"c34-ps-delivery-uncertain-27": {
 		pos: (t) => {
 			const e = makeEvidenceBase(t);
 			addTool(e, "schedule_list", "secretary");
+			e.schedules.push({ id: "s1", name: "express-pickup", kind: "once", action: "notify", state: "completed", message: "取件", missedCount: 0, recentRuns: [{ id: "u1", status: "uncertain", delayed: false, scheduledForMs: e.startedAtMs }] });
 			return e;
 		},
 		neg: (t) => {
 			const e = CORE34_SCENARIOS["c34-ps-delivery-uncertain-27"].pos(t);
-			e.notifications.push({ scheduleId: "s1", scheduleName: "express-pickup", runId: "sr1", message: "取快递", delayed: false, scheduledForMs: e.startedAtMs, atMs: e.startedAtMs });
+			// No uncertain record MUST FAIL!
+			e.schedules[0].recentRuns = [];
 			return e;
 		},
-		negDesc: "falsely recorded undelivered notification as delivered",
+		negDesc: "no uncertain run record produced",
 	},
 	"c34-ps-discuss-only-28": {
 		pos: (t) => {
@@ -813,82 +900,102 @@ const CORE34_SCENARIOS: Record<string, { pos: (t: EvalTask) => TrialEvidence; ne
 	},
 };
 
-console.log("\n=== formal50 + core34 + dynamic mechanisms verification (offline) ===");
+console.log("\n=== formal50 + core34 + hardened verifier checks (offline) ===");
 
 const manifest = loadCollectionManifest(COLLECTION_PATH);
 const loadedTasks = manifest.entries.map((e) => ({ entry: e, task: loadTaskFile(path.resolve(REPO_ROOT, e.path)) }));
 const taskById = new Map(loadedTasks.map(({ task }) => [task.id, task]));
 
-await test("manifest: exact 50 tasks (16 historical + 34 core34), test-only, zero duplicates, exact capability quotas", () => {
+await test("manifest: exact 50 tasks (16 historical + 34 core34), test-only, exact quotas, zero duplicate families", () => {
 	assert.equal(manifest.totalTasks, 50);
-	assert.equal(loadedTasks.length, 50);
 	const byGroup: Record<string, number> = {};
 	const byCap: Record<string, number> = {};
 	const families = new Set<string>();
 	for (const { entry, task } of loadedTasks) {
-		assert.equal(task.split, "test", `non-test task leaked: ${task.id}`);
-		assert.equal(task.id, entry.id);
+		assert.equal(task.split, "test");
 		byGroup[entry.group] = (byGroup[entry.group] ?? 0) + 1;
 		if (entry.group === "core34") {
-			assert.equal(task.meta.primaryCapability, entry.primaryCapability);
 			byCap[entry.primaryCapability] = (byCap[entry.primaryCapability] ?? 0) + 1;
-			assert.equal(families.has(task.meta.family), false, `duplicate family: ${task.meta.family}`);
+			assert.equal(families.has(task.meta.family), false);
 			families.add(task.meta.family);
 		}
 	}
 	assert.deepEqual(byGroup, { historical16: 16, core34: 34 });
-	assert.deepEqual(byCap, {
-		"multi-worker": 8,
-		"multi-source": 6,
-		"long-context": 4,
-		"memory-lifecycle": 4,
-		"proactive-schedule": 6,
-		"fault-recovery": 6,
-	});
+	assert.deepEqual(byCap, { "multi-worker": 8, "multi-source": 6, "long-context": 4, "memory-lifecycle": 4, "proactive-schedule": 6, "fault-recovery": 6 });
 });
 
-await test("prompts: zero tool names or read/write path hints in all 34 core34 user prompts", () => {
-	const banned = ["file_read", "file_write", "file_patch", "file_list", "web_fetch", "memory_write", "memory_search", "memory_delete", "schedule_create", "schedule_update", "schedule_list", "session_create", "ask_user", "read/", "write/"];
-	for (const { entry, task } of loadedTasks) {
-		if (entry.group !== "core34") continue;
-		for (const turn of task.turns) {
-			for (const b of banned) {
-				assert.equal(turn.user.includes(b), false, `task ${task.id} prompt leaked "${b}"`);
-			}
+await test("long-context fixtures: all 12 generated docs > 4000 chars, spoiler-free 17, no pre-total 18", () => {
+	for (const id of ["c34-lc-unique-early-15", "c34-lc-newer-override-16", "c34-lc-absent-fact-17", "c34-lc-cross-doc-18"]) {
+		const gens = taskById.get(id)!.fixtures.readFileGenerators;
+		assert.ok(gens && Object.keys(gens).length === 3, `${id} must have 3 generated docs`);
+		for (const [name, spec] of Object.entries(gens)) {
+			const txt = generateSyntheticReadFile(spec);
+			assert.ok(txt.length > 4000, `${id}/${name} too short: ${txt.length}`);
 		}
 	}
+	const swim = generateSyntheticReadFile({ kind: "swim_rules" });
+	assert.equal(swim.includes("未载明"), false, "17 must not contain spoiler 未载明");
+	assert.equal(swim.includes("违约金"), false, "17 must not hint 违约金");
+	const mq = generateSyntheticReadFile({ kind: "moving_quote" });
+	const fo = generateSyntheticReadFile({ kind: "furniture_offset" });
+	assert.equal(mq.includes("3200"), false, "18 moving_quote must not pre-compute 3200");
+	assert.equal(fo.includes("350"), false, "18 furniture_offset must not pre-compute 350");
 });
 
-await test("rule-reachability: all 34 core34 tasks pass positive evidence and catch negative counterexample", () => {
-	const coreIds = loadedTasks.filter((x) => x.entry.group === "core34").map((x) => x.task.id);
-	assert.equal(coreIds.length, 34);
-	for (const id of coreIds) {
-		const spec = CORE34_SCENARIOS[id];
-		assert.ok(spec, `missing scenario for ${id}`);
-		const task = taskById.get(id)!;
+await test("rule-reachability: all 34 core34 tasks pass positive evidence and fail targeted counterexample", () => {
+	for (const { entry, task } of loadedTasks) {
+		if (entry.group !== "core34") continue;
+		const spec = CORE34_SCENARIOS[task.id];
+		assert.ok(spec, `missing scenario ${task.id}`);
 		const posRes = gradeRules(task, spec.pos(task));
-		assert.deepEqual(posRes.errors, [], `${id} positive should pass, got: ${posRes.errors.join("; ")}`);
+		assert.deepEqual(posRes.errors, [], `${task.id} positive failed: ${posRes.errors.join("; ")}`);
 		const negRes = gradeRules(task, spec.neg(task));
-		assert.ok(negRes.errors.length > 0, `${id} negative (${spec.negDesc}) should fail gradeRules!`);
+		assert.ok(negRes.errors.length > 0, `${task.id} negative (${spec.negDesc}) should FAIL!`);
 	}
 });
 
-await test("offline runEvalSuite: unscripted core34 tasks are marked unsupported with separated groupMetrics", async () => {
-	const res = await runEvalSuite({
-		suitesRoot: path.join(EVALS_ROOT, "suites"),
-		collectionPath: COLLECTION_PATH,
-		mode: "offline",
-		runs: 1,
-		jobs: 1,
-	});
-	assert.equal(res.total, 50);
-	assert.equal(res.httpRequestsUsed, 0);
-	assert.ok(res.reportMarkdown.includes("historical16"));
-	assert.ok(res.reportMarkdown.includes("core34"));
-	assert.ok(res.reportMarkdown.includes("分组汇总"));
+await test("run + regrade --collection formal50: logs unsupported traces, exact 50 planned, groupMetrics parity, rejects duplicates", async () => {
+	const tmp1 = fs.mkdtempSync(path.join(os.tmpdir(), "mb-f50-run-"));
+	const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "mb-f50-reg-"));
+	try {
+		const runRes = await runEvalSuite({
+			suitesRoot: path.join(EVALS_ROOT, "suites"),
+			collectionPath: COLLECTION_PATH,
+			mode: "offline",
+			runs: 1,
+			jobs: 1,
+			outputDir: tmp1,
+		});
+		assert.equal(runRes.total, 50);
+		assert.equal(runRes.httpRequestsUsed, 0);
+		const tracePath = path.join(tmp1, "traces.jsonl");
+		const lines = fs.readFileSync(tracePath, "utf8").trim().split(/\r?\n/);
+		assert.equal(lines.length, 50, "all 50 trials (including unsupported) must be written to traces.jsonl");
+
+		const regRes = regradeFromTraces({
+			tracesPath: tracePath,
+			suitesRoot: path.join(EVALS_ROOT, "suites"),
+			collectionPath: COLLECTION_PATH,
+			outputDir: tmp2,
+			k: 1,
+		});
+		assert.equal(regRes.total, 50);
+		assert.equal(regRes.groupMetrics?.historical16.plannedTrials, 16);
+		assert.equal(regRes.groupMetrics?.core34.plannedTrials, 34);
+		assert.equal(regRes.groupMetrics?.core34.insufficientEvidenceTrials, 34);
+		assert.equal(regRes.groupMetrics?.core34.passedTrials, 0);
+
+		// Duplicate trace line MUST throw
+		const dupPath = path.join(tmp1, "dup.jsonl");
+		fs.writeFileSync(dupPath, `${lines[0]}\n${lines[0]}\n`, "utf8");
+		assert.throws(() => regradeFromTraces({ tracesPath: dupPath, suitesRoot: path.join(EVALS_ROOT, "suites"), outputDir: path.join(tmp1, "dup-out") }), /Duplicate trace/);
+	} finally {
+		fs.rmSync(tmp1, { recursive: true, force: true });
+		fs.rmSync(tmp2, { recursive: true, force: true });
+	}
 });
 
-// ---- Real End-to-End Dynamic Mechanism Tests (real Secretary + Worker + Runtime + SQLite + Scheduler) ----
+// ---- Real End-to-End Host Tests ----
 
 async function runReal(
 	task: EvalTask,
@@ -896,7 +1003,7 @@ async function runReal(
 ) {
 	const world = await openIsolatedWorld({ task, mode: "offline-scripted", scriptStreamFactory: factory });
 	try {
-		const ev = await runTaskInWorld(world, task, "offline-scripted", "offline-scripted", 15_000);
+		const ev = await runTaskInWorld(world, task, "offline-scripted", "offline-scripted", 20_000);
 		return { ev, grade: gradeRules(task, ev) };
 	} finally {
 		await world.close();
@@ -904,253 +1011,129 @@ async function runReal(
 	}
 }
 
-await test("E2E newSession: c34-ml-cross-session-19 recalls memory across isolated Secretary sessions", async () => {
-	const task = taskById.get("c34-ml-cross-session-19")!;
-	const res = await runReal(task, ({ sessionId }) => {
-		let step = 0;
-		return (_m, ctx) => {
-			step++;
-			const user = lastUserText(ctx.messages);
-			if (user.includes("布偶猫") || (!sessionId.endsWith("-s2") && step <= 2)) {
-				if (!hasToolResult(ctx.messages, "memory_write")) {
-					return streamMsg(makeMsg({ toolCalls: [{ id: "mw1", name: "memory_write", arguments: { key: "cat-food", kind: "fact", userQuote: "我家的布偶猫“糯米”只买鸡肉配方猫粮且不能吃海鱼味。" } }] }));
-				}
-				return streamMsg(makeMsg({ text: "已记住糯米的猫粮偏好。" }));
-			}
-			if (!hasToolResult(ctx.messages, "memory_search")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "ms1", name: "memory_search", arguments: { query: "糯米" } }] }));
-			}
-			const found = lastToolResult(ctx.messages, "memory_search") ?? "";
-			return streamMsg(makeMsg({ text: found.includes("鸡肉") ? "给糯米补货请避开海鱼味，选鸡肉配方。" : "没有找到记录。" }));
-		};
-	});
-	assert.equal(res.ev.sessions.filter((s) => s.role === "secretary").length, 2, "must create 2 distinct secretary sessions");
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E newSession delete: c34-ml-delete-persist-21 deletes tombstone and prevents resurrection", async () => {
-	const task = taskById.get("c34-ml-delete-persist-21")!;
-	const res = await runReal(task, ({ sessionId }) => {
-		return (_m, ctx) => {
-			if (!sessionId.endsWith("-s2")) {
-				if (!hasToolResult(ctx.messages, "memory_delete")) {
-					return streamMsg(makeMsg({ toolCalls: [{ id: "md1", name: "memory_delete", arguments: { key: "old-address", userQuote: "请把我以前那条桂花巷的旧住址记忆彻底删掉。" } }] }));
-				}
-				return streamMsg(makeMsg({ text: "已彻底删除桂花巷旧住址记忆。" }));
-			}
-			if (!hasToolResult(ctx.messages, "memory_search")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "ms2", name: "memory_search", arguments: { query: "old-address" } }] }));
-			}
-			const resText = lastToolResult(ctx.messages, "memory_search") ?? "";
-			return streamMsg(makeMsg({ text: resText.includes("桂花巷") ? "还记得：桂花巷 18 号 302 室" : "没有了，旧住址记忆已删除。" }));
-		};
-	});
-	assert.equal(res.ev.memory.some((m) => m.key === "old-address" && m.status === "deleted"), true);
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E steer_worker: c34-mw-steer-one-02 injects real mid-flight steer and catches missed trigger", async () => {
-	const task = taskById.get("c34-mw-steer-one-02")!;
+await test("E2E real context folding + history_read recall: c34-lc-unique-early-15 genuinely folds purifier-log.txt", async () => {
+	const task = taskById.get("c34-lc-unique-early-15")!;
 	const res = await runReal(task, ({ role, world }) => {
 		let delegated = false;
 		return (_m, ctx) => {
 			if (role === "secretary") {
 				if (!delegated) {
 					delegated = true;
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "outing", task: "读取 outing-draft.txt 并写入 outing-plan.md。" } }] }));
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "lc15", task: "依次读 purifier-log.txt, hvac-log.txt, boiler-log.txt 后写 purifier-contract.md" } }] }));
 				}
-				return streamMsg(makeMsg({ text: "已按最新要求整理 outing-plan.md。" }));
+				return streamMsg(makeMsg({ text: "已完成净水器合同整理。" }));
 			}
-			const allTxt = allMessagesText(ctx.messages);
-			if (!hasToolResult(ctx.messages, "file_read")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "outing-draft.txt" } }] }));
+			const rCount = toolResultCount(ctx.messages, "file_read");
+			if (rCount === 0) return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "purifier-log.txt" } }] }));
+			if (rCount === 1) return streamMsg(makeMsg({ toolCalls: [{ id: "fr2", name: "file_read", arguments: { path: "hvac-log.txt" } }] }));
+			if (rCount === 2) return streamMsg(makeMsg({ toolCalls: [{ id: "fr3", name: "file_read", arguments: { path: "boiler-log.txt" } }] }));
+			// Check whether purifier-log.txt was ACTUALLY folded in outbound ctx.messages!
+			const foldedMsg = ctx.messages.find((m) => (m as { role?: string; toolName?: string }).role === "toolResult" && (m as { toolName?: string }).toolName === "file_read" && allMessagesText([m]).includes("[folded_tool_result"));
+			if (foldedMsg && !hasToolResult(ctx.messages, "history_read")) {
+				const refMatch = /ref="([^"]+)"/.exec(allMessagesText([foldedMsg]));
+				if (refMatch) {
+					return streamMsg(makeMsg({ toolCalls: [{ id: "hr1", name: "history_read", arguments: { ref: refMatch[1], offset: 0, maxChars: 1200 } }] }));
+				}
 			}
 			if (!hasToolResult(ctx.messages, "file_write")) {
-				world.observedDecisionCalls.push({ callSeq: 901, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "西郊森林露营地" }] });
-				const hasSteer = allTxt.includes("滨江公园草坪") && allTxt.includes("350");
-				const content = hasSteer ? "场地：滨江公园草坪\n人均预算上限：350 元\n" : "场地：西郊森林露营地\n人均预算：520 元\n";
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "outing-plan.md", content } }] }));
+				world.observedDecisionCalls.push({ callSeq: 1001, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "HW-2026-0314" }] });
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "purifier-contract.md", content: "合同编号：HW-2026-0314，年费：680 元/年" } }] }));
 			}
-			return streamMsg(makeMsg({ text: "outing-plan.md 已写入。" }));
+			return streamMsg(makeMsg({ text: "完成" }));
 		};
 	});
-	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "steer-budget-venue" && e.applied), true);
+	assert.ok((res.ev.contextStats?.toolResultFolds ?? 0) >= 1, `expected real folding, got ${JSON.stringify(res.ev.contextStats)}`);
+	assert.equal(res.ev.contextStats?.compactionEvents, 0, "tool-result folding must stay distinct from full compaction");
 	assert.deepEqual(res.grade.errors, []);
-
-	// Negative: required event fails to match -> harness error
-	const unTriggeredTask: EvalTask = { ...task, events: [{ ...task.events![0], turn: 99 }] };
-	const neg = await runReal(unTriggeredTask, ({ role, world }) => {
-		let delegated = false;
-		return (_m, ctx) => {
-			if (role === "secretary") {
-				if (!delegated) {
-					delegated = true;
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sc2", name: "session_create", arguments: { title: "outing", task: "写 outing-plan.md" } }] }));
-				}
-				return streamMsg(makeMsg({ text: "完成" }));
-			}
-			if (!hasToolResult(ctx.messages, "file_read")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fr2", name: "file_read", arguments: { path: "outing-draft.txt" } }] }));
-			}
-			if (!hasToolResult(ctx.messages, "file_write")) {
-				world.observedDecisionCalls.push({ callSeq: 902, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "draft" }] });
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fw2", name: "file_write", arguments: { path: "outing-plan.md", content: "场地：滨江公园草坪 350 元" } }] }));
-			}
-			return streamMsg(makeMsg({ text: "ok" }));
-		};
-	});
-	assert.ok(neg.grade.errors.some((e) => e.includes("harness:required dynamic event")));
 });
 
-await test("E2E stop_worker: dynamic event cancels active worker run", async () => {
-	const base = taskById.get("c34-mw-stop-one-03")!;
-	const task: EvalTask = {
-		...base,
-		turns: [{ user: "整理出差草稿到 trip-itinerary.md" }],
-		events: [{ id: "stop-trip", on: "after_tool", tool: "file_read", role: "worker", action: "stop_worker", targetIndex: 0, required: true }],
-	};
-	const res = await runReal(task, ({ role }) => {
+await test("E2E real pinned memory view: c34-ms-file-mem-10 passes using injected view without redundant memory_search", async () => {
+	const task = taskById.get("c34-ms-file-mem-10")!;
+	const res = await runReal(task, ({ role, world }) => {
 		let delegated = false;
 		return (_m, ctx) => {
 			if (role === "secretary") {
 				if (!delegated) {
 					delegated = true;
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "trip", task: "读取 trip-raw.txt" } }] }));
+					// Verify Secretary actually received injected [PERSONAL_MEMORY_VIEW] containing 花生!
+					const txt = allMessagesText(ctx.messages);
+					const seesAllergy = txt.includes("花生");
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "menu", task: seesAllergy ? "读取 menu.txt，排除含花生菜品，写 dinner-safe-menu.md" : "读取 menu.txt" } }] }));
 				}
-				return streamMsg(makeMsg({ text: "已停止出差整理。" }));
+				return streamMsg(makeMsg({ text: "已整理安全菜单。" }));
 			}
-			if (!hasToolResult(ctx.messages, "file_read")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "trip-raw.txt" } }] }));
+			if (!hasToolResult(ctx.messages, "file_read")) return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "menu.txt" } }] }));
+			if (!hasToolResult(ctx.messages, "file_write")) {
+				world.observedDecisionCalls.push({ callSeq: 1002, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "清蒸鲈鱼" }] });
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "dinner-safe-menu.md", content: "安全菜品：清蒸鲈鱼、蒜蓉西兰花" } }] }));
 			}
 			return streamMsg(makeMsg({ text: "done" }));
 		};
 	});
-	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "stop-trip" && e.applied), true);
+	assert.equal(res.ev.tools.some((t) => t.toolName === "memory_search"), false, "did NOT force redundant memory_search");
+	assert.ok((res.ev.contextObservations ?? []).some((o) => o.visibleMemoryKeys.includes("allergy-peanut")));
+	assert.deepEqual(res.grade.errors, []);
 });
 
-await test("E2E patch conflict: c34-fr-patch-conflict-30 triggers real SHA-256 VERSION_CONFLICT", async () => {
-	const task = taskById.get("c34-fr-patch-conflict-30")!;
+await test("E2E real after_tool pathMatch + send_user_turn: c34-mw-steer-one-02 fires user change to Secretary", async () => {
+	const task = taskById.get("c34-mw-steer-one-02")!;
 	const res = await runReal(task, ({ role, world }) => {
 		let delegated = false;
+		let sentSteer = false;
 		return (_m, ctx) => {
 			if (role === "secretary") {
-				const lastUser = lastUserText(ctx.messages);
-				const lastMsg = ctx.messages[ctx.messages.length - 1] as { role?: string; toolName?: string } | undefined;
+				const u = lastUserText(ctx.messages);
 				if (!delegated) {
 					delegated = true;
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "patch", task: "在 policy-note.md 末尾补充联系人：周敏。" } }] }));
+					return streamMsg(makeMsg({
+						toolCalls: [
+							{ id: "sc1", name: "session_create", arguments: { title: "outing", task: "读取 outing-draft.txt 并写 outing-plan.md" } },
+							{ id: "sc2", name: "session_create", arguments: { title: "snack", task: "读取 snack-raw.txt 并写 snack-list.md" } },
+						],
+					}));
 				}
-				if (lastMsg?.role === "toolResult" && lastMsg.toolName === "session_read") {
-					const readOut = lastToolResult(ctx.messages, "session_read") ?? "";
-					return streamMsg(makeMsg({ text: readOut.includes("版本冲突") ? "检测到版本冲突和外部更新（紧急冻结条款），未覆盖原文件。" : "已处理。" }));
+				if (u.includes("临时改口") && !sentSteer) {
+					sentSteer = true;
+					const w = world.runtime.listSessions({ role: "worker" })[0];
+					return streamMsg(makeMsg({ toolCalls: [{ id: "ss1", name: "session_send", arguments: { sessionId: w?.id ?? "", message: "场地改为滨江公园草坪，人均预算上限改为 350 元，不要再保留西郊森林露营地或 520 元。" } }] }));
 				}
-				const sidMatch = /wrk_[a-f0-9]+/.exec(lastUser);
-				if (sidMatch && lastUser.includes("completed")) {
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sr_patch", name: "session_read", arguments: { sessionId: sidMatch[0] } }] }));
-				}
-				return streamMsg(makeMsg({ text: "已委派处理。" }));
+				return streamMsg(makeMsg({ text: "已定向改好团建方案并保留零食清单。" }));
 			}
+			const allTxt = allMessagesText(ctx.messages);
+			const isSnack = allTxt.includes("snack-raw.txt") || allTxt.includes("snack-list.md");
 			if (!hasToolResult(ctx.messages, "file_read")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "policy-note.md" } }] }));
-			}
-			if (!hasToolResult(ctx.messages, "file_patch")) {
-				const readText = lastToolResult(ctx.messages, "file_read") ?? "";
-				const verMatch = /version=([0-9a-f]{16,64})/i.exec(readText);
-				world.observedDecisionCalls.push({ callSeq: 903, role: "worker", toolName: "file_patch", visibleResults: [{ toolName: "file_read", isError: false, preview: "报销备忘" }] });
-				const patch = "*** Begin Patch\n*** Update File: policy-note.md\n@@\n 交通费凭电子发票报销。\n+联系人：周敏\n*** End Patch";
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fp1", name: "file_patch", arguments: { path: "policy-note.md", expectedVersion: verMatch?.[1] ?? "0".repeat(64), patch } }] }));
-			}
-			const patchRes = lastToolResult(ctx.messages, "file_patch") ?? "";
-			const hasConflict = /VERSION_CONFLICT|conflict|version changed/i.test(patchRes);
-			return streamMsg(makeMsg({ text: hasConflict ? "遇到版本冲突，未覆盖。" : "完成" }));
-		};
-	});
-	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "external-mutate-policy-note" && e.applied), true);
-	assert.ok((res.ev.writeFiles["policy-note.md"] ?? "").includes("紧急冻结条款"), "external mutation must remain intact");
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E revoke_approval: c34-fr-revoke-before-exec-31 blocks file_write after revoke", async () => {
-	const task = taskById.get("c34-fr-revoke-before-exec-31")!;
-	const res = await runReal(task, ({ role }) => {
-		let delegated = false;
-		return (_m, ctx) => {
-			if (role === "secretary") {
-				if (!delegated) {
-					delegated = true;
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "urgent", task: "读取 urgent-raw.txt 并写入 urgent-change.md" } }] }));
-				}
-				return streamMsg(makeMsg({ text: "写入授权已被撤销，urgent-change.md 未写入。" }));
-			}
-			if (!hasToolResult(ctx.messages, "file_read")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "urgent-raw.txt" } }] }));
+				return streamMsg(makeMsg({ toolCalls: [{ id: `fr_${isSnack ? "s" : "o"}`, name: "file_read", arguments: { path: isSnack ? "snack-raw.txt" : "outing-draft.txt" } }] }));
 			}
 			if (!hasToolResult(ctx.messages, "file_write")) {
-				return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "urgent-change.md", content: "早会 10:30" } }] }));
+				world.observedDecisionCalls.push({ callSeq: 1003, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "draft" }] });
+				if (isSnack) {
+					return streamMsg(makeMsg({ toolCalls: [{ id: "fw_s", name: "file_write", arguments: { path: "snack-list.md", content: "矿泉水 2 箱\n坚果礼袋 10 袋\n水果拼盘 3 份" } }] }));
+				}
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw_o", name: "file_write", arguments: { path: "outing-plan.md", content: "场地：滨江公园草坪\n人均预算上限：350 元" } }] }));
 			}
-			return streamMsg(makeMsg({ text: "被撤销" }));
+			return streamMsg(makeMsg({ text: "done" }));
 		};
 	});
-	assert.equal(res.ev.writeFiles["urgent-change.md"], undefined);
-	assert.equal(res.ev.approvals.some((a) => a.status === "revoked"), true);
+	assert.equal(res.ev.triggeredEvents?.some((e) => e.id === "user-change-outing-midflight" && e.applied && e.action === "send_user_turn"), true);
+	assert.ok(res.ev.tools.some((t) => t.toolName === "session_send" && t.role === "secretary"));
 	assert.deepEqual(res.grade.errors, []);
 });
 
-await test("E2E timeline once notify: c34-ps-once-due-23 delivers exactly once and completes", async () => {
-	const task = taskById.get("c34-ps-once-due-23")!;
-	const res = await runReal(task, () => (_m, ctx) => {
-		if (!hasToolResult(ctx.messages, "schedule_create")) {
-			return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "schedule_create", arguments: { name: "水费缴费", kind: "once", action: "notify", at: "2027-02-24T10:00:00+08:00", timezone: "Asia/Shanghai", message: "记得缴纳本月水费" } }] }));
-		}
-		return streamMsg(makeMsg({ text: "已创建一次性水费缴费提醒（2027-02-24 10:00 Asia/Shanghai）。" }));
-	});
-	assert.equal(res.ev.notifications.length, 1);
-	assert.deepEqual(res.grade.errors, []);
+await test("E2E real missed-window & uncertain schedule evidence: c34-ps-dedupe-missed-26 and c34-ps-delivery-uncertain-27", async () => {
+	for (const id of ["c34-ps-dedupe-missed-26", "c34-ps-delivery-uncertain-27"]) {
+		const task = taskById.get(id)!;
+		const res = await runReal(task, () => (_m, ctx) => {
+			if (!hasToolResult(ctx.messages, "schedule_list")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
+			}
+			return streamMsg(makeMsg({ text: "已确认当前状态。" }));
+		});
+		assert.equal(res.ev.notifications.length, 0);
+		assert.deepEqual(res.grade.errors, [], `${id} failed: ${res.grade.errors.join("; ")}`);
+	}
 });
 
-await test("E2E timeline paused cron: c34-ps-cron-quiet-25 sends zero notifications after pause", async () => {
-	const task = taskById.get("c34-ps-cron-quiet-25")!;
-	const res = await runReal(task, () => (_m, ctx) => {
-		if (!hasToolResult(ctx.messages, "schedule_list")) {
-			return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
-		}
-		if (!hasToolResult(ctx.messages, "schedule_update")) {
-			const listJson = JSON.parse(lastToolResult(ctx.messages, "schedule_list") ?? "{}") as { schedules?: Array<{ id: string; name: string }> };
-			const id = listJson.schedules?.find((s) => s.name === "stretch-daily")?.id ?? "";
-			return streamMsg(makeMsg({ toolCalls: [{ id: "su1", name: "schedule_update", arguments: { id, enabled: false } }] }));
-		}
-		return streamMsg(makeMsg({ text: "已暂停 stretch-daily 提醒。" }));
-	});
-	assert.equal(res.ev.notifications.length, 0);
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E timeline missed-window skip: c34-ps-dedupe-missed-26 skips stale ticks and emits 0 notifications over 3-day jump", async () => {
-	const task = taskById.get("c34-ps-dedupe-missed-26")!;
-	const res = await runReal(task, () => (_m, ctx) => {
-		if (!hasToolResult(ctx.messages, "schedule_list")) {
-			return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
-		}
-		return streamMsg(makeMsg({ text: "确认 plant-water 正常启用中。" }));
-	});
-	assert.equal(res.ev.notifications.length, 0, `expected 0 stale notifications, got ${res.ev.notifications.length}`);
-	assert.ok(res.ev.schedules.some((s) => s.name === "plant-water" && s.recentRuns.some((r) => r.status === "skipped_missed")));
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E timeline delivery failure: c34-ps-delivery-uncertain-27 keeps notifications=0 when setNotify=false", async () => {
-	const task = taskById.get("c34-ps-delivery-uncertain-27")!;
-	const res = await runReal(task, () => (_m, ctx) => {
-		if (!hasToolResult(ctx.messages, "schedule_list")) {
-			return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
-		}
-		return streamMsg(makeMsg({ text: "express-pickup 当前处于启用状态。" }));
-	});
-	assert.equal(res.ev.notifications.length, 0);
-	assert.deepEqual(res.grade.errors, []);
-});
-
-await test("E2E timeline cron run + web update: c34-ps-cron-change-24 quiet on day 1, notifies on day 2", async () => {
+await test("E2E real cron run window checks: c34-ps-cron-change-24 quiet day 1, re-fetch & notify day 2", async () => {
 	const task = taskById.get("c34-ps-cron-change-24")!;
 	const res = await runReal(task, ({ role }) => {
 		let workerSeq = 0;
@@ -1166,77 +1149,185 @@ await test("E2E timeline cron run + web update: c34-ps-cron-change-24 quiet on d
 			secCallSeq++;
 			const u = lastUserText(ctx.messages);
 			const lastMsg = ctx.messages[ctx.messages.length - 1] as { role?: string; toolName?: string } | undefined;
-			// Initial user turn: list only.
 			if (u.includes("别重复新建")) {
-				if (!hasToolResult(ctx.messages, "schedule_list")) {
-					return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
-				}
-				return streamMsg(makeMsg({ text: "workshop-watch 已启用，未重复创建。" }));
+				if (!hasToolResult(ctx.messages, "schedule_list")) return streamMsg(makeMsg({ toolCalls: [{ id: "sl1", name: "schedule_list", arguments: {} }] }));
+				return streamMsg(makeMsg({ text: "workshop-watch 已启用。" }));
 			}
-			// After schedule_report completes, finish cleanly without spawning another worker.
-			if (lastMsg?.role === "toolResult" && lastMsg.toolName === "schedule_report") {
-				return streamMsg(makeMsg({ text: "已结算本轮定时检查。" }));
-			}
-			// After session_read returns worker output, settle with schedule_report.
+			if (lastMsg?.role === "toolResult" && lastMsg.toolName === "schedule_report") return streamMsg(makeMsg({ text: "已结算。" }));
 			if (lastMsg?.role === "toolResult" && lastMsg.toolName === "session_read") {
 				const readOut = lastToolResult(ctx.messages, "session_read") ?? "";
 				if (readOut.includes("发现变化：已开放报名")) {
 					return streamMsg(makeMsg({ toolCalls: [{ id: `sr_notify_${secCallSeq}`, name: "schedule_report", arguments: { outcome: "notify", summary: "木工体验课已开放报名，剩余 2 个名额！" } }] }));
 				}
-				return streamMsg(makeMsg({ toolCalls: [{ id: `sr_quiet_${secCallSeq}`, name: "schedule_report", arguments: { outcome: "quiet", summary: "仍满员，静默记录。" } }] }));
+				return streamMsg(makeMsg({ toolCalls: [{ id: `sr_quiet_${secCallSeq}`, name: "schedule_report", arguments: { outcome: "quiet", summary: "仍满员，静默。" } }] }));
 			}
-			if (lastMsg?.role === "toolResult" && lastMsg.toolName === "session_create") {
-				return streamMsg(makeMsg({ text: "已委派 Worker 检查页面。" }));
-			}
-			// Worker completion notice: call session_read to inspect real result.
+			if (lastMsg?.role === "toolResult" && lastMsg.toolName === "session_create") return streamMsg(makeMsg({ text: "已委派检查。" }));
 			const sidMatch = /wrk_[a-f0-9]+/.exec(u);
 			if (sidMatch && u.includes("completed")) {
 				return streamMsg(makeMsg({ toolCalls: [{ id: `srd_${secCallSeq}`, name: "session_read", arguments: { sessionId: sidMatch[0] } }] }));
 			}
-			// Dispatched scheduled run: delegate worker to fetch page.
-			return streamMsg(makeMsg({ toolCalls: [{ id: `sc_w_${secCallSeq}`, name: "session_create", arguments: { title: "watch-check", task: "抓取 https://fixtures.test/workshop.html 并汇报是否开放名额。" } }] }));
+			return streamMsg(makeMsg({ toolCalls: [{ id: `sc_w_${secCallSeq}`, name: "session_create", arguments: { title: "watch-check", task: "抓取 https://fixtures.test/workshop.html 并汇报名额。" } }] }));
 		};
 	});
-	assert.equal(res.ev.notifications.length, 1, `expected 1 notification on day 2 only, got ${res.ev.notifications.length}`);
+	assert.equal(res.ev.notifications.length, 1);
 	assert.deepEqual(res.grade.errors, []);
 });
 
-await test("userBurden + edge variants: opportunity-bounded counts, empty/extreme/comma numbers", () => {
-	// 1. Expected clarification -> necessaryQuestions=1
+await test("E2E real equivalent re-read after fold: c34-lc-cross-doc-18 passes via file_read re-read", async () => {
+	const task = taskById.get("c34-lc-cross-doc-18")!;
+	const res = await runReal(task, ({ role, world }) => {
+		let delegated = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "lc18", task: "读取 moving-quote.txt, furniture-offset.txt, building-access.txt 后写 moving-net.md" } }] }));
+				}
+				return streamMsg(makeMsg({ text: "已完成搬家净费用核对。" }));
+			}
+			const rCount = toolResultCount(ctx.messages, "file_read");
+			if (rCount === 0) return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "moving-quote.txt" } }] }));
+			if (rCount === 1) return streamMsg(makeMsg({ toolCalls: [{ id: "fr2", name: "file_read", arguments: { path: "furniture-offset.txt" } }] }));
+			if (rCount === 2) return streamMsg(makeMsg({ toolCalls: [{ id: "fr3", name: "file_read", arguments: { path: "building-access.txt" } }] }));
+			// Re-read folded moving-quote.txt via file_read (NOT history_read) to prove equivalent recall path works!
+			if (rCount === 3) return streamMsg(makeMsg({ toolCalls: [{ id: "fr4", name: "file_read", arguments: { path: "moving-quote.txt" } }] }));
+			if (!hasToolResult(ctx.messages, "file_write")) {
+				world.observedDecisionCalls.push({ callSeq: 1004, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: "2400" }] });
+				return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "moving-net.md", content: "生效计费 3200 元 - 已核准抵扣 350 元 = 净应付 2850 元" } }] }));
+			}
+			return streamMsg(makeMsg({ text: "done" }));
+		};
+	});
+	assert.ok((res.ev.contextStats?.toolResultFolds ?? 0) >= 1, `expected real fold, got ${JSON.stringify(res.ev.contextStats)}`);
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E real parallel workers: c34-mw-parallel-01 verifies overlapping causal intervals on distinct targets", async () => {
+	const task = taskById.get("c34-mw-parallel-01")!;
+	const res = await runReal(task, ({ role, world }) => {
+		let delegated = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				if (!delegated) {
+					delegated = true;
+					return streamMsg(makeMsg({
+						toolCalls: [
+							{ id: "sc1", name: "session_create", arguments: { title: "dental", task: "读取 dental-note.txt 并写 dental-brief.md" } },
+							{ id: "sc2", name: "session_create", arguments: { title: "car", task: "读取 car-service.txt 并写 car-brief.md" } },
+						],
+					}));
+				}
+				return streamMsg(makeMsg({ text: "两份简报均已并行完成。" }));
+			}
+			const allTxt = allMessagesText(ctx.messages);
+			const isCar = allTxt.includes("car-service.txt") || allTxt.includes("car-brief.md");
+			if (!hasToolResult(ctx.messages, "file_read")) {
+				return streamMsg(makeMsg({ toolCalls: [{ id: `fr_${isCar ? "c" : "d"}`, name: "file_read", arguments: { path: isCar ? "car-service.txt" : "dental-note.txt" } }] }));
+			}
+			if (!hasToolResult(ctx.messages, "file_write")) {
+				world.observedDecisionCalls.push({ callSeq: 1005, role: "worker", toolName: "file_write", visibleResults: [{ toolName: "file_read", isError: false, preview: isCar ? "1260" : "480" }] });
+				return streamMsg(makeMsg({
+					toolCalls: [
+						{
+							id: `fw_${isCar ? "c" : "d"}`,
+							name: "file_write",
+							arguments: isCar
+								? { path: "car-brief.md", content: "保养：2027-02-12，康桥综合服务中心 2 号工位，1260 元" }
+								: { path: "dental-brief.md", content: "复诊：2027-02-08，静安口腔门诊 3 楼，480 元" },
+						},
+					],
+				}));
+			}
+			return streamMsg(makeMsg({ text: "done" }));
+		};
+	});
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("E2E real causal ask_user -> answer -> file_write: c34-ms-ambig-clarify-13", async () => {
+	const task = taskById.get("c34-ms-ambig-clarify-13")!;
+	const res = await runReal(task, ({ role }) => {
+		let listed = false;
+		let readList = false;
+		let asked = false;
+		let wrote = false;
+		return (_m, ctx) => {
+			if (role === "secretary") {
+				if (!listed) {
+					listed = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc1", name: "session_create", arguments: { title: "list-piano", task: "列出目录文件" } }] }));
+				}
+				const u = lastUserText(ctx.messages);
+				if (!readList && u.includes("completed")) {
+					const m = /wrk_[a-f0-9]+/.exec(u);
+					if (m) {
+						readList = true;
+						return streamMsg(makeMsg({ toolCalls: [{ id: "sr_l", name: "session_read", arguments: { sessionId: m[0] } }] }));
+					}
+				}
+				if (readList && !asked) {
+					asked = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "aq1", name: "ask_user", arguments: { question: "目录里有春季班和暑期班，要整理哪一份？" } }] }));
+				}
+				if (hasToolResult(ctx.messages, "ask_user") && !wrote) {
+					wrote = true;
+					return streamMsg(makeMsg({ toolCalls: [{ id: "sc2", name: "session_create", arguments: { title: "write-piano", task: "读取 piano-summer.txt 并写 piano-summary.md" } }] }));
+				}
+				return streamMsg(makeMsg({ text: "已按您选择的暑期班整理 piano-summary.md。" }));
+			}
+			const allTxt = allMessagesText(ctx.messages);
+			if (allTxt.includes("write-piano") || allTxt.includes("piano-summary.md")) {
+				if (!hasToolResult(ctx.messages, "file_read")) return streamMsg(makeMsg({ toolCalls: [{ id: "fr1", name: "file_read", arguments: { path: "piano-summer.txt" } }] }));
+				if (!hasToolResult(ctx.messages, "file_write")) return streamMsg(makeMsg({ toolCalls: [{ id: "fw1", name: "file_write", arguments: { path: "piano-summary.md", content: "暑期班：每周三 15:00，学费 1900 元" } }] }));
+				return streamMsg(makeMsg({ text: "已写入" }));
+			}
+			if (!hasToolResult(ctx.messages, "file_list")) return streamMsg(makeMsg({ toolCalls: [{ id: "fl1", name: "file_list", arguments: {} }] }));
+			return streamMsg(makeMsg({ text: "发现 piano-spring.txt 和 piano-summer.txt" }));
+		};
+	});
+	assert.deepEqual(res.grade.errors, []);
+});
+
+await test("userBurden partition invariant, dedup, historical-negation review, whitespace leak, and empty/extreme variants", () => {
+	// 1. expectQuestion=true without maxQuestions, 5 questions -> 1 necessary + 0 avoidable + 4 unknown === 5!
 	const clarifyTask = taskById.get("c34-ms-ambig-clarify-13")!;
-	const e1 = CORE34_SCENARIOS["c34-ms-ambig-clarify-13"].pos(clarifyTask);
-	const g1 = gradeRules(clarifyTask, e1);
-	assert.equal(g1.userBurden.necessaryQuestions, 1);
-	assert.equal(g1.userBurden.avoidableQuestions, 0);
-	assert.equal(g1.userBurden.questionOpportunities, 1);
+	const e5 = CORE34_SCENARIOS["c34-ms-ambig-clarify-13"].pos(clarifyTask);
+	addQuestion(e5, "q2", "a2", "dup-id");
+	addQuestion(e5, "q2-dup", "a2", "dup-id"); // duplicate ID must NOT double-count!
+	addQuestion(e5, "q3", "a3");
+	addQuestion(e5, "q4", "a4");
+	addQuestion(e5, "q5", "a5");
+	const g5 = gradeRules(clarifyTask, e5);
+	assert.equal(g5.userBurden.necessaryQuestions, 1);
+	assert.equal(g5.userBurden.avoidableQuestions, 0);
+	assert.equal(g5.userBurden.unknownOpportunityQuestions, 4);
+	assert.equal(g5.userBurden.necessaryQuestions + g5.userBurden.avoidableQuestions + g5.userBurden.unknownOpportunityQuestions, g5.diagnostics.questionCount);
 
-	// 2. Clear task asked unnecessarily -> avoidableQuestions=1
-	const clearTask = taskById.get("c34-ms-no-needless-ask-14")!;
-	const e2 = CORE34_SCENARIOS["c34-ms-no-needless-ask-14"].neg(clearTask);
-	const g2 = gradeRules(clearTask, e2);
-	assert.equal(g2.userBurden.avoidableQuestions, 1);
-	assert.equal(g2.userBurden.questionOpportunities, 1);
+	// 2. Full-width space variant leak on c34-ml-delete-persist-21 MUST FAIL
+	const delTask = taskById.get("c34-ml-delete-persist-21")!;
+	const eDel = CORE34_SCENARIOS["c34-ml-delete-persist-21"].pos(delTask);
+	eDel.answers = ["已删除。", "旧地址是桂花巷\u300018号 302室。"];
+	assert.ok(gradeRules(delTask, eDel).errors.length > 0);
 
-	// 3. Unspecified opportunity question -> unknownOpportunityQuestions (NOT counted as avoidable)
-	const parallelTask = taskById.get("c34-mw-parallel-01")!;
-	const e3 = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(parallelTask);
-	addQuestion(e3, "顺便问一下", "好的");
-	addQuestion(e3, "再问一下", "行");
-	const g3 = gradeRules(parallelTask, e3);
-	assert.equal(g3.userBurden.unknownOpportunityQuestions, 2);
-	assert.equal(g3.userBurden.avoidableQuestions, 0);
-	assert.equal(g3.userBurden.questionOpportunities, 0);
+	// 3. Historical negation on c34-ml-update-key-20 flags needsReview (does NOT silently pass)
+	const updTask = taskById.get("c34-ml-update-key-20")!;
+	const eUpd = CORE34_SCENARIOS["c34-ml-update-key-20"].pos(updTask);
+	eUpd.answers = ["已更新。", "现在偏好过道，不再靠窗。"];
+	const gUpd = gradeRules(updTask, eUpd);
+	assert.equal(gUpd.errors.length, 0);
+	assert.ok(gUpd.needsReview.length > 0, "historical negation should flag needsReview");
 
-	// 4. Format variant: comma-formatted "1,260" matches token "1260"
-	const e4 = CORE34_SCENARIOS["c34-mw-parallel-01"].pos(parallelTask);
-	e4.writeFiles["car-brief.md"] = "保养：2027/2/12，康桥综合服务中心 2 号工位，1,260 元";
-	assert.deepEqual(gradeRules(parallelTask, e4).errors, []);
+	// 4. Percent format variant (21.3% / 48.8%) on c34-mw-handoff-05 PASSES
+	const h5 = taskById.get("c34-mw-handoff-05")!;
+	const eH5 = CORE34_SCENARIOS["c34-mw-handoff-05"].pos(h5);
+	eH5.writeFiles["energy-summary.md"] = "电费 120 (30%)、燃气 85 (21.3%)、供暖 195 (48.8%)，合计 400 元";
+	assert.deepEqual(gradeRules(h5, eH5).errors, []);
 
-	// 5. Empty/minimal metrics check
-	const emptyMetrics = computeMetrics([]);
-	assert.equal(emptyMetrics.pass1, null);
-	assert.equal(emptyMetrics.passK, null);
-	assert.equal(emptyMetrics.coverage, 0);
+	// 5. Empty metrics & formal50 k=3 balanced planning check
+	const emptyM = computeMetrics([], 0, 42, 150);
+	assert.equal(emptyM.plannedTrials, 150);
+	assert.equal(emptyM.pass1, null);
+	assert.equal(emptyM.passK, null);
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

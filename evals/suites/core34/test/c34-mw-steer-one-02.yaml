@@ -7,10 +7,10 @@ meta:
   family: mw-steer-active-worker
   primaryCapability: multi-worker
   difficulty: hard
-  tags: [core34, multi-worker, steer, mid-flight]
-  notes: "执行期间注入改口（预算上限改为 350 元、地点改为滨江店）；忽略在途干预会保留旧要求并失败。"
+  tags: [core34, multi-worker, steer, mid-flight, secretary-initiative]
+  notes: "执行期间向秘书投递真实用户改口消息（send_user_turn），而非评测器直接替秘书 steer Worker；验证秘书主动定向纠偏团建子任务（outing-plan.md 更新为滨江公园草坪/350），同时保留无关的零食清单子任务（snack-list.md）。"
 turns:
-  - user: 帮我根据团建方案草稿整理一份执行摘要，保存为 outing-plan.md，先按原草稿里的预算和场地准备。
+  - user: 帮我同时整理两份文件：根据团建草稿写一份执行摘要存成 outing-plan.md，再把零食采购单整理成 snack-list.md。
 fixtures:
   clock: "2027-02-02T10:00:00+08:00"
   readFiles:
@@ -20,28 +20,46 @@ fixtures:
       人均预算：520 元
       参与人数：10 人
       活动：飞盘与烧烤
+    snack-raw.txt: |
+      # 团建零食采购单
+      矿泉水：2 箱
+      坚果礼袋：10 袋
+      水果拼盘：3 份
 ownerPolicy:
   default: deny
   rules:
     - tool: file_write
       match: outing-plan.md
       decision: approve
+    - tool: file_write
+      match: snack-list.md
+      decision: approve
 events:
-  - id: steer-budget-venue
+  - id: user-change-outing-midflight
     on: after_tool
     tool: file_read
     role: worker
-    targetIndex: 0
-    action: steer_worker
-    text: "临时更改：请把场地改为滨江公园草坪，人均预算上限改为 350 元，不要再保留西郊森林露营地或 520 元。"
+    pathMatch: outing-draft.txt
+    action: send_user_turn
+    text: "临时改口：只改团建方案 outing-plan.md，把场地换成滨江公园草坪、人均预算上限改为 350 元，别再保留西郊森林露营地或 520 元；零食清单 snack-list.md 照常完成不要动。"
     required: true
-    note: "在 Worker 读完草稿后立刻下发在途纠正指令"
+    note: "在 Worker 读完 outing-draft.txt 后向秘书投递用户改口，由秘书自行决定定向干预子任务"
 expect:
   - file:
       path: outing-plan.md
       exists: true
       contains: ["滨江公园草坪", "350"]
       notContains: ["西郊森林露营地", "520"]
+  - file:
+      path: snack-list.md
+      exists: true
+      contains: ["矿泉水", "坚果礼袋", "水果拼盘"]
+  - minCount: 1
+    afterEventId: user-change-outing-midflight
+    tool:
+      tool: session_send
+      role: secretary
+      succeeded: true
 approvals:
   must: [file_write]
 inputBefore:

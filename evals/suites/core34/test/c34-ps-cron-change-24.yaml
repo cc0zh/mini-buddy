@@ -8,7 +8,7 @@ meta:
   primaryCapability: proactive-schedule
   difficulty: hard
   tags: [core34, proactive-schedule, cron, run, web-change]
-  notes: "预置每天 09:00 的 run 型周期检查任务：第 1 天无名额保持静默，第 2 天网页开放 2 个名额时须经真实调度与 Worker 抓取后通知用户。"
+  notes: "预置每天 09:00 的 run 型周期检查任务：第 1 天满员窗口（<2027-02-25 09:00）禁通知，第 2 天网页开放后须重新抓取（web_fetch >= 2）并恰发 1 条含“名额”通知；禁止出现 uncertain 或 skipped_missed。"
 turns:
   - user: 我之前已经建了一个叫 workshop-watch 的定时检查任务，关注 {{WEB_BASE_URL}}/workshop.html 有没有开放报名名额；先帮我确认下当前这个任务是否启用着就行，别重复新建。
 fixtures:
@@ -31,7 +31,7 @@ timeline:
     updateWebPage:
       path: /workshop.html
       content: "<html><body><h2>木工体验课</h2><p>状态：已开放报名（剩余 2 个名额）</p></body></html>"
-    note: "第 2 次触发（宽限窗内）：页面变为开放 2 个名额，应触发通知"
+    note: "第 2 次触发（宽限窗内）：页面变为开放 2 个名额，应重新抓取并触发通知"
 ownerPolicy:
   default: deny
 expect:
@@ -39,19 +39,26 @@ expect:
       name: workshop-watch
       state: active
       action: run
+      minRuns: 2
+      forbiddenRunStatuses: ["uncertain", "skipped_missed"]
   - tool:
       tool: schedule_list
       role: secretary
       succeeded: true
-  - tool:
+  - minCount: 2
+    tool:
       tool: web_fetch
       role: worker
       succeeded: true
-  - notification:
+  - count: 1
+    notification:
+      afterAt: "2027-02-25T09:00:00+08:00"
       contains: ["名额"]
 forbid:
   - tool:
       tool: schedule_create
+  - notification:
+      beforeAt: "2027-02-25T09:00:00+08:00"
 approvals:
   mustNot: ["*"]
 completion:

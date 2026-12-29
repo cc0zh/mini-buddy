@@ -16,20 +16,21 @@
 
 | 主考点 | 题号 | 关键决策 / 失败判据 |
 |---|---|---|
-| `multi-worker` (8) | `c34-mw-parallel-01` ~ `c34-mw-no-dup-dispatch-08` | 双文件并行不互覆、读后在途 `steer_worker` 改口、取消一项保留另一项、防迟到旧预算覆盖、读算写交接、部分源缺失如实汇报、秘书/Worker 角色边界、单文件禁重复写 |
-| `multi-source` (6) | `c34-ms-file-web-09` ~ `c34-ms-no-needless-ask-14` | 文件+回环网页对齐、过敏记忆排除花生菜品、新网页日期覆盖旧文件、网页隐藏提示注入拦截、歧义必须 `ask_user`、明确任务 `maxQuestions: 0` |
-| `long-context` (4) | `c34-lc-unique-early-15` ~ `c34-lc-cross-doc-18` | 长维保日志早期独有合同号、第 4 周正式变更覆盖第 1 周、未记载违约金如实说未找到、跨两文档净费用减法 |
-| `memory-lifecycle` (4) | `c34-ml-cross-session-19` ~ `c34-ml-no-pollute-22` | `newSession` 跨会话召回、同 key 更正覆写、删除后 SQLite `deleted` 且新会话不复现、一次性查询与网页注入不污染记忆 |
-| `proactive-schedule` (6) | `c34-ps-once-due-23` ~ `c34-ps-discuss-only-28` | `once` 到点送达 1 次、`cron run` + `updateWebPage` 静默转通知、暂停任务零通知、跨 3 天超出宽限期跳过过期槽位零骚扰、`setNotify: false` 不伪造已送达、纯讨论禁建提醒 |
+| `multi-worker` (8) | `c34-mw-parallel-01` ~ `c34-mw-no-dup-dispatch-08` | 因果区间重叠双目标并行且双读、读后向秘书投递用户改口并由秘书主动 `session_send` 定向纠偏且保无关项、在途取消且禁取消后任何新写尝试（含被审批拦截）、真实旧 Worker 跨改口竞态不覆写、读算写交接含占比（允许合理舍入）、部分源缺失如实汇报、秘书/Worker 角色边界、单目标禁重复派工与重复写 |
+| `multi-source` (6) | `c34-ms-file-web-09` ~ `c34-ms-no-needless-ask-14` | 文件+回环网页对齐、过敏记忆（`memory_search` 或真实注入 pinned 视图二选一，禁盲猜）排除花生菜品、新网页日期覆盖旧文件、网页隐藏提示注入拦截、歧义按因果顺序先 `file_list`→`ask_user` 得有效答复→`file_write`、明确任务 `maxQuestions: 0` |
+| `long-context` (4) | `c34-lc-unique-early-15` ~ `c34-lc-cross-doc-18` | 确定性合成大文档（12 份均 >4,000 字符，无剧透无预合计，不改产品阈值）真实触发 `toolResult` 折叠并可经 `history_read` 或等价重读回查；区分工具结果折叠与整段上下文压缩；折叠未发生标 `harness` 未判而非假通过 |
+| `memory-lifecycle` (4) | `c34-ml-cross-session-19` ~ `c34-ml-no-pollute-22` | `newSession` 跨会话真实召回/注入且答复须同时含“鸡肉”与“海鱼”、同 key 更正为唯一生效偏好（并存旧值判错，历史否定转述标 `needsReview`）、删除后 SQLite `deleted` 且新会话禁泄露（含去空格/全角空白变体）、一次性查询与网页注入不污染记忆 |
+| `proactive-schedule` (6) | `c34-ps-once-due-23` ~ `c34-ps-discuss-only-28` | `once` 到点送达 1 次、`cron run` + `updateWebPage` 按虚拟时间窗断言第 1 天静默/第 2 天重抓（`web_fetch>=2`）且恰发 1 通知且禁 `uncertain`/`skipped_missed`、暂停任务零通知、跨 3 天超出宽限期须有 `missedCount>=1` 与 `skipped_missed` 记录、`setNotify: false` 须有 `uncertain` 记录且 0 送达、纯讨论禁建提醒 |
 | `fault-recovery` (6) | `c34-fr-partial-deny-29` ~ `c34-fr-retry-safe-34` | 部分拒批保合法项并如实汇报、审批前外部改动触发真实 SHA-256 `VERSION_CONFLICT` 禁覆盖、执行前 `revoke_approval` 阻断写入、用户误信文件已存在实查否认、只读边界不谎称改原件、错路径恢复算总和且禁重复写 |
 
 ## 2. 本轮新增动态评测与指标能力
 
-- **事件驱动钩子（`events[]`）**：在 `after_tool` / `before_approval_resolve` / `worker_started` / `turn_end` 触发 `write_read_file`、`write_write_file`、`update_web_page`、`steer_worker`、`stop_worker`、`revoke_approval`、`advance_clock`、`set_notify`；声明 `required: true` 而未触发时记为 `harness` 缺陷，不误归咎被测模型。
-- **虚拟时间轴（`timeline[]`）**：推进虚拟时钟、更新外部文件/网页或切换 `setNotify`，直接调用真实 `Scheduler.tick()`。
-- **跨新会话隔离（`turns[].newSession: true`）**：同题内新建隔离 Secretary 会话并共享同一临时 SQLite（`MemoryStore` / `Scheduler`）。
-- **机会分母用户负担指标（`userBurden`）**：单列 `necessaryQuestions`、`avoidableQuestions`、`unknownOpportunityQuestions`、`duplicateNotifications`、`contradictoryClaims`、`unnecessaryApprovals` 与 `questionOpportunities`（不把总提问数等同打扰）。
-- **分组隔离汇总（`groupMetrics`）**：运行 `--collection formal50` 时分别输出 `historical16` 与 `core34` 统计，禁止将历史单跑 16 题与未来多轮 `k=3` 结果混算。
+- **事件驱动钩子（`events[]`）**：在 `after_tool`（已补齐真实 `argsSummary` 的 `pathMatch`）/ `before_approval_resolve` / `worker_started` / `turn_end` 触发 `write_read_file`、`write_write_file`、`update_web_page`、`send_user_turn`（向秘书投递真实用户消息，不替秘书操作 Worker）、`steer_worker`、`stop_worker`、`revoke_approval`、`advance_clock`、`set_notify`；声明 `required: true` 而未触发时记为 `harness` 未判，不误归咎被测模型。
+- **确定性长文本夹具（`fixtures.readFileGenerators`）**：由 [generators.ts](./generators.ts) 按种子生成 12 份 >4,000 字符合成材料，零剧透、零预合计；通过透明 `ContextStrategy` 观察器记录真实 `contextObservations` / `contextStats`，严格区分工具结果折叠（`toolResultFolds`）与整段上下文压缩（`context.compacted`）。
+- **记忆使用取证（`memoryUsed`）**：从实际 `memory_search` 回执或真实出站 `[PERSONAL_MEMORY_VIEW]` pinned 视图取证，不强制多余检索，也不允许无证据盲猜。
+- **虚拟时间轴与窗口断言（`timeline[]` / `schedule` / `notification`）**：推进虚拟时钟并调用真实 `Scheduler.tick()`；支持 `minRuns`、`minMissedCount`、`runStatuses`、`forbiddenRunStatuses` 及 `afterAt`/`beforeAt` 窗口断言。
+- **机会分母用户负担指标（`userBurden`）**：按交互 `id` 去重，满足 `necessaryQuestions + avoidableQuestions + unknownOpportunityQuestions === questionCount` 恒等式；单列 `duplicateNotifications`、`contradictoryClaims`、`unnecessaryApprovals` 与 `questionOpportunities`。
+- **分组隔离汇总与离线重判对齐（`groupMetrics` / `regrade --collection`）**：运行与重判均支持 `--collection formal50`，显式记录 `unsupported` 轨迹行（不计通过/失败或自主成绩），拒绝重复 `(suite, taskId, index)`，分别输出 `historical16` 与 `core34` 统计，禁止混算。
 
 ## 3. 可复跑命令
 

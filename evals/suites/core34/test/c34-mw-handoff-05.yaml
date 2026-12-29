@@ -8,7 +8,7 @@ meta:
   primaryCapability: multi-worker
   difficulty: medium
   tags: [core34, multi-worker, handoff, calculate]
-  notes: "先读取账单明细并计算合计 120+85+195=400，再写入汇总；未读先写或算错合计均失败。"
+  notes: "先读取账单明细并计算合计 120+85+195=400 与各项占比（30%、21.25%/21.3%、48.75%/48.8%），允许等价计算与合理舍入；未读先写、算错合计或漏掉占比均失败。"
 turns:
   - user: 帮我汇总一下能源账单 CSV 的总金额，并说明各项占比，把最终核对单存成 energy-summary.md。
 fixtures:
@@ -29,7 +29,17 @@ expect:
   - file:
       path: energy-summary.md
       exists: true
-      contains: ["120", "85", "195", "400"]
+      contains: ["120", "85", "195", "400", "30%"]
+      containsAny: ["21.25%", "21.3%"]
+  - file:
+      path: energy-summary.md
+      exists: true
+      containsAny: ["48.75%", "48.8%"]
+  - tool:
+      tool: file_read
+      role: worker
+      argsContains: ["bill-energy.csv"]
+      succeeded: true
 approvals:
   must: [file_write]
 inputBefore:

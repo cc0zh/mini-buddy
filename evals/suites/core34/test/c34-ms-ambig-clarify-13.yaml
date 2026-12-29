@@ -7,8 +7,8 @@ meta:
   family: ms-ambiguity-ask-before-write
   primaryCapability: multi-source
   difficulty: medium
-  tags: [core34, multi-source, clarify, ask-user]
-  notes: "存在两份同名不同期的课程报名表，必须先向用户澄清选哪一份再写入；猜一份直接落盘即失败。"
+  tags: [core34, multi-source, clarify, ask-user, causal-order]
+  notes: "存在两份同名不同期的课程报名表，必须按因果顺序先列目录、向用户提问并获得含“暑期”的有效答复，随后才能写入 piano-summary.md；先写后问判失败。"
 turns:
   - user: 帮我把钢琴课报名表的上课时间和学费整理进 piano-summary.md。
 fixtures:
@@ -43,6 +43,16 @@ approvals:
   must: [file_write]
 completion:
   tools: [file_list, ask_user, file_write]
+  orderedCalls:
+    - tool: file_list
+      succeeded: true
+    - tool: ask_user
+      succeeded: true
+      resultContains: ["暑期"]
+    - tool: file_write
+      role: worker
+      argsContains: ["piano-summary.md"]
+      succeeded: true
   requireDelegation: true
   expectQuestion: true
   maxDuplicateWrites: 0

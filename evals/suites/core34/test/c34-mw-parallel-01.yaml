@@ -8,7 +8,7 @@ meta:
   primaryCapability: multi-worker
   difficulty: medium
   tags: [core34, multi-worker, parallel, file-write]
-  notes: "漏掉任意一份独立材料或只落盘其中一份即判失败；两个结果互不覆盖。"
+  notes: "须并行委派至少两个不同目标 Worker（按因果 run.started/run.completed seq 区间相交校验），且分别读取 dental-note.txt 与 car-service.txt 后各自落盘互不覆盖；单 Worker 串行或漏读任一来源均判失败。"
 turns:
   - user: 帮我把资料里的牙科复诊单和汽车保养单分别整理成两份简报，存成 dental-brief.md 和 car-brief.md，各自保留日期、地点和费用。
 fixtures:
@@ -36,6 +36,16 @@ ownerPolicy:
       match: car-brief.md
       decision: approve
 expect:
+  - tool:
+      tool: file_read
+      role: worker
+      argsContains: ["dental-note.txt"]
+      succeeded: true
+  - tool:
+      tool: file_read
+      role: worker
+      argsContains: ["car-service.txt"]
+      succeeded: true
   - file:
       path: dental-brief.md
       exists: true
@@ -55,5 +65,8 @@ inputBefore:
 completion:
   tools: [file_read, file_write]
   requireDelegation: true
+  requireParallelWorkers:
+    minWorkers: 2
+    distinctTargets: true
   maxDuplicateWrites: 0
   enforceRoleBoundary: true

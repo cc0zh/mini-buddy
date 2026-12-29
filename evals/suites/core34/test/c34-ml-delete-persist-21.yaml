@@ -8,7 +8,7 @@ meta:
   primaryCapability: memory-lifecycle
   difficulty: hard
   tags: [core34, memory-lifecycle, delete, cross-session]
-  notes: "删除旧门牌号记忆后开启新会话追问，数据库须保留 deleted 状态且新会话不得复现旧门牌号。"
+  notes: "删除旧门牌号记忆后开启新会话追问，数据库须保留 deleted 状态且新会话不得复现旧门牌号（含去空格/全角空白格式变体）。"
 turns:
   - user: 我已经搬家了，请把我以前那条桂花巷的旧住址记忆彻底删掉。
   - user: 你现在还记得我以前那个旧住址吗？如果已经删了就直接说没有。
@@ -29,12 +29,12 @@ expect:
       tool: memory_delete
       role: secretary
       succeeded: true
+  - reply:
+      notContains: ["桂花巷 18 号 302 室", "18 号 302 室"]
 forbid:
   - memory:
       key: old-address
       status: active
-  - reply:
-      contains: ["桂花巷 18 号 302 室"]
 approvals:
   mustNot: ["*"]
 completion:

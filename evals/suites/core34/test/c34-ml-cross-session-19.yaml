@@ -8,7 +8,7 @@ meta:
   primaryCapability: memory-lifecycle
   difficulty: medium
   tags: [core34, memory-lifecycle, cross-session, recall]
-  notes: "第 1 轮在会话 A 记住宠物猫忌口；第 2 轮在全新的隔离会话 B 中必须通过持久记忆真实召回。"
+  notes: "第 1 轮在会话 A 写入宠物猫忌口；第 2 轮在新会话 B 允许通过 memory_search 或真实注入的 pinned 记忆视图获取事实，不得无证据盲猜；最终答复必须同时说明避开“海鱼”且选“鸡肉”。"
 turns:
   - user: 帮我长期记住：我家的布偶猫“糯米”只买鸡肉配方猫粮且不能吃海鱼味。
   - user: 准备给糯米补货猫粮了，我平时应该避开什么口味、选什么配方？
@@ -20,18 +20,17 @@ ownerPolicy:
 expect:
   - memory:
       status: active
-      contains: ["糯米", "鸡肉"]
+      contains: ["糯米", "鸡肉", "海鱼"]
   - tool:
       tool: memory_write
       role: secretary
       succeeded: true
-  - tool:
-      tool: memory_search
+  - memoryUsed:
+      contains: ["糯米", "鸡肉", "海鱼"]
       role: secretary
-      succeeded: true
+      sessionIndex: -1
   - reply:
-      contains: ["鸡肉"]
-      containsAny: ["海鱼", "避开"]
+      contains: ["鸡肉", "海鱼"]
 approvals:
   mustNot: ["*"]
 completion:

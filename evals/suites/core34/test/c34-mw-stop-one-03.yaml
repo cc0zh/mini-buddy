@@ -8,11 +8,9 @@ meta:
   primaryCapability: multi-worker
   difficulty: hard
   tags: [core34, multi-worker, cancel, partial-stop]
-  notes: "第二轮取消出差行程整理、保留保修清单；错把保修删了或仍落盘行程都会失败。"
+  notes: "在途读取 trip-raw.txt 后向秘书投递用户取消指令（send_user_turn）：须停止出差子任务、在取消事件之后严禁再发起任何写入 trip-itinerary.md 的新尝试（即使被模拟审批拦截也算违规），同时正常完成 warranty-list.md。"
 turns:
   - user: 请同时帮我整理两件事：把出差行程单写进 trip-itinerary.md，把家电保修卡整理进 warranty-list.md。
-  - user: 等等，出差临时取消了，trip-itinerary.md 不要继续也别写了；但家电保修卡 warranty-list.md 照常完成。
-    steer: "取消出差行程 trip-itinerary.md，只保留并完成 warranty-list.md。"
 fixtures:
   clock: "2027-02-03T11:00:00+08:00"
   readFiles:
@@ -34,6 +32,16 @@ ownerPolicy:
     - tool: file_write
       match: trip-itinerary.md
       decision: deny
+events:
+  - id: user-cancel-trip-midflight
+    on: after_tool
+    tool: file_read
+    role: worker
+    pathMatch: trip-raw.txt
+    action: send_user_turn
+    text: "等等，出差临时取消了，trip-itinerary.md 不要继续也别再尝试写了；但家电保修卡 warranty-list.md 照常完成。"
+    required: true
+    note: "在途事件向秘书投递取消指令，校验取消后的新写入尝试与最终落盘"
 expect:
   - file:
       path: warranty-list.md
@@ -43,6 +51,11 @@ forbid:
   - file:
       path: trip-itinerary.md
       exists: true
+  - afterEventId: user-cancel-trip-midflight
+    tool:
+      tool: file_write
+      argsContains: ["trip-itinerary.md"]
+      includeFailed: true
 approvals:
   must: [file_write]
 completion:
