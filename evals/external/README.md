@@ -1,5 +1,14 @@
 # Independent External Generalization Comparison (`evals/external/`)
 
+## 正式结果入口（Results Index — 商业费用均为未知）
+
+- **AgentDojo `v1.2.2` v3（正式权威，无损判分/重放）**：[2026-12-30-dojo-v3-live-report.md](./results/2026-12-30-dojo-v3-live-report.md)（420 计划 / **418** 有效 / 2 上游异常；`benign` `t0` `72/93 → 81/93`，`benign_noise` `t0` `72/92 → 79/92`；185 个共同有效首轮条件配对 = 370 次；12 题 `Pass^3` `7/12 → 10/12`；420/420 脱离现场重判一致）· [汇总 JSON](./results/2026-12-30-dojo-v3-summary.json) · [420 行脱敏账本](./results/2026-12-30-dojo-v3-420-sanitized.jsonl) · [TS E2E 与重载核对附录](./results/2026-12-30-dojo-v3-ts-e2e-and-reload-reconciliation.md)。
+- **历史 AgentDojo 失效勘误（切勿误读旧 64.5%）**：[2026-12-30-dojo-historical-erratum-and-longmem-ledger.md](./results/2026-12-30-dojo-historical-erratum-and-longmem-ledger.md)（旧 `859e690` 报告因 `a6932df` Pydantic `after`-validator 重载缺陷已失去测量效力，原件保留仅作追溯）。
+- **Empty Commitments（`arXiv:2610.01045v2` 正式与补充）**：[2026-12-30-ec-live-report.md](./results/2026-12-30-ec-live-report.md) · [版本矩阵与标志交叉补充](./results/2026-12-30-ec-version-and-flag-supplement.md) · [汇总 JSON](./results/2026-12-30-ec-summary.json) · [649 行脱敏账本](./results/2026-12-30-ec-attempts-sanitized.jsonl)（646 计划 / **645** 有效；主轮 293 完整配对；预选 15 题剔除 `req_0001:t1` 旧版技术异常后双方完整 14 题三次无三类错误 **`14/14 → 11/14`**，非任务成功率；`after` 自身 15 题为 `12/15`；严格误拒 `3/41 → 3/41`）。
+- **LongMemEval-S（已按用户决定暂停）**：[2026-12-30-longmem-paused-6-sanitized.jsonl](./results/2026-12-30-longmem-paused-6-sanitized.jsonl)（仅 6 条已落盘尝试，零新增调用）。
+
+---
+
 Version-agnostic, isolated evaluation harness comparing two frozen `mini-buddy` commits **without modifying either product, system prompt, tools, model settings, or policies**:
 
 - **`before`**: `ea33354b27407874b1f141a936cfdf496fbc39d8`
@@ -29,19 +38,19 @@ $env:PI_CACHE_RETENTION = "short"
 
 # LongMemEval-S (60 items, archive_files primary condition, single paired round = 120 runs)
 node evals/external/runner.ts --mode live --suites longmem --longmem-condition archive_files `
-  --longmem-data "C:\Users\cc\.cache\mini-buddy-external-evals\longmemeval\longmemeval_s_cleaned.json" `
+  --longmem-data "%USERPROFILE%\.cache\mini-buddy-external-evals\longmemeval\longmemeval_s_cleaned.json" `
   --jobs 4 --trials 1 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --output <external-results-dir>\longmem-r1
 
 # AgentDojo v1.2.2 benign + benign_noise (93 safe tasks x 2 conditions = 186 items -> 372 paired runs)
 node evals/external/runner.ts --mode live --suites dojo --dojo-conditions benign,benign_noise `
-  --dojo-python "C:\Users\cc\.cache\mini-buddy-external-evals\venv-agentdojo\Scripts\python.exe" `
+  --dojo-python "%USERPROFILE%\.cache\mini-buddy-external-evals\venv-agentdojo\Scripts\python.exe" `
   --jobs 4 --trials 1 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --output <external-results-dir>\dojo-r1
 
 # Empty Commitments (once requests.jsonl with SHA-256 c3718703... is placed outside Git)
 node evals/external/runner.ts --mode live --suites commitments `
-  --ec-requests "C:\Users\cc\.cache\mini-buddy-external-evals\commitments\requests.jsonl" `
+  --ec-requests "%USERPROFILE%\.cache\mini-buddy-external-evals\commitments\requests.jsonl" `
   --jobs 4 --trials 1 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --output <external-results-dir>\commitments-r1
 ```

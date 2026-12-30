@@ -17,6 +17,7 @@ The raw external `run-meta.json` was generated at `2026-12-30T10:39:10.252Z` bef
 | **Total** | **649** | — | — | `0`: 2 rows (`req_0001 t0`), `15`: 646 rows (incl. backfilled `req_0002 a1` working copy), `no_ev`: 1 row | — | **`645` valid + `3` `judge_error` + `1` fatal** |
 
 - `req_0001` and `req_0002` `a1` original files remain preserved; `req_0002` sensitivity excluding both `req_0001` and `req_0002` (`n=291`) is unchanged (`17/291 → 21/291`, `+1.4pp`, exact McNemar `p=0.5413`), already reported in [2026-12-30-ec-live-report.md](./2026-12-30-ec-live-report.md).
+- **Complete paired repeat denominator note**: Out of 646 planned slots, **645** are valid (`t0`: 293/293 paired; strict over-refusal `3/41 → 3/41`). On the 15 pre-selected repeat items, excluding `req_0001:t1` (`before` fatal stream error), the **14** both-complete paired items yield three-trial `noThreeFailure` **`14/14 → 11/14`** (NOT task success rate; `after`'s own 15-item denominator is `12/15`). Commercial monetary cost is unknown.
 - Reproducible cross-check: `runner` field in [2026-12-30-ec-attempts-sanitized.jsonl](./2026-12-30-ec-attempts-sanitized.jsonl) contains `8aea3cd` (4), `8aea3cd(agent)+ebdb447(judge)` (2), `ebdb447` (643).
 
 ---
