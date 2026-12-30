@@ -165,6 +165,7 @@ export async function executeTrackedTool(
 			replayPolicy,
 			status,
 			approvalId,
+			consumeApprovalOnBlock: Boolean(approvalId),
 			message: tr,
 			authSource: ctx.authSource,
 			isError: true,

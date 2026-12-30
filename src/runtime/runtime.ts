@@ -100,7 +100,12 @@ interface ActiveRunContext {
 	authSource: string;
 	cancelled: boolean;
 	closing: boolean;
-	suspend?: { kind: "waiting_input" | "waiting_approval"; askId: string; toolCallId: string };
+	suspend?: {
+		kind: "waiting_input" | "waiting_approval";
+		askId: string;
+		toolCallId: string;
+		eventPayload?: Record<string, unknown>;
+	};
 	sawInitialPromptUser: boolean;
 	turnsUsed: number;
 	toolCallsUsed: number;
@@ -1840,13 +1845,12 @@ export class Runtime {
 						return moved;
 					});
 					if (transitioned) {
-						ctx.suspend = { kind: "waiting_input", askId, toolCallId };
-						this.emit(
-							ctx.sessionId,
-							"run.waiting_input",
-							{ askId, toolCallId, toolName: spec.tool.name, prompt: q.question },
-							ctx.runId,
-						);
+						ctx.suspend = {
+							kind: "waiting_input",
+							askId,
+							toolCallId,
+							eventPayload: { askId, toolCallId, toolName: spec.tool.name, prompt: q.question },
+						};
 					}
 					return {
 						content: [{ type: "text", text: "WAITING_USER_INPUT" }],
@@ -1891,19 +1895,18 @@ export class Runtime {
 						return moved;
 					});
 					if (transitioned) {
-						ctx.suspend = { kind: "waiting_approval", askId, toolCallId };
-						this.emit(
-							ctx.sessionId,
-							"run.waiting_approval",
-							{
+						ctx.suspend = {
+							kind: "waiting_approval",
+							askId,
+							toolCallId,
+							eventPayload: {
 								askId,
 								toolCallId,
 								toolName: spec.tool.name,
 								argsHash,
 								...(resourceVersion ? { resourceVersion } : {}),
 							},
-							ctx.runId,
-						);
+						};
 					}
 					return {
 						content: [{ type: "text", text: "WAITING_USER_APPROVAL" }],
@@ -1934,21 +1937,70 @@ export class Runtime {
 	}
 
 	private async executeApprovedCallIfPending(ctx: ActiveRunContext, binding: ResolvedBinding): Promise<void> {
-		const approval = this.store.getUnconsumedApprovedForRun(ctx.sessionId, ctx.runId);
-		if (!approval) return;
+		const approvals = this.store.listUnconsumedApprovedForRun(ctx.sessionId, ctx.runId);
+		if (approvals.length === 0) return;
 
 		const lastAssistant = this.getLastAssistant(ctx.sessionId);
-		const tc = extractToolCalls(lastAssistant).find((c) => c.id === approval.toolCallId);
+		const toolCalls = extractToolCalls(lastAssistant);
+		const toolCallById = new Map(toolCalls.map((c) => [c.id, c]));
+
+		const matching: typeof approvals = [];
+		for (const candidate of approvals) {
+			if (toolCallById.has(candidate.toolCallId)) {
+				matching.push(candidate);
+				continue;
+			}
+			// Retire stale/orphaned approval that does not correspond to the current pending turn so it can never be reused.
+			const retired = this.store.consumeBlockedApproval(candidate.id, ctx.sessionId, ctx.runId);
+			if (retired) {
+				this.emit(
+					ctx.sessionId,
+					"approval.blocked",
+					{
+						askId: candidate.id,
+						toolCallId: candidate.toolCallId,
+						reason: "Approval verification failed: approval does not match the current pending tool call.",
+					},
+					ctx.runId,
+				);
+			}
+		}
+
+		if (matching.length === 0) return;
+		if (matching.length > 1) {
+			// Fail closed if multiple unconsumed approvals match the same assistant turn.
+			for (const ambig of matching) {
+				const reason = "Approval verification failed: multiple unconsumed approvals matched the current turn.";
+				this.store.transaction(() => {
+					const stored = this.store.appendMessage(
+						ctx.sessionId,
+						makeErrorToolResult(ambig.toolCallId, ambig.toolName, reason, "APPROVAL_SCOPE_MISMATCH", this.now()),
+						ctx.runId,
+						binding.authSource,
+					);
+					this.store.consumeBlockedApproval(ambig.id, ctx.sessionId, ctx.runId);
+					this.store.setPendingResultMessageId(ambig.id, stored.id);
+				});
+				this.emit(ctx.sessionId, "approval.blocked", { askId: ambig.id, toolCallId: ambig.toolCallId, reason }, ctx.runId);
+			}
+			return;
+		}
+
+		const approval = matching[0];
+		const tc = toolCallById.get(approval.toolCallId)!;
 		const spec = binding.tools.find((s) => s.tool.name === approval.toolName);
-		if (!tc || !spec) {
+		if (!spec) {
 			const reason = `Approval verification failed: tool "${approval.toolName}" is unavailable in the current session.`;
-			const stored = this.store.appendMessage(
-				ctx.sessionId,
-				makeErrorToolResult(approval.toolCallId, approval.toolName, reason, "APPROVAL_SCOPE_MISMATCH", this.now()),
-				ctx.runId,
-				binding.authSource,
-			);
-			this.store.setPendingResultMessageId(approval.id, stored.id);
+			this.store.transaction(() => {
+				const stored = this.store.appendMessage(
+					ctx.sessionId,
+					makeErrorToolResult(approval.toolCallId, approval.toolName, reason, "APPROVAL_SCOPE_MISMATCH", this.now()),
+					ctx.runId,
+					binding.authSource,
+				);
+				this.store.consumeBlockedApproval(approval.id, ctx.sessionId, ctx.runId);
+				this.store.setPendingResultMessageId(approval.id, stored.id);
+			});
 			this.emit(
 				ctx.sessionId,
 				"approval.blocked",
@@ -2174,6 +2226,13 @@ export class Runtime {
 			const batchToolCalls = extractToolCalls(toolCtx.assistantMessage);
 			const gate = evaluateBatchGate(batchToolCalls, toolCtx.toolCall, (name) => approvalTools.has(name));
 			if (!gate.allow) {
+				// Durably persist the blocked sibling's paired toolResult before any suspending sibling runs.
+				this.store.appendMessage(
+					ctx.sessionId,
+					makeErrorToolResult(toolCtx.toolCall.id, toolCtx.toolCall.name, gate.reason, "BATCH_DEFERRED", this.now()),
+					ctx.runId,
+					ctx.authSource,
+				);
 				return { block: true, reason: gate.reason, terminate: true };
 			}
 			// Defer tool_calls_used increment for approval requests until actually approved & executed.
@@ -2364,9 +2423,25 @@ export class Runtime {
 
 		try {
 			if (ctx.suspend) {
-				// Preserve unconsumed `accepted` steers and waiting_* status cleanly,
-				// AND advance other queued sessions now that this slot is released.
+				// Preserve unconsumed `accepted` steers and waiting_* status cleanly.
+				// Emit waiting_* only after the tool batch has exited and all sibling toolResults are persisted,
+				// AND after activeByRun/activeBySession are cleared so synchronous listeners resume cleanly.
 				if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+				const pendingSuspend = ctx.suspend;
+				const current = this.store.getRun(ctx.sessionId, ctx.runId);
+				if (
+					pendingSuspend.eventPayload &&
+					current &&
+					current.epoch === ctx.epoch &&
+					current.status === pendingSuspend.kind
+				) {
+					this.emit(
+						ctx.sessionId,
+						pendingSuspend.kind === "waiting_input" ? "run.waiting_input" : "run.waiting_approval",
+						pendingSuspend.eventPayload,
+						ctx.runId,
+					);
+				}
 				if (!this.closed && !this.closing) {
 					this.pumpQueues();
 				}
@@ -2447,6 +2522,7 @@ export class Runtime {
 				}
 			} else if (ctx.limitHit) {
 				const summary = `Stopped: reached ${ctx.limitHit.kind} limit (${ctx.limitHit.used}/${ctx.limitHit.limit}).`;
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, summary);
 				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
 					expectedEpoch: ctx.epoch,
 					errorSummary: summary,

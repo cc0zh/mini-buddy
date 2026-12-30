@@ -1115,15 +1115,15 @@ export class RuntimeStore {
 		return rows.map(mapPending);
 	}
 
-	getUnconsumedApprovedForRun(sessionId: string, runId: string): PendingRequestRecord | undefined {
-		const row = this.db
+	listUnconsumedApprovedForRun(sessionId: string, runId: string): PendingRequestRecord[] {
+		const rows = this.db
 			.prepare(
 				`SELECT * FROM pending_requests
 				 WHERE session_id = ? AND run_id = ? AND kind = 'approval' AND status = 'approved' AND consumed_at IS NULL
-				 ORDER BY resolved_at DESC LIMIT 1`,
+				 ORDER BY resolved_at DESC, rowid DESC`,
 			)
-			.get(sessionId, runId) as Record<string, any> | undefined;
-		return row ? mapPending(row) : undefined;
+			.all(sessionId, runId) as Record<string, any>[];
+		return rows.map(mapPending);
 	}
 
 	resolvePendingRequest(input: {
@@ -1172,6 +1172,18 @@ export class RuntimeStore {
 				   AND kind = 'approval' AND status = 'approved' AND consumed_at IS NULL`,
 			)
 			.run(this.now(), askId, sessionId, runId, toolCallId, argsHash);
+		return info.changes > 0;
+	}
+
+	/** Permanently retire an approved request that was blocked before execution so it can never be reused. */
+	consumeBlockedApproval(askId: string, sessionId: string, runId: string): boolean {
+		const info = this.db
+			.prepare(
+				`UPDATE pending_requests SET consumed_at = ?
+				 WHERE id = ? AND session_id = ? AND run_id = ?
+				   AND kind = 'approval' AND status = 'approved' AND consumed_at IS NULL`,
+			)
+			.run(this.now(), askId, sessionId, runId);
 		return info.changes > 0;
 	}
 
@@ -1391,6 +1403,7 @@ export class RuntimeStore {
 		replayPolicy: ReplayPolicy;
 		status: ToolExecutionStatus;
 		approvalId?: string;
+		consumeApprovalOnBlock?: boolean;
 		message: AgentMessage;
 		authSource?: string;
 		isError: boolean;
@@ -1454,6 +1467,9 @@ export class RuntimeStore {
 					);
 			}
 			if (input.approvalId) {
+				if (input.consumeApprovalOnBlock) {
+					this.consumeBlockedApproval(input.approvalId, input.sessionId, input.runId);
+				}
 				this.setPendingResultMessageId(input.approvalId, storedMsg.id);
 			}
 			return this.getToolExecution(input.runId, input.toolCallId)!;
