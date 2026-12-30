@@ -49,11 +49,32 @@ export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 2;
 export const DEFAULT_KEEP_RECENT_HISTORY_READS = 4;
 export const DEFAULT_FOLD_THRESHOLD_CHARS = 4_000;
 export const PRESSURE_TRIGGER_RATIO = 0.85;
-export const DEFAULT_WORKER_FILE_MAX_ITEM_CHARS = 10_000;
-export const DEFAULT_WORKER_FILE_TOTAL_BUDGET_CHARS = 20_000;
-export const DEFAULT_WORKER_FILE_MIN_WINDOW_TOKENS = 64_000;
-export const DEFAULT_WORKER_FILE_MAX_TURN_AGE = 6;
-export const DEFAULT_WORKER_FILE_MAX_WINDOW_SHARE = 0.12;
+export const DEFAULT_WORKER_FILE_MAX_ITEM_BYTES = 20_000;
+export const DEFAULT_WORKER_FILE_TOTAL_BUDGET_BYTES = 40_000;
+
+const FILE_READ_HEADER_TRUNCATED_RE =
+	/^\[file_read\]\s[\s\S]*?\slines=(?:\d+-\d+|none)\s+(?:totalLines=\d+\s+)?truncated=(true|false)(?:\s|$)/;
+
+/**
+ * Determine whether a `file_read` toolResult is truncated without matching
+ * filenames or file body text:
+ * 1. Always respect storage-level persisted truncation marker (`…[truncated:Nchars]`).
+ * 2. Prefer structured `details.truncated` (plus `partialLine` / `cannotContinueByLine`).
+ * 3. Only when structured `details.truncated` is absent, parse the anchored
+ *    `[file_read] ... lines=... truncated=...` metadata prefix.
+ */
+function isFileReadResultTruncated(text: string, details: unknown): boolean {
+	if (detectPersistedTruncation(text)) return true;
+	const det = asRecord(details);
+	if (pickBool(det, "partialLine") === true || pickBool(det, "cannotContinueByLine") === true) {
+		return true;
+	}
+	const structured = pickBool(det, "truncated");
+	if (structured !== undefined) return structured;
+	const firstLine = text.split("\n", 1)[0] ?? "";
+	const match = FILE_READ_HEADER_TRUNCATED_RE.exec(firstLine);
+	return match ? match[1] === "true" : false;
+}
 
 export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = [
 	"web_fetch",
@@ -497,7 +518,12 @@ function messageApproxChars(msg: AgentMessage): number {
 export function estimateRequestBudget(
 	messages: readonly AgentMessage[],
 	model: { contextWindow?: number; maxTokens?: number } | undefined,
-	options: { foldedCount: number; nonFoldableToolResults: number; level: ContextPressureLevel },
+	options: {
+		foldedCount: number;
+		nonFoldableToolResults: number;
+		level: ContextPressureLevel;
+		disableUsageAnchor?: boolean;
+	},
 ): ContextBudgetReport {
 	const hasModelWindow =
 		typeof model?.contextWindow === "number" && Number.isFinite(model.contextWindow) && model.contextWindow > 0;
@@ -554,7 +580,7 @@ export function estimateRequestBudget(
 	let estimateSource: "usage_anchored" | "local_estimate" = "local_estimate";
 	let estimatedInputTokens = localTokens;
 	let anchoredUsageTokens: number | undefined;
-	if (options.foldedCount === 0 && anchoredIdx !== undefined) {
+	if (!options.disableUsageAnchor && options.foldedCount === 0 && anchoredIdx !== undefined) {
 		let trailingTokens = 0;
 		for (let i = anchoredIdx + 1; i < messages.length; i++) {
 			trailingTokens += estimateMessageTokens(messages[i]);
@@ -592,8 +618,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 	const baseFoldThresholdChars = normalizeNonNegativeInt(policy.foldThresholdChars, DEFAULT_FOLD_THRESHOLD_CHARS);
 	const eligibleSet = new Set(policy.eligibleTools ?? DEFAULT_FOLD_ELIGIBLE_TOOLS);
 	const enableWorkerFileRetention =
-		policy.workerFileRetention ??
-		(policy.foldThresholdChars === undefined && policy.keepRecentToolTurns === undefined);
+		policy.foldThresholdChars === undefined && policy.keepRecentToolTurns === undefined;
 
 	const applyBoundedWorkerFileRetention = (
 		input: ContextTransformInput,
@@ -602,32 +627,47 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 		if (!enableWorkerFileRetention || !enabled || input.canRecall === false) return base;
 		if (input.pressureOverride || input.role !== "worker") return base;
 		if (!base.budget || base.budget.overBudget || base.budget.level !== "normal") return base;
-		if (base.budget.contextWindow < DEFAULT_WORKER_FILE_MIN_WINDOW_TOKENS) return base;
 		if (base.stats.foldedCount === 0) return base;
 
-		const capEstTokens = Math.floor(base.budget.maxInputTokens * DEFAULT_WORKER_FILE_MAX_WINDOW_SHARE);
+		const softLimit = Math.floor(base.budget.maxInputTokens * PRESSURE_TRIGGER_RATIO);
+		// Guard against trusting stale provider usage measured on a smaller folded view,
+		// while also respecting real high provider usage when adding restored content.
+		let latestProviderInput = 0;
+		let latestTs = Number.NEGATIVE_INFINITY;
 		const src = input.messages;
-		const turnOfIdx = new Map<number, number>();
-		let turnIdx = -1;
-		let inGroup = false;
-		for (let i = 0; i < src.length; i++) {
-			if (src[i].role === "toolResult") {
-				if (!inGroup) {
-					turnIdx++;
-					inGroup = true;
+		for (const msg of src) {
+			if (msg.role === "assistant") {
+				const ts = typeof msg.timestamp === "number" ? msg.timestamp : Number.NEGATIVE_INFINITY;
+				const inputOnly = (msg.usage?.input ?? 0) + (msg.usage?.cacheRead ?? 0) + (msg.usage?.cacheWrite ?? 0);
+				if (ts >= latestTs && msg.stopReason !== "error" && msg.stopReason !== "aborted" && inputOnly > 0) {
+					latestProviderInput = inputOnly;
 				}
-				turnOfIdx.set(i, turnIdx);
-			} else {
-				inGroup = false;
+			}
+			if ("timestamp" in msg && typeof msg.timestamp === "number") {
+				latestTs = Math.max(latestTs, msg.timestamp);
 			}
 		}
 
 		const out = base.messages.slice();
 		let extraChars = 0;
 		let extraBytes = 0;
-		let extraEstTokens = 0;
+		let extraConservativeTok = 0;
+		// Seed with already-retained verbatim Worker file_read bytes so total retained bytes never exceed the cap.
+		let retainedBytes = 0;
+		for (let i = 0; i < src.length; i++) {
+			const origMsg = src[i];
+			const curMsg = out[i];
+			if (origMsg.role === "toolResult" && curMsg.role === "toolResult" && origMsg.toolName === "file_read") {
+				const curText = extractToolResultText(curMsg);
+				if (!curText.startsWith("[folded_tool_result")) {
+					retainedBytes += measureTextMetrics(curText).utf8Bytes;
+				}
+			}
+		}
 		let restoredCount = 0;
 
+		// Walk newest -> oldest and stop at the first folded file_read that cannot fit,
+		// so retention always forms a contiguous newest suffix of eligible source reads.
 		for (let i = src.length - 1; i >= 0; i--) {
 			const origMsg = src[i];
 			const curMsg = out[i];
@@ -635,22 +675,24 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			if (origMsg.toolName !== "file_read" || origMsg.isError) continue;
 			const curText = extractToolResultText(curMsg);
 			if (!curText.startsWith("[folded_tool_result")) continue;
-			if (turnIdx - (turnOfIdx.get(i) ?? 0) >= DEFAULT_WORKER_FILE_MAX_TURN_AGE) continue;
 
 			const origText = extractToolResultText(origMsg);
-			const firstLine = origText.split("\n", 1)[0] ?? "";
-			if (/truncated=true/.test(firstLine) || detectPersistedTruncation(origText)) continue;
+			if (isFileReadResultTruncated(origText, origMsg.details)) continue;
 
 			const origM = measureTextMetrics(origText);
-			if (origM.chars > DEFAULT_WORKER_FILE_MAX_ITEM_CHARS) continue;
-			if (extraChars + origM.chars > DEFAULT_WORKER_FILE_TOTAL_BUDGET_CHARS) continue;
-			if (extraEstTokens + origM.piAiEstTokens > capEstTokens) continue;
+			if (origM.utf8Bytes > DEFAULT_WORKER_FILE_MAX_ITEM_BYTES) break;
+			if (retainedBytes + origM.utf8Bytes > DEFAULT_WORKER_FILE_TOTAL_BUDGET_BYTES) break;
+			const itemConservativeTok = Math.max(origM.piAiEstTokens, Math.ceil(origM.utf8Bytes / 3));
+			if (latestProviderInput > 0 && latestProviderInput + extraConservativeTok + itemConservativeTok > softLimit) {
+				break;
+			}
 
 			const stubM = measureTextMetrics(curText);
 			out[i] = origMsg;
 			extraChars += origM.chars - stubM.chars;
 			extraBytes += origM.utf8Bytes - stubM.utf8Bytes;
-			extraEstTokens += origM.piAiEstTokens;
+			retainedBytes += origM.utf8Bytes;
+			extraConservativeTok += itemConservativeTok;
 			restoredCount++;
 		}
 
@@ -662,15 +704,19 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			transformedChars: base.stats.transformedChars + extraChars,
 			transformedUtf8Bytes: base.stats.transformedUtf8Bytes + extraBytes,
 		};
+		// Always evaluate restored views with local_estimate so dropping foldedCount -> 0
+		// can never silently swap back to a stale usage_anchored measurement from a folded turn.
 		const budget = estimateRequestBudget(out, input.model, {
 			foldedCount: stats.foldedCount,
 			nonFoldableToolResults: stats.protectedCount,
 			level: "normal",
+			disableUsageAnchor: true,
 		});
 		if (
 			budget.overBudget ||
 			budget.level !== "normal" ||
-			budget.estimatedInputTokens > Math.floor(budget.maxInputTokens * PRESSURE_TRIGGER_RATIO)
+			budget.estimatedInputTokens > softLimit ||
+			(latestProviderInput > 0 && latestProviderInput + extraConservativeTok > softLimit)
 		) {
 			return base;
 		}

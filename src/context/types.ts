@@ -41,13 +41,6 @@ export interface ContextFoldPolicy {
 	/** Only fold read-only tool results strictly longer than this character count. Defaults to `4_000`. */
 	foldThresholdChars?: number;
 	/**
-	 * Under low-pressure `normal` turns only, keep recent non-truncated Worker `file_read`
-	 * results verbatim inside strict per-item/total/window bounds to avoid premature
-	 * `history_read` thrashing. Defaults to `true` only when `foldThresholdChars` and
-	 * `keepRecentToolTurns` are omitted. Set `false` to use pure `4_000 / 2` folding.
-	 */
-	workerFileRetention?: boolean;
-	/**
 	 * Allowlist of read-only, recallable tool names eligible for folding.
 	 * Write/patch/approval/ask/delegation tools are never folded by default.
 	 */
