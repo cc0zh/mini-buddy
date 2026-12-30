@@ -49,6 +49,11 @@ export const DEFAULT_KEEP_RECENT_TOOL_TURNS = 2;
 export const DEFAULT_KEEP_RECENT_HISTORY_READS = 4;
 export const DEFAULT_FOLD_THRESHOLD_CHARS = 4_000;
 export const PRESSURE_TRIGGER_RATIO = 0.85;
+export const DEFAULT_WORKER_FILE_MAX_ITEM_CHARS = 10_000;
+export const DEFAULT_WORKER_FILE_TOTAL_BUDGET_CHARS = 20_000;
+export const DEFAULT_WORKER_FILE_MIN_WINDOW_TOKENS = 64_000;
+export const DEFAULT_WORKER_FILE_MAX_TURN_AGE = 6;
+export const DEFAULT_WORKER_FILE_MAX_WINDOW_SHARE = 0.12;
 
 export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = [
 	"web_fetch",
@@ -586,6 +591,91 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 	);
 	const baseFoldThresholdChars = normalizeNonNegativeInt(policy.foldThresholdChars, DEFAULT_FOLD_THRESHOLD_CHARS);
 	const eligibleSet = new Set(policy.eligibleTools ?? DEFAULT_FOLD_ELIGIBLE_TOOLS);
+	const enableWorkerFileRetention =
+		policy.workerFileRetention ??
+		(policy.foldThresholdChars === undefined && policy.keepRecentToolTurns === undefined);
+
+	const applyBoundedWorkerFileRetention = (
+		input: ContextTransformInput,
+		base: ContextTransformResult,
+	): ContextTransformResult => {
+		if (!enableWorkerFileRetention || !enabled || input.canRecall === false) return base;
+		if (input.pressureOverride || input.role !== "worker") return base;
+		if (!base.budget || base.budget.overBudget || base.budget.level !== "normal") return base;
+		if (base.budget.contextWindow < DEFAULT_WORKER_FILE_MIN_WINDOW_TOKENS) return base;
+		if (base.stats.foldedCount === 0) return base;
+
+		const capEstTokens = Math.floor(base.budget.maxInputTokens * DEFAULT_WORKER_FILE_MAX_WINDOW_SHARE);
+		const src = input.messages;
+		const turnOfIdx = new Map<number, number>();
+		let turnIdx = -1;
+		let inGroup = false;
+		for (let i = 0; i < src.length; i++) {
+			if (src[i].role === "toolResult") {
+				if (!inGroup) {
+					turnIdx++;
+					inGroup = true;
+				}
+				turnOfIdx.set(i, turnIdx);
+			} else {
+				inGroup = false;
+			}
+		}
+
+		const out = base.messages.slice();
+		let extraChars = 0;
+		let extraBytes = 0;
+		let extraEstTokens = 0;
+		let restoredCount = 0;
+
+		for (let i = src.length - 1; i >= 0; i--) {
+			const origMsg = src[i];
+			const curMsg = out[i];
+			if (origMsg.role !== "toolResult" || curMsg.role !== "toolResult") continue;
+			if (origMsg.toolName !== "file_read" || origMsg.isError) continue;
+			const curText = extractToolResultText(curMsg);
+			if (!curText.startsWith("[folded_tool_result")) continue;
+			if (turnIdx - (turnOfIdx.get(i) ?? 0) >= DEFAULT_WORKER_FILE_MAX_TURN_AGE) continue;
+
+			const origText = extractToolResultText(origMsg);
+			const firstLine = origText.split("\n", 1)[0] ?? "";
+			if (/truncated=true/.test(firstLine) || detectPersistedTruncation(origText)) continue;
+
+			const origM = measureTextMetrics(origText);
+			if (origM.chars > DEFAULT_WORKER_FILE_MAX_ITEM_CHARS) continue;
+			if (extraChars + origM.chars > DEFAULT_WORKER_FILE_TOTAL_BUDGET_CHARS) continue;
+			if (extraEstTokens + origM.piAiEstTokens > capEstTokens) continue;
+
+			const stubM = measureTextMetrics(curText);
+			out[i] = origMsg;
+			extraChars += origM.chars - stubM.chars;
+			extraBytes += origM.utf8Bytes - stubM.utf8Bytes;
+			extraEstTokens += origM.piAiEstTokens;
+			restoredCount++;
+		}
+
+		if (restoredCount === 0) return base;
+		const stats: ContextTransformStats = {
+			...base.stats,
+			foldedCount: base.stats.foldedCount - restoredCount,
+			protectedCount: base.stats.protectedCount + restoredCount,
+			transformedChars: base.stats.transformedChars + extraChars,
+			transformedUtf8Bytes: base.stats.transformedUtf8Bytes + extraBytes,
+		};
+		const budget = estimateRequestBudget(out, input.model, {
+			foldedCount: stats.foldedCount,
+			nonFoldableToolResults: stats.protectedCount,
+			level: "normal",
+		});
+		if (
+			budget.overBudget ||
+			budget.level !== "normal" ||
+			budget.estimatedInputTokens > Math.floor(budget.maxInputTokens * PRESSURE_TRIGGER_RATIO)
+		) {
+			return base;
+		}
+		return { messages: out, stats, budget };
+	};
 
 	const runPass = (
 		input: ContextTransformInput,
@@ -779,7 +869,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 				return normal;
 			}
 			if (normal.budget.estimatedInputTokens <= Math.floor(normal.budget.maxInputTokens * PRESSURE_TRIGGER_RATIO)) {
-				return normal;
+				return applyBoundedWorkerFileRetention(input, normal);
 			}
 			const pressure = runPass(input, tierFor("pressure"));
 			if (!pressure.budget?.overBudget) {
