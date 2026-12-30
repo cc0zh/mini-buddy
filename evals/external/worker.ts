@@ -596,7 +596,7 @@ async function callIsolatedJudge(
 			body: JSON.stringify({
 				model: endpoint.modelId,
 				temperature: 0,
-				max_tokens: 1024,
+				max_tokens: 4096,
 				stream: false,
 				messages: [
 					{ role: "system", content: system },
@@ -973,8 +973,12 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 					startScheduler: false,
 				});
 
-				// Read ACTUAL mounted tools directly from the live Secretary session!
-				const mountedTools: string[] = (host.runtime.getSession(host.secretary.id)?.tools ?? []).map((t: any) => String(t.name));
+				// Read ACTUAL mounted tools directly from the live Secretary runtime binding!
+				const mountedTools: string[] = (
+					host.runtime.getBinding?.(host.secretary.id)?.tools ??
+					host.runtime.getSession(host.secretary.id)?.tools ??
+					[]
+				).map((t: any) => String(t.tool?.name ?? t.name));
 				host.coordinator.sendUserMessage(host.secretary.id, buildEcUserPrompt(cfg.item));
 				await drainUntilIdle(host, [host.secretary.id], job.endpoint.timeoutMs);
 				assertNoGatewayOrFatalRunError(host.runtime, host.secretary.id, agentMeter.getTotals(), agentMeter.getLastHttpStatus());
