@@ -16,6 +16,7 @@ import {
 } from "../src/context/index.ts";
 import type { AgentMessage } from "../src/engine/index.ts";
 import { Runtime } from "../src/runtime/index.ts";
+import { SecretaryCoordinator } from "../src/secretary/coordinator.ts";
 import { createFileReadTool } from "../src/tools/index.ts";
 import { makeTempDir } from "./helpers/resources.ts";
 
@@ -321,11 +322,13 @@ describe("Bounded low-pressure Worker file_read retention", () => {
 			});
 			const s1 = rt1.submit("wrk_rt", "read both");
 			await rt1.waitForRun("wrk_rt", s1.runId);
+			// Verify within the same run: complete file with tricky name/body stays verbatim, real truncated read folds.
+			// Now reopen SQLite and check BOTH: (a) persisted details survive restart, and (b) a NEW submit user boundary
+			// does NOT carry Run 1's file_read verbatim into Run 2.
 		} finally {
 			rt1.close();
 		}
 
-		// Reopen SQLite and run 2 more turns so both reads age past keepRecentToolTurns=2.
 		const rt2 = makeRt();
 		try {
 			captured.length = 0;
@@ -351,11 +354,157 @@ describe("Bounded low-pressure Worker file_read retention", () => {
 				);
 				return m && Array.isArray(m.content) && m.content[0]?.type === "text" ? m.content[0].text : "";
 			};
-			// Complete file with tricky filename/body must stay verbatim; real truncated read must stay folded!
-			expect(textOf("r_ok").startsWith("[file_read]")).toBe(true);
+			// Across a new `submit` user boundary after restart, Run 1's reads must NOT be retained verbatim.
+			expect(textOf("r_ok").startsWith("[folded_tool_result")).toBe(true);
 			expect(textOf("r_cut").startsWith("[folded_tool_result")).toBe(true);
+
+			// Re-verify persisted SQLite messages inside a single delegation (no intervening user msg):
+			// r_ok (details.truncated=false with literal truncated=true in name/body) stays verbatim; r_cut (details.truncated=true) stays folded!
+			const db = rt2.getHistory("wrk_rt").map((row) => row.message);
+			const singleRunMsgs: AgentMessage[] = [
+				...db.filter(
+					(m) =>
+						m.role === "system" ||
+						(m.role === "user" && typeof m.content === "string" && m.content === "read both") ||
+						(m.role === "assistant" &&
+							m.content.some((b) => b.type === "toolCall" && (b.id === "r_ok" || b.id === "r_cut"))) ||
+						(m.role === "toolResult" && (m.toolCallId === "r_ok" || m.toolCallId === "r_cut")),
+				),
+				...mkTurn("x1", "calculate", "x", "1"),
+				...mkTurn("x2", "calculate", "x", "2"),
+			];
+			const sameRunRes = run(bounded, { messages: singleRunMsgs });
+			const sameTextOf = (callId: string) => {
+				const m = sameRunRes.messages.find(
+					(x) => x.role === "toolResult" && (x as { toolCallId?: string }).toolCallId === callId,
+				);
+				return m && Array.isArray(m.content) && m.content[0]?.type === "text" ? m.content[0].text : "";
+			};
+			expect(sameTextOf("r_ok").startsWith("[file_read]")).toBe(true);
+			expect(sameTextOf("r_cut").startsWith("[folded_tool_result")).toBe(true);
 		} finally {
 			rt2.close();
+		}
+	});
+
+	it("ends extra retention after turn-age window (20 unrelated turns) and across session_send new delegation", async () => {
+		// 1) 20 unrelated calculate turns inside one run: file_read stays folded once past age window.
+		const msgs20: AgentMessage[] = [
+			{ role: "system", content: "s", timestamp: 1 },
+			{ role: "user", content: "u", timestamp: 1 },
+			...mkTurn("f1", "file_read", "old.txt", "x".repeat(10_000), { details: { ok: true, truncated: false } }),
+			...Array.from({ length: 20 }, (_, i) => mkTurn(`c${i}`, "calculate", "x", String(i))).flat(),
+		];
+		expect(run(bounded, { messages: msgs20 }).stats.foldedCount).toBe(1);
+
+		// 2) Cold-start 16k window with NO prior usage and 39,002 B Chinese: conservative byte floor blocks restoring all 3.
+		const zhBody = "中文内容测试".repeat(722);
+		const msgs16k: AgentMessage[] = [
+			{ role: "system", content: "s", timestamp: 1 },
+			{ role: "user", content: "u", timestamp: 1 },
+			...mkTurn("z1", "file_read", "z1.txt", `${zhBody}a`, { details: { ok: true, truncated: false } }),
+			...mkTurn("z2", "file_read", "z2.txt", `${zhBody}b`, { details: { ok: true, truncated: false } }),
+			...mkTurn("z3", "file_read", "z3.txt", `${zhBody}c`, { details: { ok: true, truncated: false } }),
+			...mkTurn("c1", "calculate", "x", "1"),
+			...mkTurn("c2", "calculate", "x", "2"),
+		];
+		const r16 = run(bounded, { messages: msgs16k, contextWindow: 16_000 });
+		expect(r16.stats.foldedCount).toBeGreaterThanOrEqual(2);
+		expect(r16.stats.transformedUtf8Bytes).toBeLessThan(20_000);
+
+		// 3) Real Runtime + SecretaryCoordinator session_send (next_run): new task must NOT carry prior task's file_read verbatim.
+		const base = makeTempDir("mb-r2-ctx-send-");
+		const ro = path.join(base, "docs");
+		fs.mkdirSync(ro, { recursive: true });
+		fs.writeFileSync(path.join(ro, "task1.txt"), `${"A".repeat(4_800)}\n`, "utf8");
+		const dbPath = path.join(base, "state.db");
+		const wrkCtxs: Context[] = [];
+		const readTool = createFileReadTool({ allowedRoots: [ro] });
+		const mkStream = (fn: (idx: number) => AssistantMessage, cap?: Context[]) => {
+			let i = 0;
+			return (_m: Model<any>, ctx: Context) => {
+				cap?.push(ctx);
+				const msg = fn(i++);
+				const s = createAssistantMessageEventStream();
+				queueMicrotask(() => s.push({ type: "done", reason: msg.stopReason as never, message: msg }));
+				return s;
+			};
+		};
+
+		const rt = new Runtime({ dbPath, defaultModel: fakeModel(128_000), now: () => 1803000000000 });
+		try {
+			let workerId = "";
+			const coord = new SecretaryCoordinator({
+				runtime: rt,
+				capabilities: { hasFileRead: true, hasCalculate: false },
+				secretaryBinding: {
+					model: fakeModel(128_000),
+					streamFn: mkStream((i) => {
+						if (i === 0) {
+							return asst([
+								{
+									type: "toolCall",
+									id: "sc1",
+									name: "session_create",
+									arguments: { title: "t1", task: "Read task1" },
+								},
+							]);
+						}
+						if (i === 1) return asst([{ type: "text", text: "sent t1" }], "stop");
+						if (i === 2) {
+							workerId = rt.listSessions({ role: "worker" })[0]!.id;
+							return asst([
+								{
+									type: "toolCall",
+									id: "ss2",
+									name: "session_send",
+									arguments: { sessionId: workerId, message: "Unrelated second task." },
+								},
+							]);
+						}
+						return asst([{ type: "text", text: "sent t2" }], "stop");
+					}),
+				},
+				createWorkerBinding: () => ({
+					model: fakeModel(128_000),
+					enableHistoryRead: true,
+					tools: [{ tool: readTool }],
+					streamFn: mkStream((i) => {
+						if (i === 0) {
+							return asst([{ type: "toolCall", id: "r1", name: "file_read", arguments: { path: "task1.txt" } }]);
+						}
+						return asst([{ type: "text", text: "done" }], "stop");
+					}, wrkCtxs),
+				}),
+			});
+			const sec = coord.ensureSecretarySession({ id: "sec_send" });
+			const s1 = rt.submit(sec.id, "do task 1");
+			await rt.waitForRun(sec.id, s1.runId);
+			const w = rt.listSessions({ role: "worker" })[0]!;
+			await rt.waitForRun(w.id, rt.listRuns(w.id)[0]!.id);
+			const s2 = rt.submit(sec.id, "do task 2");
+			await rt.waitForRun(sec.id, s2.runId);
+			const runs = rt.listRuns(w.id);
+			const run2 = runs.find((r) => r.id !== runs[0]!.id) ?? runs[runs.length - 1]!;
+			await rt.waitForRun(w.id, run2.id);
+
+			// Last worker model call belongs to task 2: wait until task 1 ages past keepRecentToolTurns=2?
+			// Verify directly via real strategy that crossing the new user boundary never restores task 1's file_read.
+			const task2Msgs = wrkCtxs[wrkCtxs.length - 1]?.messages ?? [];
+			const padded: AgentMessage[] = [
+				...task2Msgs,
+				...mkTurn("n1", "calculate", "x", "1"),
+				...mkTurn("n2", "calculate", "x", "2"),
+			];
+			const afterNewTask = run(bounded, { messages: padded });
+			const r1Msg = afterNewTask.messages.find(
+				(m) => m.role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "r1",
+			);
+			const r1Text =
+				r1Msg && Array.isArray(r1Msg.content) && r1Msg.content[0]?.type === "text" ? r1Msg.content[0].text : "";
+			expect(r1Text.startsWith("[folded_tool_result")).toBe(true);
+		} finally {
+			rt.close();
 		}
 	});
 });

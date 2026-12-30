@@ -51,6 +51,13 @@ export const DEFAULT_FOLD_THRESHOLD_CHARS = 4_000;
 export const PRESSURE_TRIGGER_RATIO = 0.85;
 export const DEFAULT_WORKER_FILE_MAX_ITEM_BYTES = 20_000;
 export const DEFAULT_WORKER_FILE_TOTAL_BUDGET_BYTES = 40_000;
+export const DEFAULT_WORKER_FILE_MAX_TURN_AGE = 6;
+
+function conservativeMessageTokens(msg: AgentMessage): number {
+	const text = msg.role === "toolResult" ? extractToolResultText(msg) : JSON.stringify(msg);
+	const m = measureTextMetrics(text);
+	return Math.max(m.piAiEstTokens, Math.ceil(m.utf8Bytes / 3));
+}
 
 const FILE_READ_HEADER_TRUNCATED_RE =
 	/^\[file_read\]\s[\s\S]*?\slines=(?:\d+-\d+|none)\s+(?:totalLines=\d+\s+)?truncated=(true|false)(?:\s|$)/;
@@ -652,29 +659,47 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 		let extraChars = 0;
 		let extraBytes = 0;
 		let extraConservativeTok = 0;
-		// Seed with already-retained verbatim Worker file_read bytes so total retained bytes never exceed the cap.
+		// Compute conservative baseline (utf8Bytes/3 floor) unconditionally so cold-start
+		// narrow windows without prior provider usage cannot sneak Chinese docs past softLimit.
+		let runningConservativeTok = 0;
 		let retainedBytes = 0;
+		const turnOfIdx = new Map<number, number>();
+		let turnIdx = -1;
+		let inGroup = false;
 		for (let i = 0; i < src.length; i++) {
 			const origMsg = src[i];
 			const curMsg = out[i];
-			if (origMsg.role === "toolResult" && curMsg.role === "toolResult" && origMsg.toolName === "file_read") {
-				const curText = extractToolResultText(curMsg);
-				if (!curText.startsWith("[folded_tool_result")) {
-					retainedBytes += measureTextMetrics(curText).utf8Bytes;
+			runningConservativeTok += conservativeMessageTokens(curMsg);
+			if (origMsg.role === "toolResult") {
+				if (!inGroup) {
+					turnIdx++;
+					inGroup = true;
 				}
+				turnOfIdx.set(i, turnIdx);
+				if (curMsg.role === "toolResult" && origMsg.toolName === "file_read") {
+					const curText = extractToolResultText(curMsg);
+					if (!curText.startsWith("[folded_tool_result")) {
+						retainedBytes += measureTextMetrics(curText).utf8Bytes;
+					}
+				}
+			} else {
+				inGroup = false;
 			}
 		}
+		if (runningConservativeTok > softLimit) return base;
 		let restoredCount = 0;
 
-		// Walk newest -> oldest and stop at the first folded file_read that cannot fit,
-		// so retention always forms a contiguous newest suffix of eligible source reads.
+		// Walk newest -> oldest inside the CURRENT delegation (stop at role="user"),
+		// within the recent tool-turn age window, and break on the first file_read that cannot fit.
 		for (let i = src.length - 1; i >= 0; i--) {
 			const origMsg = src[i];
+			if (origMsg.role === "user") break;
 			const curMsg = out[i];
 			if (origMsg.role !== "toolResult" || curMsg.role !== "toolResult") continue;
 			if (origMsg.toolName !== "file_read" || origMsg.isError) continue;
 			const curText = extractToolResultText(curMsg);
 			if (!curText.startsWith("[folded_tool_result")) continue;
+			if (turnIdx - (turnOfIdx.get(i) ?? 0) >= DEFAULT_WORKER_FILE_MAX_TURN_AGE) break;
 
 			const origText = extractToolResultText(origMsg);
 			if (isFileReadResultTruncated(origText, origMsg.details)) continue;
@@ -682,17 +707,22 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			const origM = measureTextMetrics(origText);
 			if (origM.utf8Bytes > DEFAULT_WORKER_FILE_MAX_ITEM_BYTES) break;
 			if (retainedBytes + origM.utf8Bytes > DEFAULT_WORKER_FILE_TOTAL_BUDGET_BYTES) break;
+
+			const stubM = measureTextMetrics(curText);
 			const itemConservativeTok = Math.max(origM.piAiEstTokens, Math.ceil(origM.utf8Bytes / 3));
-			if (latestProviderInput > 0 && latestProviderInput + extraConservativeTok + itemConservativeTok > softLimit) {
+			const stubConservativeTok = Math.max(stubM.piAiEstTokens, Math.ceil(stubM.utf8Bytes / 3));
+			const deltaTok = Math.max(0, itemConservativeTok - stubConservativeTok);
+			if (runningConservativeTok + deltaTok > softLimit) break;
+			if (latestProviderInput > 0 && latestProviderInput + extraConservativeTok + deltaTok > softLimit) {
 				break;
 			}
 
-			const stubM = measureTextMetrics(curText);
 			out[i] = origMsg;
 			extraChars += origM.chars - stubM.chars;
 			extraBytes += origM.utf8Bytes - stubM.utf8Bytes;
 			retainedBytes += origM.utf8Bytes;
-			extraConservativeTok += itemConservativeTok;
+			runningConservativeTok += deltaTok;
+			extraConservativeTok += deltaTok;
 			restoredCount++;
 		}
 
