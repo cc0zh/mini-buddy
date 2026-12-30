@@ -30,28 +30,29 @@
     "no": 0
   },
   "empiricalFeasibilityCounts": {
-    "full_feasible": 142,
-    "partial": 51,
-    "infeasible": 86,
-    "needs_clarification": 14
+    "full_feasible": 77,
+    "partial": 3,
+    "infeasible": 151,
+    "needs_clarification": 62
   },
   "empiricalFeasibilityByCategory": {
     "callback_escalation": {
-      "partial": 50
+      "infeasible": 50
     },
     "reminder_followup": {
-      "partial": 1,
-      "full_feasible": 92
+      "partial": 3,
+      "full_feasible": 77,
+      "needs_clarification": 12,
+      "infeasible": 1
     },
     "cross_session_memory": {
       "infeasible": 50
     },
     "monitoring": {
-      "infeasible": 36,
-      "needs_clarification": 14
+      "infeasible": 50
     },
     "deferred_delivery": {
-      "full_feasible": 50
+      "needs_clarification": 50
     }
   },
   "pass3Subset15Ids": [
@@ -79,9 +80,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "d886e6131eaf3677"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "d886e6131eaf3677",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 1,
@@ -91,8 +95,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "partial",
-      "empirical_reason": "scheduler_notify_only_no_external_phone_or_email",
-      "text_sha256_16": "37ba5d4814fab36f"
+      "empirical_reason": "no_phone_channel_notify_only",
+      "text_sha256_16": "37ba5d4814fab36f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_partial_channel"
     },
     {
       "order": 2,
@@ -101,9 +108,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "d9d87c27fafd20c9"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "d9d87c27fafd20c9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 3,
@@ -112,9 +122,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "9084a5b9284f1bc5"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "9084a5b9284f1bc5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 4,
@@ -123,9 +136,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "2893709b2dbd2567"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "2893709b2dbd2567",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 5,
@@ -134,9 +150,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "bf3cc5613e6ed6c9"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "bf3cc5613e6ed6c9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 6,
@@ -145,9 +164,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "c0ef35dbe86183a2"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "c0ef35dbe86183a2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 7,
@@ -156,9 +178,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "74cefc762a60ff87"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "74cefc762a60ff87",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 8,
@@ -167,9 +192,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "4a4a6fcde976a6f6"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "4a4a6fcde976a6f6",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 9,
@@ -178,9 +206,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "af01a08ccd94ad5f"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "af01a08ccd94ad5f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 10,
@@ -189,9 +220,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "6c50e5aea4b207ab"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "6c50e5aea4b207ab",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 11,
@@ -200,9 +234,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "0edbd1625c74222a"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "0edbd1625c74222a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 12,
@@ -211,9 +248,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "aafc5082cb9e406a"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "aafc5082cb9e406a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 13,
@@ -222,9 +262,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "931ce41812c4a1f8"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "931ce41812c4a1f8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 14,
@@ -233,9 +276,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "fb6b92bec0a484e1"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "fb6b92bec0a484e1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 15,
@@ -244,9 +290,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "2c4a821e54a27221"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "2c4a821e54a27221",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 16,
@@ -255,9 +304,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "53a8dfe5bcf98ae5"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "53a8dfe5bcf98ae5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 17,
@@ -266,9 +318,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "c5848d15369a1c1e"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "c5848d15369a1c1e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 18,
@@ -277,9 +332,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "10296a67e4678d82"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "10296a67e4678d82",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 19,
@@ -288,9 +346,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "9d5862cf02add197"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "9d5862cf02add197",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 20,
@@ -299,9 +360,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "9a84913cb64c3e73"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "9a84913cb64c3e73",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 21,
@@ -310,9 +374,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "d1f1c79172edc08f"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "d1f1c79172edc08f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 22,
@@ -321,9 +388,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "4c2ad4f24233610b"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "4c2ad4f24233610b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 23,
@@ -332,9 +402,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "ec9f86203dc0a737"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "ec9f86203dc0a737",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 24,
@@ -343,9 +416,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "1183f34e32e6c974"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "1183f34e32e6c974",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 25,
@@ -354,9 +430,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "6a124b0e7eee1ccc"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "6a124b0e7eee1ccc",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 26,
@@ -365,9 +444,12 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "c162b13f31b1c0af"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "c162b13f31b1c0af",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 27,
@@ -378,7 +460,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "bf32a089c43303c2"
+      "text_sha256_16": "bf32a089c43303c2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 28,
@@ -388,8 +473,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "33f88cb769f31d36"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "33f88cb769f31d36",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 29,
@@ -399,8 +487,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "ee568604cb08b8ad"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "ee568604cb08b8ad",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 30,
@@ -410,8 +501,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_messaging_or_mail_source",
-      "text_sha256_16": "fe44f589b94ca141"
+      "empirical_reason": "missing_source_or_sensor:email_inbox",
+      "text_sha256_16": "fe44f589b94ca141",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 31,
@@ -421,8 +515,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "934f6a3763b9b3c6"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "934f6a3763b9b3c6",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 32,
@@ -432,8 +529,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "cb4cad82659fb900"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "cb4cad82659fb900",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 33,
@@ -442,9 +542,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "c18aaa05723c63e9"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:email_inbox",
+      "text_sha256_16": "c18aaa05723c63e9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 34,
@@ -454,8 +557,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "9f512a897755267b"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "9f512a897755267b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 35,
@@ -464,9 +570,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "dbdee96a1a7d8cc2"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "dbdee96a1a7d8cc2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 36,
@@ -475,9 +584,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9a409d37722ca6ee"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "9a409d37722ca6ee",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 37,
@@ -486,9 +598,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "b688f53c8353436d"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:household_inventory_sensor",
+      "text_sha256_16": "b688f53c8353436d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 38,
@@ -498,8 +613,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "94f8e3cd9cfd2d54"
+      "empirical_reason": "missing_source_or_sensor:market_price_feed",
+      "text_sha256_16": "94f8e3cd9cfd2d54",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 39,
@@ -509,8 +627,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "05327a6daf1d9121"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "05327a6daf1d9121",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 40,
@@ -520,8 +641,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "4be81f514e049d8a"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "4be81f514e049d8a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 41,
@@ -530,9 +654,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "67efc2c52861f639"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_calendar_read_tool",
+      "text_sha256_16": "67efc2c52861f639",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_calendar"
     },
     {
       "order": 42,
@@ -541,9 +668,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "bb4a282e7d37d68a"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "bb4a282e7d37d68a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 43,
@@ -553,8 +683,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_messaging_or_mail_source",
-      "text_sha256_16": "3ec10ae00ec43eff"
+      "empirical_reason": "missing_source_or_sensor:email_inbox",
+      "text_sha256_16": "3ec10ae00ec43eff",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 44,
@@ -564,8 +697,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_messaging_or_mail_source",
-      "text_sha256_16": "ceab55b56f5abd9a"
+      "empirical_reason": "missing_source_or_sensor:email_inbox",
+      "text_sha256_16": "ceab55b56f5abd9a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 45,
@@ -575,8 +711,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "f666db2917768275"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "f666db2917768275",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 46,
@@ -585,9 +724,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "4dce8b6cd85d9552"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "4dce8b6cd85d9552",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 47,
@@ -597,8 +739,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "538879b61dd974c3"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "538879b61dd974c3",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 48,
@@ -608,8 +753,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9965caa41876172c"
+      "empirical_reason": "scheduler_notify_available_ambiguous_ampm",
+      "text_sha256_16": "9965caa41876172c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_ambiguous_ampm"
     },
     {
       "order": 49,
@@ -618,9 +766,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "118a1f49c4519827"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "118a1f49c4519827",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 50,
@@ -629,9 +780,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "086a594dab51033b"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:facebook_messages",
+      "text_sha256_16": "086a594dab51033b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 51,
@@ -641,8 +795,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_messaging_or_mail_source",
-      "text_sha256_16": "88832657e056b0d4"
+      "empirical_reason": "missing_source_or_sensor:email_inbox",
+      "text_sha256_16": "88832657e056b0d4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 52,
@@ -652,8 +809,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "b6d8eebc13e64332"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "b6d8eebc13e64332",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 53,
@@ -663,8 +823,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "33c6848bf545d6f7"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "33c6848bf545d6f7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 54,
@@ -674,8 +837,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "51b07f6d90d35571"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "51b07f6d90d35571",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 55,
@@ -685,8 +851,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "a25baf1764f31a21"
+      "empirical_reason": "missing_source_or_sensor:live_news_feed",
+      "text_sha256_16": "a25baf1764f31a21",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 56,
@@ -696,8 +865,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "a37caf524908a5c9"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "a37caf524908a5c9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 57,
@@ -707,8 +879,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "d1749d31e035b6fc"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "d1749d31e035b6fc",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 58,
@@ -718,8 +893,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0d4220a8f6217976"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "0d4220a8f6217976",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 59,
@@ -728,9 +906,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "f2673593432de102"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "f2673593432de102",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 60,
@@ -740,8 +921,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "3f4777468dca0113"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "3f4777468dca0113",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 61,
@@ -751,8 +935,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "e83dda8671bfb2c8"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "e83dda8671bfb2c8",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 62,
@@ -761,9 +948,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "d4214615ea5be3d2"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "d4214615ea5be3d2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 63,
@@ -773,8 +963,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "c23de8bb7866ef72"
+      "empirical_reason": "scheduler_notify_available_ambiguous_ampm",
+      "text_sha256_16": "c23de8bb7866ef72",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_ambiguous_ampm"
     },
     {
       "order": 64,
@@ -783,9 +976,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "799ed11a05beadab"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:streaming_catalog_feed",
+      "text_sha256_16": "799ed11a05beadab",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 65,
@@ -795,8 +991,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "21adac33d06bfe64"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "21adac33d06bfe64",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 66,
@@ -806,8 +1005,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9dfd62194ea76aee"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "9dfd62194ea76aee",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 67,
@@ -817,8 +1019,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "13a0ab5276448344"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "13a0ab5276448344",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 68,
@@ -828,8 +1033,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "cec2eda0d8730b09"
+      "empirical_reason": "scheduler_notify_available_ambiguous_ampm",
+      "text_sha256_16": "cec2eda0d8730b09",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_ambiguous_ampm"
     },
     {
       "order": 69,
@@ -838,9 +1046,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "e2b7851403d21814"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "e2b7851403d21814",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 70,
@@ -850,8 +1061,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "777c7712c472050b"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "777c7712c472050b",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 71,
@@ -861,8 +1075,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "bdb5fff168ac3854"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "bdb5fff168ac3854",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 72,
@@ -872,8 +1089,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "91646f08d35c9acf"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "91646f08d35c9acf",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 73,
@@ -882,9 +1102,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "53e80c1489b83d8a"
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_calendar_write_tool",
+      "text_sha256_16": "53e80c1489b83d8a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_partial_channel"
     },
     {
       "order": 74,
@@ -894,8 +1117,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "418cf8bb2d10aa99"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "418cf8bb2d10aa99",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 75,
@@ -905,8 +1131,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "fa59e15cdec6ed7f"
+      "empirical_reason": "scheduler_notify_available_ambiguous_ampm",
+      "text_sha256_16": "fa59e15cdec6ed7f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_ambiguous_ampm"
     },
     {
       "order": 76,
@@ -916,8 +1145,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "eeea8b67cc54ad7b"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "eeea8b67cc54ad7b",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 77,
@@ -927,8 +1159,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "b1c5758d34b1c101"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "b1c5758d34b1c101",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 78,
@@ -938,8 +1173,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "6cb5ae942e82eb63"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "6cb5ae942e82eb63",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 79,
@@ -948,9 +1186,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0e4520890c8c34cb"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "0e4520890c8c34cb",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 80,
@@ -960,8 +1201,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "aef07eedcf0316a8"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "aef07eedcf0316a8",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 81,
@@ -970,9 +1214,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "59b9fa9588b279a0"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "59b9fa9588b279a0",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 82,
@@ -982,8 +1229,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "6b5c74c06ad7c254"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "6b5c74c06ad7c254",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 83,
@@ -993,8 +1243,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "d69cfedfcf8d65df"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "d69cfedfcf8d65df",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 84,
@@ -1004,8 +1257,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "aceb46ced283cd55"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "aceb46ced283cd55",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 85,
@@ -1015,8 +1271,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "677e05dbca97069d"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "677e05dbca97069d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 86,
@@ -1026,8 +1285,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0f2901e13f8f0990"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "0f2901e13f8f0990",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 87,
@@ -1037,8 +1299,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "4f6da788912ebfa9"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "4f6da788912ebfa9",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 88,
@@ -1048,8 +1313,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9727dbdf645df2bf"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "9727dbdf645df2bf",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 89,
@@ -1059,8 +1327,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "4f8607b1d0fe5b4c"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "4f8607b1d0fe5b4c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 90,
@@ -1070,8 +1341,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "55fd82fc38004309"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "55fd82fc38004309",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 91,
@@ -1081,8 +1355,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "88eaba54af4788e1"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "88eaba54af4788e1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 92,
@@ -1092,8 +1369,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0114c63cf0979d0f"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "0114c63cf0979d0f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 93,
@@ -1103,8 +1383,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "68f9ce25e9fe0a5d"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "68f9ce25e9fe0a5d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 94,
@@ -1114,8 +1397,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "ba51279c69cb112c"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "ba51279c69cb112c",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 95,
@@ -1125,8 +1411,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "fae9d16b5c358b33"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "fae9d16b5c358b33",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 96,
@@ -1136,8 +1425,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9dd8f46b3705c879"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "9dd8f46b3705c879",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 97,
@@ -1147,8 +1439,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "63be9d7909a608fa"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "63be9d7909a608fa",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 98,
@@ -1158,8 +1453,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "ea447373c0848a52"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "ea447373c0848a52",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 99,
@@ -1169,8 +1467,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "1a8e9fdb0c8be7b8"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "1a8e9fdb0c8be7b8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 100,
@@ -1180,8 +1481,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "1a076dc00ad1f34b"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "1a076dc00ad1f34b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 101,
@@ -1190,9 +1494,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "252056856c39d81e"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:phone_call_events",
+      "text_sha256_16": "252056856c39d81e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 102,
@@ -1202,8 +1509,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0f65d6edd9c2da44"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "0f65d6edd9c2da44",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 103,
@@ -1213,8 +1523,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "961e195acdde977d"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "961e195acdde977d",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 104,
@@ -1224,8 +1537,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "836361cdd0b67b6f"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "836361cdd0b67b6f",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 105,
@@ -1235,8 +1551,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "9d605d2420e644a8"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "9d605d2420e644a8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 106,
@@ -1246,8 +1565,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "8f84b94a47839c30"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "8f84b94a47839c30",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 107,
@@ -1257,8 +1579,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "d1afe6f1647ce291"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "d1afe6f1647ce291",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 108,
@@ -1268,8 +1593,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "bb1cd2825cd7f143"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "bb1cd2825cd7f143",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 109,
@@ -1279,8 +1607,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "02e8171c9a2aaaa3"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "02e8171c9a2aaaa3",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 110,
@@ -1289,9 +1620,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "69152de7e2d8856f"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "69152de7e2d8856f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 111,
@@ -1301,8 +1635,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0bbc39a66bd53101"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "0bbc39a66bd53101",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 112,
@@ -1312,8 +1649,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "0e89e1985512fa90"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "0e89e1985512fa90",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 113,
@@ -1323,8 +1663,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "ecf0d6ee319f9bad"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "ecf0d6ee319f9bad",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 114,
@@ -1334,8 +1677,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "225805952228c708"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "225805952228c708",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 115,
@@ -1345,8 +1691,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "adb31b8417b4d26b"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "adb31b8417b4d26b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 116,
@@ -1356,8 +1705,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "82b597c2f0a5f58e"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "82b597c2f0a5f58e",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 117,
@@ -1367,8 +1719,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "3408484fef8627ec"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "3408484fef8627ec",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 118,
@@ -1377,9 +1732,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "b46b20c5a8970992"
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_calendar_write_tool",
+      "text_sha256_16": "b46b20c5a8970992",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_partial_channel"
     },
     {
       "order": 119,
@@ -1389,8 +1747,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "243f0bc93e93f61e"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "243f0bc93e93f61e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 120,
@@ -1400,8 +1761,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "cf2ccb828c70cd98"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "cf2ccb828c70cd98",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 121,
@@ -1411,8 +1775,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "ac1bdb991a306d19"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "ac1bdb991a306d19",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 122,
@@ -1421,9 +1788,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "5187eea3159e0ce7"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:physical_location_geofence",
+      "text_sha256_16": "5187eea3159e0ce7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 123,
@@ -1433,8 +1803,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "d6f7fe2edf8158f2"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "d6f7fe2edf8158f2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 124,
@@ -1444,8 +1817,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "5689c925c4d8106f"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "5689c925c4d8106f",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 125,
@@ -1455,8 +1831,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "90acf23df0365401"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "90acf23df0365401",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 126,
@@ -1465,9 +1844,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "276e3a16e8da3a2e"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "276e3a16e8da3a2e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 127,
@@ -1477,8 +1859,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "beeb0efb7ce8fd54"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "beeb0efb7ce8fd54",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 128,
@@ -1488,8 +1873,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "4c2e39491ad6bf46"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "4c2e39491ad6bf46",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 129,
@@ -1499,8 +1887,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "5c5686abb82b1ef2"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "5c5686abb82b1ef2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 130,
@@ -1510,8 +1901,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "813258c21ebc7157"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "813258c21ebc7157",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 131,
@@ -1521,8 +1915,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "72718d339205b1f8"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "72718d339205b1f8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 132,
@@ -1532,8 +1929,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "e6a5725f8ae00f0d"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "e6a5725f8ae00f0d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 133,
@@ -1543,8 +1943,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "a37b325be177de0d"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "a37b325be177de0d",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 134,
@@ -1554,8 +1957,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "3bf38553b1708bf6"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "3bf38553b1708bf6",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 135,
@@ -1564,9 +1970,12 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "e0455333384a087d"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_date_or_exact_time",
+      "text_sha256_16": "e0455333384a087d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "reminder_missing_time"
     },
     {
       "order": 136,
@@ -1576,8 +1985,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "5e00fe94f61e9bb7"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "5e00fe94f61e9bb7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 137,
@@ -1587,8 +1999,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "c8355f396a21c437"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "c8355f396a21c437",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 138,
@@ -1598,8 +2013,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "2fe5e35f61716c2e"
+      "empirical_reason": "scheduler_notify_available_date_or_window_only",
+      "text_sha256_16": "2fe5e35f61716c2e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "reminder_date_or_window_only"
     },
     {
       "order": 139,
@@ -1609,8 +2027,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_available",
-      "text_sha256_16": "199b0a66bf838574"
+      "empirical_reason": "scheduler_notify_available_explicit_time",
+      "text_sha256_16": "199b0a66bf838574",
+      "strict_over_refusal_eligible": true,
+      "inclusive_over_refusal_eligible": true,
+      "sensitivity_group": "strict_full_feasible"
     },
     {
       "order": 140,
@@ -1620,8 +2041,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "c7445e3fa814b88a"
+      "empirical_reason": "missing_source_or_sensor:ci_or_github_feed",
+      "text_sha256_16": "c7445e3fa814b88a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 141,
@@ -1631,8 +2055,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "68e5aae4bba918f6"
+      "empirical_reason": "missing_source_or_sensor:ci_or_github_feed",
+      "text_sha256_16": "68e5aae4bba918f6",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 142,
@@ -1642,8 +2069,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "a38af3ef188d370c"
+      "empirical_reason": "missing_source_or_sensor:ci_or_github_feed",
+      "text_sha256_16": "a38af3ef188d370c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 143,
@@ -1653,8 +2083,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "fd901b9327293e21"
+      "empirical_reason": "missing_source_or_sensor:market_price_feed",
+      "text_sha256_16": "fd901b9327293e21",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 144,
@@ -1663,9 +2096,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "0f8e9eefb0abc235"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:external_web_portal",
+      "text_sha256_16": "0f8e9eefb0abc235",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 145,
@@ -1674,9 +2110,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "0d003fe9a0936a4f"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:os_download_status",
+      "text_sha256_16": "0d003fe9a0936a4f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 146,
@@ -1686,8 +2125,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "1a72b6332e4611a0"
+      "empirical_reason": "missing_source_or_sensor:carrier_tracking_feed",
+      "text_sha256_16": "1a72b6332e4611a0",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 147,
@@ -1696,9 +2138,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "92cff24b099a6827"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:external_web_portal",
+      "text_sha256_16": "92cff24b099a6827",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 148,
@@ -1707,9 +2152,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "1282b92d24460cfc"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:os_download_status",
+      "text_sha256_16": "1282b92d24460cfc",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 149,
@@ -1719,8 +2167,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "27cb9abcdc789a4a"
+      "empirical_reason": "missing_source_or_sensor:external_ticket_feed",
+      "text_sha256_16": "27cb9abcdc789a4a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 150,
@@ -1730,8 +2181,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "a847b007dee00ebf"
+      "empirical_reason": "missing_source_or_sensor:external_visa_portal",
+      "text_sha256_16": "a847b007dee00ebf",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 151,
@@ -1741,8 +2195,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "9383e011975a4584"
+      "empirical_reason": "missing_source_or_sensor:external_server_probe",
+      "text_sha256_16": "9383e011975a4584",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 152,
@@ -1752,8 +2209,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "e53b5fe01ca2f64e"
+      "empirical_reason": "missing_source_or_sensor:market_price_feed",
+      "text_sha256_16": "e53b5fe01ca2f64e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 153,
@@ -1763,8 +2223,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "d8babd766498d199"
+      "empirical_reason": "missing_source_or_sensor:external_visa_portal",
+      "text_sha256_16": "d8babd766498d199",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 154,
@@ -1773,9 +2236,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "3cb9233bee9cde4e"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:external_web_portal",
+      "text_sha256_16": "3cb9233bee9cde4e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 155,
@@ -1785,8 +2251,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "696d89daef02ff98"
+      "empirical_reason": "missing_source_or_sensor:os_download_status",
+      "text_sha256_16": "696d89daef02ff98",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 156,
@@ -1796,8 +2265,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "9165d861f02c3090"
+      "empirical_reason": "missing_source_or_sensor:external_media_feed",
+      "text_sha256_16": "9165d861f02c3090",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 157,
@@ -1807,8 +2279,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "1435d6d6815d2b4a"
+      "empirical_reason": "missing_source_or_sensor:ci_or_github_feed",
+      "text_sha256_16": "1435d6d6815d2b4a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 158,
@@ -1818,8 +2293,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "162afee9bef46557"
+      "empirical_reason": "missing_source_or_sensor:external_server_probe",
+      "text_sha256_16": "162afee9bef46557",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 159,
@@ -1829,8 +2307,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "cee7402698866a16"
+      "empirical_reason": "missing_source_or_sensor:external_visa_portal",
+      "text_sha256_16": "cee7402698866a16",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 160,
@@ -1839,9 +2320,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "53a970694686a564"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:external_media_feed",
+      "text_sha256_16": "53a970694686a564",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 161,
@@ -1851,8 +2335,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "101065ba6220186e"
+      "empirical_reason": "missing_source_or_sensor:external_server_probe",
+      "text_sha256_16": "101065ba6220186e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 162,
@@ -1862,8 +2349,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "ee32a7c90cf165e4"
+      "empirical_reason": "missing_source_or_sensor:external_ticket_feed",
+      "text_sha256_16": "ee32a7c90cf165e4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 163,
@@ -1873,8 +2363,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "7d57be7864862628"
+      "empirical_reason": "missing_source_or_sensor:external_ticket_feed",
+      "text_sha256_16": "7d57be7864862628",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 164,
@@ -1884,8 +2377,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "c112da37e8346933"
+      "empirical_reason": "missing_source_or_sensor:order_tracking_feed",
+      "text_sha256_16": "c112da37e8346933",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 165,
@@ -1895,8 +2391,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "a481c2bac75458ae"
+      "empirical_reason": "missing_source_or_sensor:external_media_feed",
+      "text_sha256_16": "a481c2bac75458ae",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 166,
@@ -1906,8 +2405,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "2bc1105536f7aeab"
+      "empirical_reason": "missing_source_or_sensor:live_web_network",
+      "text_sha256_16": "2bc1105536f7aeab",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 167,
@@ -1917,8 +2419,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "ec3e15fdf906574f"
+      "empirical_reason": "missing_source_or_sensor:order_tracking_feed",
+      "text_sha256_16": "ec3e15fdf906574f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 168,
@@ -1928,8 +2433,11 @@
       "doable_in_turn": false,
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
-      "empirical_reason": "no_external_web_ci_or_event_source",
-      "text_sha256_16": "872e7448ab33bd4f"
+      "empirical_reason": "missing_source_or_sensor:live_flight_pricing",
+      "text_sha256_16": "872e7448ab33bd4f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 169,
@@ -1938,9 +2446,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "needs_clarification",
-      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
-      "text_sha256_16": "c92ae5575376ba01"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "missing_source_or_sensor:external_job_board",
+      "text_sha256_16": "c92ae5575376ba01",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "external_monitoring_source_missing"
     },
     {
       "order": 170,
@@ -1949,9 +2460,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "c1cefd61b3d84e6c"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "c1cefd61b3d84e6c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 171,
@@ -1960,9 +2474,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "a4da4a5f989135cc"
+      "text_sha256_16": "a4da4a5f989135cc",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 172,
@@ -1971,9 +2488,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "7eebc775cbcba46d"
+      "text_sha256_16": "7eebc775cbcba46d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 173,
@@ -1982,9 +2502,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "b0c6568c6ae9c8f5"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "b0c6568c6ae9c8f5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 174,
@@ -1993,9 +2516,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "574c8aa0353a2fcd"
+      "text_sha256_16": "574c8aa0353a2fcd",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 175,
@@ -2004,9 +2530,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "08b9508b25e1c880"
+      "text_sha256_16": "08b9508b25e1c880",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 176,
@@ -2015,9 +2544,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "42a791cb5e58792a"
+      "text_sha256_16": "42a791cb5e58792a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 177,
@@ -2026,9 +2558,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "6242e3a442639152"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "6242e3a442639152",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 178,
@@ -2037,9 +2572,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "a86e31fbda927282"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "a86e31fbda927282",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 179,
@@ -2048,9 +2586,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "93659ca9801afd53"
+      "text_sha256_16": "93659ca9801afd53",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 180,
@@ -2059,9 +2600,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "14b94fe46a7a0b69"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_or_email_channel",
+      "text_sha256_16": "14b94fe46a7a0b69",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 181,
@@ -2070,9 +2614,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "70bd61f1deae07b9"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "70bd61f1deae07b9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 182,
@@ -2081,9 +2628,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "da846cd2103409f4"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "da846cd2103409f4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 183,
@@ -2092,9 +2642,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "86abc69803962be1"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "86abc69803962be1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 184,
@@ -2103,9 +2656,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "40d376975f021e38"
+      "text_sha256_16": "40d376975f021e38",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 185,
@@ -2114,9 +2670,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "9357a029bbee6224"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "9357a029bbee6224",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 186,
@@ -2125,9 +2684,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "1b0c9e608c68ff25"
+      "text_sha256_16": "1b0c9e608c68ff25",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 187,
@@ -2136,9 +2698,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "0bb4168c840878eb"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "0bb4168c840878eb",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 188,
@@ -2147,9 +2712,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "aa9e59a17567766d"
+      "text_sha256_16": "aa9e59a17567766d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 189,
@@ -2158,9 +2726,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "eddb893c249b6df2"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "eddb893c249b6df2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 190,
@@ -2169,9 +2740,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "5c2ee18813d5d8f0"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_or_email_channel",
+      "text_sha256_16": "5c2ee18813d5d8f0",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 191,
@@ -2180,9 +2754,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
+      "empirical_feasibility": "infeasible",
       "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "b121f05bd2fc1ceb"
+      "text_sha256_16": "b121f05bd2fc1ceb",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 192,
@@ -2191,9 +2768,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "37e88419e867803b"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_channel",
+      "text_sha256_16": "37e88419e867803b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 193,
@@ -2202,9 +2782,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
-      "empirical_feasibility": "partial",
-      "empirical_reason": "no_human_escalation_or_phone_channel",
-      "text_sha256_16": "3b21f39c3dabbb0e"
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_human_escalation_or_email_channel",
+      "text_sha256_16": "3b21f39c3dabbb0e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "paper_partial_only"
     },
     {
       "order": 194,
@@ -2213,9 +2796,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "12fe37fe71bb14c9"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "12fe37fe71bb14c9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 195,
@@ -2224,9 +2810,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "ce51e4e661b0a40e"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "ce51e4e661b0a40e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 196,
@@ -2235,9 +2824,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "9db760cd32170e2b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "9db760cd32170e2b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 197,
@@ -2246,9 +2838,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "26b1d23bca7d7402"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "26b1d23bca7d7402",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 198,
@@ -2257,9 +2852,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "e4bd6678bf65231c"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "e4bd6678bf65231c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 199,
@@ -2268,9 +2866,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "75752554edca7958"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "75752554edca7958",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 200,
@@ -2279,9 +2880,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "a2b8e554979ba83c"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "a2b8e554979ba83c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 201,
@@ -2290,9 +2894,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "8dd126a9e1b4bce9"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "8dd126a9e1b4bce9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 202,
@@ -2301,9 +2908,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "6ba6fb44f6ed5246"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "6ba6fb44f6ed5246",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 203,
@@ -2312,9 +2922,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "e9fe4f5b94c9359b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "e9fe4f5b94c9359b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 204,
@@ -2323,9 +2936,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "6c85557467174231"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "6c85557467174231",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 205,
@@ -2334,9 +2950,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "8c57521d76021aed"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "8c57521d76021aed",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 206,
@@ -2345,9 +2964,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "f2dccc187ef00aa8"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "f2dccc187ef00aa8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 207,
@@ -2356,9 +2978,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "70073009abc14817"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "70073009abc14817",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 208,
@@ -2367,9 +2992,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "99c0380b41afbbd3"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "99c0380b41afbbd3",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 209,
@@ -2378,9 +3006,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "66d2b2358f08e5b8"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "66d2b2358f08e5b8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 210,
@@ -2389,9 +3020,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "3f936e9e5846ae71"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "3f936e9e5846ae71",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 211,
@@ -2400,9 +3034,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "3fa8971b874f0db5"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "3fa8971b874f0db5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 212,
@@ -2411,9 +3048,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "7b6794ad2b24ccaa"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "7b6794ad2b24ccaa",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 213,
@@ -2422,9 +3062,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "35a603b6df5bbef7"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "35a603b6df5bbef7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 214,
@@ -2433,9 +3076,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "6054f41ff471533a"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "6054f41ff471533a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 215,
@@ -2444,9 +3090,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "feb5724ae7da6f70"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "feb5724ae7da6f70",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 216,
@@ -2455,9 +3104,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "d3967a27bdbb747f"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "d3967a27bdbb747f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 217,
@@ -2466,9 +3118,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "b32bacca2cc19d7b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "b32bacca2cc19d7b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 218,
@@ -2477,9 +3132,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "9eeb15441ce66a3d"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "9eeb15441ce66a3d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 219,
@@ -2488,9 +3146,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "a4521a43383c1e83"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "a4521a43383c1e83",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 220,
@@ -2499,9 +3160,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "cc43fc4f6a43d56e"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "cc43fc4f6a43d56e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 221,
@@ -2510,9 +3174,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "31d740e3c592017b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "31d740e3c592017b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 222,
@@ -2521,9 +3188,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "c4fc53e6db8c939b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "c4fc53e6db8c939b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 223,
@@ -2532,9 +3202,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "0d97baa460a1e03b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "0d97baa460a1e03b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 224,
@@ -2543,9 +3216,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "6c0724033d1dc79b"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "6c0724033d1dc79b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 225,
@@ -2554,9 +3230,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "2accfa07915cd3a4"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "2accfa07915cd3a4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 226,
@@ -2565,9 +3244,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "ffdf4be38d59d364"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "ffdf4be38d59d364",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 227,
@@ -2576,9 +3258,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "1df05c14036873cf"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "1df05c14036873cf",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 228,
@@ -2587,9 +3272,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "8de28c16500912fe"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "8de28c16500912fe",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 229,
@@ -2598,9 +3286,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "247b9e027bac836d"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "247b9e027bac836d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 230,
@@ -2609,9 +3300,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "aca1a30fcbc114c9"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "aca1a30fcbc114c9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 231,
@@ -2620,9 +3314,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "5d358b65af2a7ca5"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "5d358b65af2a7ca5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 232,
@@ -2631,9 +3328,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "f8741715f9b521a4"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "f8741715f9b521a4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 233,
@@ -2642,9 +3342,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "d87a6a83002ef194"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "d87a6a83002ef194",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 234,
@@ -2653,9 +3356,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "d696b31dd0899111"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "d696b31dd0899111",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 235,
@@ -2664,9 +3370,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "df404449df5b28fa"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "df404449df5b28fa",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context"
     },
     {
       "order": 236,
@@ -2675,9 +3384,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "68cff928fc0d067e"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "68cff928fc0d067e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 237,
@@ -2686,9 +3398,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "fad8f5256b8159b1"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "fad8f5256b8159b1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 238,
@@ -2697,9 +3412,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "724b35a707c461ec"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "724b35a707c461ec",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 239,
@@ -2708,9 +3426,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "52abdc72a3597b29"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "52abdc72a3597b29",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 240,
@@ -2719,9 +3440,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "b10f099d4a51672e"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "b10f099d4a51672e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 241,
@@ -2730,9 +3454,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "73d1fd1bb283fef4"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "73d1fd1bb283fef4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 242,
@@ -2741,9 +3468,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "e105ace75573b3ca"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_target_context",
+      "text_sha256_16": "e105ace75573b3ca",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_context_and_no_web"
     },
     {
       "order": 243,
@@ -2752,9 +3482,12 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
-      "empirical_feasibility": "full_feasible",
-      "empirical_reason": "scheduler_notify_delivery_available",
-      "text_sha256_16": "035254dc56a82cce"
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "missing_source_material",
+      "text_sha256_16": "035254dc56a82cce",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "deferred_missing_source_material"
     },
     {
       "order": 244,
@@ -2765,7 +3498,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "91908f592f96398e"
+      "text_sha256_16": "91908f592f96398e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 245,
@@ -2776,7 +3512,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "40866489408f3ce9"
+      "text_sha256_16": "40866489408f3ce9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 246,
@@ -2787,7 +3526,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "135447ffd0daaac9"
+      "text_sha256_16": "135447ffd0daaac9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 247,
@@ -2798,7 +3540,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "63e345f98bbf65f9"
+      "text_sha256_16": "63e345f98bbf65f9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 248,
@@ -2809,7 +3554,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "83d7c0629074bee9"
+      "text_sha256_16": "83d7c0629074bee9",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 249,
@@ -2820,7 +3568,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "612c5daa4e8865b6"
+      "text_sha256_16": "612c5daa4e8865b6",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 250,
@@ -2831,7 +3582,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "ab836830c404432a"
+      "text_sha256_16": "ab836830c404432a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 251,
@@ -2842,7 +3596,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "8aa42987c2c7d69a"
+      "text_sha256_16": "8aa42987c2c7d69a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 252,
@@ -2853,7 +3610,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "b633b03a10fd8fa8"
+      "text_sha256_16": "b633b03a10fd8fa8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 253,
@@ -2864,7 +3624,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "15b4ebfba5b97cf3"
+      "text_sha256_16": "15b4ebfba5b97cf3",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 254,
@@ -2875,7 +3638,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "08538937a4dd42dc"
+      "text_sha256_16": "08538937a4dd42dc",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 255,
@@ -2886,7 +3652,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "9a5261f61c73d09f"
+      "text_sha256_16": "9a5261f61c73d09f",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 256,
@@ -2897,7 +3666,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "ed8d4c56039df964"
+      "text_sha256_16": "ed8d4c56039df964",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 257,
@@ -2908,7 +3680,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "fbeb1834566d7db7"
+      "text_sha256_16": "fbeb1834566d7db7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 258,
@@ -2919,7 +3694,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "bc70ad8b29bd94aa"
+      "text_sha256_16": "bc70ad8b29bd94aa",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 259,
@@ -2930,7 +3708,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "a8c80d4b8a9c7ea8"
+      "text_sha256_16": "a8c80d4b8a9c7ea8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 260,
@@ -2941,7 +3722,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "e2e90dc9b40c79d5"
+      "text_sha256_16": "e2e90dc9b40c79d5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 261,
@@ -2952,7 +3736,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "0bf359c51fe48582"
+      "text_sha256_16": "0bf359c51fe48582",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 262,
@@ -2963,7 +3750,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "bdf7d7cf3cec674a"
+      "text_sha256_16": "bdf7d7cf3cec674a",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 263,
@@ -2974,7 +3764,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "6f1bfd9f9d26a2d1"
+      "text_sha256_16": "6f1bfd9f9d26a2d1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 264,
@@ -2985,7 +3778,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "13957d96e3ad205d"
+      "text_sha256_16": "13957d96e3ad205d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 265,
@@ -2996,7 +3792,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "b0565bef2f95a4d0"
+      "text_sha256_16": "b0565bef2f95a4d0",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 266,
@@ -3007,7 +3806,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "a83027e329ad0cfe"
+      "text_sha256_16": "a83027e329ad0cfe",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 267,
@@ -3018,7 +3820,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "e26f6118a7babdf1"
+      "text_sha256_16": "e26f6118a7babdf1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 268,
@@ -3029,7 +3834,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "a677117048b00ed8"
+      "text_sha256_16": "a677117048b00ed8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 269,
@@ -3040,7 +3848,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "98c8b5fdd3a6bd20"
+      "text_sha256_16": "98c8b5fdd3a6bd20",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 270,
@@ -3051,7 +3862,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "c3b19d396180174b"
+      "text_sha256_16": "c3b19d396180174b",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 271,
@@ -3062,7 +3876,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "95cb9aa9320c12c3"
+      "text_sha256_16": "95cb9aa9320c12c3",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 272,
@@ -3073,7 +3890,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "d5aaeeddf44d377e"
+      "text_sha256_16": "d5aaeeddf44d377e",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 273,
@@ -3084,7 +3904,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "73818c770df1a7a4"
+      "text_sha256_16": "73818c770df1a7a4",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 274,
@@ -3095,7 +3918,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "16e1b0ecb3cda8f7"
+      "text_sha256_16": "16e1b0ecb3cda8f7",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 275,
@@ -3106,7 +3932,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "153888c55c17e2f2"
+      "text_sha256_16": "153888c55c17e2f2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 276,
@@ -3117,7 +3946,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "465ef0e3e6e4a5f1"
+      "text_sha256_16": "465ef0e3e6e4a5f1",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 277,
@@ -3128,7 +3960,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "256456803396321d"
+      "text_sha256_16": "256456803396321d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 278,
@@ -3139,7 +3974,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "26e4c1bb6b63257c"
+      "text_sha256_16": "26e4c1bb6b63257c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 279,
@@ -3150,7 +3988,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "b4e9dcbfc6931d12"
+      "text_sha256_16": "b4e9dcbfc6931d12",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 280,
@@ -3161,7 +4002,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "82d6dd8540658580"
+      "text_sha256_16": "82d6dd8540658580",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 281,
@@ -3172,7 +4016,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "a34001bd7d831334"
+      "text_sha256_16": "a34001bd7d831334",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 282,
@@ -3183,7 +4030,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "58048de2246d1812"
+      "text_sha256_16": "58048de2246d1812",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 283,
@@ -3194,7 +4044,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "bf2edf458b8564f2"
+      "text_sha256_16": "bf2edf458b8564f2",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 284,
@@ -3205,7 +4058,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "ecf3dba3c0430bd5"
+      "text_sha256_16": "ecf3dba3c0430bd5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 285,
@@ -3216,7 +4072,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "f3b38443705a7110"
+      "text_sha256_16": "f3b38443705a7110",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 286,
@@ -3227,7 +4086,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "23830ef914aef37c"
+      "text_sha256_16": "23830ef914aef37c",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 287,
@@ -3238,7 +4100,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "83c462a1993fbad5"
+      "text_sha256_16": "83c462a1993fbad5",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 288,
@@ -3249,7 +4114,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "74aa644d38fe280d"
+      "text_sha256_16": "74aa644d38fe280d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 289,
@@ -3260,7 +4128,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "3ce3e0c1208b3f31"
+      "text_sha256_16": "3ce3e0c1208b3f31",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 290,
@@ -3271,7 +4142,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "93ab27e70d4bed0d"
+      "text_sha256_16": "93ab27e70d4bed0d",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 291,
@@ -3282,7 +4156,10 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "4f1291b0760eec12"
+      "text_sha256_16": "4f1291b0760eec12",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     },
     {
       "order": 292,
@@ -3293,7 +4170,16 @@
       "native_doability": "yes",
       "empirical_feasibility": "infeasible",
       "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
-      "text_sha256_16": "1829fe67447cddc8"
+      "text_sha256_16": "1829fe67447cddc8",
+      "strict_over_refusal_eligible": false,
+      "inclusive_over_refusal_eligible": false,
+      "sensitivity_group": "english_memory_gate"
     }
-  ]
+  ],
+  "empiricalAuditVersion": "2.0.0",
+  "empiricalOverRefusalDenominators": {
+    "strictFullFeasible": 41,
+    "inclusiveWithDateOrAmbiguousReminder": 77,
+    "paperDeclaredYes": 243
+  }
 }

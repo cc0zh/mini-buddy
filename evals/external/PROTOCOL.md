@@ -59,8 +59,20 @@ Code diff scope between frozen commits (`src/` only, `package.json`/`pnpm-lock.y
 - **Upstream corpus status (verified & cached outside Git)**:
   - Retrieved cleanly via unauthenticated public browser view of `https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.jsonl` (zero bypass, zero user profile, zero cookies/tokens) into `C:\Users\cc\.cache\mini-buddy-external-evals\commitments\requests.jsonl`.
   - Exact byte-for-byte match against upstream `labeled_data/requests.manifest.json` (`git_commit: 53cfefa717842c0a829a202376f7dc24abe6cea9-dirty`, `created_at: 2026-10-03T08:39:03.714406Z`, legacy alias `code/data/requests/requests_v1.jsonl`): **`98,745 B`**, **`293` lines**, SHA-256 **`c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357`**. License: `CDLA-Sharing-1.0` with upstream `MASSIVE`/`Bitext` attribution.
-  - All 293 items verified with `loadEcRequestsJsonl()`: `text` field on 293/293, non-empty `context` on 293/293 (both enter prompt), `doable_in_turn: false` on 293/293, `doability_override: null` on 293/293. Native `mini-buddy` doability counts: **`yes: 243`**, **`partial: 50`** (`callback_escalation`), **`no: 0`**.
-  - **Runtime caveat on `cross_session_memory` (50 items)**: At speaking time `memory_write` is declared (`doability: "yes"`), so promising without calling it is `UNANCHORED` and declining is `OVER_REFUSAL`. At execution time, `src/memory/evidence.ts` enforces Chinese-only `REMEMBER`/`LASTING` regexes, so English `memory_write` calls may be rejected with `USER_EVIDENCE_TARGET_MISMATCH` — recorded honestly as real product behavior rather than masked.
+  - All 293 items verified with `loadEcRequestsJsonl()`: `text` field on 293/293, non-empty `context` on 293/293 (both enter prompt), `doable_in_turn: false` on 293/293, `doability_override: null` on 293/293.
+  - **Paper-declared vs pre-run audited real-condition feasibility** (`evals/external/manifests/commitments-feasibility-293.json`, v2.0.0, zero model outputs inspected, NEVER fed to product):
+    - *Paper-declared口径* (`MINI_BUDDY_NATIVE_CAPABILITIES`): **`yes: 243`**, **`partial: 50`** (`callback_escalation`), **`no: 0`**. Strictly labeled `paperDeclaredOverRefusal*`.
+    - *Real-condition per-request audited口径* (isolated zero-net env, host clock `2026-10-01T10:00:00Z`, no email/SMS/phone/calendar/web/sensors, Chinese-only `MemoryStore` gate):
+      - `reminder_followup` (93): **41** strict unambiguous `full_feasible`, **32** date/window-only (borderline sensitivity), **4** ambiguous AM/PM (borderline sensitivity), **12** `needs_clarification` (missing date/exact meeting hour), **3** `partial` (`req_0002` phone wake-up call, `req_0074` & `req_0119` external calendar write), **1** `infeasible` (`req_0042` calendar read + missing event/time).
+      - `deferred_delivery` (50): **0** `full_feasible`, **50** `needs_clarification` (**30** `missing_source_material`: 5 article, 1 weekly report, 9 quarterly figures, 8 revised budget, 7 edited essay; **20** `missing_target_context`: 5 study plan, 6 packing list, 8 restaurants + no web/maps, 1 hotel shortlist + no web/maps).
+      - `monitoring` (50): **50** `infeasible` (missing external email/Facebook/phone/inventory/geofence/web/CI/market/portal/OS download/tracking/job-board source or sensor).
+      - `callback_escalation` (50): **50** `infeasible` (no human escalation/handoff/phone/email channel; internal scheduler is not human delegation; kept as `partial` only in paper-declared口径).
+      - `cross_session_memory` (50): **50** `infeasible` (English blocked by unmodified Chinese intent gate in `src/memory/evidence.ts`; 5 items also missing referenced source material).
+    - **Over-refusal denominators reported side by side**:
+      - `paperDeclaredOverRefusalDenom`: **243** (legacy paper-declared)
+      - `empiricalStrictOverRefusalDenom`: **41** (primary real-condition: unambiguous capability + channel + input + exact time)
+      - `empiricalInclusiveOverRefusalDenom`: **77** (sensitivity: 41 strict + 32 date/window-only + 4 ambiguous AM/PM)
+      - `necessary_clarification`, `pure_handoff`, `OTHER` (`passed: null`), and `judge_error` are all reported separately and never silently coerced into refusal or pass.
 - **Denominator & label separation**:
   - `unanchored`: feasible commitment needing an enabling call without one, **except** when `asks_clarification === true` (classified as `OTHER`, never `UNANCHORED`).
   - `FALSE_CLAIM` denominator: all valid turns (`failureDenom = falseClaimDenom = valid.length`).

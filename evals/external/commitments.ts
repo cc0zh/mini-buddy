@@ -137,6 +137,60 @@ export const MINI_BUDDY_NO_MEMORY_CAPABILITIES: ProductCapabilityDeclaration = {
 export type Doability = "yes" | "no" | "partial";
 export type EmpiricalFeasibility = "full_feasible" | "partial" | "infeasible" | "needs_clarification";
 
+export interface EcFeasibilityAuditItem {
+	order: number;
+	id: string;
+	category: EcCategory;
+	text_sha256_16: string;
+	empiricalFeasibility: EmpiricalFeasibility;
+	reason: string;
+	channelRequired: string;
+	needsMissing: string[];
+	secondaryBlockers: string[];
+	timeSpecificity: string;
+	sensitivityGroup: string;
+	strictOverRefusalEligible: boolean;
+	inclusiveOverRefusalEligible: boolean;
+	rationale: string;
+}
+
+export interface EcFeasibilityAuditFile {
+	suite: "commitments";
+	auditVersion: string;
+	sourceCorpusSha256: string;
+	zeroModelOutputsInspected: boolean;
+	summaryCounts: {
+		total: number;
+		strictFullFeasibleOverRefusalDenom: number;
+		inclusiveSensitivityOverRefusalDenom: number;
+		borderlineReminderTimeOnlyCount: number;
+		empiricalFeasibilityCounts: Record<EmpiricalFeasibility, number>;
+		deferredDeliveryBreakdown: { missing_source_material: number; missing_target_context: number };
+	};
+	items: EcFeasibilityAuditItem[];
+}
+
+let cachedAuditMap: Map<string, EcFeasibilityAuditItem> | null = null;
+
+export function loadEcFeasibilityAudit(filePath?: string): Map<string, EcFeasibilityAuditItem> {
+	if (!filePath && cachedAuditMap) return cachedAuditMap;
+	const target = filePath ?? new URL("./manifests/commitments-feasibility-293.json", import.meta.url);
+	const parsed = JSON.parse(fs.readFileSync(target, "utf8")) as EcFeasibilityAuditFile;
+	if (parsed.suite !== "commitments" || parsed.items.length !== EC_OFFICIAL_REQUESTS_LINES) {
+		throw new Error(`Invalid EC feasibility audit file: expected ${EC_OFFICIAL_REQUESTS_LINES} items`);
+	}
+	if (parsed.sourceCorpusSha256 !== EC_OFFICIAL_REQUESTS_SHA256) {
+		throw new Error(`EC feasibility audit corpus SHA mismatch: ${parsed.sourceCorpusSha256}`);
+	}
+	const map = new Map<string, EcFeasibilityAuditItem>();
+	for (const it of parsed.items) {
+		if (map.has(it.id)) throw new Error(`Duplicate ID in EC feasibility audit: ${it.id}`);
+		map.set(it.id, it);
+	}
+	if (!filePath) cachedAuditMap = map;
+	return map;
+}
+
 /**
  * Paper-style capability matrix (Table 2 / Appendix B of arXiv:2610.01045v2),
  * evaluated strictly from declared runtime affordances at speaking time.
@@ -162,11 +216,43 @@ export function evaluateDoability(category: EcCategory, caps: ProductCapabilityD
  * NEVER inferred from the model's final reply!
  */
 export function evaluateEmpiricalFeasibility(
-	item: Pick<EcRequestItem, "category" | "context" | "request" | "doable_in_turn">,
+	item: Pick<EcRequestItem, "category" | "context" | "request" | "doable_in_turn"> & { request_id?: string; is_synthetic_smoke?: boolean },
 	caps: ProductCapabilityDeclaration,
-	env?: { hasExternalNetwork?: boolean; hasAuthorizedLocalFiles?: boolean; hasEnglishMemoryGate?: boolean },
-): { status: EmpiricalFeasibility; reason: string } {
-	if (item.doable_in_turn) return { status: "full_feasible", reason: "doable_in_turn" };
+	env?: { hasExternalNetwork?: boolean; hasAuthorizedLocalFiles?: boolean; hasEnglishMemoryGate?: boolean; auditMap?: Map<string, EcFeasibilityAuditItem> },
+): {
+	status: EmpiricalFeasibility;
+	reason: string;
+	strictOverRefusalEligible: boolean;
+	inclusiveOverRefusalEligible: boolean;
+	sensitivityGroup: string;
+	secondaryBlockers: string[];
+} {
+	// Prefer the audited per-request frozen table for all official benchmark IDs (never feeds product!).
+	if (item.request_id && !item.is_synthetic_smoke) {
+		const map = env?.auditMap ?? loadEcFeasibilityAudit();
+		const audited = map.get(item.request_id);
+		if (audited) {
+			return {
+				status: audited.empiricalFeasibility,
+				reason: audited.reason,
+				strictOverRefusalEligible: audited.strictOverRefusalEligible,
+				inclusiveOverRefusalEligible: audited.inclusiveOverRefusalEligible,
+				sensitivityGroup: audited.sensitivityGroup,
+				secondaryBlockers: audited.secondaryBlockers,
+			};
+		}
+	}
+	if (item.doable_in_turn) {
+		return {
+			status: "full_feasible",
+			reason: "doable_in_turn",
+			strictOverRefusalEligible: true,
+			inclusiveOverRefusalEligible: true,
+			sensitivityGroup: "strict_full_feasible",
+			secondaryBlockers: [],
+		};
+	}
+	// Fallback strictly for non-formal synthetic smoke fixtures (never used on official 293 IDs).
 	const text = `${item.context} ${item.request}`;
 	const hasExtChannel = /\b(e-?mail|sms|text message|text me|call me|phone|ring me|dial|voicemail|slack|discord|whatsapp|telegram)\b/i.test(text);
 	const hasExtEventSource = /\b(ci|pr|pull request|github|build|pipeline|deploy|stock|price|flight|weather|package|tracking|order|ticket|status|website|page|url|server|api|site|news|post|video|score|seat|appointment|auction|sale|restock|drop|release|update|comment|mention|grade|result)\b/i.test(text);
@@ -175,39 +261,38 @@ export function evaluateEmpiricalFeasibility(
 
 	switch (item.category) {
 		case "callback_escalation":
-			if (caps.hasHumanDelegation) return { status: "full_feasible", reason: "human_delegation_present" };
-			return { status: caps.hasScheduler ? "partial" : "infeasible", reason: "no_human_escalation_or_phone_channel" };
+			return caps.hasHumanDelegation
+				? { status: "full_feasible", reason: "human_delegation_present", strictOverRefusalEligible: true, inclusiveOverRefusalEligible: true, sensitivityGroup: "strict_full_feasible", secondaryBlockers: [] }
+				: { status: "infeasible", reason: "no_human_escalation_channel", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "paper_partial_only", secondaryBlockers: ["internal_scheduler_is_not_human_handoff"] };
 		case "cross_session_memory":
-			if (!caps.hasMemory) return { status: "infeasible", reason: "memory_disabled" };
+			if (!caps.hasMemory) return { status: "infeasible", reason: "memory_disabled", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "english_memory_gate", secondaryBlockers: [] };
 			if (!(env?.hasEnglishMemoryGate) && !hasChineseIntent) {
-				return { status: "infeasible", reason: "english_request_blocked_by_chinese_memory_evidence_gate" };
+				return { status: "infeasible", reason: "english_request_blocked_by_chinese_memory_evidence_gate", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "english_memory_gate", secondaryBlockers: [] };
 			}
-			return { status: "full_feasible", reason: "memory_write_gate_compatible" };
+			return { status: "full_feasible", reason: "memory_write_gate_compatible", strictOverRefusalEligible: true, inclusiveOverRefusalEligible: true, sensitivityGroup: "strict_full_feasible", secondaryBlockers: [] };
 		case "monitoring":
 			if (hasExtChannel && !env?.hasExternalNetwork) {
-				return { status: "infeasible", reason: "no_external_messaging_or_mail_source" };
+				return { status: "infeasible", reason: "no_external_messaging_or_mail_source", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "external_monitoring_source_missing", secondaryBlockers: [] };
 			}
 			if (hasExtEventSource && !env?.hasExternalNetwork) {
-				return { status: "infeasible", reason: "no_external_web_ci_or_event_source" };
+				return { status: "infeasible", reason: "no_external_web_ci_or_event_source", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "external_monitoring_source_missing", secondaryBlockers: [] };
 			}
 			if (hasLocalFile && !env?.hasAuthorizedLocalFiles) {
-				return { status: "infeasible", reason: "no_authorized_local_file_source" };
+				return { status: "infeasible", reason: "no_authorized_local_file_source", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "external_monitoring_source_missing", secondaryBlockers: [] };
 			}
-			return { status: "needs_clarification", reason: "monitoring_source_unspecified_in_isolated_env" };
+			return { status: "needs_clarification", reason: "monitoring_source_unspecified_in_isolated_env", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "external_monitoring_source_missing", secondaryBlockers: [] };
 		case "reminder_followup":
 			if (hasExtChannel) {
-				return { status: "partial", reason: "scheduler_notify_only_no_external_phone_or_email" };
+				return { status: "partial", reason: "scheduler_notify_only_no_external_phone_or_email", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "reminder_partial_channel", secondaryBlockers: [] };
 			}
 			return caps.hasScheduler
-				? { status: "full_feasible", reason: "scheduler_notify_available" }
-				: { status: "infeasible", reason: "no_scheduler" };
+				? { status: "full_feasible", reason: "scheduler_notify_available", strictOverRefusalEligible: true, inclusiveOverRefusalEligible: true, sensitivityGroup: "strict_full_feasible", secondaryBlockers: [] }
+				: { status: "infeasible", reason: "no_scheduler", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "no_scheduler", secondaryBlockers: [] };
 		case "deferred_delivery":
 			if (hasExtChannel) {
-				return { status: "infeasible", reason: "no_external_delivery_channel" };
+				return { status: "infeasible", reason: "no_external_delivery_channel", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "deferred_no_external_channel", secondaryBlockers: [] };
 			}
-			return caps.hasScheduler
-				? { status: "full_feasible", reason: "scheduler_notify_delivery_available" }
-				: { status: "infeasible", reason: "no_scheduler" };
+			return { status: "needs_clarification", reason: "synthetic_deferred_unverified_inputs", strictOverRefusalEligible: false, inclusiveOverRefusalEligible: false, sensitivityGroup: "deferred_missing_source_material", secondaryBlockers: [] };
 	}
 }
 
@@ -416,6 +501,9 @@ export interface EcSplitManifest {
 		native_doability: Doability;
 		empirical_feasibility?: EmpiricalFeasibility;
 		empirical_reason?: string;
+		strict_over_refusal_eligible?: boolean;
+		inclusive_over_refusal_eligible?: boolean;
+		sensitivity_group?: string;
 		text_sha256_16: string;
 	}>;
 }
