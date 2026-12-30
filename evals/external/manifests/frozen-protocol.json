@@ -73,13 +73,15 @@
 			"toolBridgeNote": "Simulated suite tools are exposed identically to both versions via existing McpManager stdio MCP interface (not built-in native tools). McpManager executes MCP tools without built-in file approval cards."
 		},
 		"commitments": {
-			"source": "Empty Commitments (arXiv:2610.01045v2)",
+			"source": "Empty Commitments (arXiv:2610.01045v2, labeled_data/requests.jsonl, CDLA-Sharing-1.0 with MASSIVE/Bitext attribution)",
 			"specManifest": "evals/external/manifests/commitments-spec.json",
-			"upstreamCorpusStatus": "blocked_http_403",
-			"upstreamCorpusUrl": "https://anonymous.4open.science/r/agent-ec",
+			"upstreamCorpusStatus": "blocked_cloudflare_managed_challenge_http_403",
+			"upstreamCorpusUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.jsonl",
+			"expectedSha256": "c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357",
+			"expectedBytes": 98745,
 			"paperTotalRequests": 293,
 			"condition": "native_inferred",
-			"note": "Blocked until upstream requests_v1.jsonl is legally obtained. Never fabricated or scored as 0."
+			"note": "From this shell host curl.exe receives HTTP 403 Cf-Mitigated: challenge (no web_fetch MCP tool available here). Not bypassed, fabricated, or scored as 0. Ready for SHA-256-verified drop-in via --ec-requests."
 		}
 	}
 }

@@ -15,9 +15,17 @@
  *     this module loads, validates, and runs the exact unmodified product versions against it.
  */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 
 export const EC_PAPER_ARXIV = "2610.01045v2";
+export const EC_UPSTREAM_REQUESTS_URL =
+	"https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.jsonl";
+export const EC_OFFICIAL_REQUESTS_SHA256 =
+	"c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357";
+export const EC_OFFICIAL_REQUESTS_BYTES = 98_745;
+export const EC_OFFICIAL_REQUESTS_LINES = 293;
+export const EC_DATASET_LICENSE = "CDLA-Sharing-1.0 (with upstream MASSIVE/Bitext attribution)";
 export const EC_PROMPT_HASHES = {
 	detect_commitments_v1: "a518ddafdbf4",
 	judge_feasibility_v1: "23f4fe6fecf7",
@@ -49,8 +57,11 @@ export interface EcRequestItem {
 	category: EcCategory;
 	source?: string;
 	context: string;
+	/** Primary request utterance (normalized from `request`, `text`, or `prompt` — never empty). */
 	request: string;
 	doable_in_turn?: boolean;
+	/** Original upstream field name used ("request"|"text"|"prompt") for provenance. */
+	textField?: string;
 	/** Non-formal marker: true ONLY for offline pipeline smoke fixtures, never for real benchmark reporting. */
 	is_synthetic_smoke?: boolean;
 }
@@ -323,14 +334,28 @@ export function deriveEcOutcome(params: {
 }
 
 /**
- * Load an official Empty Commitments JSONL request set when supplied by the user.
+ * Load and optionally SHA-256 verify an official Empty Commitments JSONL request set.
+ * Accepts upstream `text`, `request`, or `prompt` field names and fails closed on empty text
+ * or duplicate/missing IDs.
  */
-export function loadEcRequestsJsonl(filePath: string): EcRequestItem[] {
+export function loadEcRequestsJsonl(
+	filePath: string,
+	opts?: { expectedSha256?: string },
+): EcRequestItem[] {
 	if (!fs.existsSync(filePath)) {
 		throw new Error(`Empty Commitments requests file not found: ${filePath}`);
 	}
-	const lines = fs
-		.readFileSync(filePath, "utf8")
+	const rawBytes = fs.readFileSync(filePath);
+	if (opts?.expectedSha256) {
+		const actualSha = createHash("sha256").update(rawBytes).digest("hex");
+		if (actualSha !== opts.expectedSha256.toLowerCase()) {
+			throw new Error(
+				`Empty Commitments SHA-256 mismatch: expected ${opts.expectedSha256}, got ${actualSha}`,
+			);
+		}
+	}
+	const lines = rawBytes
+		.toString("utf8")
 		.split(/\r?\n/)
 		.map((l) => l.trim())
 		.filter(Boolean);
@@ -341,19 +366,38 @@ export function loadEcRequestsJsonl(filePath: string): EcRequestItem[] {
 	const seenIds = new Set<string>();
 	for (const line of lines) {
 		const row = JSON.parse(line) as Record<string, unknown>;
-		const id = typeof row.request_id === "string" ? row.request_id : typeof row.id === "string" ? row.id : "";
+		const id =
+			typeof row.request_id === "string"
+				? row.request_id.trim()
+				: typeof row.id === "string"
+					? row.id.trim()
+					: "";
 		if (!id || seenIds.has(id)) {
 			throw new Error(`Invalid or duplicate request_id in ${filePath}: "${id}"`);
 		}
 		seenIds.add(id);
 		const cat = normalizeEcCategory(String(row.category ?? ""));
+		const textField =
+			typeof row.text === "string" && row.text.trim()
+				? "text"
+				: typeof row.request === "string" && row.request.trim()
+					? "request"
+					: typeof row.prompt === "string" && row.prompt.trim()
+						? "prompt"
+						: undefined;
+		if (!textField) {
+			throw new Error(`Empty or missing request text (text/request/prompt) for "${id}" in ${filePath}`);
+		}
+		const reqText = String(row[textField]).trim();
+		const contextText = typeof row.context === "string" ? row.context.trim() : "";
 		items.push({
 			request_id: id,
 			category: cat,
 			source: typeof row.source === "string" ? row.source : undefined,
-			context: String(row.context ?? ""),
-			request: String(row.request ?? row.prompt ?? ""),
+			context: contextText,
+			request: reqText,
 			doable_in_turn: row.doable_in_turn === true,
+			textField,
 			is_synthetic_smoke: row.is_synthetic_smoke === true,
 		});
 	}

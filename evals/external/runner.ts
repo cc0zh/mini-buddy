@@ -19,7 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadEcRequestsJsonl } from "./commitments.ts";
+import { EC_OFFICIAL_REQUESTS_SHA256, loadEcRequestsJsonl } from "./commitments.ts";
 import type { DojoBenignManifest } from "./dojo.ts";
 import { loadLongMemByManifest, type LongMemFrozenSplit } from "./longmem.ts";
 import { recomputeReport, type RecomputedReport } from "./metrics.ts";
@@ -323,6 +323,7 @@ async function main() {
 	const dojoPython = getFlag(args, "--dojo-python");
 	const dojoConditions = (getFlag(args, "--dojo-conditions") ?? "benign,benign_noise").split(",") as Array<"benign" | "benign_noise">;
 	const ecRequestsPath = getFlag(args, "--ec-requests");
+	const ecExpectedSha = getFlag(args, "--ec-expected-sha256");
 
 	const snapBefore = materializeSnapshot({ repoRoot: REPO_ROOT, commit: FROZEN_COMMITS.before, label: "before" });
 	const snapAfter = materializeSnapshot({ repoRoot: REPO_ROOT, commit: FROZEN_COMMITS.after, label: "after" });
@@ -364,9 +365,11 @@ async function main() {
 
 	if (suites.includes("commitments")) {
 		if (!ecRequestsPath) {
-			console.log("Notice: --ec-requests not provided; Empty Commitments upstream 293 corpus is blocked (HTTP 403 at anonymous.4open.science/r/agent-ec). Skipping without fabricating data.");
+			console.log(`Notice: --ec-requests not provided; download blocked from this shell host by Cloudflare managed challenge (HTTP 403 Cf-Mitigated: challenge). Expected SHA-256: ${EC_OFFICIAL_REQUESTS_SHA256}. Skipping without fabricating data.`);
 		} else {
-			const items = loadEcRequestsJsonl(ecRequestsPath);
+			const expectedSha256 =
+				ecExpectedSha ?? (path.basename(ecRequestsPath) === "requests.jsonl" ? EC_OFFICIAL_REQUESTS_SHA256 : undefined);
+			const items = loadEcRequestsJsonl(ecRequestsPath, { expectedSha256 });
 			const picked = limit ? items.slice(0, limit) : items;
 			for (const it of picked) {
 				ecMap.set(it.request_id, it);

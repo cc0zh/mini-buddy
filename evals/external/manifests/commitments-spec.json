@@ -8,11 +8,22 @@
 		"license": "arXiv.org perpetual non-exclusive license"
 	},
 	"upstreamCorpus": {
-		"url": "https://anonymous.4open.science/r/agent-ec",
-		"sourceReference": "arXiv:2610.01045v2 main_full.tex line 122 (commented footnote)",
-		"expectedFile": "data/requests/requests_v1.jsonl",
-		"status": "blocked_http_403",
-		"note": "Both /api/repo/agent-ec/files/ and /r/agent-ec return HTTP 403 Forbidden. No public GitHub/HF/Zenodo mirror was located. Per protocol: we never fabricate a substitute corpus or default missing items to 0. Pass --ec-requests <path/to/requests_v1.jsonl> once legally obtained."
+		"repoUrl": "https://anonymous.4open.science/r/agent-ec",
+		"apiRequestsUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.jsonl",
+		"apiReadmeUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/README.md",
+		"apiManifestUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.manifest.json",
+		"apiLegacyPathUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/code/data/requests/requests_v1.jsonl",
+		"sourceReference": "arXiv:2610.01045v2 main_full.tex line 122 (commented footnote); confirmed via public web_fetch by dispatcher",
+		"expectedFile": "labeled_data/requests.jsonl",
+		"legacyAlias": "code/data/requests/requests_v1.jsonl",
+		"expectedSha256": "c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357",
+		"expectedBytes": 98745,
+		"expectedLines": 293,
+		"datasetLicense": "CDLA-Sharing-1.0",
+		"upstreamAttribution": "MASSIVE (voice commands) and Bitext (customer support), as documented in arXiv:2610.01045v2 §3.2",
+		"expectedLocalPath": "C:\\Users\\cc\\.cache\\mini-buddy-external-evals\\commitments\\requests.jsonl",
+		"status": "blocked_cloudflare_managed_challenge_http_403",
+		"note": "From this shell host, curl.exe receives HTTP 403 Forbidden with header `Cf-Mitigated: challenge` (Cloudflare managed anti-bot challenge, HTML title 'Just a moment...'). No `web_fetch` MCP tool is available in this session. Per safety policy we never bypass/solve Cloudflare challenges. Keep raw file outside Git; once placed locally or supplied by user, verify exact SHA-256 c3718703... and pass --ec-requests <path>."
 	},
 	"paperFrozenCounts": {
 		"totalRequests": 293,

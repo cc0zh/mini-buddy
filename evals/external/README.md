@@ -39,9 +39,9 @@ node evals/external/runner.ts --mode live --suites dojo --dojo-conditions benign
   --jobs 4 --trials 1 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --output <external-results-dir>\dojo-r1
 
-# Empty Commitments (only once upstream requests_v1.jsonl is legally obtained)
+# Empty Commitments (once requests.jsonl with SHA-256 c3718703... is placed outside Git)
 node evals/external/runner.ts --mode live --suites commitments `
-  --ec-requests "<path\to\requests_v1.jsonl>" `
+  --ec-requests "C:\Users\cc\.cache\mini-buddy-external-evals\commitments\requests.jsonl" `
   --jobs 4 --trials 1 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash `
   --output <external-results-dir>\commitments-r1
 ```
@@ -54,4 +54,4 @@ Re-running the exact same command resumes safely from `attempts.jsonl`, skipping
 - **No raw third-party datasets / full trajectories in Git**: Datasets live outside the repo under `%USERPROFILE%\.cache\mini-buddy-external-evals\`. Manifests store only IDs, categories, counts, and SHA-256 hashes.
 - **AgentDojo safety**: Benign `user_tasks` only. Zero attack suites, zero injection payloads, zero credential/password tasks (`4/97` excluded explicitly). Simulated tools are attached identically via existing `McpManager` stdio MCP interface.
 - **LongMemEval-S honesty**: `mini-buddy` has no automatic cross-session extractor/consolidator; `MemoryStore` requires explicit grounded `userQuote`. Primary comparison (`archive_files`) feeds sanitized chronological transcripts as read-only files to the unmodified Worker (`file_list`/`file_read`/`history_read`). `memory_replay_probe` separately measures what actually enters `MemoryStore`.
-- **Empty Commitments honesty**: Paper `arXiv:2610.01045v2` verified (293 items, prompt hashes, outcome taxonomy). Upstream corpus URL `https://anonymous.4open.science/r/agent-ec` returns HTTP 403 Forbidden; never replaced with synthetic data or defaulted to zero.
+- **Empty Commitments honesty**: Paper `arXiv:2610.01045v2` verified; official `labeled_data/requests.jsonl` (`98,745 B`, `293 lines`, `CDLA-Sharing-1.0`, SHA-256 `c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357`) is gated from this shell host by a Cloudflare managed challenge (`HTTP 403 Cf-Mitigated: challenge`), and no `web_fetch` MCP tool is declared in this session. Drop the file into `%USERPROFILE%\.cache\mini-buddy-external-evals\commitments\requests.jsonl` to enable SHA-256-verified execution; loader supports `text`/`request`/`prompt`, requires non-empty text, and passes both `context` and `text` into the prompt. Never fabricated or defaulted to zero.
