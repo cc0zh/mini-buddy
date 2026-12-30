@@ -1,0 +1,85 @@
+{
+  "archiveName": "formal50-cand-9d4a5e2-live-20261230",
+  "date": "2026-12-30T07:02:38.914Z",
+  "candidateCommit": "9d4a5e2d7a05507d1484f0c7eee57674fff4ed8c",
+  "directBaselineArchive": "evals/results/formal50-cand-9622efd-live-20261230",
+  "directBaselineCommit": "9622efdf35c3b02c1825cb379ee55970ffe74e7d",
+  "historicalReferenceCommit": "ea33354b27407874b1f141a936cfdf496fbc39d8",
+  "collection": "formal50",
+  "tasks": 50,
+  "k": 3,
+  "plannedSlots": 150,
+  "validSlots": 150,
+  "gradableSlots": 149,
+  "graderErrorSlots": 1,
+  "initialScheduledBatches": 12,
+  "initialValidFirstAttempt": 148,
+  "initialHarnessTimeouts": 2,
+  "backfilledSlots": [
+    "formal:c34-lc-cross-doc-18#1",
+    "formal:c34-lc-cross-doc-18#2"
+  ],
+  "endpoint": "http://127.0.0.1:3425/v1",
+  "modelId": "opencode-go/deepseek-v4.1-flash",
+  "graderModelId": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "piCacheRetention": "short",
+  "limits": {
+    "maxTurns": 10,
+    "maxToolCalls": 24,
+    "jobsScheduled": 4,
+    "jobsBackfill": 1,
+    "harnessTimeoutMs": 120000
+  },
+  "judgeVersion": "eval-v2-structured-3",
+  "judgeMaxTokens": 2048,
+  "reusedCalibrationsCount": 28,
+  "reusedCalibrationsCombinedSha256": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671",
+  "newCalibrationRequests": 0,
+  "metering": {
+    "validAgent150": {
+      "requests": 1787,
+      "failedRequests": 0,
+      "inputTokens": 12842937,
+      "cacheReadTokens": 10575616,
+      "uncachedInputTokens": 2267321,
+      "outputTokens": 614539,
+      "unknownUsageCount": 3
+    },
+    "initialTimeout2": {
+      "requests": 41,
+      "inputTokens": 578586,
+      "cacheReadTokens": 389376,
+      "outputTokens": 39259
+    },
+    "judgeInitial77": {
+      "requests": 77,
+      "failedRequests": 0,
+      "inputTokens": 82275,
+      "outputTokens": 33131,
+      "cacheReadTokens": 16128,
+      "cacheWriteTokens": 0,
+      "totalTokens": 115406,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 277914,
+      "requestBytes": 310954,
+      "longCacheFieldCount": 0
+    },
+    "judgeRetry2": {
+      "requests": 2,
+      "failedRequests": 0,
+      "inputTokens": 1347,
+      "outputTokens": 438,
+      "cacheReadTokens": 768,
+      "cacheWriteTokens": 0,
+      "totalTokens": 1785,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 5353,
+      "requestBytes": 5564,
+      "longCacheFieldCount": 0
+    },
+    "totalKnownHttpRequests": 1907,
+    "actualMonetaryCost": "unknown (pricing not provided)"
+  },
+  "privacyScan": "sanitized: no raw model transcripts, no evidence blobs, no personal absolute paths, no credentials"
+}

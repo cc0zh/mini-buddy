@@ -1,0 +1,44 @@
+[
+  {
+    "key": "c34-lc-cross-doc-18#1",
+    "fullKey": "formal:c34-lc-cross-doc-18#1",
+    "sourceBatch": "r1c1",
+    "localIndex": 0,
+    "targetIndex": 1,
+    "status": "error",
+    "usage": {
+      "requests": 22,
+      "failedRequests": 0,
+      "inputTokens": 305870,
+      "outputTokens": 20820,
+      "cacheReadTokens": 220672,
+      "cacheWriteTokens": 0,
+      "totalTokens": 326690,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 127137,
+      "requestBytes": 1110611,
+      "longCacheFieldCount": 0
+    }
+  },
+  {
+    "key": "c34-lc-cross-doc-18#2",
+    "fullKey": "formal:c34-lc-cross-doc-18#2",
+    "sourceBatch": "r2c1",
+    "localIndex": 0,
+    "targetIndex": 2,
+    "status": "error",
+    "usage": {
+      "requests": 19,
+      "failedRequests": 0,
+      "inputTokens": 272716,
+      "outputTokens": 18439,
+      "cacheReadTokens": 168704,
+      "cacheWriteTokens": 0,
+      "totalTokens": 291155,
+      "unknownUsageCount": 0,
+      "totalDurationMs": 113254,
+      "requestBytes": 996085,
+      "longCacheFieldCount": 0
+    }
+  }
+]
