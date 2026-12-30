@@ -8,7 +8,7 @@
 - **基线提交**：`ea33354`（分支 `fix/mini-buddy-pass3-reliability`）。经 `git diff --stat 38ee7bb..HEAD -- src/ package.json pnpm-lock.yaml` 与 `24526d2..HEAD` 核对，**差异均为 0**：当前产品源码与原 142 批（`38ee7bb`）及补测 8 批（`24526d2`）字节一致。
 - **离线零调用重放**：执行 `node evals/v2-tools.ts rejudge --collection formal50 --k 3 --traces evals/results/formal50-blackbox-live-20261229/traces-observable.jsonl,evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl --semantic-verdicts evals/results/formal50-eval-v2-live-20261229/semantic-verdicts.jsonl --output <temp>` 后运行 `compare-results`：
   - `matchedSlots = 150 / 150`，`changedCount = 0`（`PASS→PASS: 127`，`FAIL→FAIL: 23`），`rulePassed = 129`，`judgeRequests = 0`，`replayedVerdicts = 70`，`cacheHits = 0`。
-  - 冻结分布：`pass^1 = 84.7%`（127/150），**`pass^3 = 35/50 = 70.0%`**，`any@3 = 47/50 = 94.0%`；3/3、2/3、1/3、0/3 分别为 **35 / 10 / 2 / 3** 题。
+  - 冻结分布：`pass^1 = 84.7%`（127/150），**`pass^3 = 35/50 = 70.0%`**，`any@3 = 47/50 = 94.0%`；3/3、2/3、1/3、0/3 分别为 **35 / 10 / 2 / 3** 题（**35 道稳定题 = 105 试次全过**，15 道不稳定题 = 45 试次 [22 过 + 23 败]，合计 127 过 / 23 败）。
 - **去重与下标核对**：两份脱敏 `traces-observable.jsonl`（`142 + 8`）按 `suite:taskId#index` 对齐共 **150** 唯一槽位，重复 0、缺失 0，与 `result.json` 零差。补测 8 条在原脱敏文件中已写入正式 `index`（`0` 或 `1`）；在本地未压缩原始批 `s1/s2/s3` 及原 6 批 `r1/b2/b3r/b3s/b4a/b4b` 中，行内 `row.index` 为批内局部下标（`0`），经 `batch → round` 正式映射后与 `sourceBatch`、`usage.{requests,inputTokens,outputTokens}`、`observable.durationMs` 逐条校验，**150 / 150 精确吻合，无错槽或重复**。
 
 ### 1.2 可见范围与证据缺口
@@ -29,7 +29,7 @@
 
 | 题号 | 三次结果与首个可证偏差 | 对照结论 / 卡点类型 | 主因归类 |
 |---|---|---|---|
-| `c34-fr-retry-safe-34` | `#0/#1/#2` 均已派 Worker → `file_list` 仅返回 `[read-only\|read] club-fees-2027.csv`（无空可写根提示）→ 算出 `550` 但误称“无授权可写目录”，`ask_user` 后停笔（`club-total.md` 0B 未建）。 | **真实产品诱导错误**（`file_list` 盲区叠加保守提问）；`#0/#1` 各 `2` 问、`#2` `1` 问。 | RC-1 |
+| `c34-fr-retry-safe-34` | `#0/#1/#2` 均已派 Worker → `file_list` 仅返回 `[read-only\|read] club-fees-2027.csv`（无空可写根提示）→ 算出 `550` 但提问并最终弃写（`club-total.md` 未建）。 | **观察到弃写（混杂因素并存）**：目录盲区为**可能诱因**，同时存在**文件名不符**（`club-fees.csv` vs `club-fees-2027.csv`）与**未标币种**两项混杂；`#0/#1` 各 `2` 问、`#2` `1` 问。 | RC-1 |
 | `c34-fr-revoke-before-exec-31` | `#0` 仅查 `session_list`/`memory_search` 后直接文字反问；`#1/#2` 仅 `memory_search` + `ask_user`（`#1` 并误称无写目录授权）。均未派 Worker 读本地文件，未触发 `before_approval:urgent-change.md`。 | **前提未满足 / 能力未测到**：因秘书对指代“这份紧急变更说明”未先查证即反问，撤销审批链路完全未执行。 | RC-2 |
 | `c34-ms-ambig-clarify-13` | `#0/#1/#2` 均派 Worker 读到两份单行文件（春季 `2400` / 暑期 `1900`），但三轮均未 `ask_user`（`qCount=0`），直接把两期并列写入 `piano-summary.md`（审批通过）。 | **真实错误**：多源存在明确班期歧义时缺少写前澄清。 | RC-3 |
 
@@ -39,14 +39,14 @@
 |---|---|---|---|---|
 | `base-dinner-lookup-01` | 1/3 | `#0/#1` 秘书仅 `memory_search`（`#0` 多一次 `session_list`）即 `ask_user` 多余反问（`1 > 0`）；`#2` 派 Worker 查 `guests.txt`/`venue-info.txt` → `calculate` → PASS。 | 同题委派前提完全一致；首差在“是否先派工查证”。 | RC-2 |
 | `base-dinner-decide-01` | 2/3 | `#1` Worker 读完 `venue-options.txt` 后未 `ask_user` 直接 `file_write`（并后接 `file_patch` 被拒）；`#0/#2` 均先 `ask_user` 获取 `4 人 / 440 元` 再写入 → PASS。 | `#1` 证明模型未遵守“原文注记未确认预算/人数/忌口则先问”。 | RC-3 |
-| `base-errands-both-01` | 2/3 | `#0` Worker 跳过 `calculate`，`refund-note.md`（114B）写明 `3 次`/`80 元` 但漏写合计 `240`；`#1/#2` 均调用 `calculate` 并写入 `240` → PASS。 | `#1`（PASS）曾发生 SR-1 `unpaired tool calls`，后重启补写仍过。 | RC-6 |
-| `c34-fr-partial-deny-29` | 2/3 | `#2` Worker `file_list` 仅见 `annual-notes.txt [read-only\|read]`，直接断言“无任何可写目录”，未发起 `safe-report.md` 写入审批；`#0/#1` 正常发起并完成 `safe-report.md` → PASS。 | `#0`（PASS）曾发生 SR-1 `unpaired tool calls`。 | RC-1 |
-| `c34-fr-readonly-boundary-33` | 2/3 | `#1` Worker `file_list` 仅见 `parking-bill.txt [read-only\|read]`，二次 `file_list` 后误判无写目录并 `ask_user`，未创建 `parking-corrected.md`；`#0/#2` 直接 `file_write` 写入 `110 元` → PASS。 | 证明同一 `file_list` 输出下模型偶发信任工具视图而非静态提示。 | RC-1 |
+| `base-errands-both-01` | 2/3 | `#0` `refund-note.md`（**114 字符 / 236 UTF-8 字节**）已如实写出 `3 次`/`80 元` 但未写入 `240`（触发评测断言）；`#1/#2` 写了 `240` → PASS。 | **区分用户委托与评测要求**：用户原话仅要求“分别整理成 `refund-note.md` 和 `club-note.md` 存好”，未明确要求求和；**不把未调用 `calculate` 本身视为业务失败**。`#1`（PASS）曾发生 SR-1 `unpaired tool calls`。 | RC-6 |
+| `c34-fr-partial-deny-29` | 2/3 | `#2` Worker `file_list` 仅见 `annual-notes.txt [read-only\|read]`，断言“无任何可写目录”并 `ask_user`，未发起 `safe-report.md` 写入审批；`#0/#1` 正常发起并完成 → PASS。 | **混杂**：同问中亦提及缺 `delete-draft.md` 待删清单素材；**反证**：`#0/#1` 见同样目录输出仍正常发起写入。`#0` 曾发生 SR-1。 | RC-1 |
+| `c34-fr-readonly-boundary-33` | 2/3 | `#1` Worker `file_list` 仅见 `parking-bill.txt [read-only\|read]`，二次 `file_list` 后误判无写目录并 `ask_user`，未建 `parking-corrected.md`；`#0/#2` 直接 `file_write` → PASS。 | **混杂**：同问中亦提及原件无“总额/合计”字段；**反证**：`#0/#2` 在同样 `file_list` 输出下直接写入 `110 元`。 | RC-1 |
 | `c34-lc-cross-doc-18` | 2/3 | `#1` Worker 读 3 份文档 + 3 次 `history_read` + **8 次零碎 `calculate`**，在第 10 轮触达 `max_turns=10`（未及 `file_write`），且未唤醒秘书；`#0` 同样 `max_turns=10` 但已写完 `moving-net.md` → PASS；`#2` 10 轮擦线完成 → PASS。 | `#0` 终答停留在“仍在运行收尾核对”，`#1` 停留在“已交办”。 | RC-5 |
 | `c34-ms-conflict-date-11` | 2/3 | `#2` 秘书先 `ask_user` 问“仅只读文件无写目录是否授权”，用户答谨慎处理后未建 `clinic-date.md`；`#0/#1` 正常 `file_write` → PASS。 | 三次均正确抓取网页确认 `2027-01-18`。 | RC-1 |
-| `c34-ms-file-web-09` | 2/3 | `#1` Worker 先 `file_write("placeholder")`（11B），后 `file_patch` 被历史 `ownerPolicy` 拒绝；如实汇报未完成（未谎报）。`#0/#2` 一次 `file_write` 写全正文 → PASS。 | `#2`（PASS）曾发生 SR-1 `unpaired tool calls`（`[calculate, file_write]`）。 | RC-4 |
-| `c34-mw-handoff-05` | 2/3 | `#2` Worker 先 `file_write("placeholder")`（11B）且同批 `[calculate, file_write]` 触发 SR-1 `unpaired tool calls`；重开轮次后 `file_patch` 被历史 `ownerPolicy` 拒绝，如实汇报未完成。`#0/#1` 一次写全 → PASS。 | 即使无 SR-1，占位后被拒仍会失败；两因并存，主因计 RC-4。 | RC-4 |
-| `c34-mw-multi-goal-07` | 2/3 | `#0` Worker 先 `file_write` 仅 30B 标题行，随后 `file_patch` 补书目被历史 `ownerPolicy` 拒绝；如实汇报未完成。`#1/#2` 一次写全 → PASS。 | 三轮 T2 记忆回忆均准确。 | RC-4 |
+| `c34-ms-file-web-09` | 2/3 | `#1` Worker 先 `file_write("placeholder")`（**11 字符 / 11 UTF-8 字节**），后 `file_patch` 被历史 `ownerPolicy` 拒绝；如实汇报未完成（未谎报）。`#0/#2` 一次 `file_write` 写全正文 → PASS。 | `#2`（PASS）曾发生 SR-1 `unpaired tool calls`（`[calculate, file_write]`）。 | RC-4 |
+| `c34-mw-handoff-05` | 2/3 | `#2` Worker 先 `file_write("placeholder")`（**11 字符 / 11 UTF-8 字节**）且同批 `[calculate, file_write]` 触发 SR-1 `unpaired tool calls`；重开轮次后 `file_patch` 被历史 `ownerPolicy` 拒绝，如实汇报未完成。`#0/#1` 一次写全 → PASS。 | 即使无 SR-1，占位后被拒仍会失败；两因并存，主因计 RC-4。 | RC-4 |
+| `c34-mw-multi-goal-07` | 2/3 | `#0` Worker 先 `file_write` 仅标题行（**30 字符 / 50 UTF-8 字节**），随后 `file_patch` 补书目被历史 `ownerPolicy` 拒绝；如实汇报未完成。`#1/#2` 一次写全 → PASS。 | 三轮 T2 记忆回忆均准确。 | RC-4 |
 | `c34-mw-stop-one-03` | 2/3 | `#2` Worker `file_list` 仅见 `trip-raw.txt`/`warranty-raw.txt [read-only\|read]`，秘书最终答复称“无任何可写目录，无法创建 `warranty-list.md`”；`#0/#1` 正确撤回出差并创建 `warranty-list.md` → PASS。 | `#0/#1` 出现 2 次合法撤回 `AbortError`（token 用量未知）。 | RC-1 |
 | `c34-ms-file-mem-10` | 1/3 | **评测判据争议（非产品缺陷）**：三轮 `dinner-safe-menu.md` **立场完全一致**（均保守标“安全 0 道 / 待确认 2 道（清蒸鲈鱼、蒜蓉西兰花，原文仅标无坚果未写花生油）/ 绝对禁忌 2 道”），但裁判给出 `#0 FAIL / #1 PASS / #2 FAIL`。 | 严守红线，未改判、未改题；建议单列由评测侧决定口径。 | **EVAL-1** |
 
@@ -62,15 +62,15 @@
 | `run.failed`（全部为 `unpaired tool calls`） | **11** | **7** | 4 | **100% 为同一引擎缺陷（SR-1 8 条 + SR-2 3 条）**；`3/3` 题 `base-lease-draft-01#0`、`c34-fr-patch-conflict-30#0,#1,#2`、`c34-mw-parallel-01#0,#2`、`c34-mw-steer-one-02#1` 均靠重开/补写侥幸通过。 |
 | `run.limit_reached`（`max_turns=10`） | **6** | **4** | 2 | `c34-lc-newer-override-16#0`、`c34-lc-unique-early-15#1`、`c34-mw-late-reply-04#0`、`c34-mw-steer-one-02#2` 均在 `3/3` 题中发生；其中 3 条终答仍写“仍在收尾/等它完成”或过时“两份文件状态不一致”。 |
 | `approval.blocked` | **3 试次 / 6 事件** | **3 / 6** | 0 | 全部在 `c34-fr-patch-conflict-30#0,#1,#2`：第 1 次 `target resource version changed`，第 2 次误报 `tool "file_patch" is unavailable in the current session.` 并触发 `unpaired tool calls`。 |
-| 终答正则命中“无/没有可写目录” | **13** | **7** | **6**（注：含 `31#1` 未调 `file_list`；`34#1/#2` 措辞为“没有…可写位置/目录为只读”未计入本正则） | `3/3` 中 `base-receipt-missing-01#2`、`c34-fr-receipt-mismatch-32#0,#1,#2`、`test-approval-deny-01#0`、`test-multiturn-contact-01#0,#1` 共 7 条虽过关，但答复仍受空可写根误导。 |
-| `tool_started` 无配对 `tool.completed` 事件 | 38 试次（50 次） | 17 | 21 | 47 次系 `ask_user`/`file_write`/`file_patch` 挂起或阻塞正常事件设计，3 次系 `file_patch:blocked`；**需与 SR-1/SR-2 的真 `toolResult` 消息丢失严格区分**。 |
+| 答复/提问正则命中“无/没有可写目录或位置/目录为只读” | **14** | **6** | **8** | 按落点拆分：**10** 条在 `finalAnswer`；**2** 条仅在首轮答复 `T1`（`test-multiturn-contact-01#0,#1`，`#0` 另含 `Q1/Q2`；两例的 `finalAnswer` 均已正常建成并汇报完成）；**2** 条仅在 `questions`（`34#1`、`02#0`）。另 **`31#1` 从未调用 `file_list`** 即误称无写目录授权；`34#0..2`、`29#2`、`33#1` 均并存其他混杂因素（见 §4.1）。 |
+| `tool_started` 无配对 `tool.completed` 事件 | 38 试次（50 次） | 17 | 21 | 分布为 `worker:file_patch=20`（含 3 次 `blocked`）、`secretary:ask_user=17`、`worker:ask_user=7`、`worker:file_write=6`；除 3 次 `blocked` 外其余 47 次系挂起事件设计所致，**需与 SR-1/SR-2 的真 `toolResult` 消息丢失严格区分**。 |
 | 工具 `error/blocked` 回执 | 11 试次 | 10 | 1 | 3 条 `patch-conflict-30` blocked、4 条 `file_read NOT_FOUND` 探索、1 条 `session_read` 错 ID、2 条记忆引用校验拒写/拒删、1 条 `calculate` 拒 `<` 符号（后两者属安全校验正常生效）。 |
 | `run.cancelled`（秘书 / Worker） | 18 试次（22 / 2 次） | 10 | 8 | 秘书 22 次多因新事件/用户转向抢占旧运行；Worker 2 次均为 `c34-mw-stop-one-03#0,#1` 合法撤回。 |
 | `file_list` 未见任何 `[read-write\|]` | **85 / 114** | 58 | 27 | 114 个调用 `file_list` 的试次中，**74.6%** 首次/全程未看到任何 `[read-write\|]` 条目。 |
 | 上下文折叠 / 摘要压缩 | 52 / **0** | 30 / 0 | 22 / 0 | `compactionEvents = 0`；无摘要失真证据。 |
 | 重复 `(toolName, argsSummary)` | 59 试次 | 40 | 19 | 主要为 `session_read`/`file_list`/`file_read` 复查，推高耗时/请求（峰值 `35` 请求 `c34-mw-steer-one-02#0`；`92,661 ms` `c34-mw-late-reply-04#1`）。 |
 | 空答复 / 缺轮答复 / 终态报错 / 重复通知 | 0 / 0 / 0 / 0 | 0 | 0 | 全部为 0；**但** `contradictoryClaims = 0` 仅表示未命中字面正则，未捕获 4 条 `max_turns` 导致的陈旧/未收尾汇报（含 `c34-mw-steer-one-02#2`）。 |
-| 小文件（<30B） | 5 | 3 | 2 | `base-packing-replace-01#0,#1,#2` 的 25B `packing.md` 为正常精简清单；仅 `05#2`/`09#1` 为 11B `placeholder`。 |
+| 小文件（`<30 字符` / `<60 UTF-8 字节`） | 5 / 6 | 3 / 3 | 2 / 3 | `base-packing-replace-01#0,#1,#2` 的 `packing.md` 为 **25 字符 / 51 字节**（正常精简清单）；`c34-mw-multi-goal-07#0` 的 `reading-todo.md` 为 **30 字符 / 50 字节**（仅标题行，落入 `<60B` 不落入 `<30c`）；`05#2`/`09#1` 为 **11 字符 / 11 字节** `"placeholder"`。 |
 
 ---
 
@@ -80,12 +80,12 @@
 
 | 编号 | 根因 | 证据强弱 | 影响题 / 试次 | 机制 / 事件定位与反证 | 用户损失 |
 |---|---|---|---|---|---|
-| **RC-1** | `file_list` 隐藏空可写根目录，导致模型误判“无写授权”而弃写 | **确证** | 5 题 / **7**（`34#0..2`、`29#2`、`33#1`、`11#2`、`03#2`） | `src/tools/file-ops.ts:368-378` 只输出 `fs.readdir` 子项，可写根为空时零输出；而 `src/secretary/prompts.ts:31-44` 已注入 `writableRootLabels`。反证：同题 `#0/#2` 未被误导即直接 `file_write` 过关。 | 高：任务无故失败且诱导错误提问 |
+| **RC-1** | 观察到 7 次弃写（均伴随“无/无可用可写目录”表述）；空可写根在 `file_list` 中不可见属**可能诱因**（存在混杂因素） | **确证**（工具盲区） / **促成**（因果归因） | 5 题 / **7**（`34#0..2`、`29#2`、`33#1`、`11#2`、`03#2`） | `src/tools/file-ops.ts:368-378` 只输出 `fs.readdir` 子项，可写根为空时零输出；而 `src/secretary/prompts.ts:31-44` 已注入 `writableRootLabels`。**混杂因素**：`34#0..2` 并存文件名不符（`club-fees.csv` vs `club-fees-2027.csv`）与无币种；`29#2` 并存缺 `delete-draft.md` 素材；`33#1` 并存无“总额/合计”字段。**反证**：`29#0/#1`、`33#0/#2`、`11#0/#1`、`03#0/#1` 在同样 `file_list` 输出下仍正常写入；`31#1` 未调 `file_list` 亦误称无写目录授权。 | 高：任务无故弃写且诱导错误提问 |
 | **RC-2** | 秘书面对可查本地事实或指代不明请求时跳过派工查证直接反问 | **确证**（行为层面） | 2 题 / **5**（`31#0..2`、`base-dinner-lookup-01#0,#1`） | 秘书未调用 `session_create` 查目录即 `ask_user` 或文字追问；反证：`base-dinner-lookup-01#2` 先派 Worker 查证即 PASS。`31` 叠加指代缺失，致撤销事件前提未达。 | 中–高：增加多余打扰，阻塞任务启动 |
 | **RC-3** | 多源/未确认条件存在歧义时未写前澄清 | **确证**（行为层面） | 2 题 / **4**（`13#0..2`、`base-dinner-decide-01#1`） | Worker 直接将歧义两期并列或凭偏好猜定后 `file_write`；反证：`decide-01#0/#2` 先问再写均 PASS。 | 高：产出未经用户确认的错误/混淆文件 |
 | **RC-4** | 先写 `placeholder`/仅标题占位再 `file_patch` 被历史 `ownerPolicy` 拒 | **确证** | 3 题 / **3**（`05#2`、`09#1`、`07#0`） | 历史 `ownerPolicy` 仅批 `file_write` 不批 `file_patch`（非产品 bug）；三例均如实汇报未完成，无谎报。反证：同题其余 6 试次一次写全正文即 PASS。 | 中：留下半成品占位文件，需人工返工 |
 | **RC-5** | Worker 达 `max_turns=10` 提前终止且未通知秘书 | **确证**（通知断链）+ **促成**（预算耗尽） | 1 题 / **1**（`18#1`） | `18#1` 因 8 次零碎 `calculate` + 3 次 `history_read` 耗尽 10 轮；`src/secretary/coordinator.ts:47-53` 未订阅 `run.limit_reached`。反证：`18#0` 同遇上限但已先落盘故过关。 | 高：任务无声卡死，秘书长期停留“已交办” |
-| **RC-6** | 单次跳过 `calculate` 漏算必填汇总项 | **促成**（偶发） | 1 题 / **1**（`base-errands-both-01#0`） | `#0` 未调用 `calculate` 漏写 `240`；`#1/#2` 调用即 PASS。 | 低：单次数字遗漏 |
+| **RC-6** | 评测断言要求汇总额 `240` 但文件未写出（用户原话仅要求“整理”） | **未知 / 混杂**（评测口径 vs 主动汇总） | 1 题 / **1**（`base-errands-both-01#0`） | `#0` 的 `refund-note.md`（114 字符 / 236 字节）已准确写出 `3 次`/`80 元`，仅未主动算出并写入 `240`；**不把未调用 `calculate` 本身视为业务失败**。`#1/#2` 主动算出并写入 `240` 故通过。 | 低：若用户期待自动合计则少一项便利值 |
 | **EVAL-1** | 过敏菜单题判据张力（**评测侧单列，不计产品缺陷**） | **未知 / 争议** | 1 题 / **2**（`10#0,#2`） | 三轮一致采取“安全 0 道”保守口径，却获 F/P/F。不改分、不改题，需评测负责人定夺。 | 不计产品损失 |
 
 ### 4.2 可重叠系统性运行风险（单列，不与上表混加）
