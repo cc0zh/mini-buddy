@@ -1012,7 +1012,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 			name: ASK_USER_TOOL_NAME,
 			label: "Ask User",
 			description:
-				"Ask the user for missing information before proceeding. When relaying an owned Worker's pending question, pass relayForAskId so direct answers unblock the stale relay without affecting unrelated asks.",
+				"Ask the user for missing information or a decision before proceeding. If authorized local sources may answer the question, delegate verification via session_create first instead of calling ask_user in the same batch. Do not use this for operation approval. When relaying an owned Worker's pending question, pass relayForAskId so direct answers unblock the stale relay without affecting unrelated asks.",
 			parameters: askUserParams,
 			execute: async () => {
 				throw new Error("ask_user must be executed through Runtime.");
