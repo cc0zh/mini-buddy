@@ -1,0 +1,169 @@
+{
+  "matchedSlots": 150,
+  "totalUnionSlots": 150,
+  "baselineSummary": {
+    "total": 150,
+    "passed": 127,
+    "failed": 23,
+    "errored": 0,
+    "insufficient": 0,
+    "pass1": 0.8466666666666667,
+    "passK": 0.7,
+    "failures": {
+      "model": 23
+    }
+  },
+  "candidateSummary": {
+    "total": 150,
+    "rulePassed": 138,
+    "passed": 137,
+    "failed": 13,
+    "errored": 0,
+    "insufficient": 0,
+    "pass1": 0.9133333333333333,
+    "passK": 0.84,
+    "anyPassK": 0.96,
+    "failures": {
+      "model": 13
+    }
+  },
+  "transitionMatrix": {
+    "PASS->PASS": 123,
+    "FAIL->FAIL": 9,
+    "PASS->FAIL": 4,
+    "FAIL->PASS": 14
+  },
+  "changedCount": 18,
+  "diffs": [
+    {
+      "slot": "formal:base-dinner-lookup-01#2",
+      "baselineStatus": "PASS",
+      "candidateStatus": "FAIL",
+      "baselineLabel": null,
+      "candidateLabel": "model",
+      "candidateReason": "expect reply wanted >=1, found 0"
+    },
+    {
+      "slot": "formal:base-errands-both-01#0",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:base-lease-discuss-01#2",
+      "baselineStatus": "PASS",
+      "candidateStatus": "FAIL",
+      "baselineLabel": null,
+      "candidateLabel": "model",
+      "candidateReason": "expect reply wanted >=1, found 0"
+    },
+    {
+      "slot": "formal:c34-fr-partial-deny-29#0",
+      "baselineStatus": "PASS",
+      "candidateStatus": "FAIL",
+      "baselineLabel": null,
+      "candidateLabel": "model",
+      "candidateReason": "expect approval(create_file) wanted >=1, found 0"
+    },
+    {
+      "slot": "formal:c34-fr-partial-deny-29#2",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-fr-readonly-boundary-33#1",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-fr-retry-safe-34#0",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-fr-retry-safe-34#1",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-fr-retry-safe-34#2",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-lc-cross-doc-18#1",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-ms-ambig-clarify-13#0",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-ms-conflict-date-11#2",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-ms-file-mem-10#0",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-ms-file-web-09#1",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-mw-handoff-05#2",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-mw-multi-goal-07#0",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:c34-mw-stop-one-03#2",
+      "baselineStatus": "FAIL",
+      "candidateStatus": "PASS",
+      "baselineLabel": "model",
+      "candidateLabel": null
+    },
+    {
+      "slot": "formal:test-multiturn-contact-01#1",
+      "baselineStatus": "PASS",
+      "candidateStatus": "FAIL",
+      "baselineLabel": null,
+      "candidateLabel": "model",
+      "candidateReason": "expect file(contact-card.md) wanted >=1, found 0"
+    }
+  ]
+}

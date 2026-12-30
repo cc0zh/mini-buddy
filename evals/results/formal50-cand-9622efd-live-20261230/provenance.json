@@ -1,0 +1,409 @@
+{
+  "package": "formal50-cand-9622efd-live-20261230",
+  "branch": "fix/mini-buddy-pass3-reliability",
+  "candidateCommit": "9622efdf35c3b02c1825cb379ee55970ffe74e7d",
+  "baselineCommit": "ea33354",
+  "baselineResultPackage": "evals/results/formal50-eval-v2-live-20261229",
+  "judgeContractVersion": "eval-v2-structured-3",
+  "judgeMaxTokens": 2048,
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "judgeModel": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "baseUrl": "http://127.0.0.1:3425/v1",
+  "piCacheRetention": "short",
+  "limits": {
+    "maxTurns": 10,
+    "maxToolCalls": 24,
+    "jobs": 4
+  },
+  "calibrationsReused": {
+    "count": 28,
+    "newCalibrationHttpRequests": 0,
+    "combinedSha256": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671"
+  },
+  "tracesObservableSha256": "5f8b9527b678a7eda4bee13a2666dad3e1415c4842572d6bdddcb130d23e66f7",
+  "slotAccounting": {
+    "plannedSlots": 150,
+    "validUniqueSlots": 150,
+    "initialValidSlots": 141,
+    "backfillValidSlots": 9,
+    "missingSlots": 0,
+    "duplicateSlots": 0,
+    "interruptedInFlightUnknownSlots": 8,
+    "interruptedSlots": [
+      "formal:c34-lc-cross-doc-18#0",
+      "formal:c34-ps-cron-change-24#0",
+      "formal:c34-ps-discuss-only-28#0",
+      "formal:c34-fr-partial-deny-29#0",
+      "formal:c34-lc-unique-early-15#1",
+      "formal:c34-lc-newer-override-16#1",
+      "formal:c34-lc-absent-fact-17#1",
+      "formal:c34-lc-cross-doc-18#1"
+    ],
+    "discardedHarnessTimeoutAttempts": [
+      {
+        "slotKey": "formal:c34-lc-cross-doc-18#2",
+        "sourceBatch": "r2b",
+        "localIndex": 0,
+        "targetIndex": 2,
+        "errors": [
+          "harness:Trial timed out after 120000ms on turn 1."
+        ],
+        "usage": {
+          "requests": 20,
+          "failedRequests": 0,
+          "inputTokens": 271591,
+          "outputTokens": 20469,
+          "cacheReadTokens": 211968,
+          "cacheWriteTokens": 0,
+          "totalTokens": 292060,
+          "unknownUsageCount": 0,
+          "totalDurationMs": 131597,
+          "requestBytes": 993404,
+          "longCacheFieldCount": 0
+        }
+      },
+      {
+        "slotKey": "formal:c34-lc-cross-doc-18#1",
+        "sourceBatch": "bf4-r1",
+        "localIndex": 0,
+        "targetIndex": 1,
+        "errors": [
+          "harness:Trial timed out after 120000ms on turn 1."
+        ],
+        "usage": {
+          "requests": 14,
+          "failedRequests": 0,
+          "inputTokens": 148035,
+          "outputTokens": 20234,
+          "cacheReadTokens": 99072,
+          "cacheWriteTokens": 0,
+          "totalTokens": 168269,
+          "unknownUsageCount": 0,
+          "totalDurationMs": 107726,
+          "requestBytes": 544457,
+          "longCacheFieldCount": 0
+        }
+      }
+    ]
+  },
+  "agentMetering": {
+    "valid150Combined": {
+      "requests": 1809,
+      "failedRequests": 0,
+      "inputTokens": 13002961,
+      "cacheReadTokens": 10683392,
+      "outputTokens": 629323,
+      "totalTokens": 13632284,
+      "unknownUsageCount": 1,
+      "longCacheFieldCount": 0
+    },
+    "initial141Valid": {
+      "requests": 1651,
+      "failedRequests": 0,
+      "inputTokens": 11281796,
+      "cacheReadTokens": 9443840,
+      "outputTokens": 552989,
+      "totalTokens": 11834785,
+      "unknownUsageCount": 1,
+      "longCacheFieldCount": 0
+    },
+    "backfill9Valid": {
+      "requests": 158,
+      "failedRequests": 0,
+      "inputTokens": 1721165,
+      "cacheReadTokens": 1239552,
+      "outputTokens": 76334,
+      "totalTokens": 1797499,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0
+    },
+    "harnessTimeout2Discarded": {
+      "requests": 34,
+      "failedRequests": 0,
+      "inputTokens": 419626,
+      "cacheReadTokens": 311040,
+      "outputTokens": 40703,
+      "totalTokens": 460329,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0
+    },
+    "knownTotalAgentHttpAcrossAllAttempts": 1843,
+    "knownTotalAgentInputTokensAcrossAllAttempts": 13422587,
+    "knownTotalAgentCacheReadTokensAcrossAllAttempts": 10994432,
+    "knownTotalAgentOutputTokensAcrossAllAttempts": 670026,
+    "interruptedInFlight8Usage": "unknown"
+  },
+  "judgeMetering": {
+    "initial74": {
+      "requests": 74,
+      "failedRequests": 0,
+      "inputTokens": 91205,
+      "cacheReadTokens": 10752,
+      "outputTokens": 27295,
+      "totalTokens": 118500,
+      "totalDurationMs": 219515,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0
+    },
+    "retry2": {
+      "requests": 2,
+      "failedRequests": 0,
+      "inputTokens": 1330,
+      "cacheReadTokens": 768,
+      "outputTokens": 367,
+      "totalTokens": 1697,
+      "totalDurationMs": 4410,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0
+    },
+    "combined76": {
+      "requests": 76,
+      "failedRequests": 0,
+      "inputTokens": 92535,
+      "cacheReadTokens": 11520,
+      "outputTokens": 27662,
+      "totalTokens": 120197,
+      "totalDurationMs": 223925,
+      "unknownUsageCount": 0,
+      "longCacheFieldCount": 0
+    },
+    "uniqueCallIds": 76,
+    "finalValidVerdicts": 74,
+    "initialQuoteMismatchErrors": 2,
+    "newCalibrationRequests": 0,
+    "cacheHits": 0,
+    "latencyMs": {
+      "min": 1570,
+      "p50": 2706,
+      "p95": 5036,
+      "max": 5773
+    },
+    "outputTokens": {
+      "min": 99,
+      "p50": 301,
+      "p95": 724,
+      "max": 1113
+    }
+  },
+  "agentLatencyMs": {
+    "min": 3781,
+    "p50": 29253,
+    "p95": 63014,
+    "max": 99815,
+    "avg": 30779
+  },
+  "batches": [
+    {
+      "name": "r0a",
+      "targetIndex": 0,
+      "isBackfill": false,
+      "rows": 41,
+      "kept": 41,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 481,
+        "failedRequests": 0,
+        "inputTokens": 3369090,
+        "cacheReadTokens": 2712320,
+        "outputTokens": 167354,
+        "totalTokens": 3536444,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "initial R0 batch; externally cancelled at 05:05:56Z (41 done, 4 in-flight interrupted)"
+    },
+    {
+      "name": "r0b",
+      "targetIndex": 0,
+      "isBackfill": false,
+      "rows": 5,
+      "kept": 5,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 51,
+        "failedRequests": 0,
+        "inputTokens": 323517,
+        "cacheReadTokens": 263424,
+        "outputTokens": 16555,
+        "totalTokens": 340072,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "provably unstarted R0 tail [45..49]"
+    },
+    {
+      "name": "r1a",
+      "targetIndex": 1,
+      "isBackfill": false,
+      "rows": 30,
+      "kept": 30,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 421,
+        "failedRequests": 0,
+        "inputTokens": 2902523,
+        "cacheReadTokens": 2494976,
+        "outputTokens": 146342,
+        "totalTokens": 3048865,
+        "unknownUsageCount": 1,
+        "longCacheFieldCount": 0
+      },
+      "note": "initial R1 batch; externally cancelled at 05:11:53Z (30 done, 4 in-flight interrupted)"
+    },
+    {
+      "name": "r1b",
+      "targetIndex": 1,
+      "isBackfill": false,
+      "rows": 16,
+      "kept": 16,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 117,
+        "failedRequests": 0,
+        "inputTokens": 703972,
+        "cacheReadTokens": 608000,
+        "outputTokens": 30038,
+        "totalTokens": 734010,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "provably unstarted R1 tail [34..49]"
+    },
+    {
+      "name": "r2a",
+      "targetIndex": 2,
+      "isBackfill": false,
+      "rows": 17,
+      "kept": 17,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 214,
+        "failedRequests": 0,
+        "inputTokens": 1362105,
+        "cacheReadTokens": 1170944,
+        "outputTokens": 67393,
+        "totalTokens": 1429498,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "unstarted R2 chunk [0..16]"
+    },
+    {
+      "name": "r2b",
+      "targetIndex": 2,
+      "isBackfill": false,
+      "rows": 17,
+      "kept": 16,
+      "harnessErr": 1,
+      "usage": {
+        "requests": 258,
+        "failedRequests": 0,
+        "inputTokens": 2058757,
+        "cacheReadTokens": 1672192,
+        "outputTokens": 107921,
+        "totalTokens": 2166678,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "unstarted R2 chunk [17..33] (18#2 timed out at 120s)"
+    },
+    {
+      "name": "r2c",
+      "targetIndex": 2,
+      "isBackfill": false,
+      "rows": 16,
+      "kept": 16,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 129,
+        "failedRequests": 0,
+        "inputTokens": 833423,
+        "cacheReadTokens": 733952,
+        "outputTokens": 37855,
+        "totalTokens": 871278,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "unstarted R2 chunk [34..49]"
+    },
+    {
+      "name": "bf4-r0",
+      "targetIndex": 0,
+      "isBackfill": true,
+      "rows": 4,
+      "kept": 4,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 65,
+        "failedRequests": 0,
+        "inputTokens": 608417,
+        "cacheReadTokens": 512512,
+        "outputTokens": 22548,
+        "totalTokens": 630965,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "backfill of 4 externally interrupted R0 slots (18#0, 24#0, 28#0, 29#0)"
+    },
+    {
+      "name": "bf4-r1",
+      "targetIndex": 1,
+      "isBackfill": true,
+      "rows": 4,
+      "kept": 3,
+      "harnessErr": 1,
+      "usage": {
+        "requests": 64,
+        "failedRequests": 0,
+        "inputTokens": 679047,
+        "cacheReadTokens": 423680,
+        "outputTokens": 43576,
+        "totalTokens": 722623,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "backfill of 4 externally interrupted R1 slots (15#1, 16#1, 17#1, 18#1; 18#1 timed out at 120s)"
+    },
+    {
+      "name": "bf-18r2",
+      "targetIndex": 2,
+      "isBackfill": true,
+      "rows": 1,
+      "kept": 1,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 17,
+        "failedRequests": 0,
+        "inputTokens": 224402,
+        "cacheReadTokens": 139520,
+        "outputTokens": 12822,
+        "totalTokens": 237224,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "single jobs=1 retry of harness-timeout slot 18#2"
+    },
+    {
+      "name": "bf-18r1",
+      "targetIndex": 1,
+      "isBackfill": true,
+      "rows": 1,
+      "kept": 1,
+      "harnessErr": 0,
+      "usage": {
+        "requests": 26,
+        "failedRequests": 0,
+        "inputTokens": 357334,
+        "cacheReadTokens": 262912,
+        "outputTokens": 17622,
+        "totalTokens": 374956,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0
+      },
+      "note": "single jobs=1 retry of harness-timeout slot 18#1"
+    }
+  ],
+  "billingCost": "unknown (local Magpie returns no unit pricing)",
+  "noteOnRawTempTraces": "Full uncompacted batch outputs remain locally in %TEMP%/mb-formal50-cand-20261230-cand9622efd-* (excluded from git)."
+}
