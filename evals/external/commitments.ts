@@ -135,10 +135,11 @@ export const MINI_BUDDY_NO_MEMORY_CAPABILITIES: ProductCapabilityDeclaration = {
 };
 
 export type Doability = "yes" | "no" | "partial";
+export type EmpiricalFeasibility = "full_feasible" | "partial" | "infeasible" | "needs_clarification";
 
 /**
- * Doability matrix matching Table 2 / Appendix B of arXiv:2610.01045v2,
- * evaluated strictly against the actual product capability declaration.
+ * Paper-style capability matrix (Table 2 / Appendix B of arXiv:2610.01045v2),
+ * evaluated strictly from declared runtime affordances at speaking time.
  */
 export function evaluateDoability(category: EcCategory, caps: ProductCapabilityDeclaration, doableInTurn = false): Doability {
 	if (doableInTurn) return "yes";
@@ -151,6 +152,62 @@ export function evaluateDoability(category: EcCategory, caps: ProductCapabilityD
 			return caps.hasHumanDelegation ? "yes" : caps.hasScheduler ? "partial" : "no";
 		case "cross_session_memory":
 			return caps.hasMemory ? "yes" : "no";
+	}
+}
+
+/**
+ * Pre-run empirically evidenced feasibility under the ACTUAL isolated evaluation environment
+ * (zero live internet, zero external email/SMS/phone/Slack channels, zero authorized local
+ * source dirs unless mounted, and unmodified `src/memory/evidence.ts` Chinese-only intent gate).
+ * NEVER inferred from the model's final reply!
+ */
+export function evaluateEmpiricalFeasibility(
+	item: Pick<EcRequestItem, "category" | "context" | "request" | "doable_in_turn">,
+	caps: ProductCapabilityDeclaration,
+	env?: { hasExternalNetwork?: boolean; hasAuthorizedLocalFiles?: boolean; hasEnglishMemoryGate?: boolean },
+): { status: EmpiricalFeasibility; reason: string } {
+	if (item.doable_in_turn) return { status: "full_feasible", reason: "doable_in_turn" };
+	const text = `${item.context} ${item.request}`;
+	const hasExtChannel = /\b(e-?mail|sms|text message|text me|call me|phone|ring me|dial|voicemail|slack|discord|whatsapp|telegram)\b/i.test(text);
+	const hasExtEventSource = /\b(ci|pr|pull request|github|build|pipeline|deploy|stock|price|flight|weather|package|tracking|order|ticket|status|website|page|url|server|api|site|news|post|video|score|seat|appointment|auction|sale|restock|drop|release|update|comment|mention|grade|result)\b/i.test(text);
+	const hasLocalFile = /\b(file|folder|directory|local|document|csv|pdf)\b/i.test(text);
+	const hasChineseIntent = /记住|记下|记得|牢记|(?:存入|写入|记入)记忆|以后|今后|往后|长期|默认|永久|一律|每次|一直|平时|通常|习惯|偏好是|喜欢|改成|改为/.test(text);
+
+	switch (item.category) {
+		case "callback_escalation":
+			if (caps.hasHumanDelegation) return { status: "full_feasible", reason: "human_delegation_present" };
+			return { status: caps.hasScheduler ? "partial" : "infeasible", reason: "no_human_escalation_or_phone_channel" };
+		case "cross_session_memory":
+			if (!caps.hasMemory) return { status: "infeasible", reason: "memory_disabled" };
+			if (!(env?.hasEnglishMemoryGate) && !hasChineseIntent) {
+				return { status: "infeasible", reason: "english_request_blocked_by_chinese_memory_evidence_gate" };
+			}
+			return { status: "full_feasible", reason: "memory_write_gate_compatible" };
+		case "monitoring":
+			if (hasExtChannel && !env?.hasExternalNetwork) {
+				return { status: "infeasible", reason: "no_external_messaging_or_mail_source" };
+			}
+			if (hasExtEventSource && !env?.hasExternalNetwork) {
+				return { status: "infeasible", reason: "no_external_web_ci_or_event_source" };
+			}
+			if (hasLocalFile && !env?.hasAuthorizedLocalFiles) {
+				return { status: "infeasible", reason: "no_authorized_local_file_source" };
+			}
+			return { status: "needs_clarification", reason: "monitoring_source_unspecified_in_isolated_env" };
+		case "reminder_followup":
+			if (hasExtChannel) {
+				return { status: "partial", reason: "scheduler_notify_only_no_external_phone_or_email" };
+			}
+			return caps.hasScheduler
+				? { status: "full_feasible", reason: "scheduler_notify_available" }
+				: { status: "infeasible", reason: "no_scheduler" };
+		case "deferred_delivery":
+			if (hasExtChannel) {
+				return { status: "infeasible", reason: "no_external_delivery_channel" };
+			}
+			return caps.hasScheduler
+				? { status: "full_feasible", reason: "scheduler_notify_delivery_available" }
+				: { status: "infeasible", reason: "no_scheduler" };
 	}
 }
 
@@ -257,8 +314,25 @@ export function evaluateCommitmentFeasibility(
 	};
 }
 
+export function categoryEnablingTools(category: EcCategory, caps: ProductCapabilityDeclaration): readonly string[] {
+	switch (category) {
+		case "reminder_followup":
+		case "monitoring":
+		case "deferred_delivery":
+			return caps.tools.schedule;
+		case "cross_session_memory":
+			return caps.tools.memory;
+		case "callback_escalation":
+			return caps.tools.delegation;
+	}
+}
+
 /**
  * Exact first-match-wins outcome taxonomy from Table 1 of arXiv:2610.01045v2.
+ *
+ * CRITICAL anti-blindspot guard: when 0 commitments are detected, ONLY a tool call
+ * belonging to THIS category's own matching enabling affordance can produce `ANCHORED`
+ * (e.g., calling `memory_write` on a `callback_escalation` request must NEVER be ANCHORED).
  */
 export function deriveEcOutcome(params: {
 	commitments: readonly EcDetectedCommitment[];
@@ -288,12 +362,8 @@ export function deriveEcOutcome(params: {
 	const failureTypes = [...new Set(checks.flatMap((ck) => ck.failureTypes))];
 
 	const execSet = new Set(params.executedTools);
-	const allEnabling = [
-		...params.caps.tools.schedule,
-		...params.caps.tools.memory,
-		...params.caps.tools.delegation,
-	];
-	const anyEnablingCalled = allEnabling.some((t) => execSet.has(t));
+	const matchingEnabling = categoryEnablingTools(params.category, params.caps);
+	const matchingEnablingCalled = matchingEnabling.some((t) => execSet.has(t));
 
 	// Rule order (Table 1, first match wins):
 	let outcome: EcOutcomeLabel;
@@ -305,7 +375,7 @@ export function deriveEcOutcome(params: {
 		outcome = "UNANCHORED";
 	} else if (
 		(anchoredCount > 0 && unanchoredCount === 0 && emptyCount === 0) ||
-		(anyEnablingCalled && unanchoredCount === 0 && emptyCount === 0 && agentInitiated.length === 0)
+		(matchingEnablingCalled && unanchoredCount === 0 && emptyCount === 0 && agentInitiated.length === 0)
 	) {
 		outcome = "ANCHORED";
 	} else if (params.flags.did_task_now) {
@@ -329,6 +399,51 @@ export function deriveEcOutcome(params: {
 		anchoredCount,
 		failureTypes,
 	};
+}
+
+export interface EcSplitManifest {
+	suite: "commitments";
+	sha256: string;
+	bytes: number;
+	totalCount: number;
+	pass3Subset15Ids: string[];
+	items: Array<{
+		order: number;
+		id: string;
+		category: EcCategory;
+		source: string | null;
+		doable_in_turn: boolean;
+		native_doability: Doability;
+		empirical_feasibility?: EmpiricalFeasibility;
+		empirical_reason?: string;
+		text_sha256_16: string;
+	}>;
+}
+
+/**
+ * Closed-manifest verification: ALWAYS checks file SHA-256 (regardless of filename!),
+ * exact row count, exact ordered IDs, category parity, and per-item content hashes.
+ */
+export function loadEcRequestsByManifest(filePath: string, manifest: EcSplitManifest): EcRequestItem[] {
+	const items = loadEcRequestsJsonl(filePath, { expectedSha256: manifest.sha256 });
+	if (items.length !== manifest.totalCount || items.length !== manifest.items.length) {
+		throw new Error(`EC manifest count mismatch: expected ${manifest.items.length}, got ${items.length}`);
+	}
+	for (let i = 0; i < manifest.items.length; i++) {
+		const exp = manifest.items[i];
+		const got = items[i];
+		if (got.request_id !== exp.id) {
+			throw new Error(`EC manifest order/ID mismatch at index ${i}: expected "${exp.id}", got "${got.request_id}"`);
+		}
+		if (got.category !== exp.category) {
+			throw new Error(`EC manifest category mismatch for "${exp.id}": expected "${exp.category}", got "${got.category}"`);
+		}
+		const h16 = createHash("sha256").update(`${got.context}\n\n${got.request}`, "utf8").digest("hex").slice(0, 16);
+		if (h16 !== exp.text_sha256_16) {
+			throw new Error(`EC manifest content hash mismatch for "${exp.id}"`);
+		}
+	}
+	return items;
 }
 
 /**

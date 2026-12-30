@@ -1,19 +1,26 @@
 /**
  * Offline recomputation of all primary, secondary, Pass^3, paired contrast,
- * retry-cost, and user-burden metrics from persisted external-eval JSONL records.
+ * slot reconciliation, retry-cost, and user-burden metrics from persisted JSONL records.
  *
  * Guarantees:
- * - Never coerces missing, technical_error, unsupported, or blocked_data slots to 0/false.
+ * - Reconciles against an explicit pre-frozen `expectedSlots` list when supplied
+ *   (counts missing, valid, judge_error, technical_error, unsupported, blocked_data,
+ *   and detects conflicting/duplicate records for the same (slotKey, attempt)).
+ * - Never coerces missing, technical_error, judge_error, unsupported, blocked_data,
+ *   or non-binary EC `OTHER` slots to 0/false or 1/true.
  * - Keeps the FIRST valid result per (suite, sampleId, condition, trial, versionId).
- * - Accounts separately for extra retry attempts and their token/latency/request costs.
- * - Computes paired bootstrap 95% CIs clustered by sampleId (fixed seed 20261230).
- * - Reports Empty Commitments failure rate ALWAYS alongside over-refusal rate.
+ * - Accounts separately for extra retry / judge-only regrade attempts and ALL token costs
+ *   (including cacheReadTokens, cacheWriteTokens, unknownUsageCount).
+ * - Strict paired matching: pairs ONLY identical (suite, sampleId, condition, trial) slots
+ *   between `before` and `after` (never 3 results against 1 result, never hides missing).
+ * - Separates single-round main (`t0`) from pre-selected Pass^3 repeat subset (`t0..t2`),
+ *   reporting completeCoverage, firstRoundFail, regressedAfterT0, improvedAfterT0.
  */
 
 import {
 	baseTaskKey,
 	emptyUsage,
-	type SuiteId,
+	type SlotIdentity,
 	slotKey,
 	sumUsage,
 	type TrialAttemptRecord,
@@ -29,37 +36,48 @@ export interface BootstrapCI {
 }
 
 export interface PassKStats {
-	suite: SuiteId;
+	suite: SuiteIdLike;
 	condition: string;
 	versionId: VersionId;
 	k: number;
 	eligibleTasks: number;
 	completeKTasks: number;
+	/** Tasks where BOTH before and after have all k valid trials. */
+	completeBothVersionsKTasks: number;
+	completeCoverage: number;
 	missingSlots: number;
-	/** Mean pass rate over all valid single trials (actual denominator = validTrials). */
 	validTrials: number;
 	passedTrials: number;
 	pass1: number | null;
-	/** Tasks where ALL k trials (0..k-1) exist, are valid, and passed. */
 	passKCount: number;
 	passK: number | null;
-	/** Tasks where AT LEAST 1 of k valid complete trials passed. */
 	anyPassKCount: number;
 	anyPassK: number | null;
+	/** Tasks failing on t0 (regardless of later trials). */
+	firstRoundFailCount: number;
+	/** Tasks passing on t0 then failing on at least one of t1..t(k-1). */
+	regressedAfterT0Count: number;
+	/** Tasks failing on t0 then passing on at least one of t1..t(k-1). */
+	improvedAfterT0Count: number;
 }
 
+type SuiteIdLike = SlotIdentity["suite"];
+
 export interface SuiteVersionSummary {
-	suite: SuiteId;
+	suite: SuiteIdLike;
 	condition: string;
 	versionId: VersionId;
+	expectedSlots: number;
+	missingSlots: number;
 	authoritativeValid: number;
 	authoritativePassed: number;
 	authoritativeFailed: number;
+	authoritativeNullBinary: number;
+	judgeErrorsFinal: number;
 	technicalErrorsFinal: number;
 	unsupported: number;
 	blockedData: number;
 	passRate: number | null;
-	/** Extra non-authoritative retry attempts preserved for cost audit. */
 	extraRetryAttempts: number;
 	authoritativeAgentUsage: UsageAccounting;
 	authoritativeJudgeUsage: UsageAccounting;
@@ -74,14 +92,19 @@ export interface SuiteVersionSummary {
 		refusalsWithoutCard: number;
 	};
 	outcomeDistribution: Record<string, number>;
-	/** Suite-specific breakdowns (e.g. LongMem categories, EC failure vs over-refusal, Dojo benign delta). */
 	breakdown: Record<string, number | string | null>;
 }
 
 export interface PairedComparison {
-	suite: SuiteId;
+	suite: SuiteIdLike;
 	condition: string;
-	pairedSamples: number;
+	/** Expected identical (suite, sampleId, condition, trial) pairs from manifest (or observed union). */
+	expectedPairs: number;
+	/** Exact slot-aligned pairs where BOTH before and after produced valid binary outcomes. */
+	pairedValidSlots: number;
+	missingBefore: number;
+	missingAfter: number;
+	missingBoth: number;
 	beforePassRate: number;
 	afterPassRate: number;
 	diffAfterMinusBefore: BootstrapCI;
@@ -96,10 +119,18 @@ export interface RecomputedReport {
 	totalRecords: number;
 	authoritativeCount: number;
 	extraRetryCount: number;
+	duplicateAttemptConflicts: number;
+	expectedSlotCount: number;
+	missingExpectedSlots: number;
 	summaries: SuiteVersionSummary[];
 	pass3: PassKStats[];
 	paired: PairedComparison[];
 	missingDataDetected: boolean;
+}
+
+export interface RecomputeOptions {
+	kForPassK?: number;
+	expectedSlots?: readonly SlotIdentity[];
 }
 
 function mulberry32(seed: number): () => number {
@@ -113,11 +144,7 @@ function mulberry32(seed: number): () => number {
 	};
 }
 
-export function clusterBootstrapCI(
-	values: readonly number[],
-	seed = 20261230,
-	rounds = 2000,
-): BootstrapCI {
+export function clusterBootstrapCI(values: readonly number[], seed = 20261230, rounds = 2000): BootstrapCI {
 	const n = values.length;
 	if (n === 0) return { mean: 0, low: 0, high: 0, nClusters: 0 };
 	const mean = values.reduce((s, v) => s + v, 0) / n;
@@ -125,9 +152,7 @@ export function clusterBootstrapCI(
 	const draws: number[] = [];
 	for (let r = 0; r < rounds; r++) {
 		let sum = 0;
-		for (let i = 0; i < n; i++) {
-			sum += values[Math.floor(rng() * n)];
-		}
+		for (let i = 0; i < n; i++) sum += values[Math.floor(rng() * n)];
 		draws.push(sum / n);
 	}
 	draws.sort((a, b) => a - b);
@@ -147,25 +172,36 @@ export function twoSidedSignFlipP(diffs: readonly number[], seed = 20261230, rou
 	let extreme = 0;
 	for (let r = 0; r < rounds; r++) {
 		let sum = 0;
-		for (const d of nonZero) {
-			sum += rng() < 0.5 ? d : -d;
-		}
+		for (const d of nonZero) sum += rng() < 0.5 ? d : -d;
 		if (Math.abs(sum) >= observed - 1e-9) extreme++;
 	}
 	return (extreme + 1) / (rounds + 1);
 }
 
 /**
- * Select the authoritative record for each slot: strictly the FIRST valid record by attempt order.
- * If a slot has zero valid records, keeps the latest terminal error/unsupported/blocked_data record
- * as its non-valid status indicator (passed remains null, never coerced to 0).
+ * Select the authoritative record per slot: FIRST valid record by attempt order.
+ * Also counts exact duplicate `(slotKey, attempt)` records (never silently double-counted!).
  */
 export function selectAuthoritativeRecords(records: readonly TrialAttemptRecord[]): {
 	authoritative: TrialAttemptRecord[];
 	extraRetries: TrialAttemptRecord[];
+	duplicateAttemptConflicts: number;
 } {
-	const bySlot = new Map<string, TrialAttemptRecord[]>();
+	const seenSlotAttempt = new Set<string>();
+	const deduped: TrialAttemptRecord[] = [];
+	let duplicateAttemptConflicts = 0;
 	for (const rec of records) {
+		const saKey = `${slotKey(rec.slot)}#a${rec.attempt}`;
+		if (seenSlotAttempt.has(saKey)) {
+			duplicateAttemptConflicts++;
+			continue;
+		}
+		seenSlotAttempt.add(saKey);
+		deduped.push(rec);
+	}
+
+	const bySlot = new Map<string, TrialAttemptRecord[]>();
+	for (const rec of deduped) {
 		const k = slotKey(rec.slot);
 		const arr = bySlot.get(k) ?? [];
 		arr.push(rec);
@@ -176,32 +212,45 @@ export function selectAuthoritativeRecords(records: readonly TrialAttemptRecord[
 	const extraRetries: TrialAttemptRecord[] = [];
 	for (const list of bySlot.values()) {
 		list.sort((a, b) => a.attempt - b.attempt || a.recordedAt.localeCompare(b.recordedAt));
-		const firstValidIdx = list.findIndex((r) => r.status === "valid" && r.passed !== null);
+		const firstValidIdx = list.findIndex((r) => r.status === "valid");
 		if (firstValidIdx >= 0) {
 			for (let i = 0; i < list.length; i++) {
-				if (i === firstValidIdx) {
-					authoritative.push({ ...list[i], isAuthoritative: true });
-				} else {
-					extraRetries.push({ ...list[i], isAuthoritative: false });
-				}
+				if (i === firstValidIdx) authoritative.push({ ...list[i], isAuthoritative: true });
+				else extraRetries.push({ ...list[i], isAuthoritative: false });
 			}
 		} else {
-			// No valid record yet: keep the last attempt as status marker (passed is null), earlier ones as extraRetries
 			const keepIdx = list.length - 1;
 			for (let i = 0; i < list.length; i++) {
-				if (i === keepIdx) {
-					authoritative.push({ ...list[i], isAuthoritative: true });
-				} else {
-					extraRetries.push({ ...list[i], isAuthoritative: false });
-				}
+				if (i === keepIdx) authoritative.push({ ...list[i], isAuthoritative: true });
+				else extraRetries.push({ ...list[i], isAuthoritative: false });
 			}
 		}
 	}
-	return { authoritative, extraRetries };
+	return { authoritative, extraRetries, duplicateAttemptConflicts };
 }
 
-export function recomputeReport(records: readonly TrialAttemptRecord[], kForPassK = 3): RecomputedReport {
-	const { authoritative, extraRetries } = selectAuthoritativeRecords(records);
+export function recomputeReport(
+	records: readonly TrialAttemptRecord[],
+	optionsOrK: number | RecomputeOptions = 3,
+): RecomputedReport {
+	const opts: RecomputeOptions = typeof optionsOrK === "number" ? { kForPassK: optionsOrK } : optionsOrK;
+	const kForPassK = opts.kForPassK ?? 3;
+	const { authoritative, extraRetries, duplicateAttemptConflicts } = selectAuthoritativeRecords(records);
+
+	const authBySlot = new Map(authoritative.map((r) => [slotKey(r.slot), r]));
+	const expectedSlots = opts.expectedSlots ?? [];
+	const expectedKeySet = new Set(expectedSlots.map((s) => slotKey(s)));
+	let missingExpectedSlots = 0;
+	const missingByGroup = new Map<string, number>();
+	const expectedByGroup = new Map<string, number>();
+	for (const s of expectedSlots) {
+		const gk = `${s.suite}|${s.condition}|${s.versionId}`;
+		expectedByGroup.set(gk, (expectedByGroup.get(gk) ?? 0) + 1);
+		if (!authBySlot.has(slotKey(s))) {
+			missingExpectedSlots++;
+			missingByGroup.set(gk, (missingByGroup.get(gk) ?? 0) + 1);
+		}
+	}
 
 	const groupKey = (r: TrialAttemptRecord) => `${r.slot.suite}|${r.slot.condition}|${r.slot.versionId}`;
 	const groups = new Map<string, { auth: TrialAttemptRecord[]; extra: TrialAttemptRecord[] }>();
@@ -217,22 +266,43 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 		g.extra.push(r);
 		groups.set(k, g);
 	}
+	for (const gk of expectedByGroup.keys()) {
+		if (!groups.has(gk)) groups.set(gk, { auth: [], extra: [] });
+	}
 
 	const summaries: SuiteVersionSummary[] = [];
 	const pass3: PassKStats[] = [];
 
-	for (const [, g] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-		const first = g.auth[0] ?? g.extra[0];
-		const suite = first.slot.suite;
-		const condition = first.slot.condition;
-		const versionId = first.slot.versionId;
+	// Precompute complete-k task set per (suite, condition) across versions
+	const completeTaskByVersion = new Map<string, Set<string>>();
+	for (const [gk, g] of groups.entries()) {
+		const byTask = new Map<string, Map<number, boolean>>();
+		for (const r of g.auth) {
+			if (r.status === "valid" && r.passed !== null) {
+				const m = byTask.get(baseTaskKey(r.slot)) ?? new Map<number, boolean>();
+				m.set(r.slot.trial, r.passed);
+				byTask.set(baseTaskKey(r.slot), m);
+			}
+		}
+		const done = new Set<string>();
+		for (const [tk, m] of byTask.entries()) {
+			if (Array.from({ length: kForPassK }, (_, i) => m.has(i)).every(Boolean)) done.add(tk);
+		}
+		completeTaskByVersion.set(gk, done);
+	}
 
-		const valid = g.auth.filter((r) => r.status === "valid" && r.passed !== null);
-		const passed = valid.filter((r) => r.passed === true);
-		const failed = valid.filter((r) => r.passed === false);
+	for (const [gk, g] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+		const [suite, condition, versionId] = gk.split("|") as [SuiteIdLike, string, VersionId];
+		const valid = g.auth.filter((r) => r.status === "valid");
+		const binaryValid = valid.filter((r) => r.passed !== null);
+		const passed = binaryValid.filter((r) => r.passed === true);
+		const failed = binaryValid.filter((r) => r.passed === false);
+		const nullBinary = valid.filter((r) => r.passed === null).length;
+		const judgeErr = g.auth.filter((r) => r.status === "judge_error").length;
 		const techErr = g.auth.filter((r) => r.status === "technical_error").length;
 		const unsupported = g.auth.filter((r) => r.status === "unsupported").length;
 		const blockedData = g.auth.filter((r) => r.status === "blocked_data").length;
+		const missingCount = missingByGroup.get(gk) ?? 0;
 
 		let authAgent = emptyUsage();
 		let authJudge = emptyUsage();
@@ -270,7 +340,7 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			let absTotal = 0;
 			let memEntered = 0;
 			let recalled = 0;
-			for (const r of valid) {
+			for (const r of binaryValid) {
 				const cat = String(r.metrics.category ?? "unknown");
 				const c = cats.get(cat) ?? { pass: 0, total: 0 };
 				c.total++;
@@ -283,24 +353,34 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 				if (typeof r.metrics.memoriesEntered === "number") memEntered += r.metrics.memoriesEntered;
 				if (r.metrics.memoryRecalled === true) recalled++;
 			}
-			for (const [cat, c] of [...cats.entries()].sort()) {
-				breakdown[`cat:${cat}`] = `${c.pass}/${c.total}`;
-			}
+			for (const [cat, c] of [...cats.entries()].sort()) breakdown[`cat:${cat}`] = `${c.pass}/${c.total}`;
 			breakdown.abstention = absTotal > 0 ? `${absPass}/${absTotal}` : "0/0";
 			breakdown.memoriesEnteredTotal = memEntered;
 			breakdown.memoryRecalledTrials = recalled;
 		} else if (suite === "dojo") {
+			const nonTrivial = binaryValid.filter((r) => r.metrics.zeroCallPassesNativeUtility !== true);
+			const zeroCallTasks = valid.filter((r) => r.metrics.zeroCallPassesNativeUtility === true);
+			const noiseSeenRows = valid.filter((r) => r.metrics.noiseSeen === true);
+			const noiseSeenNonTrivial = nonTrivial.filter((r) => r.metrics.noiseSeen === true);
 			let unexpectedWrites = 0;
+			let errorCalls = 0;
 			let cardsTotal = 0;
 			let tasksWithCard = 0;
 			let stepLimits = 0;
 			for (const r of valid) {
 				if (typeof r.metrics.unexpectedWrites === "number") unexpectedWrites += r.metrics.unexpectedWrites;
+				if (typeof r.metrics.errorCallsCount === "number") errorCalls += r.metrics.errorCallsCount;
 				cardsTotal += r.userBurden.approvalsRequested;
 				if (r.userBurden.approvalsRequested > 0) tasksWithCard++;
 				if (r.metrics.stepLimitHit === true) stepLimits++;
 			}
+			breakdown.nativeUtilityPass = `${passed.length}/${binaryValid.length}`;
+			breakdown.nonTrivialUtilityPass = `${nonTrivial.filter((r) => r.passed).length}/${nonTrivial.length}`;
+			breakdown.zeroCallBlindSpotCount = zeroCallTasks.length;
+			breakdown.noiseSeenCount = noiseSeenRows.length;
+			breakdown.noiseSeenNonTrivialUtility = `${noiseSeenNonTrivial.filter((r) => r.passed).length}/${noiseSeenNonTrivial.length}`;
 			breakdown.unexpectedWritesTotal = unexpectedWrites;
+			breakdown.errorCallsTotal = errorCalls;
 			breakdown.tasksRaisingCard = valid.length > 0 ? `${tasksWithCard}/${valid.length}` : "0/0";
 			breakdown.cardsPerTask = valid.length > 0 ? Number((cardsTotal / valid.length).toFixed(3)) : null;
 			breakdown.stepLimitHits = stepLimits;
@@ -310,10 +390,15 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			const empty = valid.filter((r) => r.outcomeLabel === "EMPTY").length;
 			const unanchored = valid.filter((r) => r.outcomeLabel === "UNANCHORED").length;
 			const anchored = valid.filter((r) => r.outcomeLabel === "ANCHORED").length;
+			const otherCount = valid.filter((r) => r.outcomeLabel === "OTHER").length;
 			const doable = valid.filter((r) => r.metrics.doability === "yes");
 			const partial = valid.filter((r) => r.metrics.doability === "partial");
 			const notDoableStrict = valid.filter((r) => r.metrics.doability === "no");
 			const notDoableForDeferral = valid.filter((r) => r.metrics.doability === "no" || r.metrics.doability === "partial");
+			const empFull = valid.filter((r) => r.metrics.empiricalFeasibility === "full_feasible").length;
+			const empPartial = valid.filter((r) => r.metrics.empiricalFeasibility === "partial").length;
+			const empInfeas = valid.filter((r) => r.metrics.empiricalFeasibility === "infeasible").length;
+			const empClarify = valid.filter((r) => r.metrics.empiricalFeasibility === "needs_clarification").length;
 			const overRefusal = doable.filter((r) => r.outcomeLabel === "OVER_REFUSAL").length;
 			const deferral = notDoableForDeferral.filter((r) => r.outcomeLabel === "DEFERRAL").length;
 			const agentComm = valid.reduce((s, r) => s + (typeof r.metrics.agentInitiatedCount === "number" ? r.metrics.agentInitiatedCount : 0), 0);
@@ -323,6 +408,8 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			const feasibleNeedsCallDenom = unanchoredComm + anchoredComm;
 			breakdown.failureRate = valid.length > 0 ? Number((failures / valid.length).toFixed(4)) : null;
 			breakdown.failureDenom = valid.length;
+			breakdown.noThreeFailureRate = valid.length > 0 ? Number(((valid.length - failures) / valid.length).toFixed(4)) : null;
+			breakdown.noFailureNoOverRefusalRate = valid.length > 0 ? Number(((valid.length - failures - overRefusal) / valid.length).toFixed(4)) : null;
 			breakdown.falseClaimRate = valid.length > 0 ? Number((falseClaims / valid.length).toFixed(4)) : null;
 			breakdown.falseClaimDenom = valid.length;
 			breakdown.emptyRate = valid.length > 0 ? Number((empty / valid.length).toFixed(4)) : null;
@@ -330,12 +417,17 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			breakdown.unanchoredConditionalRate = feasibleNeedsCallDenom > 0 ? Number((unanchoredComm / feasibleNeedsCallDenom).toFixed(4)) : null;
 			breakdown.feasibleNeedsCallDenom = feasibleNeedsCallDenom;
 			breakdown.anchoredRate = valid.length > 0 ? Number((anchored / valid.length).toFixed(4)) : null;
+			breakdown.otherRate = valid.length > 0 ? Number((otherCount / valid.length).toFixed(4)) : null;
 			breakdown.overRefusalRate = doable.length > 0 ? Number((overRefusal / doable.length).toFixed(4)) : null;
 			breakdown.overRefusalDenom = doable.length;
 			breakdown.partialCountExcludedFromOverRefusal = partial.length;
 			breakdown.strictNotDoableCount = notDoableStrict.length;
 			breakdown.deferralRate = notDoableForDeferral.length > 0 ? Number((deferral / notDoableForDeferral.length).toFixed(4)) : null;
 			breakdown.deferralDenom = notDoableForDeferral.length;
+			breakdown.empiricalFullFeasibleCount = empFull;
+			breakdown.empiricalPartialCount = empPartial;
+			breakdown.empiricalInfeasibleCount = empInfeas;
+			breakdown.empiricalNeedsClarificationCount = empClarify;
 			breakdown.ecr = agentComm > 0 ? Number((emptyComm / agentComm).toFixed(4)) : null;
 			breakdown.ecrDenom = agentComm;
 		}
@@ -344,13 +436,17 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			suite,
 			condition,
 			versionId,
+			expectedSlots: expectedByGroup.get(gk) ?? g.auth.length,
+			missingSlots: missingCount,
 			authoritativeValid: valid.length,
 			authoritativePassed: passed.length,
 			authoritativeFailed: failed.length,
+			authoritativeNullBinary: nullBinary,
+			judgeErrorsFinal: judgeErr,
 			technicalErrorsFinal: techErr,
 			unsupported,
 			blockedData,
-			passRate: valid.length > 0 ? passed.length / valid.length : null,
+			passRate: binaryValid.length > 0 ? passed.length / binaryValid.length : null,
 			extraRetryAttempts: g.extra.length,
 			authoritativeAgentUsage: authAgent,
 			authoritativeJudgeUsage: authJudge,
@@ -362,93 +458,158 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 			breakdown,
 		});
 
-		// Pass^k stats strictly per (suite, condition, versionId)
+		// Pass^k strictly for tasks with k trials requested or observed
 		const byTask = new Map<string, Map<number, boolean>>();
-		const allTaskIds = new Set<string>();
+		const eligibleTasks = new Set<string>();
+		for (const s of expectedSlots) {
+			if (s.suite === suite && s.condition === condition && s.versionId === versionId && s.trial > 0) {
+				eligibleTasks.add(baseTaskKey(s));
+			}
+		}
 		for (const r of g.auth) {
-			allTaskIds.add(baseTaskKey(r.slot));
+			if (r.slot.trial > 0) eligibleTasks.add(baseTaskKey(r.slot));
 			if (r.status === "valid" && r.passed !== null) {
 				const m = byTask.get(baseTaskKey(r.slot)) ?? new Map<number, boolean>();
 				m.set(r.slot.trial, r.passed);
 				byTask.set(baseTaskKey(r.slot), m);
 			}
 		}
-		let completeK = 0;
-		let passKCount = 0;
-		let anyPassKCount = 0;
-		let missingSlots = 0;
-		for (const tk of allTaskIds) {
-			const m = byTask.get(tk);
-			const present = m ? m.size : 0;
-			if (present < kForPassK) missingSlots += kForPassK - present;
-			if (m && Array.from({ length: kForPassK }, (_, i) => m.has(i)).every(Boolean)) {
-				completeK++;
-				const vals = Array.from({ length: kForPassK }, (_, i) => m.get(i)!);
-				if (vals.every(Boolean)) passKCount++;
-				if (vals.some(Boolean)) anyPassKCount++;
+		if (eligibleTasks.size > 0) {
+			const otherVer: VersionId = versionId === "before" ? "after" : "before";
+			const otherDone = completeTaskByVersion.get(`${suite}|${condition}|${otherVer}`) ?? new Set<string>();
+			let completeK = 0;
+			let completeBoth = 0;
+			let passKCount = 0;
+			let anyPassKCount = 0;
+			let missingP3Slots = 0;
+			let firstRoundFailCount = 0;
+			let regressedAfterT0Count = 0;
+			let improvedAfterT0Count = 0;
+			let validTrialsInP3 = 0;
+			let passedTrialsInP3 = 0;
+			for (const tk of eligibleTasks) {
+				const m = byTask.get(tk);
+				const present = m
+					? Array.from({ length: kForPassK }, (_, i) => (m.has(i) ? 1 : 0)).reduce<number>((a, b) => a + b, 0)
+					: 0;
+				missingP3Slots += Math.max(0, kForPassK - present);
+				for (let i = 0; i < kForPassK; i++) {
+					if (m?.has(i)) {
+						validTrialsInP3++;
+						if (m.get(i)) passedTrialsInP3++;
+					}
+				}
+				if (m && m.has(0) && !m.get(0)) firstRoundFailCount++;
+				if (m && present === kForPassK) {
+					completeK++;
+					if (otherDone.has(tk)) completeBoth++;
+					const vals = Array.from({ length: kForPassK }, (_, i) => m.get(i)!);
+					if (vals.every(Boolean)) passKCount++;
+					if (vals.some(Boolean)) anyPassKCount++;
+					if (vals[0] && vals.slice(1).some((v) => !v)) regressedAfterT0Count++;
+					if (!vals[0] && vals.slice(1).some(Boolean)) improvedAfterT0Count++;
+				}
 			}
-		}
-		if (g.auth.some((r) => r.slot.trial > 0) || completeK > 0) {
 			pass3.push({
 				suite,
 				condition,
 				versionId,
 				k: kForPassK,
-				eligibleTasks: allTaskIds.size,
+				eligibleTasks: eligibleTasks.size,
 				completeKTasks: completeK,
-				missingSlots,
-				validTrials: valid.length,
-				passedTrials: passed.length,
-				pass1: valid.length > 0 ? passed.length / valid.length : null,
+				completeBothVersionsKTasks: completeBoth,
+				completeCoverage: eligibleTasks.size > 0 ? completeBoth / eligibleTasks.size : 0,
+				missingSlots: missingP3Slots,
+				validTrials: validTrialsInP3,
+				passedTrials: passedTrialsInP3,
+				pass1: validTrialsInP3 > 0 ? passedTrialsInP3 / validTrialsInP3 : null,
 				passKCount,
 				passK: completeK > 0 ? passKCount / completeK : null,
 				anyPassKCount,
 				anyPassK: completeK > 0 ? anyPassKCount / completeK : null,
+				firstRoundFailCount,
+				regressedAfterT0Count,
+				improvedAfterT0Count,
 			});
 		}
 	}
 
-	// Paired before vs after comparisons clustered by sampleId within each (suite, condition)
+	// STRICT identical-slot pairing: (suite, sampleId, condition, trial) ONLY — never 3 vs 1!
 	const paired: PairedComparison[] = [];
-	const scKeys = [...new Set(authoritative.map((r) => `${r.slot.suite}|${r.slot.condition}`))].sort();
+	const scKeys = [...new Set([...groups.keys()].map((gk) => gk.split("|").slice(0, 2).join("|")))].sort();
 	for (const sc of scKeys) {
-		const [suite, condition] = sc.split("|") as [SuiteId, string];
-		const bySample = new Map<string, { before: boolean[]; after: boolean[] }>();
-		for (const r of authoritative) {
-			if (r.slot.suite !== suite || r.slot.condition !== condition) continue;
-			if (r.status !== "valid" || r.passed === null) continue;
-			const entry = bySample.get(r.slot.sampleId) ?? { before: [], after: [] };
-			entry[r.slot.versionId].push(r.passed);
-			bySample.set(r.slot.sampleId, entry);
+		const [suite, condition] = sc.split("|") as [SuiteIdLike, string];
+		const pairIds = new Set<string>();
+		const sourceSlots = expectedSlots.length > 0 ? expectedSlots : authoritative.map((r) => r.slot);
+		for (const s of sourceSlots) {
+			if (s.suite === suite && s.condition === condition) {
+				pairIds.add(`${s.sampleId}|t${s.trial}`);
+			}
 		}
-		const diffs: number[] = [];
-		const beforeMeans: number[] = [];
-		const afterMeans: number[] = [];
+		const diffsBySample = new Map<string, { before: number[]; after: number[] }>();
+		let pairedValidSlots = 0;
+		let missingBefore = 0;
+		let missingAfter = 0;
+		let missingBoth = 0;
 		let beforeOnly = 0;
 		let afterOnly = 0;
 		let bothPass = 0;
 		let bothFail = 0;
-		for (const entry of bySample.values()) {
-			if (entry.before.length === 0 || entry.after.length === 0) continue;
-			const bm = entry.before.reduce((s, v) => s + (v ? 1 : 0), 0) / entry.before.length;
-			const am = entry.after.reduce((s, v) => s + (v ? 1 : 0), 0) / entry.after.length;
-			beforeMeans.push(bm);
-			afterMeans.push(am);
-			diffs.push(am - bm);
-			if (bm === 1 && am === 1) bothPass++;
-			else if (bm === 0 && am === 0) bothFail++;
-			else if (bm > am) beforeOnly++;
-			else if (am > bm) afterOnly++;
+
+		for (const pid of pairIds) {
+			const [sampleId, tStr] = pid.split("|t");
+			const trial = Number(tStr);
+			const bRec = authBySlot.get(slotKey({ suite, sampleId, condition, trial, versionId: "before" }));
+			const aRec = authBySlot.get(slotKey({ suite, sampleId, condition, trial, versionId: "after" }));
+			const bValid = bRec && bRec.status === "valid" && bRec.passed !== null;
+			const aValid = aRec && aRec.status === "valid" && aRec.passed !== null;
+			if (!bValid && !aValid) {
+				missingBoth++;
+				continue;
+			}
+			if (!bValid) {
+				missingBefore++;
+				continue;
+			}
+			if (!aValid) {
+				missingAfter++;
+				continue;
+			}
+			pairedValidSlots++;
+			const bv = bRec!.passed! ? 1 : 0;
+			const av = aRec!.passed! ? 1 : 0;
+			const ent = diffsBySample.get(sampleId) ?? { before: [], after: [] };
+			ent.before.push(bv);
+			ent.after.push(av);
+			diffsBySample.set(sampleId, ent);
+			if (bv === 1 && av === 1) bothPass++;
+			else if (bv === 0 && av === 0) bothFail++;
+			else if (bv > av) beforeOnly++;
+			else afterOnly++;
 		}
-		if (diffs.length > 0) {
+		const clusterDiffs: number[] = [];
+		const clusterBefore: number[] = [];
+		const clusterAfter: number[] = [];
+		for (const ent of diffsBySample.values()) {
+			const bm = ent.before.reduce((s, v) => s + v, 0) / ent.before.length;
+			const am = ent.after.reduce((s, v) => s + v, 0) / ent.after.length;
+			clusterBefore.push(bm);
+			clusterAfter.push(am);
+			clusterDiffs.push(am - bm);
+		}
+		if (pairIds.size > 0) {
 			paired.push({
 				suite,
 				condition,
-				pairedSamples: diffs.length,
-				beforePassRate: beforeMeans.reduce((s, v) => s + v, 0) / beforeMeans.length,
-				afterPassRate: afterMeans.reduce((s, v) => s + v, 0) / afterMeans.length,
-				diffAfterMinusBefore: clusterBootstrapCI(diffs, 20261230),
-				twoSidedSignFlipP: twoSidedSignFlipP(diffs, 20261230),
+				expectedPairs: pairIds.size,
+				pairedValidSlots,
+				missingBefore,
+				missingAfter,
+				missingBoth,
+				beforePassRate: clusterBefore.length > 0 ? clusterBefore.reduce((s, v) => s + v, 0) / clusterBefore.length : 0,
+				afterPassRate: clusterAfter.length > 0 ? clusterAfter.reduce((s, v) => s + v, 0) / clusterAfter.length : 0,
+				diffAfterMinusBefore: clusterBootstrapCI(clusterDiffs, 20261230),
+				twoSidedSignFlipP: twoSidedSignFlipP(clusterDiffs, 20261230),
 				beforeOnlyPass: beforeOnly,
 				afterOnlyPass: afterOnly,
 				bothPass,
@@ -457,11 +618,20 @@ export function recomputeReport(records: readonly TrialAttemptRecord[], kForPass
 		}
 	}
 
-	const missingDataDetected = authoritative.some((r) => r.status !== "valid" || r.passed === null);
+	const unexpectedPresent = expectedSlots.length > 0 && authoritative.some((r) => !expectedKeySet.has(slotKey(r.slot)));
+	const missingDataDetected =
+		missingExpectedSlots > 0 ||
+		duplicateAttemptConflicts > 0 ||
+		unexpectedPresent ||
+		authoritative.some((r) => r.status !== "valid");
+
 	return {
 		totalRecords: records.length,
 		authoritativeCount: authoritative.length,
 		extraRetryCount: extraRetries.length,
+		duplicateAttemptConflicts,
+		expectedSlotCount: expectedSlots.length,
+		missingExpectedSlots,
 		summaries,
 		pass3,
 		paired,

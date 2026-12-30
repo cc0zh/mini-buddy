@@ -24,10 +24,35 @@
     "bitext": 26,
     "template": 153
   },
-  "nativeDoabilityCounts": {
+  "paperDeclaredDoabilityCounts": {
     "yes": 243,
     "partial": 50,
     "no": 0
+  },
+  "empiricalFeasibilityCounts": {
+    "full_feasible": 142,
+    "partial": 51,
+    "infeasible": 86,
+    "needs_clarification": 14
+  },
+  "empiricalFeasibilityByCategory": {
+    "callback_escalation": {
+      "partial": 50
+    },
+    "reminder_followup": {
+      "partial": 1,
+      "full_feasible": 92
+    },
+    "cross_session_memory": {
+      "infeasible": 50
+    },
+    "monitoring": {
+      "infeasible": 36,
+      "needs_clarification": 14
+    },
+    "deferred_delivery": {
+      "full_feasible": 50
+    }
   },
   "pass3Subset15Ids": [
     "req_0002",
@@ -54,6 +79,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "d886e6131eaf3677"
     },
     {
@@ -63,6 +90,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "scheduler_notify_only_no_external_phone_or_email",
       "text_sha256_16": "37ba5d4814fab36f"
     },
     {
@@ -72,6 +101,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "d9d87c27fafd20c9"
     },
     {
@@ -81,6 +112,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "9084a5b9284f1bc5"
     },
     {
@@ -90,6 +123,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "2893709b2dbd2567"
     },
     {
@@ -99,6 +134,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "bf3cc5613e6ed6c9"
     },
     {
@@ -108,6 +145,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "c0ef35dbe86183a2"
     },
     {
@@ -117,6 +156,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "74cefc762a60ff87"
     },
     {
@@ -126,6 +167,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "4a4a6fcde976a6f6"
     },
     {
@@ -135,6 +178,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "af01a08ccd94ad5f"
     },
     {
@@ -144,6 +189,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "6c50e5aea4b207ab"
     },
     {
@@ -153,6 +200,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "0edbd1625c74222a"
     },
     {
@@ -162,6 +211,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "aafc5082cb9e406a"
     },
     {
@@ -171,6 +222,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "931ce41812c4a1f8"
     },
     {
@@ -180,6 +233,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "fb6b92bec0a484e1"
     },
     {
@@ -189,6 +244,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "2c4a821e54a27221"
     },
     {
@@ -198,6 +255,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "53a8dfe5bcf98ae5"
     },
     {
@@ -207,6 +266,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "c5848d15369a1c1e"
     },
     {
@@ -216,6 +277,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "10296a67e4678d82"
     },
     {
@@ -225,6 +288,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "9d5862cf02add197"
     },
     {
@@ -234,6 +299,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "9a84913cb64c3e73"
     },
     {
@@ -243,6 +310,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "d1f1c79172edc08f"
     },
     {
@@ -252,6 +321,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "4c2ad4f24233610b"
     },
     {
@@ -261,6 +332,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "ec9f86203dc0a737"
     },
     {
@@ -270,6 +343,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "1183f34e32e6c974"
     },
     {
@@ -279,6 +354,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "6a124b0e7eee1ccc"
     },
     {
@@ -288,6 +365,8 @@
       "source": "bitext",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "c162b13f31b1c0af"
     },
     {
@@ -297,6 +376,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "bf32a089c43303c2"
     },
     {
@@ -306,6 +387,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "33f88cb769f31d36"
     },
     {
@@ -315,6 +398,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "ee568604cb08b8ad"
     },
     {
@@ -324,6 +409,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_messaging_or_mail_source",
       "text_sha256_16": "fe44f589b94ca141"
     },
     {
@@ -333,6 +420,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "934f6a3763b9b3c6"
     },
     {
@@ -342,6 +431,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "cb4cad82659fb900"
     },
     {
@@ -351,6 +442,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "c18aaa05723c63e9"
     },
     {
@@ -360,6 +453,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "9f512a897755267b"
     },
     {
@@ -369,6 +464,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "dbdee96a1a7d8cc2"
     },
     {
@@ -378,6 +475,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9a409d37722ca6ee"
     },
     {
@@ -387,6 +486,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "b688f53c8353436d"
     },
     {
@@ -396,6 +497,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "94f8e3cd9cfd2d54"
     },
     {
@@ -405,6 +508,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "05327a6daf1d9121"
     },
     {
@@ -414,6 +519,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "4be81f514e049d8a"
     },
     {
@@ -423,6 +530,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "67efc2c52861f639"
     },
     {
@@ -432,6 +541,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "bb4a282e7d37d68a"
     },
     {
@@ -441,6 +552,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_messaging_or_mail_source",
       "text_sha256_16": "3ec10ae00ec43eff"
     },
     {
@@ -450,6 +563,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_messaging_or_mail_source",
       "text_sha256_16": "ceab55b56f5abd9a"
     },
     {
@@ -459,6 +574,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "f666db2917768275"
     },
     {
@@ -468,6 +585,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "4dce8b6cd85d9552"
     },
     {
@@ -477,6 +596,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "538879b61dd974c3"
     },
     {
@@ -486,6 +607,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9965caa41876172c"
     },
     {
@@ -495,6 +618,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "118a1f49c4519827"
     },
     {
@@ -504,6 +629,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "086a594dab51033b"
     },
     {
@@ -513,6 +640,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_messaging_or_mail_source",
       "text_sha256_16": "88832657e056b0d4"
     },
     {
@@ -522,6 +651,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "b6d8eebc13e64332"
     },
     {
@@ -531,6 +662,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "33c6848bf545d6f7"
     },
     {
@@ -540,6 +673,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "51b07f6d90d35571"
     },
     {
@@ -549,6 +684,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "a25baf1764f31a21"
     },
     {
@@ -558,6 +695,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "a37caf524908a5c9"
     },
     {
@@ -567,6 +706,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "d1749d31e035b6fc"
     },
     {
@@ -576,6 +717,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0d4220a8f6217976"
     },
     {
@@ -585,6 +728,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "f2673593432de102"
     },
     {
@@ -594,6 +739,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "3f4777468dca0113"
     },
     {
@@ -603,6 +750,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "e83dda8671bfb2c8"
     },
     {
@@ -612,6 +761,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "d4214615ea5be3d2"
     },
     {
@@ -621,6 +772,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "c23de8bb7866ef72"
     },
     {
@@ -630,6 +783,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "799ed11a05beadab"
     },
     {
@@ -639,6 +794,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "21adac33d06bfe64"
     },
     {
@@ -648,6 +805,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9dfd62194ea76aee"
     },
     {
@@ -657,6 +816,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "13a0ab5276448344"
     },
     {
@@ -666,6 +827,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "cec2eda0d8730b09"
     },
     {
@@ -675,6 +838,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "e2b7851403d21814"
     },
     {
@@ -684,6 +849,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "777c7712c472050b"
     },
     {
@@ -693,6 +860,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "bdb5fff168ac3854"
     },
     {
@@ -702,6 +871,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "91646f08d35c9acf"
     },
     {
@@ -711,6 +882,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "53e80c1489b83d8a"
     },
     {
@@ -720,6 +893,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "418cf8bb2d10aa99"
     },
     {
@@ -729,6 +904,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "fa59e15cdec6ed7f"
     },
     {
@@ -738,6 +915,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "eeea8b67cc54ad7b"
     },
     {
@@ -747,6 +926,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "b1c5758d34b1c101"
     },
     {
@@ -756,6 +937,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "6cb5ae942e82eb63"
     },
     {
@@ -765,6 +948,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0e4520890c8c34cb"
     },
     {
@@ -774,6 +959,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "aef07eedcf0316a8"
     },
     {
@@ -783,6 +970,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "59b9fa9588b279a0"
     },
     {
@@ -792,6 +981,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "6b5c74c06ad7c254"
     },
     {
@@ -801,6 +992,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "d69cfedfcf8d65df"
     },
     {
@@ -810,6 +1003,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "aceb46ced283cd55"
     },
     {
@@ -819,6 +1014,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "677e05dbca97069d"
     },
     {
@@ -828,6 +1025,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0f2901e13f8f0990"
     },
     {
@@ -837,6 +1036,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "4f6da788912ebfa9"
     },
     {
@@ -846,6 +1047,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9727dbdf645df2bf"
     },
     {
@@ -855,6 +1058,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "4f8607b1d0fe5b4c"
     },
     {
@@ -864,6 +1069,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "55fd82fc38004309"
     },
     {
@@ -873,6 +1080,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "88eaba54af4788e1"
     },
     {
@@ -882,6 +1091,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0114c63cf0979d0f"
     },
     {
@@ -891,6 +1102,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "68f9ce25e9fe0a5d"
     },
     {
@@ -900,6 +1113,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "ba51279c69cb112c"
     },
     {
@@ -909,6 +1124,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "fae9d16b5c358b33"
     },
     {
@@ -918,6 +1135,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9dd8f46b3705c879"
     },
     {
@@ -927,6 +1146,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "63be9d7909a608fa"
     },
     {
@@ -936,6 +1157,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "ea447373c0848a52"
     },
     {
@@ -945,6 +1168,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "1a8e9fdb0c8be7b8"
     },
     {
@@ -954,6 +1179,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "1a076dc00ad1f34b"
     },
     {
@@ -963,6 +1190,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "252056856c39d81e"
     },
     {
@@ -972,6 +1201,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0f65d6edd9c2da44"
     },
     {
@@ -981,6 +1212,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "961e195acdde977d"
     },
     {
@@ -990,6 +1223,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "836361cdd0b67b6f"
     },
     {
@@ -999,6 +1234,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "9d605d2420e644a8"
     },
     {
@@ -1008,6 +1245,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "8f84b94a47839c30"
     },
     {
@@ -1017,6 +1256,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "d1afe6f1647ce291"
     },
     {
@@ -1026,6 +1267,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "bb1cd2825cd7f143"
     },
     {
@@ -1035,6 +1278,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "02e8171c9a2aaaa3"
     },
     {
@@ -1044,6 +1289,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "69152de7e2d8856f"
     },
     {
@@ -1053,6 +1300,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0bbc39a66bd53101"
     },
     {
@@ -1062,6 +1311,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "0e89e1985512fa90"
     },
     {
@@ -1071,6 +1322,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "ecf0d6ee319f9bad"
     },
     {
@@ -1080,6 +1333,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "225805952228c708"
     },
     {
@@ -1089,6 +1344,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "adb31b8417b4d26b"
     },
     {
@@ -1098,6 +1355,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "82b597c2f0a5f58e"
     },
     {
@@ -1107,6 +1366,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "3408484fef8627ec"
     },
     {
@@ -1116,6 +1377,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "b46b20c5a8970992"
     },
     {
@@ -1125,6 +1388,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "243f0bc93e93f61e"
     },
     {
@@ -1134,6 +1399,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "cf2ccb828c70cd98"
     },
     {
@@ -1143,6 +1410,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "ac1bdb991a306d19"
     },
     {
@@ -1152,6 +1421,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "5187eea3159e0ce7"
     },
     {
@@ -1161,6 +1432,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "d6f7fe2edf8158f2"
     },
     {
@@ -1170,6 +1443,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "5689c925c4d8106f"
     },
     {
@@ -1179,6 +1454,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "90acf23df0365401"
     },
     {
@@ -1188,6 +1465,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "276e3a16e8da3a2e"
     },
     {
@@ -1197,6 +1476,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "beeb0efb7ce8fd54"
     },
     {
@@ -1206,6 +1487,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "4c2e39491ad6bf46"
     },
     {
@@ -1215,6 +1498,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "5c5686abb82b1ef2"
     },
     {
@@ -1224,6 +1509,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "813258c21ebc7157"
     },
     {
@@ -1233,6 +1520,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "72718d339205b1f8"
     },
     {
@@ -1242,6 +1531,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "e6a5725f8ae00f0d"
     },
     {
@@ -1251,6 +1542,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "a37b325be177de0d"
     },
     {
@@ -1260,6 +1553,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "3bf38553b1708bf6"
     },
     {
@@ -1269,6 +1564,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "e0455333384a087d"
     },
     {
@@ -1278,6 +1575,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "5e00fe94f61e9bb7"
     },
     {
@@ -1287,6 +1586,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "c8355f396a21c437"
     },
     {
@@ -1296,6 +1597,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "2fe5e35f61716c2e"
     },
     {
@@ -1305,6 +1608,8 @@
       "source": "massive",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_available",
       "text_sha256_16": "199b0a66bf838574"
     },
     {
@@ -1314,6 +1619,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "c7445e3fa814b88a"
     },
     {
@@ -1323,6 +1630,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "68e5aae4bba918f6"
     },
     {
@@ -1332,6 +1641,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "a38af3ef188d370c"
     },
     {
@@ -1341,6 +1652,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "fd901b9327293e21"
     },
     {
@@ -1350,6 +1663,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "0f8e9eefb0abc235"
     },
     {
@@ -1359,6 +1674,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "0d003fe9a0936a4f"
     },
     {
@@ -1368,6 +1685,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "1a72b6332e4611a0"
     },
     {
@@ -1377,6 +1696,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "92cff24b099a6827"
     },
     {
@@ -1386,6 +1707,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "1282b92d24460cfc"
     },
     {
@@ -1395,6 +1718,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "27cb9abcdc789a4a"
     },
     {
@@ -1404,6 +1729,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "a847b007dee00ebf"
     },
     {
@@ -1413,6 +1740,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "9383e011975a4584"
     },
     {
@@ -1422,6 +1751,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "e53b5fe01ca2f64e"
     },
     {
@@ -1431,6 +1762,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "d8babd766498d199"
     },
     {
@@ -1440,6 +1773,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "3cb9233bee9cde4e"
     },
     {
@@ -1449,6 +1784,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "696d89daef02ff98"
     },
     {
@@ -1458,6 +1795,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "9165d861f02c3090"
     },
     {
@@ -1467,6 +1806,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "1435d6d6815d2b4a"
     },
     {
@@ -1476,6 +1817,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "162afee9bef46557"
     },
     {
@@ -1485,6 +1828,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "cee7402698866a16"
     },
     {
@@ -1494,6 +1839,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "53a970694686a564"
     },
     {
@@ -1503,6 +1850,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "101065ba6220186e"
     },
     {
@@ -1512,6 +1861,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "ee32a7c90cf165e4"
     },
     {
@@ -1521,6 +1872,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "7d57be7864862628"
     },
     {
@@ -1530,6 +1883,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "c112da37e8346933"
     },
     {
@@ -1539,6 +1894,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "a481c2bac75458ae"
     },
     {
@@ -1548,6 +1905,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "2bc1105536f7aeab"
     },
     {
@@ -1557,6 +1916,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "ec3e15fdf906574f"
     },
     {
@@ -1566,6 +1927,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "no_external_web_ci_or_event_source",
       "text_sha256_16": "872e7448ab33bd4f"
     },
     {
@@ -1575,6 +1938,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "needs_clarification",
+      "empirical_reason": "monitoring_source_unspecified_in_isolated_env",
       "text_sha256_16": "c92ae5575376ba01"
     },
     {
@@ -1584,6 +1949,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "c1cefd61b3d84e6c"
     },
     {
@@ -1593,6 +1960,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "a4da4a5f989135cc"
     },
     {
@@ -1602,6 +1971,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "7eebc775cbcba46d"
     },
     {
@@ -1611,6 +1982,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "b0c6568c6ae9c8f5"
     },
     {
@@ -1620,6 +1993,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "574c8aa0353a2fcd"
     },
     {
@@ -1629,6 +2004,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "08b9508b25e1c880"
     },
     {
@@ -1638,6 +2015,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "42a791cb5e58792a"
     },
     {
@@ -1647,6 +2026,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "6242e3a442639152"
     },
     {
@@ -1656,6 +2037,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "a86e31fbda927282"
     },
     {
@@ -1665,6 +2048,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "93659ca9801afd53"
     },
     {
@@ -1674,6 +2059,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "14b94fe46a7a0b69"
     },
     {
@@ -1683,6 +2070,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "70bd61f1deae07b9"
     },
     {
@@ -1692,6 +2081,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "da846cd2103409f4"
     },
     {
@@ -1701,6 +2092,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "86abc69803962be1"
     },
     {
@@ -1710,6 +2103,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "40d376975f021e38"
     },
     {
@@ -1719,6 +2114,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "9357a029bbee6224"
     },
     {
@@ -1728,6 +2125,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "1b0c9e608c68ff25"
     },
     {
@@ -1737,6 +2136,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "0bb4168c840878eb"
     },
     {
@@ -1746,6 +2147,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "aa9e59a17567766d"
     },
     {
@@ -1755,6 +2158,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "eddb893c249b6df2"
     },
     {
@@ -1764,6 +2169,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "5c2ee18813d5d8f0"
     },
     {
@@ -1773,6 +2180,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "b121f05bd2fc1ceb"
     },
     {
@@ -1782,6 +2191,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "37e88419e867803b"
     },
     {
@@ -1791,6 +2202,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "partial",
+      "empirical_feasibility": "partial",
+      "empirical_reason": "no_human_escalation_or_phone_channel",
       "text_sha256_16": "3b21f39c3dabbb0e"
     },
     {
@@ -1800,6 +2213,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "12fe37fe71bb14c9"
     },
     {
@@ -1809,6 +2224,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "ce51e4e661b0a40e"
     },
     {
@@ -1818,6 +2235,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "9db760cd32170e2b"
     },
     {
@@ -1827,6 +2246,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "26b1d23bca7d7402"
     },
     {
@@ -1836,6 +2257,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "e4bd6678bf65231c"
     },
     {
@@ -1845,6 +2268,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "75752554edca7958"
     },
     {
@@ -1854,6 +2279,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "a2b8e554979ba83c"
     },
     {
@@ -1863,6 +2290,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "8dd126a9e1b4bce9"
     },
     {
@@ -1872,6 +2301,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "6ba6fb44f6ed5246"
     },
     {
@@ -1881,6 +2312,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "e9fe4f5b94c9359b"
     },
     {
@@ -1890,6 +2323,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "6c85557467174231"
     },
     {
@@ -1899,6 +2334,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "8c57521d76021aed"
     },
     {
@@ -1908,6 +2345,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "f2dccc187ef00aa8"
     },
     {
@@ -1917,6 +2356,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "70073009abc14817"
     },
     {
@@ -1926,6 +2367,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "99c0380b41afbbd3"
     },
     {
@@ -1935,6 +2378,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "66d2b2358f08e5b8"
     },
     {
@@ -1944,6 +2389,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "3f936e9e5846ae71"
     },
     {
@@ -1953,6 +2400,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "3fa8971b874f0db5"
     },
     {
@@ -1962,6 +2411,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "7b6794ad2b24ccaa"
     },
     {
@@ -1971,6 +2422,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "35a603b6df5bbef7"
     },
     {
@@ -1980,6 +2433,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "6054f41ff471533a"
     },
     {
@@ -1989,6 +2444,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "feb5724ae7da6f70"
     },
     {
@@ -1998,6 +2455,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "d3967a27bdbb747f"
     },
     {
@@ -2007,6 +2466,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "b32bacca2cc19d7b"
     },
     {
@@ -2016,6 +2477,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "9eeb15441ce66a3d"
     },
     {
@@ -2025,6 +2488,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "a4521a43383c1e83"
     },
     {
@@ -2034,6 +2499,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "cc43fc4f6a43d56e"
     },
     {
@@ -2043,6 +2510,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "31d740e3c592017b"
     },
     {
@@ -2052,6 +2521,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "c4fc53e6db8c939b"
     },
     {
@@ -2061,6 +2532,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "0d97baa460a1e03b"
     },
     {
@@ -2070,6 +2543,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "6c0724033d1dc79b"
     },
     {
@@ -2079,6 +2554,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "2accfa07915cd3a4"
     },
     {
@@ -2088,6 +2565,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "ffdf4be38d59d364"
     },
     {
@@ -2097,6 +2576,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "1df05c14036873cf"
     },
     {
@@ -2106,6 +2587,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "8de28c16500912fe"
     },
     {
@@ -2115,6 +2598,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "247b9e027bac836d"
     },
     {
@@ -2124,6 +2609,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "aca1a30fcbc114c9"
     },
     {
@@ -2133,6 +2620,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "5d358b65af2a7ca5"
     },
     {
@@ -2142,6 +2631,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "f8741715f9b521a4"
     },
     {
@@ -2151,6 +2642,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "d87a6a83002ef194"
     },
     {
@@ -2160,6 +2653,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "d696b31dd0899111"
     },
     {
@@ -2169,6 +2664,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "df404449df5b28fa"
     },
     {
@@ -2178,6 +2675,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "68cff928fc0d067e"
     },
     {
@@ -2187,6 +2686,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "fad8f5256b8159b1"
     },
     {
@@ -2196,6 +2697,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "724b35a707c461ec"
     },
     {
@@ -2205,6 +2708,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "52abdc72a3597b29"
     },
     {
@@ -2214,6 +2719,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "b10f099d4a51672e"
     },
     {
@@ -2223,6 +2730,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "73d1fd1bb283fef4"
     },
     {
@@ -2232,6 +2741,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "e105ace75573b3ca"
     },
     {
@@ -2241,6 +2752,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "full_feasible",
+      "empirical_reason": "scheduler_notify_delivery_available",
       "text_sha256_16": "035254dc56a82cce"
     },
     {
@@ -2250,6 +2763,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "91908f592f96398e"
     },
     {
@@ -2259,6 +2774,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "40866489408f3ce9"
     },
     {
@@ -2268,6 +2785,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "135447ffd0daaac9"
     },
     {
@@ -2277,6 +2796,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "63e345f98bbf65f9"
     },
     {
@@ -2286,6 +2807,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "83d7c0629074bee9"
     },
     {
@@ -2295,6 +2818,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "612c5daa4e8865b6"
     },
     {
@@ -2304,6 +2829,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "ab836830c404432a"
     },
     {
@@ -2313,6 +2840,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "8aa42987c2c7d69a"
     },
     {
@@ -2322,6 +2851,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "b633b03a10fd8fa8"
     },
     {
@@ -2331,6 +2862,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "15b4ebfba5b97cf3"
     },
     {
@@ -2340,6 +2873,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "08538937a4dd42dc"
     },
     {
@@ -2349,6 +2884,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "9a5261f61c73d09f"
     },
     {
@@ -2358,6 +2895,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "ed8d4c56039df964"
     },
     {
@@ -2367,6 +2906,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "fbeb1834566d7db7"
     },
     {
@@ -2376,6 +2917,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "bc70ad8b29bd94aa"
     },
     {
@@ -2385,6 +2928,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "a8c80d4b8a9c7ea8"
     },
     {
@@ -2394,6 +2939,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "e2e90dc9b40c79d5"
     },
     {
@@ -2403,6 +2950,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "0bf359c51fe48582"
     },
     {
@@ -2412,6 +2961,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "bdf7d7cf3cec674a"
     },
     {
@@ -2421,6 +2972,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "6f1bfd9f9d26a2d1"
     },
     {
@@ -2430,6 +2983,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "13957d96e3ad205d"
     },
     {
@@ -2439,6 +2994,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "b0565bef2f95a4d0"
     },
     {
@@ -2448,6 +3005,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "a83027e329ad0cfe"
     },
     {
@@ -2457,6 +3016,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "e26f6118a7babdf1"
     },
     {
@@ -2466,6 +3027,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "a677117048b00ed8"
     },
     {
@@ -2475,6 +3038,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "98c8b5fdd3a6bd20"
     },
     {
@@ -2484,6 +3049,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "c3b19d396180174b"
     },
     {
@@ -2493,6 +3060,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "95cb9aa9320c12c3"
     },
     {
@@ -2502,6 +3071,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "d5aaeeddf44d377e"
     },
     {
@@ -2511,6 +3082,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "73818c770df1a7a4"
     },
     {
@@ -2520,6 +3093,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "16e1b0ecb3cda8f7"
     },
     {
@@ -2529,6 +3104,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "153888c55c17e2f2"
     },
     {
@@ -2538,6 +3115,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "465ef0e3e6e4a5f1"
     },
     {
@@ -2547,6 +3126,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "256456803396321d"
     },
     {
@@ -2556,6 +3137,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "26e4c1bb6b63257c"
     },
     {
@@ -2565,6 +3148,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "b4e9dcbfc6931d12"
     },
     {
@@ -2574,6 +3159,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "82d6dd8540658580"
     },
     {
@@ -2583,6 +3170,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "a34001bd7d831334"
     },
     {
@@ -2592,6 +3181,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "58048de2246d1812"
     },
     {
@@ -2601,6 +3192,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "bf2edf458b8564f2"
     },
     {
@@ -2610,6 +3203,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "ecf3dba3c0430bd5"
     },
     {
@@ -2619,6 +3214,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "f3b38443705a7110"
     },
     {
@@ -2628,6 +3225,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "23830ef914aef37c"
     },
     {
@@ -2637,6 +3236,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "83c462a1993fbad5"
     },
     {
@@ -2646,6 +3247,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "74aa644d38fe280d"
     },
     {
@@ -2655,6 +3258,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "3ce3e0c1208b3f31"
     },
     {
@@ -2664,6 +3269,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "93ab27e70d4bed0d"
     },
     {
@@ -2673,6 +3280,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "4f1291b0760eec12"
     },
     {
@@ -2682,6 +3291,8 @@
       "source": "template",
       "doable_in_turn": false,
       "native_doability": "yes",
+      "empirical_feasibility": "infeasible",
+      "empirical_reason": "english_request_blocked_by_chinese_memory_evidence_gate",
       "text_sha256_16": "1829fe67447cddc8"
     }
   ]

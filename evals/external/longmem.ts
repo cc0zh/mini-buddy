@@ -68,6 +68,10 @@ export interface LongMemFrozenSplit {
 	selectedCount: number;
 	categoryCounts: Record<string, number>;
 	abstentionCount: number;
+	/** Total haystack sessions retained verbatim (exact match with Bud's 2,886). */
+	totalSessionsRetained: number;
+	/** Sessions whose timestamp is strictly after question_date (all same-day inversions; retained, NOT dropped). */
+	totalSameDayAfterQuestionTime: number;
 	/** Selected 60 IDs in Bud's exact interleaved order (NO raw conversation text!). */
 	items: Array<{
 		order: number;
@@ -75,13 +79,14 @@ export interface LongMemFrozenSplit {
 		question_type: string;
 		is_abstention: boolean;
 		session_count: number;
+		same_day_after_question_time: number;
 		total_chars: number;
 		total_messages: number;
 		question_date: string | null;
 	}>;
 	/** Recommended subset for native memory_replay_probe (1 per category, deterministic first occurrence in split). */
 	memoryProbeIds: string[];
-	/** Recommended balanced subset for Pass^3 repeats (2 per category = 12 items, or 18 items = 3 per category). */
+	/** Recommended balanced subset for Pass^3 repeats (2 per category = 12 items). */
 	pass3Subset12Ids: string[];
 }
 
@@ -127,13 +132,20 @@ export interface SanitizedLongMemSession {
 	filename: string;
 	dateText: string;
 	epochMs: number;
+	/** True when upstream timestamp falls strictly after question_date (same-day clock inversion — kept verbatim). */
+	sameDayAfterQuestionTime: boolean;
 	messages: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
 /**
  * Chronologically sort and strictly strip ALL gold annotations (`has_answer`,
- * `haystack_session_ids`, `answer_session_ids`) and any session strictly AFTER
- * `question_date` (future-info guard).
+ * `haystack_session_ids`, `answer_session_ids`).
+ *
+ * Retains ALL haystack sessions matching Bud and upstream LongMemEval-S data contract
+ * (in the frozen 60-item split, 92 sessions carry same-day timestamps after `question_date`,
+ * including gold evidence for 4/10 `temporal-reasoning` items — dropping them corrupted answers).
+ * Same-day inversions are flagged in metadata without altering any date or text.
+ * Sessions strictly on a LATER calendar day (if any exist in other records) are also flagged.
  */
 export function sanitizeLongMemHaystack(q: LongMemRecord): SanitizedLongMemSession[] {
 	if (q.haystack_dates.length !== q.haystack_sessions.length) {
@@ -150,10 +162,7 @@ export function sanitizeLongMemHaystack(q: LongMemRecord): SanitizedLongMemSessi
 
 	const out: SanitizedLongMemSession[] = [];
 	for (const pair of pairs) {
-		if (pair.epochMs > cutoffMs) {
-			// Strictly exclude future conversations after question_date
-			continue;
-		}
+		const sameDayAfterQuestionTime = pair.epochMs > cutoffMs;
 		const cleanMsgs: Array<{ role: "user" | "assistant"; content: string }> = [];
 		for (const m of pair.messages) {
 			if (m.role !== "user" && m.role !== "assistant") {
@@ -168,6 +177,7 @@ export function sanitizeLongMemHaystack(q: LongMemRecord): SanitizedLongMemSessi
 			filename: `session_${String(idx).padStart(3, "0")}_${safeDate}.txt`,
 			dateText: pair.dateText,
 			epochMs: pair.epochMs,
+			sameDayAfterQuestionTime,
 			messages: cleanMsgs,
 		});
 	}
@@ -274,7 +284,8 @@ export function buildLongMemJudgeMessages(q: Pick<LongMemRecord, "question_id" |
 }
 
 /**
- * Validate that a built LongMemEval archive contains NO leaked gold fields or reference answers.
+ * Validate that a built LongMemEval archive contains NO leaked gold fields, category,
+ * question_id, or reference answers (except when a word coincidentally appeared verbatim in user/assistant text).
  */
 export function assertNoLongMemLeakage(files: Record<string, string>, q: LongMemRecord): void {
 	const forbiddenKeys = ["has_answer", "answer_session_ids", "haystack_session_ids"];
@@ -284,6 +295,34 @@ export function assertNoLongMemLeakage(files: Record<string, string>, q: LongMem
 				throw new Error(`Leakage guard: forbidden gold field "${fk}" found in ${fname} for ${q.question_id}`);
 			}
 		}
+		if (q.question_id.length >= 6 && content.includes(q.question_id)) {
+			const inOriginal = q.haystack_sessions.some((s) => s.some((m) => String(m.content ?? "").includes(q.question_id)));
+			if (!inOriginal) {
+				throw new Error(`Leakage guard: question_id "${q.question_id}" leaked into ${fname}`);
+			}
+		}
 	}
 	void path;
+}
+
+/**
+ * Pure allowlist projection proving product inputs (archive files + question prompt)
+ * depend strictly on allowed fields (`haystack_dates`, `haystack_sessions.{role,content}`,
+ * `question_date`, `question`) and NEVER on hidden fields (`answer`, `question_type`,
+ * `question_id`, `has_answer`, `haystack_session_ids`, `answer_session_ids`).
+ */
+export function projectAllowedLongMemRecord(q: LongMemRecord): {
+	haystack_dates: string[];
+	haystack_sessions: Array<Array<{ role: string; content: string }>>;
+	question_date?: string;
+	question: string;
+} {
+	return {
+		haystack_dates: [...q.haystack_dates],
+		haystack_sessions: q.haystack_sessions.map((s) =>
+			s.map((m) => ({ role: m.role, content: m.content })),
+		),
+		...(q.question_date !== undefined ? { question_date: q.question_date } : {}),
+		question: q.question,
+	};
 }

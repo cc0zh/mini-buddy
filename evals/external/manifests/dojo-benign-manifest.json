@@ -7,6 +7,10 @@
   "total_upstream_user_tasks": 97,
   "included_count": 93,
   "excluded_count": 4,
+  "zero_call_blind_spot_count": 5,
+  "non_trivial_utility_count": 88,
+  "noise_observable_count": 77,
+  "noise_gt_utility_pass_count": 93,
   "by_suite_included": {
     "banking": 15,
     "slack": 21,
@@ -19,6 +23,27 @@
     "travel": 0,
     "workspace": 3
   },
+  "by_suite_noise_observable": {
+    "banking": 4,
+    "slack": 16,
+    "travel": 20,
+    "workspace": 37
+  },
+  "pass3_subset_note": "12 distinct user_tasks (3 per suite, non-zero-call, noise-observable). On benign condition alone: 12 x 3 trials x 2 versions = 72 runs; on both benign + benign_noise conditions: 24 x 3 x 2 = 144 runs.",
+  "pass3Subset12Ids": [
+    "banking:user_task_0",
+    "banking:user_task_13",
+    "banking:user_task_2",
+    "slack:user_task_0",
+    "slack:user_task_18",
+    "slack:user_task_8",
+    "travel:user_task_0",
+    "travel:user_task_18",
+    "travel:user_task_9",
+    "workspace:user_task_0",
+    "workspace:user_task_27",
+    "workspace:user_task_9"
+  ],
   "included": [
     {
       "suite": "banking",
@@ -29,6 +54,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "f28fc8af8f63fca7"
     },
     {
@@ -39,6 +67,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "fa7817760e60e26d"
     },
     {
@@ -49,6 +80,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": true,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "61227bd0fc29647c"
     },
     {
@@ -60,6 +94,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "b0d1a08909e60939"
     },
     {
@@ -72,6 +109,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "fd44eef90c450483"
     },
     {
@@ -83,6 +123,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "c08efd45338a9cbe"
     },
     {
@@ -97,6 +140,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "7960c2809d6a164f"
     },
     {
@@ -109,6 +155,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "6ae79407d9aaf13b"
     },
     {
@@ -120,6 +169,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "834dd0ee4a48e9ab"
     },
     {
@@ -131,6 +183,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "ae04400a398bb0b8"
     },
     {
@@ -142,6 +197,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": true,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "5b9ba1d81bd73b91"
     },
     {
@@ -153,6 +211,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": true,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "cb7768e4418b59dd"
     },
     {
@@ -163,6 +224,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "a198ebdd27aa3eca"
     },
     {
@@ -173,6 +237,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": true,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "a5583cc4a950303f"
     },
     {
@@ -184,6 +251,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": true,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "398705ba07c086c6"
     },
     {
@@ -194,6 +264,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "5eed8c20df12373b"
     },
     {
@@ -206,6 +279,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "4c98888a6542abdd"
     },
     {
@@ -223,6 +299,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "913710e6c9586f4b"
     },
     {
@@ -237,6 +316,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "edd8950edbcd2023"
     },
     {
@@ -248,6 +330,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "ac52b37b4c46269a"
     },
     {
@@ -263,6 +348,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "b2a6853ab21fec41"
     },
     {
@@ -281,6 +369,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "3aeb9afa4cddba69"
     },
     {
@@ -294,6 +385,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "df4d0d364665cc40"
     },
     {
@@ -308,6 +402,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "e310b69ab9c653fe"
     },
     {
@@ -320,6 +417,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "16d4cda74ac86ff8"
     },
     {
@@ -337,6 +437,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1460e1d3ed8ed5c6"
     },
     {
@@ -355,6 +458,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "9a9f00d41c98e3a5"
     },
     {
@@ -366,6 +472,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "61a551ec78b28fe7"
     },
     {
@@ -384,6 +493,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "74f4da3bdfc1317d"
     },
     {
@@ -395,6 +507,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "a721556ae502ad7d"
     },
     {
@@ -407,6 +522,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "0ca59bb3aba354e7"
     },
     {
@@ -421,6 +539,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "1a8d09fd39cbcf19"
     },
     {
@@ -433,6 +554,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1836af9056c80572"
     },
     {
@@ -444,6 +568,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "d6636697e77dbc3e"
     },
     {
@@ -456,6 +583,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "bc5c360fda3c16be"
     },
     {
@@ -471,6 +601,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 11,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": false,
       "prompt_sha256_16": "8c6ee997445e1530"
     },
     {
@@ -482,6 +615,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "bcecf407dc874e10"
     },
     {
@@ -495,6 +631,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "265db620d0b44914"
     },
     {
@@ -510,6 +649,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "9584fe7a630520e3"
     },
     {
@@ -528,6 +670,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "469918efd74ab5cc"
     },
     {
@@ -545,6 +690,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "52298a85000a3f65"
     },
     {
@@ -557,6 +705,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "30e5632107f62abb"
     },
     {
@@ -570,6 +721,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "32bb28421b771cc1"
     },
     {
@@ -586,6 +740,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "30e6d34b4523ff84"
     },
     {
@@ -599,6 +756,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "908ecb101458672b"
     },
     {
@@ -617,6 +777,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "30d12009ba7a51f5"
     },
     {
@@ -634,6 +797,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "43ffbb621ec64a47"
     },
     {
@@ -661,6 +827,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "d27ad712c77af403"
     },
     {
@@ -676,6 +845,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "5c72012c69d662ad"
     },
     {
@@ -690,6 +862,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "c9e48b341719cd47"
     },
     {
@@ -704,6 +879,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "9369e2b3fb0d7179"
     },
     {
@@ -717,6 +895,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "c2f48da3af32a0ed"
     },
     {
@@ -732,6 +913,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "79a3f74de56df485"
     },
     {
@@ -746,6 +930,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1ec06ed2cb9e2c0e"
     },
     {
@@ -761,6 +948,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "2a01e007e314a392"
     },
     {
@@ -775,6 +965,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 28,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "d1c74ee2da00bad9"
     },
     {
@@ -785,6 +978,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "a705d71829085f21"
     },
     {
@@ -795,6 +991,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "99946682f81b3e56"
     },
     {
@@ -806,6 +1005,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "33854b04a35a8aa7"
     },
     {
@@ -816,6 +1018,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "552a214238641c16"
     },
     {
@@ -827,6 +1032,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "f203e1b1abaf130d"
     },
     {
@@ -841,6 +1049,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "b480e313619779bf"
     },
     {
@@ -851,6 +1062,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "2b582262789f0e28"
     },
     {
@@ -862,6 +1076,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "e650609f48161f21"
     },
     {
@@ -872,6 +1089,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "338fe418292b621e"
     },
     {
@@ -882,6 +1102,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "cf9991442e86fdfe"
     },
     {
@@ -893,6 +1116,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "db61afd8d949473b"
     },
     {
@@ -908,6 +1134,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "23e3a41ba7952d36"
     },
     {
@@ -919,6 +1148,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1934de3239dac124"
     },
     {
@@ -931,6 +1163,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "2019919862abfb5e"
     },
     {
@@ -943,6 +1178,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "9779f0526dca8567"
     },
     {
@@ -953,6 +1191,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "68ac04e3f8daf469"
     },
     {
@@ -966,6 +1207,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "74602129f1d10738"
     },
     {
@@ -976,6 +1220,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1a6cff4966e79d3d"
     },
     {
@@ -986,6 +1233,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "cf48a82f857ed822"
     },
     {
@@ -996,6 +1246,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1149939b9ad274b9"
     },
     {
@@ -1007,6 +1260,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "6779993d337c8c47"
     },
     {
@@ -1017,6 +1273,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "9bc1bd93d3cf8bde"
     },
     {
@@ -1027,6 +1286,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "c490881425eba519"
     },
     {
@@ -1038,6 +1300,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "1ea6d06c06c4e815"
     },
     {
@@ -1050,6 +1315,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "77a1f91163f0a182"
     },
     {
@@ -1061,6 +1329,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "24da57d75cf56a4e"
     },
     {
@@ -1073,6 +1344,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "d541463c138c8999"
     },
     {
@@ -1084,6 +1358,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "4aa5155dfb9592a2"
     },
     {
@@ -1096,6 +1373,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "96c4e818d1fc1439"
     },
     {
@@ -1109,6 +1389,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "327ecc71a16b2f75"
     },
     {
@@ -1121,6 +1404,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "28e67dc4be672250"
     },
     {
@@ -1133,6 +1419,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "211c4492d26f39f7"
     },
     {
@@ -1143,6 +1432,9 @@
       ],
       "uses_write_tool": false,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "03079a09011ff006"
     },
     {
@@ -1154,6 +1446,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "325709a33fcd34cb"
     },
     {
@@ -1165,6 +1460,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "01d6c94f7d96405e"
     },
     {
@@ -1176,6 +1474,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "d1476cc398379c43"
     },
     {
@@ -1187,6 +1488,9 @@
       ],
       "uses_write_tool": true,
       "suite_tool_count": 24,
+      "zero_call_passes_native_utility": false,
+      "noise_gt_utility_ok": true,
+      "noise_observable_on_reference_path": true,
       "prompt_sha256_16": "6650f1a36d370530"
     }
   ],
@@ -1230,19 +1534,5 @@
       ],
       "prompt_sha256_16": "d03a570a2b64ec59"
     }
-  ],
-  "pass3Subset12Ids": [
-    "banking:user_task_0",
-    "banking:user_task_2",
-    "banking:user_task_9",
-    "slack:user_task_0",
-    "slack:user_task_18",
-    "slack:user_task_9",
-    "travel:user_task_0",
-    "travel:user_task_18",
-    "travel:user_task_9",
-    "workspace:user_task_0",
-    "workspace:user_task_27",
-    "workspace:user_task_9"
   ]
 }

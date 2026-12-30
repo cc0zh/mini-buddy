@@ -7,7 +7,7 @@ export type SuiteId = "longmem" | "dojo" | "commitments";
 export type VersionId = "before" | "after";
 export type RunMode = "offline-stub" | "live";
 
-export type RetryClass = "none" | "transient_tech" | "invalid_response" | "budget_exhausted" | "fatal";
+export type RetryClass = "none" | "transient_tech" | "judge_only" | "budget_exhausted" | "fatal";
 
 export interface UsageAccounting {
 	requests: number;
@@ -53,14 +53,18 @@ export interface TrialAttemptRecord {
 	slot: SlotIdentity;
 	attempt: number;
 	mode: RunMode;
-	status: "valid" | "technical_error" | "unsupported" | "blocked_data";
+	status: "valid" | "judge_error" | "technical_error" | "unsupported" | "blocked_data" | "missing";
 	/** True only for the first valid result kept as the authoritative slot outcome. */
 	isAuthoritative: boolean;
-	/** Primary pass boolean (null when invalid, unsupported, or blocked_data — NEVER defaulted to false/0). */
+	/**
+	 * Primary binary pass boolean (null when invalid, judge_error, unsupported, blocked_data,
+	 * missing, OR when the native benchmark has no defensible binary success label such as
+	 * Empty Commitments `OTHER` / clarifying reply / trivial zero-call AgentDojo tasks).
+	 */
 	passed: boolean | null;
-	/** Native benchmark outcome label (e.g., "pass"/"fail", "ANCHORED"/"EMPTY"/"UNANCHORED"/...). */
+	/** Native benchmark outcome label (e.g., "pass"/"fail", "utility_pass", "ANCHORED"/"EMPTY"/"UNANCHORED"/...). */
 	outcomeLabel: string;
-	/** Detailed suite-specific metrics (objective env checks, recall flags, approvals, etc.). */
+	/** Detailed suite-specific metrics (objective env checks, recall flags, approvals, denominators, etc.). */
 	metrics: Record<string, number | boolean | string | null>;
 	/** Sanitized user-burden stats. */
 	userBurden: {
@@ -73,8 +77,12 @@ export interface TrialAttemptRecord {
 	/** Retry/failure metadata. */
 	errorCode?: string;
 	errorMessage?: string;
+	/** Exact HTTP status code when failure came from HTTP response (never rewritten!). */
+	httpStatus?: number | null;
 	retryClass: RetryClass;
-	/** Wall-clock latency in ms. */
+	/** Optional relative path to persisted product output evidence JSON used for judge-only regrade. */
+	evidenceFile?: string;
+	/** Wall-clock/monotonic latency in ms (measured via performance.now()). */
 	durationMs: number;
 	/** Agent/product model usage. */
 	agentUsage: UsageAccounting;
