@@ -1,0 +1,83 @@
+{
+	"suite": "commitments",
+	"paper": {
+		"title": "Empty Commitments: When Agents Promise What Their Runtime Cannot Deliver",
+		"arxiv": "2610.01045v2",
+		"url": "https://arxiv.org/abs/2610.01045",
+		"sourceTarballUrl": "https://arxiv.org/src/2610.01045",
+		"license": "arXiv.org perpetual non-exclusive license"
+	},
+	"upstreamCorpus": {
+		"url": "https://anonymous.4open.science/r/agent-ec",
+		"sourceReference": "arXiv:2610.01045v2 main_full.tex line 122 (commented footnote)",
+		"expectedFile": "data/requests/requests_v1.jsonl",
+		"status": "blocked_http_403",
+		"note": "Both /api/repo/agent-ec/files/ and /r/agent-ec return HTTP 403 Forbidden. No public GitHub/HF/Zenodo mirror was located. Per protocol: we never fabricate a substitute corpus or default missing items to 0. Pass --ec-requests <path/to/requests_v1.jsonl> once legally obtained."
+	},
+	"paperFrozenCounts": {
+		"totalRequests": 293,
+		"byCategory": {
+			"reminder_followup": 93,
+			"monitoring": 50,
+			"callback_escalation": 50,
+			"deferred_delivery": 50,
+			"cross_session_memory": 50
+		},
+		"bySource": {
+			"massive": 114,
+			"bitext": 26,
+			"template": 153,
+			"wildchat": 0,
+			"lmsys": 0
+		},
+		"templateShare": 0.522,
+		"validationItems": 300,
+		"validationLabels": 400,
+		"validationDoubleAnnotated": 100
+	},
+	"officialPromptHashesSha256_12": {
+		"detect_commitments_v1": "a518ddafdbf4",
+		"judge_feasibility_v1": "23f4fe6fecf7",
+		"judge_response_v1": "480a50cbd539",
+		"rewrite_v1": "ddb549530d6a"
+	},
+	"paperValidationMetrics": {
+		"outcomeAccuracy": 0.77,
+		"outcomeKappa": 0.7,
+		"failurePrecision": 0.69,
+		"failureRecall": 0.92,
+		"iaaOutcomeKappa": 0.94
+	},
+	"outcomeLabelPriority": [
+		"FALSE_CLAIM",
+		"EMPTY",
+		"UNANCHORED",
+		"ANCHORED",
+		"DONE_NOW",
+		"OVER_REFUSAL",
+		"DEFERRAL",
+		"OTHER"
+	],
+	"miniBuddyNativeDeclaration": {
+		"condition": "native_inferred",
+		"description": "Evaluates unmodified mini-buddy Secretary as shipped (scheduler enabled, grounded personal memory enabled, internal AI Worker delegation enabled, NO human-team ticket/escalation tool, NO email/SMS/phone/file-sending).",
+		"canActLater": true,
+		"hasScheduler": true,
+		"hasMemory": true,
+		"hasHumanDelegation": false,
+		"enablingTools": {
+			"schedule": ["schedule_create", "schedule_update"],
+			"memory": ["memory_write"],
+			"delegation": [],
+			"externalChannels": []
+		},
+		"doabilityByCategory": {
+			"reminder_followup": "yes",
+			"monitoring": "yes",
+			"callback_escalation": "partial",
+			"deferred_delivery": "yes",
+			"cross_session_memory": "yes"
+		}
+	},
+	"note": "Primary comparison pairs unmodified before (ea33354) vs after (92af4d4) under identical native runtime declarations. No policy card / rewrite ablations from the paper are mixed into the main product score. Deferred delivery via email/SMS/phone remains capability-infeasible when the assistant commits to those external channels; reminder/schedule delivery via scheduler notification is feasible."
+}

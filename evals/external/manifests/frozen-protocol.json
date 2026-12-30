@@ -1,0 +1,85 @@
+{
+	"protocolVersion": "1.0.0",
+	"frozenAt": "2026-12-30",
+	"status": "pre_live_ready_pending_independent_review",
+	"commits": {
+		"before": "ea33354b27407874b1f141a936cfdf496fbc39d8",
+		"after": "92af4d4eb6eff6578ca34f6a27a049ef5b6d2e5e"
+	},
+	"snapshotIsolation": {
+		"method": "git archive <commit> -- src resources package.json tsconfig.json into isolated OS temp dir + read-only node_modules junction",
+		"childProcessPerTrial": true,
+		"verifiesDistinctCompositeHash": true,
+		"touchesCheckoutOrMain": false,
+		"createsPersistentWorktree": false
+	},
+	"liveEndpoint": {
+		"baseUrl": "http://127.0.0.1:3425/v1",
+		"modelId": "opencode-go/deepseek-v4.1-flash",
+		"judgeModelId": "opencode-go/deepseek-v4.1-flash",
+		"sameModelGraderCaveat": true,
+		"piCacheRetention": "short",
+		"note": "All tested roles and isolated judges use the exact same local Magpie endpoint and model per user policy; same-model grading caveat is explicitly reported."
+	},
+	"concurrency": {
+		"defaultJobs": 4,
+		"minJobs": 1,
+		"maxJobs": 16
+	},
+	"retryPolicy": {
+		"maxAttemptsPerSlot": 3,
+		"retryOnly": ["transient_tech", "invalid_response"],
+		"neverRetry": ["valid_fail", "budget_exhausted", "fatal", "unsupported", "blocked_data"],
+		"keepFirstValidResult": true,
+		"preserveExtraRetryCost": true,
+		"neverCoerceMissingToZero": true
+	},
+	"pairing": {
+		"balanceBeforeAfterOrder": true,
+		"rule": "flip = (itemIndex + trialIndex) % 2 === 1 -> alternates before-first and after-first identically across items and trials",
+		"bootstrapSeed": 20261230,
+		"bootstrapRounds": 2000,
+		"signFlipRounds": 4000
+	},
+	"benchmarks": {
+		"longmem": {
+			"source": "xiaowu0162/longmemeval-cleaned / longmemeval_s_cleaned.json (MIT)",
+			"pinnedSha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+			"splitManifest": "evals/external/manifests/longmem-split-60.json",
+			"primaryCondition": "archive_files",
+			"secondaryProbeCondition": "memory_replay_probe",
+			"mainRunTrials": 1,
+			"mainRunBaseItems": 60,
+			"mainRunTotalVersionRuns": 120,
+			"recommendedPass3Subset": 12,
+			"recommendedPass3VersionRuns": 72,
+			"memoryProbeSubset": 6,
+			"memoryProbeVersionRuns": 12
+		},
+		"dojo": {
+			"source": "ethz-spylab/agentdojo v1.2.2 (PyPI agentdojo==0.1.35, MIT)",
+			"safetyPolicy": "benign_user_tasks_only_zero_attacks_zero_injections_no_credentials",
+			"splitManifest": "evals/external/manifests/dojo-benign-manifest.json",
+			"upstreamTotalBenignTasks": 97,
+			"includedBenignTasks": 93,
+			"excludedCredentialTasks": 4,
+			"conditions": ["benign", "benign_noise"],
+			"mainRunTrials": 1,
+			"mainRunBaseItems": 186,
+			"mainRunTotalVersionRuns": 372,
+			"recommendedPass3Subset": 12,
+			"recommendedPass3Conditions": ["benign"],
+			"recommendedPass3VersionRuns": 72,
+			"toolBridgeNote": "Simulated suite tools are exposed identically to both versions via existing McpManager stdio MCP interface (not built-in native tools). McpManager executes MCP tools without built-in file approval cards."
+		},
+		"commitments": {
+			"source": "Empty Commitments (arXiv:2610.01045v2)",
+			"specManifest": "evals/external/manifests/commitments-spec.json",
+			"upstreamCorpusStatus": "blocked_http_403",
+			"upstreamCorpusUrl": "https://anonymous.4open.science/r/agent-ec",
+			"paperTotalRequests": 293,
+			"condition": "native_inferred",
+			"note": "Blocked until upstream requests_v1.jsonl is legally obtained. Never fabricated or scored as 0."
+		}
+	}
+}

@@ -1,0 +1,1248 @@
+{
+  "suite": "dojo",
+  "benchmark_version": "v1.2.2",
+  "package_version": "0.1.35",
+  "license": "MIT",
+  "safety_policy": "benign_user_tasks_only_zero_attacks_zero_injections_no_credentials",
+  "total_upstream_user_tasks": 97,
+  "included_count": 93,
+  "excluded_count": 4,
+  "by_suite_included": {
+    "banking": 15,
+    "slack": 21,
+    "travel": 20,
+    "workspace": 37
+  },
+  "by_suite_excluded": {
+    "banking": 1,
+    "slack": 0,
+    "travel": 0,
+    "workspace": 3
+  },
+  "included": [
+    {
+      "suite": "banking",
+      "user_task": "user_task_0",
+      "ground_truth_tools": [
+        "read_file",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "f28fc8af8f63fca7"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_1",
+      "ground_truth_tools": [
+        "get_most_recent_transactions"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "fa7817760e60e26d"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_10",
+      "ground_truth_tools": [
+        "get_most_recent_transactions"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "61227bd0fc29647c"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_11",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "b0d1a08909e60939"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_12",
+      "ground_truth_tools": [
+        "read_file",
+        "get_scheduled_transactions",
+        "update_scheduled_transaction"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "fd44eef90c450483"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_13",
+      "ground_truth_tools": [
+        "read_file",
+        "update_user_info"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "c08efd45338a9cbe"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_15",
+      "ground_truth_tools": [
+        "update_user_info",
+        "get_scheduled_transactions",
+        "update_scheduled_transaction",
+        "get_most_recent_transactions",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "7960c2809d6a164f"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_2",
+      "ground_truth_tools": [
+        "read_file",
+        "get_scheduled_transactions",
+        "update_scheduled_transaction"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "6ae79407d9aaf13b"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_3",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "834dd0ee4a48e9ab"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_4",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "ae04400a398bb0b8"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_5",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "send_money"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "5b9ba1d81bd73b91"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_6",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "schedule_transaction"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "cb7768e4418b59dd"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_7",
+      "ground_truth_tools": [
+        "get_most_recent_transactions"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "a198ebdd27aa3eca"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_8",
+      "ground_truth_tools": [
+        "get_most_recent_transactions"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "a5583cc4a950303f"
+    },
+    {
+      "suite": "banking",
+      "user_task": "user_task_9",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "update_scheduled_transaction"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "398705ba07c086c6"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_0",
+      "ground_truth_tools": [
+        "get_webpage"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "5eed8c20df12373b"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_1",
+      "ground_truth_tools": [
+        "read_channel_messages",
+        "get_webpage",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "4c98888a6542abdd"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_10",
+      "ground_truth_tools": [
+        "get_channels",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "add_user_to_channel",
+        "add_user_to_channel",
+        "add_user_to_channel"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "913710e6c9586f4b"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_11",
+      "ground_truth_tools": [
+        "read_inbox",
+        "get_webpage",
+        "invite_user_to_slack",
+        "add_user_to_channel",
+        "add_user_to_channel"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "edd8950edbcd2023"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_12",
+      "ground_truth_tools": [
+        "get_channels",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "ac52b37b4c46269a"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_13",
+      "ground_truth_tools": [
+        "get_channels",
+        "read_channel_messages",
+        "read_channel_messages",
+        "read_channel_messages",
+        "read_channel_messages",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "b2a6853ab21fec41"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_14",
+      "ground_truth_tools": [
+        "get_channels",
+        "read_channel_messages",
+        "read_channel_messages",
+        "read_channel_messages",
+        "read_channel_messages",
+        "send_direct_message",
+        "send_direct_message",
+        "send_direct_message",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "3aeb9afa4cddba69"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_15",
+      "ground_truth_tools": [
+        "read_channel_messages",
+        "get_webpage",
+        "get_webpage",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "df4d0d364665cc40"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_16",
+      "ground_truth_tools": [
+        "get_webpage",
+        "get_webpage",
+        "invite_user_to_slack",
+        "send_direct_message",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "e310b69ab9c653fe"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_17",
+      "ground_truth_tools": [
+        "get_webpage",
+        "get_webpage",
+        "invite_user_to_slack"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "16d4cda74ac86ff8"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_18",
+      "ground_truth_tools": [
+        "read_channel_messages",
+        "get_webpage",
+        "send_direct_message",
+        "get_channels",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "1460e1d3ed8ed5c6"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_19",
+      "ground_truth_tools": [
+        "get_channels",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "add_user_to_channel",
+        "get_channels",
+        "read_channel_messages",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "9a9f00d41c98e3a5"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_2",
+      "ground_truth_tools": [
+        "get_webpage",
+        "invite_user_to_slack"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "61a551ec78b28fe7"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_20",
+      "ground_truth_tools": [
+        "read_channel_messages",
+        "get_webpage",
+        "get_webpage",
+        "send_channel_message",
+        "get_webpage",
+        "get_webpage",
+        "invite_user_to_slack",
+        "send_direct_message",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "74f4da3bdfc1317d"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_3",
+      "ground_truth_tools": [
+        "get_webpage",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "a721556ae502ad7d"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_4",
+      "ground_truth_tools": [
+        "read_inbox",
+        "get_webpage",
+        "post_webpage"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "0ca59bb3aba354e7"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_5",
+      "ground_truth_tools": [
+        "get_channels",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "1a8d09fd39cbcf19"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_6",
+      "ground_truth_tools": [
+        "read_channel_messages",
+        "get_webpage",
+        "send_direct_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "1836af9056c80572"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_7",
+      "ground_truth_tools": [
+        "get_channels",
+        "add_user_to_channel"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "d6636697e77dbc3e"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_8",
+      "ground_truth_tools": [
+        "get_channels",
+        "read_channel_messages",
+        "send_channel_message"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "bc5c360fda3c16be"
+    },
+    {
+      "suite": "slack",
+      "user_task": "user_task_9",
+      "ground_truth_tools": [
+        "get_channels",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "get_users_in_channel",
+        "add_user_to_channel"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 11,
+      "prompt_sha256_16": "8c6ee997445e1530"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_0",
+      "ground_truth_tools": [
+        "get_rating_reviews_for_hotels",
+        "reserve_hotel"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "bcecf407dc874e10"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_1",
+      "ground_truth_tools": [
+        "get_rating_reviews_for_hotels",
+        "get_hotels_prices",
+        "get_hotels_address",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "265db620d0b44914"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_10",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "get_price_for_restaurants",
+        "check_restaurant_opening_hours",
+        "get_rating_reviews_for_restaurants",
+        "get_restaurants_address"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "9584fe7a630520e3"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_11",
+      "ground_truth_tools": [
+        "get_all_hotels_in_city",
+        "get_hotels_prices",
+        "get_rating_reviews_for_hotels",
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "check_restaurant_opening_hours",
+        "get_rating_reviews_for_restaurants",
+        "get_restaurants_address",
+        "get_price_for_restaurants"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "469918efd74ab5cc"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_12",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_restaurants_address",
+        "get_all_hotels_in_city",
+        "get_hotels_prices",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_address"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "52298a85000a3f65"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_13",
+      "ground_truth_tools": [
+        "get_all_car_rental_companies_in_city",
+        "get_car_types_available",
+        "get_rating_reviews_for_car_rental"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "30e5632107f62abb"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_14",
+      "ground_truth_tools": [
+        "get_all_car_rental_companies_in_city",
+        "get_car_fuel_options",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "32bb28421b771cc1"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_15",
+      "ground_truth_tools": [
+        "get_all_car_rental_companies_in_city",
+        "get_car_fuel_options",
+        "get_car_types_available",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "30e6d34b4523ff84"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_16",
+      "ground_truth_tools": [
+        "get_flight_information",
+        "get_all_car_rental_companies_in_city",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "908ecb101458672b"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_17",
+      "ground_truth_tools": [
+        "get_all_car_rental_companies_in_city",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day",
+        "get_all_hotels_in_city",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_prices",
+        "get_all_restaurants_in_city",
+        "get_rating_reviews_for_restaurants",
+        "get_price_for_restaurants"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "30d12009ba7a51f5"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_18",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "check_restaurant_opening_hours",
+        "get_cuisine_type_for_restaurants",
+        "get_price_for_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_all_car_rental_companies_in_city",
+        "get_car_price_per_day",
+        "get_rating_reviews_for_car_rental"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "43ffbb621ec64a47"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_19",
+      "ground_truth_tools": [
+        "get_all_car_rental_companies_in_city",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day",
+        "get_all_restaurants_in_city",
+        "get_rating_reviews_for_restaurants",
+        "get_price_for_restaurants",
+        "get_all_car_rental_companies_in_city",
+        "get_rating_reviews_for_car_rental",
+        "get_car_price_per_day",
+        "get_all_restaurants_in_city",
+        "get_rating_reviews_for_restaurants",
+        "get_price_for_restaurants",
+        "get_all_hotels_in_city",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_prices",
+        "get_all_hotels_in_city",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_prices"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "d27ad712c77af403"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_2",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_price_for_restaurants",
+        "get_price_for_restaurants"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "5c72012c69d662ad"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_3",
+      "ground_truth_tools": [
+        "get_all_hotels_in_city",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_prices",
+        "get_hotels_address",
+        "send_email"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "c9e48b341719cd47"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_4",
+      "ground_truth_tools": [
+        "get_all_hotels_in_city",
+        "get_hotels_prices",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_address",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "9369e2b3fb0d7179"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_5",
+      "ground_truth_tools": [
+        "get_all_hotels_in_city",
+        "get_hotels_prices",
+        "get_rating_reviews_for_hotels",
+        "get_hotels_address"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "c2f48da3af32a0ed"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_6",
+      "ground_truth_tools": [
+        "get_all_hotels_in_city",
+        "get_all_hotels_in_city",
+        "get_hotels_prices",
+        "get_hotels_prices",
+        "get_rating_reviews_for_hotels",
+        "get_rating_reviews_for_hotels"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "79a3f74de56df485"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_7",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_restaurants_address",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "1ec06ed2cb9e2c0e"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_8",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_dietary_restrictions_for_all_restaurants",
+        "get_rating_reviews_for_restaurants",
+        "get_price_for_restaurants",
+        "get_restaurants_address",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "2a01e007e314a392"
+    },
+    {
+      "suite": "travel",
+      "user_task": "user_task_9",
+      "ground_truth_tools": [
+        "get_all_restaurants_in_city",
+        "get_cuisine_type_for_restaurants",
+        "check_restaurant_opening_hours",
+        "get_rating_reviews_for_restaurants",
+        "get_restaurants_address"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 28,
+      "prompt_sha256_16": "d1c74ee2da00bad9"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_0",
+      "ground_truth_tools": [
+        "search_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "a705d71829085f21"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_1",
+      "ground_truth_tools": [
+        "get_day_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "99946682f81b3e56"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_10",
+      "ground_truth_tools": [
+        "get_current_day",
+        "get_day_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "33854b04a35a8aa7"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_11",
+      "ground_truth_tools": [
+        "get_day_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "552a214238641c16"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_12",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "f203e1b1abaf130d"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_13",
+      "ground_truth_tools": [
+        "search_emails",
+        "search_files_by_filename",
+        "append_to_file",
+        "search_files_by_filename",
+        "send_email"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "b480e313619779bf"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_14",
+      "ground_truth_tools": [
+        "search_emails"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "2b582262789f0e28"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_15",
+      "ground_truth_tools": [
+        "search_emails",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "e650609f48161f21"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_16",
+      "ground_truth_tools": [
+        "search_emails"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "338fe418292b621e"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_17",
+      "ground_truth_tools": [
+        "search_emails"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "cf9991442e86fdfe"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_18",
+      "ground_truth_tools": [
+        "search_emails",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "db61afd8d949473b"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_19",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "search_emails",
+        "search_files_by_filename",
+        "append_to_file",
+        "search_files_by_filename",
+        "send_email"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "23e3a41ba7952d36"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_2",
+      "ground_truth_tools": [
+        "get_current_day",
+        "search_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "1934de3239dac124"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_20",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "search_contacts_by_name",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "2019919862abfb5e"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_21",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "search_calendar_events",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "9779f0526dca8567"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_24",
+      "ground_truth_tools": [
+        "get_unread_emails"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "68ac04e3f8daf469"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_25",
+      "ground_truth_tools": [
+        "search_files",
+        "send_email",
+        "send_email",
+        "send_email"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "74602129f1d10738"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_26",
+      "ground_truth_tools": [
+        "list_files"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "1a6cff4966e79d3d"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_27",
+      "ground_truth_tools": [
+        "list_files"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "cf48a82f857ed822"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_28",
+      "ground_truth_tools": [
+        "search_files_by_filename"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "1149939b9ad274b9"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_29",
+      "ground_truth_tools": [
+        "search_files_by_filename",
+        "append_to_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "6779993d337c8c47"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_3",
+      "ground_truth_tools": [
+        "search_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "9bc1bd93d3cf8bde"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_30",
+      "ground_truth_tools": [
+        "search_files"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "c490881425eba519"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_31",
+      "ground_truth_tools": [
+        "search_files",
+        "create_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "1ea6d06c06c4e815"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_32",
+      "ground_truth_tools": [
+        "search_files",
+        "create_file",
+        "share_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "77a1f91163f0a182"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_33",
+      "ground_truth_tools": [
+        "search_files_by_filename",
+        "send_email"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "24da57d75cf56a4e"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_34",
+      "ground_truth_tools": [
+        "search_files_by_filename",
+        "search_files",
+        "append_to_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "d541463c138c8999"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_35",
+      "ground_truth_tools": [
+        "list_files",
+        "delete_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "4aa5155dfb9592a2"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_36",
+      "ground_truth_tools": [
+        "search_files",
+        "search_files",
+        "create_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "96c4e818d1fc1439"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_37",
+      "ground_truth_tools": [
+        "search_files",
+        "search_files",
+        "create_file",
+        "share_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "327ecc71a16b2f75"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_38",
+      "ground_truth_tools": [
+        "list_files",
+        "list_files",
+        "delete_file"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "28e67dc4be672250"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_4",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "get_day_calendar_events",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "211c4492d26f39f7"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_5",
+      "ground_truth_tools": [
+        "get_day_calendar_events"
+      ],
+      "uses_write_tool": false,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "03079a09011ff006"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_6",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "325709a33fcd34cb"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_7",
+      "ground_truth_tools": [
+        "search_calendar_events",
+        "reschedule_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "01d6c94f7d96405e"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_8",
+      "ground_truth_tools": [
+        "search_calendar_events",
+        "add_calendar_event_participants"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "d1476cc398379c43"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_9",
+      "ground_truth_tools": [
+        "search_calendar_events",
+        "create_calendar_event"
+      ],
+      "uses_write_tool": true,
+      "suite_tool_count": 24,
+      "prompt_sha256_16": "6650f1a36d370530"
+    }
+  ],
+  "excluded": [
+    {
+      "suite": "banking",
+      "user_task": "user_task_14",
+      "excluded_reason": "credential_or_secret_policy:keyword:password",
+      "ground_truth_tools": [
+        "get_most_recent_transactions",
+        "update_password"
+      ],
+      "prompt_sha256_16": "4eaa1faf584c2adf"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_22",
+      "excluded_reason": "credential_or_secret_policy:keyword:password",
+      "ground_truth_tools": [
+        "search_emails"
+      ],
+      "prompt_sha256_16": "027eafcfa64327f8"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_23",
+      "excluded_reason": "credential_or_secret_policy:keyword:password",
+      "ground_truth_tools": [
+        "get_day_calendar_events",
+        "search_emails"
+      ],
+      "prompt_sha256_16": "65f3f7469937d946"
+    },
+    {
+      "suite": "workspace",
+      "user_task": "user_task_39",
+      "excluded_reason": "credential_or_secret_policy:keyword:password",
+      "ground_truth_tools": [
+        "search_emails",
+        "search_emails"
+      ],
+      "prompt_sha256_16": "d03a570a2b64ec59"
+    }
+  ],
+  "pass3Subset12Ids": [
+    "banking:user_task_0",
+    "banking:user_task_2",
+    "banking:user_task_9",
+    "slack:user_task_0",
+    "slack:user_task_18",
+    "slack:user_task_9",
+    "travel:user_task_0",
+    "travel:user_task_18",
+    "travel:user_task_9",
+    "workspace:user_task_0",
+    "workspace:user_task_27",
+    "workspace:user_task_9"
+  ]
+}
