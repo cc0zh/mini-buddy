@@ -198,7 +198,7 @@ export class DesktopController {
 						title: ev.type === "run.waiting_approval" ? "需要你确认文件改动" : "需要你回答问题",
 						body: `${taskTitle}，点击回到对应对话处理`,
 					});
-				} else if (ev.type === "run.failed") {
+				} else if (ev.type === "run.failed" || ev.type === "run.limit_reached") {
 					const sess = handle.runtime.getSession(ev.sessionId);
 					const run = ev.runId ? handle.runtime.getRun(ev.sessionId, ev.runId) : undefined;
 					if (run?.triggerChainId === undefined) {
@@ -212,7 +212,7 @@ export class DesktopController {
 							kind: "error",
 							sessionId: rootSessionId,
 							...(sess?.role === "worker" ? { workerSessionId: sess.id } : {}),
-							title: "任务未能完成",
+							title: ev.type === "run.limit_reached" ? "任务已达执行上限" : "任务未能完成",
 							body: `${taskTitle}，点击查看详情`,
 						});
 					}

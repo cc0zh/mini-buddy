@@ -746,11 +746,10 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			if (run?.resultText) {
 				console.log(`\n[secretary] ${run.resultText}\n`);
 			}
-		} else if (ev.type === "run.failed" && ev.sessionId === secretary.id) {
+		} else if ((ev.type === "run.failed" || ev.type === "run.limit_reached") && ev.sessionId === secretary.id) {
 			const run = ev.runId ? runtime.getRun(secretary.id, ev.runId) : undefined;
-			console.error(
-				`\n[secretary:failed] ${run?.errorSummary ?? String(ev.payload.errorSummary ?? "Run failed.")}\n`,
-			);
+			const tag = ev.type === "run.limit_reached" ? "secretary:limit_reached" : "secretary:failed";
+			console.error(`\n[${tag}] ${run?.errorSummary ?? String(ev.payload.errorSummary ?? "Run failed.")}\n`);
 			if (run?.resultText) {
 				console.error(`[secretary:truncated_partial] ${run.resultText}\n`);
 			}
@@ -778,12 +777,18 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			(ev.type === "run.started" ||
 				ev.type === "run.completed" ||
 				ev.type === "run.failed" ||
+				ev.type === "run.limit_reached" ||
 				ev.type === "run.cancelled" ||
 				ev.type === "run.waiting_input") &&
 			ev.sessionId !== secretary.id
 		) {
 			const childRun = ev.runId ? runtime.getRun(ev.sessionId, ev.runId) : undefined;
-			if (childRun?.triggerChainId !== undefined && ev.type !== "run.failed" && ev.type !== "run.waiting_input") {
+			if (
+				childRun?.triggerChainId !== undefined &&
+				ev.type !== "run.failed" &&
+				ev.type !== "run.limit_reached" &&
+				ev.type !== "run.waiting_input"
+			) {
 				return;
 			}
 			console.error(`[worker ${ev.sessionId}] ${ev.type}${ev.runId ? ` (${ev.runId})` : ""}`);

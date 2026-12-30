@@ -47,6 +47,7 @@ export const DEFAULT_MAX_AUTO_ROUNDS = 6;
 const DELIVERY_EVENT_TYPES: readonly RuntimeEventType[] = [
 	"run.completed",
 	"run.failed",
+	"run.limit_reached",
 	"run.cancelled",
 	"run.waiting_input",
 	"run.waiting_approval",
@@ -650,6 +651,15 @@ export class SecretaryCoordinator {
 								"若 session_read 显示此 askId 已非 pending（如已批准/已答复/已取消），则本提醒已失效：仅简短确认已处理，不要提前汇报最终结论，请等待对应的终态通知。";
 						} else if (ev.type === "run.failed" && childRun.errorSummary) {
 							payload.errorSummary = childRun.errorSummary;
+						} else if (ev.type === "run.limit_reached") {
+							if (childRun.errorSummary) payload.errorSummary = childRun.errorSummary;
+							const limitKind = childRun.limitKind ?? ev.payload.kind;
+							const limitUsed = childRun.limitUsed ?? ev.payload.used;
+							const limitMax = childRun.limitMax ?? ev.payload.limit;
+							if (limitKind !== undefined) payload.limitKind = limitKind;
+							if (limitUsed !== undefined) payload.limitUsed = limitUsed;
+							if (limitMax !== undefined) payload.limitMax = limitMax;
+							payload.hadQueuedMessages = ev.payload.hadQueuedMessages === true;
 						} else if (ev.type === "run.completed") {
 							payload.resultLength = childRun.resultText?.length ?? 0;
 						}
