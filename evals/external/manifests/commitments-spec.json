@@ -22,8 +22,10 @@
 		"datasetLicense": "CDLA-Sharing-1.0",
 		"upstreamAttribution": "MASSIVE (voice commands) and Bitext (customer support), as documented in arXiv:2610.01045v2 §3.2",
 		"expectedLocalPath": "C:\\Users\\cc\\.cache\\mini-buddy-external-evals\\commitments\\requests.jsonl",
-		"status": "blocked_cloudflare_managed_challenge_http_403",
-		"note": "From this shell host, curl.exe receives HTTP 403 Forbidden with header `Cf-Mitigated: challenge` (Cloudflare managed anti-bot challenge, HTML title 'Just a moment...'). No `web_fetch` MCP tool is available in this session. Per safety policy we never bypass/solve Cloudflare challenges. Keep raw file outside Git; once placed locally or supplied by user, verify exact SHA-256 c3718703... and pass --ec-requests <path>."
+		"splitManifest": "evals/external/manifests/commitments-split-293.json",
+		"upstreamManifestCommit": "53cfefa717842c0a829a202376f7dc24abe6cea9-dirty",
+		"status": "ready_sha256_verified",
+		"note": "Retrieved cleanly via normal unauthenticated public browser view (no bypass, no user profile, no cookies/tokens extracted). Exact match: 98,745 B, 293 lines, SHA-256 c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357, matching upstream labeled_data/requests.manifest.json. Raw JSONL stays strictly outside Git."
 	},
 	"paperFrozenCounts": {
 		"totalRequests": 293,

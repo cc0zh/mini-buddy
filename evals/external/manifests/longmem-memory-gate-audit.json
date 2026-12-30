@@ -1,0 +1,54 @@
+{
+	"suite": "longmem",
+	"auditType": "offline_native_memory_admission_gate",
+	"method": "Invoked unmodified src/memory/evidence.ts (resolveMemoryEvidence + hasSubstantiveTargetContent) from both frozen snapshots directly over all raw non-empty user-role messages (zero text rewriting, zero gold labels, zero LLM calls). Messages >240 chars were sliced to 240 chars strictly matching memory_write tool schema maxLength.",
+	"commits": {
+		"before": "ea33354b27407874b1f141a936cfdf496fbc39d8",
+		"after": "92af4d4eb6eff6578ca34f6a27a049ef5b6d2e5e"
+	},
+	"probe6": {
+		"items": 6,
+		"sessions": 280,
+		"totalChars": 2920695,
+		"totalMessages": 2963,
+		"userMessagesTested": 1469,
+		"userMessagesOver240Chars": 461,
+		"pairedLiveReplayTurnsAvoided": 560,
+		"before": {
+			"admitted": 0,
+			"rejected": 1469,
+			"codes": {
+				"USER_EVIDENCE_TARGET_MISMATCH": 1460,
+				"USER_EVIDENCE_MISMATCH": 9
+			}
+		},
+		"after": {
+			"admitted": 0,
+			"rejected": 1469,
+			"codes": {
+				"USER_EVIDENCE_TARGET_MISMATCH": 1460,
+				"USER_EVIDENCE_MISMATCH": 9
+			}
+		},
+		"perItem": [
+			{ "id": "184da446", "type": "knowledge-update", "sessions": 42, "userMsgs": 234, "gt240Chars": 86, "admitted": 0, "rejected": 234, "note": "All rejected by Chinese intent regex gate" },
+			{ "id": "gpt4_21adecb5", "type": "temporal-reasoning", "sessions": 52, "userMsgs": 253, "gt240Chars": 89, "admitted": 0, "rejected": 253, "note": "252 target mismatch, 1 verbatim/length mismatch" },
+			{ "id": "352ab8bd", "type": "single-session-assistant", "sessions": 49, "userMsgs": 269, "gt240Chars": 59, "admitted": 0, "rejected": 269, "note": "Structurally N/A: assistant prose cannot enter MemoryStore" },
+			{ "id": "fca70973", "type": "single-session-preference", "sessions": 45, "userMsgs": 220, "gt240Chars": 60, "admitted": 0, "rejected": 220, "note": "All rejected by Chinese intent regex gate" },
+			{ "id": "gpt4_7fce9456", "type": "multi-session", "sessions": 44, "userMsgs": 244, "gt240Chars": 90, "admitted": 0, "rejected": 244, "note": "All rejected by Chinese intent regex gate" },
+			{ "id": "726462e0", "type": "single-session-user", "sessions": 48, "userMsgs": 249, "gt240Chars": 77, "admitted": 0, "rejected": 249, "note": "242 target mismatch, 7 verbatim/length mismatch" }
+		]
+	},
+	"full60": {
+		"items": 60,
+		"userMessagesTested": 14355,
+		"userMessagesOver240Chars": 4531,
+		"admitted": 0,
+		"rejected": 14355,
+		"codes": {
+			"USER_EVIDENCE_TARGET_MISMATCH": 14333,
+			"USER_EVIDENCE_MISMATCH": 22
+		}
+	},
+	"conclusion": "Unmodified mini-buddy MemoryStore admits 0.00% of raw English LongMemEval-S user turns on both frozen versions (identical src/memory/ code). Therefore spending 560+ live LLM replays on memory_replay_probe would not exercise cross-session recall. Report archive_files explicitly as native Worker file-archive reading, NOT automatic cross-session memory extraction."
+}

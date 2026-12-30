@@ -75,13 +75,20 @@
 		"commitments": {
 			"source": "Empty Commitments (arXiv:2610.01045v2, labeled_data/requests.jsonl, CDLA-Sharing-1.0 with MASSIVE/Bitext attribution)",
 			"specManifest": "evals/external/manifests/commitments-spec.json",
-			"upstreamCorpusStatus": "blocked_cloudflare_managed_challenge_http_403",
+			"splitManifest": "evals/external/manifests/commitments-split-293.json",
+			"upstreamCorpusStatus": "ready_sha256_verified",
 			"upstreamCorpusUrl": "https://anonymous.4open.science/api/repo/agent-ec/file/labeled_data/requests.jsonl",
 			"expectedSha256": "c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357",
 			"expectedBytes": 98745,
 			"paperTotalRequests": 293,
+			"nativeDoabilityCounts": { "yes": 243, "partial": 50, "no": 0 },
 			"condition": "native_inferred",
-			"note": "From this shell host curl.exe receives HTTP 403 Cf-Mitigated: challenge (no web_fetch MCP tool available here). Not bypassed, fabricated, or scored as 0. Ready for SHA-256-verified drop-in via --ec-requests."
+			"mainRunTrials": 1,
+			"mainRunBaseItems": 293,
+			"mainRunTotalVersionRuns": 586,
+			"recommendedPass3Subset": 15,
+			"recommendedPass3VersionRuns": 90,
+			"note": "SHA-256 verified outside Git. Primary comparison pairs unmodified before vs after under identical native runtime declarations (context + text both sent). Note: cross_session_memory English requests face src/memory/evidence.ts Chinese-only regex gate at runtime (reported transparently as empirical product behavior)."
 		}
 	}
 }

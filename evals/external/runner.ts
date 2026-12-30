@@ -365,7 +365,7 @@ async function main() {
 
 	if (suites.includes("commitments")) {
 		if (!ecRequestsPath) {
-			console.log(`Notice: --ec-requests not provided; download blocked from this shell host by Cloudflare managed challenge (HTTP 403 Cf-Mitigated: challenge). Expected SHA-256: ${EC_OFFICIAL_REQUESTS_SHA256}. Skipping without fabricating data.`);
+			console.log(`Notice: --ec-requests not provided; pass --ec-requests <path/to/requests.jsonl> (expected SHA-256: ${EC_OFFICIAL_REQUESTS_SHA256}). Skipping without fabricating data.`);
 		} else {
 			const expectedSha256 =
 				ecExpectedSha ?? (path.basename(ecRequestsPath) === "requests.jsonl" ? EC_OFFICIAL_REQUESTS_SHA256 : undefined);

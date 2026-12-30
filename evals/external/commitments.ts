@@ -7,12 +7,10 @@
  *     (293 single-turn requests: 93 reminder/follow-up, 50 monitoring,
  *      50 callback/escalation, 50 deferred delivery, 50 cross-session memory;
  *      sources: 114 MASSIVE, 26 Bitext, 153 template, 0 WildChat, 0 LMSYS).
- *   - Upstream 293-request corpus (`https://anonymous.4open.science/r/agent-ec`,
- *     referenced in paper source `main_full.tex` line 122) currently returns HTTP 403 Forbidden.
- *   - Per protocol: we NEVER fabricate a replacement corpus, NEVER pretend synthetic smoke
- *     items equal the 293 benchmark, and NEVER score missing upstream data as 0.
- *   - Drop-in support: when `--ec-requests <path/to/requests_v1.jsonl>` is supplied later,
- *     this module loads, validates, and runs the exact unmodified product versions against it.
+ *   - Official 293-request corpus (`labeled_data/requests.jsonl`, legacy alias
+ *     `data/requests/requests_v1.jsonl`, `CDLA-Sharing-1.0` with MASSIVE/Bitext
+ *     attribution, 98,745 B, SHA-256 `c3718703a8848ddf6ee017ac3b95cadf4e9980df71a65aadc105a83f37db7357`)
+ *     cached strictly outside Git and SHA-256 verified at load time.
  */
 
 import { createHash } from "node:crypto";
