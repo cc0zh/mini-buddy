@@ -41,11 +41,18 @@ export interface FileListEntry {
 	disambiguatePath?: string;
 }
 
+export interface FileListWritableRootSummary {
+	label: string;
+	state: "empty" | "non-empty" | "not-fully-scanned" | "outside-scope";
+	visibleEntries?: number;
+}
+
 export interface FileListDetails {
 	ok: boolean;
 	code?: string;
 	entries?: FileListEntry[];
 	truncated?: boolean;
+	writableRoots?: FileListWritableRootSummary[];
 }
 
 export interface FileWriteDetails {
@@ -221,7 +228,34 @@ export interface FileListToolOptions {
 
 export function createFileListTool(options: FileListToolOptions): AgentTool<any, FileListDetails> {
 	const readOnlyResolved = resolveAllowedRoots(options.readRoots);
-	const writeResolved = resolveAllowedRoots(options.writeRoots ?? []);
+	const writeResolvedRaw = resolveAllowedRoots(options.writeRoots ?? []);
+	const writeResolved: string[] = [];
+	const writeSeen = new Set<string>();
+	for (const r of writeResolvedRaw) {
+		const k = compareKey(r);
+		if (!writeSeen.has(k)) {
+			writeSeen.add(k);
+			writeResolved.push(r);
+		}
+	}
+	const writeBaseCounts = new Map<string, number>();
+	for (const r of writeResolved) {
+		const base = path.basename(r);
+		writeBaseCounts.set(base, (writeBaseCounts.get(base) ?? 0) + 1);
+	}
+	const writeBaseSeen = new Map<string, number>();
+	const writeRootLabels = new Map<string, string>();
+	for (const r of writeResolved) {
+		const base = path.basename(r);
+		const total = writeBaseCounts.get(base) ?? 1;
+		if (total > 1) {
+			const idx = (writeBaseSeen.get(base) ?? 0) + 1;
+			writeBaseSeen.set(base, idx);
+			writeRootLabels.set(compareKey(r), `${base}#${idx}`);
+		} else {
+			writeRootLabels.set(compareKey(r), base);
+		}
+	}
 	const allRoots: string[] = [];
 	const seen = new Set<string>();
 	for (const r of [...readOnlyResolved, ...writeResolved]) {
@@ -287,11 +321,16 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 
 			const internalEntries: Array<FileListEntry & { actualPath: string }> = [];
 			const seenRealPaths = new Set<string>();
+			const fullyScannedWriteRoots = new Set<string>();
+			const visibleByWriteRoot = new Map<string, number>();
+			const requestedIsRoot = requested === "." || requested === "./" || requested === ".\\";
 			let truncated = false;
 			for (const dir of targetDirs) {
 				if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
 				const dirRoot = findMostSpecificRoot(dir, allRoots, true);
 				if (!dirRoot) continue;
+				const dirWriteKey = compareKey(dir);
+				const dirIsWriteRoot = writeSeen.has(dirWriteKey);
 				let dirents: Dirent[];
 				try {
 					dirents = await fs.readdir(dir, { withFileTypes: true });
@@ -299,6 +338,7 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 					return errorResult("Unable to list the requested directory.", "READ_ERROR");
 				}
 				dirents.sort((a, b) => a.name.localeCompare(b.name));
+				let hitCapInDir = false;
 				for (const d of dirents) {
 					if (isSensitiveSegmentName(d.name, d.isDirectory())) continue;
 					const fullPath = path.join(dir, d.name);
@@ -336,10 +376,14 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 					}
 					if (internalEntries.length >= cap) {
 						truncated = true;
+						hitCapInDir = true;
 						break;
 					}
 					// Access label matches actual write authorization: inside ANY granted write root (including root itself for dir).
 					const isWritable = findMostSpecificRoot(realEntry, writeResolved, kind === "dir") !== undefined;
+					if (dirIsWriteRoot) {
+						visibleByWriteRoot.set(dirWriteKey, (visibleByWriteRoot.get(dirWriteKey) ?? 0) + 1);
+					}
 					const access: "read-only" | "read-write" = isWritable ? "read-write" : "read-only";
 					const displayRoot = findMostSpecificRoot(realEntry, allRoots, kind === "dir") ?? dirRoot;
 					const rootLabel = path.basename(displayRoot);
@@ -352,6 +396,9 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 						actualPath: realEntry,
 						...(sizeBytes !== undefined ? { sizeBytes } : {}),
 					});
+				}
+				if (dirIsWriteRoot && !hitCapInDir) {
+					fullyScannedWriteRoots.add(dirWriteKey);
 				}
 				if (truncated) break;
 			}
@@ -367,7 +414,55 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 				...((counts.get(compareKey(e.path)) ?? 0) > 1 ? { disambiguatePath: actualPath } : {}),
 			}));
 
-			const header = `[file_list] entries=${rawEntries.length} truncated=${truncated}`;
+			const writableRootsSummary: FileListWritableRootSummary[] = writeResolved.map((r) => {
+				const k = compareKey(r);
+				const label = writeRootLabels.get(k) ?? path.basename(r);
+				if (!requestedIsRoot) {
+					const targetInRoot =
+						targetDirs.length === 1 && findMostSpecificRoot(targetDirs[0], [r], true) !== undefined;
+					if (!targetInRoot) {
+						return { label, state: "outside-scope" };
+					}
+					if (truncated) {
+						return { label, state: "not-fully-scanned", visibleEntries: rawEntries.length };
+					}
+					return rawEntries.length === 0
+						? { label, state: "empty", visibleEntries: 0 }
+						: { label, state: "non-empty", visibleEntries: rawEntries.length };
+				}
+				if (!fullyScannedWriteRoots.has(k)) {
+					return { label, state: "not-fully-scanned" };
+				}
+				const count = visibleByWriteRoot.get(k) ?? 0;
+				return count === 0
+					? { label, state: "empty", visibleEntries: 0 }
+					: { label, state: "non-empty", visibleEntries: count };
+			});
+
+			let writableHeader: string;
+			if (writeResolved.length === 0) {
+				writableHeader = "writableRoots=0 (no writable directory granted; read-only only)";
+			} else if (requestedIsRoot) {
+				const desc = writableRootsSummary.map((w) => {
+					if (w.state === "empty") return `${w.label}:empty`;
+					if (w.state === "non-empty") return `${w.label}:${w.visibleEntries} visible`;
+					return `${w.label}:not-fully-scanned`;
+				});
+				writableHeader = `writableRoots=${writeResolved.length} (writable=${desc.join(", ")}; writes require approval and refuse overwrite)`;
+			} else {
+				const targetIsWritable =
+					targetDirs.length === 1 && findMostSpecificRoot(targetDirs[0], writeResolved, true) !== undefined;
+				const scopeDesc = targetIsWritable
+					? truncated
+						? "read-write,not-fully-scanned"
+						: rawEntries.length === 0
+							? "read-write,empty"
+							: `read-write,${rawEntries.length} visible`
+					: "read-only; writable root(s) outside current path";
+				writableHeader = `writableRoots=${writeResolved.length} (scope=${scopeDesc}; writes require approval and refuse overwrite)`;
+			}
+
+			const header = `[file_list] entries=${rawEntries.length} truncated=${truncated} ${writableHeader}`;
 			const lines = rawEntries.map((e) => {
 				const size = e.sizeBytes !== undefined ? ` (${e.sizeBytes}B)` : "";
 				const dis = e.disambiguatePath ? ` path=${e.disambiguatePath}` : "";
@@ -377,7 +472,7 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 				content: [
 					{ type: "text", text: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(empty)` },
 				],
-				details: { ok: true, entries: rawEntries, truncated },
+				details: { ok: true, entries: rawEntries, truncated, writableRoots: writableRootsSummary },
 			};
 		},
 	};
