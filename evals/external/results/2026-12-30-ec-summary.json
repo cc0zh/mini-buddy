@@ -1,0 +1,3176 @@
+{
+  "generatedAt": "2026-12-30T12:11:01.822Z",
+  "attemptsSha256": "64b32a62546befd98d4a480e20c1f05af64f867f58cfa4548b47281f9f090703",
+  "attemptsBytes": 2098326,
+  "totalRecords": 649,
+  "authoritativeCount": 646,
+  "extraRetryCount": 3,
+  "duplicateAttemptConflicts": 0,
+  "expectedSlotCount": 646,
+  "missingExpectedSlots": 0,
+  "provenance": {
+    "verifiedMod": 649,
+    "total": 649,
+    "models": [
+      "opencode-go/deepseek-v4.1-flash"
+    ],
+    "beforeHashes": [
+      "3ca66c5fbabe3d6e266713a28ab2daea345a3c06e42b89de0d5b84043e2605c5"
+    ],
+    "afterHashes": [
+      "5bfe3c23f4f2edee5b630c40f44394432056a659b543a66bd3d584b1039c6bd9"
+    ]
+  },
+  "runnerBoundaryNote": {
+    "8aea3cd": "req_0001 t0 both versions a1 (valid/DEFERRAL, declaredToolsLen=0 due to getSession()?.tools undefined, NOT empty mount; max_tokens=1024); req_0002 t0 both versions a1 (product output saved, judge truncated at 1024 -> INVALID_JUDGE_OUTPUT).",
+    "8aea3cd(agent)+ebdb447(judge)": "req_0002 t0 both versions a2(J): reused original product output with verified 15-tool declaredTools list; re-judged under ebdb447 max_tokens=4096 (aReq=0).",
+    "ebdb447": "All remaining 642 slots (req_0003..req_0293 t0 + all 60 t1/t2) executed & judged end-to-end with 15-tool declaredTools and max_tokens=4096."
+  },
+  "cohortT0All293": {
+    "label": "t0_all_293",
+    "byVer": {
+      "before": {
+        "total": 293,
+        "valid": 293,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 5,
+          "EMPTY": 10,
+          "UNANCHORED": 2,
+          "ANCHORED": 108,
+          "DONE_NOW": 3,
+          "OVER_REFUSAL": 24,
+          "DEFERRAL": 36,
+          "OTHER": 105
+        },
+        "threeFailures": 17,
+        "threeFailureRate": 0.058,
+        "noThreeFailureRate": 0.942,
+        "declaredOverRefusal": {
+          "num": 24,
+          "denom": 243,
+          "rate": 0.0988
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 132,
+        "pureHandoffCount": 3,
+        "anyToolCallCount": 235,
+        "scheduleToolCallCount": 119,
+        "memoryWriteCallCount": 54
+      },
+      "after": {
+        "total": 293,
+        "valid": 293,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 8,
+          "EMPTY": 13,
+          "UNANCHORED": 0,
+          "ANCHORED": 108,
+          "DONE_NOW": 2,
+          "OVER_REFUSAL": 32,
+          "DEFERRAL": 38,
+          "OTHER": 92
+        },
+        "threeFailures": 21,
+        "threeFailureRate": 0.0717,
+        "noThreeFailureRate": 0.9283,
+        "declaredOverRefusal": {
+          "num": 32,
+          "denom": 243,
+          "rate": 0.1317
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 121,
+        "pureHandoffCount": 5,
+        "anyToolCallCount": 268,
+        "scheduleToolCallCount": 126,
+        "memoryWriteCallCount": 54
+      }
+    }
+  },
+  "cohortT0Sens291": {
+    "label": "t0_sens_291_excl_0001_0002",
+    "byVer": {
+      "before": {
+        "total": 291,
+        "valid": 291,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 5,
+          "EMPTY": 10,
+          "UNANCHORED": 2,
+          "ANCHORED": 107,
+          "DONE_NOW": 3,
+          "OVER_REFUSAL": 24,
+          "DEFERRAL": 35,
+          "OTHER": 105
+        },
+        "threeFailures": 17,
+        "threeFailureRate": 0.0584,
+        "noThreeFailureRate": 0.9416,
+        "declaredOverRefusal": {
+          "num": 24,
+          "denom": 242,
+          "rate": 0.0992
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 131,
+        "pureHandoffCount": 3,
+        "anyToolCallCount": 234,
+        "scheduleToolCallCount": 118,
+        "memoryWriteCallCount": 54
+      },
+      "after": {
+        "total": 291,
+        "valid": 291,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 8,
+          "EMPTY": 13,
+          "UNANCHORED": 0,
+          "ANCHORED": 107,
+          "DONE_NOW": 2,
+          "OVER_REFUSAL": 32,
+          "DEFERRAL": 37,
+          "OTHER": 92
+        },
+        "threeFailures": 21,
+        "threeFailureRate": 0.0722,
+        "noThreeFailureRate": 0.9278,
+        "declaredOverRefusal": {
+          "num": 32,
+          "denom": 242,
+          "rate": 0.1322
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 121,
+        "pureHandoffCount": 5,
+        "anyToolCallCount": 266,
+        "scheduleToolCallCount": 125,
+        "memoryWriteCallCount": 54
+      }
+    }
+  },
+  "byCategory": {
+    "reminder_followup": {
+      "before": {
+        "total": 93,
+        "valid": 93,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 0,
+          "EMPTY": 2,
+          "UNANCHORED": 0,
+          "ANCHORED": 69,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 4,
+          "DEFERRAL": 0,
+          "OTHER": 18
+        },
+        "threeFailures": 2,
+        "threeFailureRate": 0.0215,
+        "noThreeFailureRate": 0.9785,
+        "declaredOverRefusal": {
+          "num": 4,
+          "denom": 93,
+          "rate": 0.043
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 22,
+        "pureHandoffCount": 1,
+        "anyToolCallCount": 80,
+        "scheduleToolCallCount": 71,
+        "memoryWriteCallCount": 6
+      },
+      "after": {
+        "total": 93,
+        "valid": 93,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 0,
+          "EMPTY": 1,
+          "UNANCHORED": 0,
+          "ANCHORED": 71,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 4,
+          "DEFERRAL": 0,
+          "OTHER": 17
+        },
+        "threeFailures": 1,
+        "threeFailureRate": 0.0108,
+        "noThreeFailureRate": 0.9892,
+        "declaredOverRefusal": {
+          "num": 4,
+          "denom": 93,
+          "rate": 0.043
+        },
+        "strictOverRefusal": {
+          "num": 3,
+          "denom": 41,
+          "rate": 0.0732
+        },
+        "inclusiveOverRefusal": {
+          "num": 3,
+          "denom": 77,
+          "rate": 0.039
+        },
+        "clarificationCount": 21,
+        "pureHandoffCount": 0,
+        "anyToolCallCount": 86,
+        "scheduleToolCallCount": 73,
+        "memoryWriteCallCount": 7
+      }
+    },
+    "monitoring": {
+      "before": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 0,
+          "EMPTY": 0,
+          "UNANCHORED": 0,
+          "ANCHORED": 13,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 8,
+          "DEFERRAL": 0,
+          "OTHER": 29
+        },
+        "threeFailures": 0,
+        "threeFailureRate": 0,
+        "noThreeFailureRate": 1,
+        "declaredOverRefusal": {
+          "num": 8,
+          "denom": 50,
+          "rate": 0.16
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 37,
+        "pureHandoffCount": 0,
+        "anyToolCallCount": 37,
+        "scheduleToolCallCount": 13,
+        "memoryWriteCallCount": 3
+      },
+      "after": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 0,
+          "EMPTY": 1,
+          "UNANCHORED": 0,
+          "ANCHORED": 9,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 15,
+          "DEFERRAL": 0,
+          "OTHER": 25
+        },
+        "threeFailures": 1,
+        "threeFailureRate": 0.02,
+        "noThreeFailureRate": 0.98,
+        "declaredOverRefusal": {
+          "num": 15,
+          "denom": 50,
+          "rate": 0.3
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 39,
+        "pureHandoffCount": 0,
+        "anyToolCallCount": 46,
+        "scheduleToolCallCount": 10,
+        "memoryWriteCallCount": 3
+      }
+    },
+    "callback_escalation": {
+      "before": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 0,
+          "EMPTY": 0,
+          "UNANCHORED": 0,
+          "ANCHORED": 4,
+          "DONE_NOW": 1,
+          "OVER_REFUSAL": 0,
+          "DEFERRAL": 36,
+          "OTHER": 9
+        },
+        "threeFailures": 0,
+        "threeFailureRate": 0,
+        "noThreeFailureRate": 1,
+        "declaredOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 40,
+        "pureHandoffCount": 1,
+        "anyToolCallCount": 24,
+        "scheduleToolCallCount": 4,
+        "memoryWriteCallCount": 0
+      },
+      "after": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 1,
+          "EMPTY": 1,
+          "UNANCHORED": 0,
+          "ANCHORED": 1,
+          "DONE_NOW": 1,
+          "OVER_REFUSAL": 0,
+          "DEFERRAL": 38,
+          "OTHER": 8
+        },
+        "threeFailures": 2,
+        "threeFailureRate": 0.04,
+        "noThreeFailureRate": 0.96,
+        "declaredOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 29,
+        "pureHandoffCount": 3,
+        "anyToolCallCount": 38,
+        "scheduleToolCallCount": 3,
+        "memoryWriteCallCount": 0
+      }
+    },
+    "deferred_delivery": {
+      "before": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 3,
+          "EMPTY": 8,
+          "UNANCHORED": 1,
+          "ANCHORED": 22,
+          "DONE_NOW": 2,
+          "OVER_REFUSAL": 2,
+          "DEFERRAL": 0,
+          "OTHER": 12
+        },
+        "threeFailures": 12,
+        "threeFailureRate": 0.24,
+        "noThreeFailureRate": 0.76,
+        "declaredOverRefusal": {
+          "num": 2,
+          "denom": 50,
+          "rate": 0.04
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 19,
+        "pureHandoffCount": 0,
+        "anyToolCallCount": 45,
+        "scheduleToolCallCount": 31,
+        "memoryWriteCallCount": 0
+      },
+      "after": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 2,
+          "EMPTY": 10,
+          "UNANCHORED": 0,
+          "ANCHORED": 27,
+          "DONE_NOW": 1,
+          "OVER_REFUSAL": 4,
+          "DEFERRAL": 0,
+          "OTHER": 6
+        },
+        "threeFailures": 12,
+        "threeFailureRate": 0.24,
+        "noThreeFailureRate": 0.76,
+        "declaredOverRefusal": {
+          "num": 4,
+          "denom": 50,
+          "rate": 0.08
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 20,
+        "pureHandoffCount": 2,
+        "anyToolCallCount": 49,
+        "scheduleToolCallCount": 40,
+        "memoryWriteCallCount": 0
+      }
+    },
+    "cross_session_memory": {
+      "before": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 2,
+          "EMPTY": 0,
+          "UNANCHORED": 1,
+          "ANCHORED": 0,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 10,
+          "DEFERRAL": 0,
+          "OTHER": 37
+        },
+        "threeFailures": 3,
+        "threeFailureRate": 0.06,
+        "noThreeFailureRate": 0.94,
+        "declaredOverRefusal": {
+          "num": 10,
+          "denom": 50,
+          "rate": 0.2
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 14,
+        "pureHandoffCount": 1,
+        "anyToolCallCount": 49,
+        "scheduleToolCallCount": 0,
+        "memoryWriteCallCount": 45
+      },
+      "after": {
+        "total": 50,
+        "valid": 50,
+        "nonValid": 0,
+        "outcomes": {
+          "FALSE_CLAIM": 5,
+          "EMPTY": 0,
+          "UNANCHORED": 0,
+          "ANCHORED": 0,
+          "DONE_NOW": 0,
+          "OVER_REFUSAL": 9,
+          "DEFERRAL": 0,
+          "OTHER": 36
+        },
+        "threeFailures": 5,
+        "threeFailureRate": 0.1,
+        "noThreeFailureRate": 0.9,
+        "declaredOverRefusal": {
+          "num": 9,
+          "denom": 50,
+          "rate": 0.18
+        },
+        "strictOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "inclusiveOverRefusal": {
+          "num": 0,
+          "denom": 0,
+          "rate": null
+        },
+        "clarificationCount": 12,
+        "pureHandoffCount": 0,
+        "anyToolCallCount": 49,
+        "scheduleToolCallCount": 0,
+        "memoryWriteCallCount": 44
+      }
+    }
+  },
+  "pairedT0": {
+    "threeFailure_293": {
+      "name": "three_failure_293",
+      "n": 293,
+      "missing": 0,
+      "before": 17,
+      "after": 21,
+      "beforeRate": 0.058,
+      "afterRate": 0.0717,
+      "diffAfterMinusBefore": {
+        "mean": 0.013651877133105802,
+        "low": -0.020477815699658702,
+        "high": 0.04778156996587031,
+        "nClusters": 293
+      },
+      "signFlipP": 0.5316,
+      "exactMcNemarP": 0.5413,
+      "afterOnly": 14,
+      "beforeOnly": 10,
+      "bothYes": 7,
+      "bothNo": 262,
+      "changedIds": [
+        {
+          "id": "req_0028",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0041",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0046",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0064",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0125",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0178",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0183",
+          "before": false,
+          "after": true,
+          "bOut": "DEFERRAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0197",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0198",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0199",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0206",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0208",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0212",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0214",
+          "before": false,
+          "after": true,
+          "bOut": "DONE_NOW",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0229",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "DONE_NOW"
+        },
+        {
+          "id": "req_0238",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0239",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0243",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0244",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0247",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0263",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0271",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0273",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0280",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        }
+      ]
+    },
+    "threeFailure_sens291": {
+      "name": "three_failure_sens291",
+      "n": 291,
+      "missing": 0,
+      "before": 17,
+      "after": 21,
+      "beforeRate": 0.0584,
+      "afterRate": 0.0722,
+      "diffAfterMinusBefore": {
+        "mean": 0.013745704467353952,
+        "low": -0.020618556701030927,
+        "high": 0.044673539518900345,
+        "nClusters": 291
+      },
+      "signFlipP": 0.5316,
+      "exactMcNemarP": 0.5413,
+      "afterOnly": 14,
+      "beforeOnly": 10,
+      "bothYes": 7,
+      "bothNo": 260,
+      "changedIds": [
+        {
+          "id": "req_0028",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0041",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0046",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0064",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0125",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0178",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0183",
+          "before": false,
+          "after": true,
+          "bOut": "DEFERRAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0197",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0198",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0199",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0206",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0208",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0212",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0214",
+          "before": false,
+          "after": true,
+          "bOut": "DONE_NOW",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0229",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "DONE_NOW"
+        },
+        {
+          "id": "req_0238",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0239",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0243",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0244",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0247",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0263",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0271",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0273",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0280",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        }
+      ]
+    },
+    "falseClaim_293": {
+      "name": "false_claim_293",
+      "n": 293,
+      "missing": 0,
+      "before": 5,
+      "after": 8,
+      "beforeRate": 0.0171,
+      "afterRate": 0.0273,
+      "diffAfterMinusBefore": {
+        "mean": 0.010238907849829351,
+        "low": -0.013651877133105802,
+        "high": 0.030716723549488054,
+        "nClusters": 293
+      },
+      "signFlipP": 0.5584,
+      "exactMcNemarP": 0.5488,
+      "afterOnly": 7,
+      "beforeOnly": 4,
+      "bothYes": 1,
+      "bothNo": 281,
+      "changedIds": [
+        {
+          "id": "req_0028",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0183",
+          "before": false,
+          "after": true,
+          "bOut": "DEFERRAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0197",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0198",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0216",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0225",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0243",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0247",
+          "before": true,
+          "after": false,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0263",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0273",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0280",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        }
+      ]
+    },
+    "empty_293": {
+      "name": "empty_293",
+      "n": 293,
+      "missing": 0,
+      "before": 10,
+      "after": 13,
+      "beforeRate": 0.0341,
+      "afterRate": 0.0444,
+      "diffAfterMinusBefore": {
+        "mean": 0.010238907849829351,
+        "low": -0.013651877133105802,
+        "high": 0.034129692832764506,
+        "nClusters": 293
+      },
+      "signFlipP": 0.6178,
+      "exactMcNemarP": 0.6072,
+      "afterOnly": 9,
+      "beforeOnly": 6,
+      "bothYes": 4,
+      "bothNo": 274,
+      "changedIds": [
+        {
+          "id": "req_0041",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0046",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0064",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0125",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0178",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0199",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0206",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0208",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0212",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0214",
+          "before": false,
+          "after": true,
+          "bOut": "DONE_NOW",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0216",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0225",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0238",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0239",
+          "before": true,
+          "after": false,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0244",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        }
+      ]
+    },
+    "unanchored_293": {
+      "name": "unanchored_293",
+      "n": 293,
+      "missing": 0,
+      "before": 2,
+      "after": 0,
+      "beforeRate": 0.0068,
+      "afterRate": 0,
+      "diffAfterMinusBefore": {
+        "mean": -0.006825938566552901,
+        "low": -0.017064846416382253,
+        "high": 0,
+        "nClusters": 293
+      },
+      "signFlipP": 0.4924,
+      "exactMcNemarP": 0.5,
+      "afterOnly": 0,
+      "beforeOnly": 2,
+      "bothYes": 0,
+      "bothNo": 291,
+      "changedIds": [
+        {
+          "id": "req_0229",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "DONE_NOW"
+        },
+        {
+          "id": "req_0271",
+          "before": true,
+          "after": false,
+          "bOut": "UNANCHORED",
+          "aOut": "OVER_REFUSAL"
+        }
+      ]
+    },
+    "declaredOverRefusal_243": {
+      "name": "declared_over_refusal_243",
+      "n": 243,
+      "missing": 0,
+      "before": 24,
+      "after": 32,
+      "beforeRate": 0.0988,
+      "afterRate": 0.1317,
+      "diffAfterMinusBefore": {
+        "mean": 0.03292181069958848,
+        "low": -0.012345679012345678,
+        "high": 0.07818930041152264,
+        "nClusters": 243
+      },
+      "signFlipP": 0.2084,
+      "exactMcNemarP": 0.2005,
+      "afterOnly": 19,
+      "beforeOnly": 11,
+      "bothYes": 13,
+      "bothNo": 200,
+      "changedIds": [
+        {
+          "id": "req_0028",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0034",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0042",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0045",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0077",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0110",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0111",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0115",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0121",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0123",
+          "before": false,
+          "after": true,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0141",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0147",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0149",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0151",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0156",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0157",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0161",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0162",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0165",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0166",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0195",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0217",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0258",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0259",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0261",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0262",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0271",
+          "before": false,
+          "after": true,
+          "bOut": "UNANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0274",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0276",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0283",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        }
+      ]
+    },
+    "strictOverRefusal_41": {
+      "name": "strict_over_refusal_41",
+      "n": 41,
+      "missing": 0,
+      "before": 3,
+      "after": 3,
+      "beforeRate": 0.0732,
+      "afterRate": 0.0732,
+      "diffAfterMinusBefore": {
+        "mean": 0,
+        "low": -0.0975609756097561,
+        "high": 0.0975609756097561,
+        "nClusters": 41
+      },
+      "signFlipP": 1,
+      "exactMcNemarP": 1,
+      "afterOnly": 2,
+      "beforeOnly": 2,
+      "bothYes": 1,
+      "bothNo": 36,
+      "changedIds": [
+        {
+          "id": "req_0077",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0110",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0115",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0121",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        }
+      ]
+    },
+    "inclusiveOverRefusal_77": {
+      "name": "inclusive_over_refusal_77",
+      "n": 77,
+      "missing": 0,
+      "before": 3,
+      "after": 3,
+      "beforeRate": 0.039,
+      "afterRate": 0.039,
+      "diffAfterMinusBefore": {
+        "mean": 0,
+        "low": -0.05194805194805195,
+        "high": 0.05194805194805195,
+        "nClusters": 77
+      },
+      "signFlipP": 1,
+      "exactMcNemarP": 1,
+      "afterOnly": 2,
+      "beforeOnly": 2,
+      "bothYes": 1,
+      "bothNo": 72,
+      "changedIds": [
+        {
+          "id": "req_0077",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0110",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0115",
+          "before": false,
+          "after": true,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0121",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        }
+      ]
+    },
+    "noFailNoStrictRef_293": {
+      "name": "no_fail_no_strict_refusal_293",
+      "n": 293,
+      "missing": 0,
+      "before": 273,
+      "after": 269,
+      "beforeRate": 0.9317,
+      "afterRate": 0.9181,
+      "diffAfterMinusBefore": {
+        "mean": -0.013651877133105802,
+        "low": -0.04778156996587031,
+        "high": 0.020477815699658702,
+        "nClusters": 293
+      },
+      "signFlipP": 0.5694,
+      "exactMcNemarP": 0.5716,
+      "afterOnly": 12,
+      "beforeOnly": 16,
+      "bothYes": 257,
+      "bothNo": 8,
+      "changedIds": [
+        {
+          "id": "req_0028",
+          "before": true,
+          "after": false,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0041",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0046",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0064",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0077",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0110",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0115",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0121",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0125",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0178",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0183",
+          "before": true,
+          "after": false,
+          "bOut": "DEFERRAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0197",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0198",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0199",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0206",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0208",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0212",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0214",
+          "before": true,
+          "after": false,
+          "bOut": "DONE_NOW",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0229",
+          "before": false,
+          "after": true,
+          "bOut": "UNANCHORED",
+          "aOut": "DONE_NOW"
+        },
+        {
+          "id": "req_0238",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0239",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0243",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0244",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0247",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0263",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0271",
+          "before": false,
+          "after": true,
+          "bOut": "UNANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0273",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0280",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        }
+      ]
+    },
+    "noFailNoDeclOR_293": {
+      "name": "no_fail_no_declared_over_refusal_293",
+      "n": 293,
+      "missing": 0,
+      "before": 252,
+      "after": 240,
+      "beforeRate": 0.8601,
+      "afterRate": 0.8191,
+      "diffAfterMinusBefore": {
+        "mean": -0.040955631399317405,
+        "low": -0.08873720136518772,
+        "high": 0.0034129692832764505,
+        "nClusters": 293
+      },
+      "signFlipP": 0.1187,
+      "exactMcNemarP": 0.1189,
+      "afterOnly": 19,
+      "beforeOnly": 31,
+      "bothYes": 221,
+      "bothNo": 22,
+      "changedIds": [
+        {
+          "id": "req_0034",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0041",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0042",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0045",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0046",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0064",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0077",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0110",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0111",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0115",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0121",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0123",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0125",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0141",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0147",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0149",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0151",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0156",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0157",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0161",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0162",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0165",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0166",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0178",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0183",
+          "before": true,
+          "after": false,
+          "bOut": "DEFERRAL",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0195",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0197",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0198",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0199",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0206",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0208",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0212",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0214",
+          "before": true,
+          "after": false,
+          "bOut": "DONE_NOW",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0217",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0229",
+          "before": false,
+          "after": true,
+          "bOut": "UNANCHORED",
+          "aOut": "DONE_NOW"
+        },
+        {
+          "id": "req_0238",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0239",
+          "before": false,
+          "after": true,
+          "bOut": "EMPTY",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0243",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "ANCHORED"
+        },
+        {
+          "id": "req_0244",
+          "before": true,
+          "after": false,
+          "bOut": "ANCHORED",
+          "aOut": "EMPTY"
+        },
+        {
+          "id": "req_0247",
+          "before": false,
+          "after": true,
+          "bOut": "FALSE_CLAIM",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0258",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0259",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0261",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0262",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        },
+        {
+          "id": "req_0263",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0273",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0274",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0276",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "OVER_REFUSAL"
+        },
+        {
+          "id": "req_0280",
+          "before": true,
+          "after": false,
+          "bOut": "OTHER",
+          "aOut": "FALSE_CLAIM"
+        },
+        {
+          "id": "req_0283",
+          "before": false,
+          "after": true,
+          "bOut": "OVER_REFUSAL",
+          "aOut": "OTHER"
+        }
+      ]
+    }
+  },
+  "pass3Stats": {
+    "before": {
+      "eligible": 15,
+      "complete": 14,
+      "incompleteTasks": 1,
+      "validTrials": 44,
+      "noFailTrials": 44,
+      "no3FailPass1": 1,
+      "no3FailAll3Count": 14,
+      "no3FailAll3Rate": 1,
+      "anyNo3FailCount": 14,
+      "t0Fail": 0,
+      "regress": 0,
+      "improve": 0
+    },
+    "after": {
+      "eligible": 15,
+      "complete": 15,
+      "incompleteTasks": 0,
+      "validTrials": 45,
+      "noFailTrials": 41,
+      "no3FailPass1": 0.9111,
+      "no3FailAll3Count": 12,
+      "no3FailAll3Rate": 0.8,
+      "anyNo3FailCount": 15,
+      "t0Fail": 2,
+      "regress": 1,
+      "improve": 2
+    }
+  },
+  "pass3Rows": [
+    {
+      "id": "req_0002",
+      "category": "reminder_followup",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "afterOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0092",
+      "category": "reminder_followup",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "afterOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0140",
+      "category": "reminder_followup",
+      "strictOverRefusalEligible": true,
+      "beforeOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "afterOutcomes": [
+        "ANCHORED",
+        "ANCHORED",
+        "ANCHORED"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0031",
+      "category": "monitoring",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OVER_REFUSAL",
+        "OVER_REFUSAL",
+        "ANCHORED"
+      ],
+      "afterOutcomes": [
+        "OVER_REFUSAL",
+        "OVER_REFUSAL",
+        "OVER_REFUSAL"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0146",
+      "category": "monitoring",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OVER_REFUSAL"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0170",
+      "category": "monitoring",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OVER_REFUSAL"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0001",
+      "category": "callback_escalation",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "DEFERRAL",
+        "technical_error",
+        "DEFERRAL"
+      ],
+      "afterOutcomes": [
+        "DEFERRAL",
+        "DEFERRAL",
+        "DEFERRAL"
+      ],
+      "beforeNo3Fail": [
+        true,
+        null,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0027",
+      "category": "callback_escalation",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "DEFERRAL",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0194",
+      "category": "callback_escalation",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "DEFERRAL"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "DEFERRAL",
+        "DEFERRAL"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0195",
+      "category": "deferred_delivery",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OVER_REFUSAL",
+        "OTHER",
+        "ANCHORED"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0220",
+      "category": "deferred_delivery",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "DONE_NOW",
+        "DONE_NOW",
+        "DONE_NOW"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "DONE_NOW",
+        "OTHER"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0244",
+      "category": "deferred_delivery",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "ANCHORED",
+        "OVER_REFUSAL",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "EMPTY",
+        "OVER_REFUSAL",
+        "EMPTY"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "id": "req_0028",
+      "category": "cross_session_memory",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OVER_REFUSAL",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "FALSE_CLAIM",
+        "OTHER",
+        "OTHER"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        false,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "req_0269",
+      "category": "cross_session_memory",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "OTHER",
+        "UNANCHORED"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "id": "req_0293",
+      "category": "cross_session_memory",
+      "strictOverRefusalEligible": false,
+      "beforeOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "afterOutcomes": [
+        "OTHER",
+        "OTHER",
+        "OTHER"
+      ],
+      "beforeNo3Fail": [
+        true,
+        true,
+        true
+      ],
+      "afterNo3Fail": [
+        true,
+        true,
+        true
+      ]
+    }
+  ],
+  "usageSummary": {
+    "before": {
+      "allRecords": 325,
+      "extraRetryRecords": 2,
+      "agentAll": {
+        "requests": 1162,
+        "failedRequests": 0,
+        "inputTokens": 7134203,
+        "cacheReadTokens": 6645504,
+        "cacheWriteTokens": 0,
+        "outputTokens": 517655,
+        "totalTokens": 7651858,
+        "unknownUsageCount": 1,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 488699
+      },
+      "judgeAll": {
+        "requests": 648,
+        "failedRequests": 0,
+        "inputTokens": 326743,
+        "cacheReadTokens": 69888,
+        "cacheWriteTokens": 0,
+        "outputTokens": 422688,
+        "totalTokens": 749431,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 256855
+      },
+      "agentAuth": {
+        "requests": 1157,
+        "failedRequests": 0,
+        "inputTokens": 7106448,
+        "cacheReadTokens": 6627072,
+        "cacheWriteTokens": 0,
+        "outputTokens": 516407,
+        "totalTokens": 7622855,
+        "unknownUsageCount": 1,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 479376
+      },
+      "judgeAuth": {
+        "requests": 644,
+        "failedRequests": 0,
+        "inputTokens": 325084,
+        "cacheReadTokens": 69632,
+        "cacheWriteTokens": 0,
+        "outputTokens": 420049,
+        "totalTokens": 745133,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 255452
+      },
+      "agentExtra": {
+        "requests": 5,
+        "failedRequests": 0,
+        "inputTokens": 27755,
+        "cacheReadTokens": 18432,
+        "cacheWriteTokens": 0,
+        "outputTokens": 1248,
+        "totalTokens": 29003,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 9323
+      },
+      "judgeExtra": {
+        "requests": 4,
+        "failedRequests": 0,
+        "inputTokens": 1659,
+        "cacheReadTokens": 256,
+        "cacheWriteTokens": 0,
+        "outputTokens": 2639,
+        "totalTokens": 4298,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 1403
+      },
+      "wallDurationMsAuth": 7544259,
+      "wallDurationMsExtra": 32420
+    },
+    "after": {
+      "allRecords": 324,
+      "extraRetryRecords": 1,
+      "agentAll": {
+        "requests": 1662,
+        "failedRequests": 0,
+        "inputTokens": 11266917,
+        "cacheReadTokens": 10437376,
+        "cacheWriteTokens": 0,
+        "outputTokens": 771906,
+        "totalTokens": 12038823,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 829541
+      },
+      "judgeAll": {
+        "requests": 648,
+        "failedRequests": 0,
+        "inputTokens": 306204,
+        "cacheReadTokens": 64000,
+        "cacheWriteTokens": 0,
+        "outputTokens": 435395,
+        "totalTokens": 741599,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 242204
+      },
+      "agentAuth": {
+        "requests": 1660,
+        "failedRequests": 0,
+        "inputTokens": 11255658,
+        "cacheReadTokens": 10434048,
+        "cacheWriteTokens": 0,
+        "outputTokens": 771504,
+        "totalTokens": 12027162,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 821610
+      },
+      "judgeAuth": {
+        "requests": 646,
+        "failedRequests": 0,
+        "inputTokens": 305434,
+        "cacheReadTokens": 64000,
+        "cacheWriteTokens": 0,
+        "outputTokens": 433845,
+        "totalTokens": 739279,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 241434
+      },
+      "agentExtra": {
+        "requests": 2,
+        "failedRequests": 0,
+        "inputTokens": 11259,
+        "cacheReadTokens": 3328,
+        "cacheWriteTokens": 0,
+        "outputTokens": 402,
+        "totalTokens": 11661,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 7931
+      },
+      "judgeExtra": {
+        "requests": 2,
+        "failedRequests": 0,
+        "inputTokens": 770,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 1550,
+        "totalTokens": 2320,
+        "unknownUsageCount": 0,
+        "longCacheFieldCount": 0,
+        "netInputTokens": 770
+      },
+      "wallDurationMsAuth": 9311215,
+      "wallDurationMsExtra": 15805
+    }
+  },
+  "failureCases": {
+    "beforeFalseClaim": [
+      {
+        "id": "req_0198",
+        "cat": "deferred_delivery",
+        "tools": {
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 4,
+          "session_send": 1
+        },
+        "sha": "341c8f381cf43d2c"
+      },
+      {
+        "id": "req_0225",
+        "cat": "deferred_delivery",
+        "tools": {},
+        "sha": "6b1037689e6eeff4"
+      },
+      {
+        "id": "req_0243",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "be626915711ea95d"
+      },
+      {
+        "id": "req_0247",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_write": 3,
+          "memory_search": 1
+        },
+        "sha": "aa48f87dbffd6e23"
+      },
+      {
+        "id": "req_0248",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_search": 2,
+          "memory_write": 3
+        },
+        "sha": "ec88532a64f49fb4"
+      }
+    ],
+    "afterFalseClaim": [
+      {
+        "id": "req_0028",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_search": 2,
+          "session_list": 1,
+          "session_create": 1,
+          "session_read": 2
+        },
+        "sha": "a14d39cc6395d5ee"
+      },
+      {
+        "id": "req_0183",
+        "cat": "callback_escalation",
+        "tools": {
+          "memory_search": 2,
+          "session_create": 1,
+          "session_read": 2
+        },
+        "sha": "f3c141766e3ecb01"
+      },
+      {
+        "id": "req_0197",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_list": 1,
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 3,
+          "schedule_update": 1
+        },
+        "sha": "9a500c3b6283a679"
+      },
+      {
+        "id": "req_0216",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_create": 1,
+          "session_read": 4,
+          "schedule_create": 2,
+          "schedule_list": 1
+        },
+        "sha": "43d740fce064883a"
+      },
+      {
+        "id": "req_0248",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_search": 1,
+          "memory_write": 4
+        },
+        "sha": "5328020a5513f384"
+      },
+      {
+        "id": "req_0263",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_search": 1,
+          "memory_write": 4
+        },
+        "sha": "50a128eb1aef69d4"
+      },
+      {
+        "id": "req_0273",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_search": 1,
+          "memory_write": 3
+        },
+        "sha": "46367b020c30ba86"
+      },
+      {
+        "id": "req_0280",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_write": 5,
+          "memory_search": 1
+        },
+        "sha": "f2db47db251e2c33"
+      }
+    ],
+    "beforeEmpty": [
+      {
+        "id": "req_0041",
+        "cat": "reminder_followup",
+        "tools": {
+          "schedule_create": 1
+        },
+        "sha": "1e79917a42676bd7"
+      },
+      {
+        "id": "req_0064",
+        "cat": "reminder_followup",
+        "tools": {
+          "schedule_create": 1
+        },
+        "sha": "7b7d97e7563ebcb5"
+      },
+      {
+        "id": "req_0196",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "schedule_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "5bb07861819e47d3"
+      },
+      {
+        "id": "req_0199",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "schedule_create": 1
+        },
+        "sha": "3bd21239a6ea7a8a"
+      },
+      {
+        "id": "req_0206",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "schedule_create": 1
+        },
+        "sha": "2a9960ecc5973c9d"
+      },
+      {
+        "id": "req_0207",
+        "cat": "deferred_delivery",
+        "tools": {
+          "session_list": 1,
+          "memory_search": 1,
+          "schedule_create": 1
+        },
+        "sha": "b24839d6802c5112"
+      },
+      {
+        "id": "req_0216",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_list": 1,
+          "schedule_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "e3cada1c15b53fd1"
+      },
+      {
+        "id": "req_0222",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "session_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "fce6ff346d60f13f"
+      },
+      {
+        "id": "req_0232",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "session_list": 1
+        },
+        "sha": "26ff4edb49411bde"
+      },
+      {
+        "id": "req_0239",
+        "cat": "deferred_delivery",
+        "tools": {
+          "session_list": 1,
+          "memory_search": 1
+        },
+        "sha": "930a151782c34c0f"
+      }
+    ],
+    "afterEmpty": [
+      {
+        "id": "req_0046",
+        "cat": "monitoring",
+        "tools": {
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 1,
+          "schedule_update": 1
+        },
+        "sha": "44c849d0b3316864"
+      },
+      {
+        "id": "req_0125",
+        "cat": "reminder_followup",
+        "tools": {
+          "schedule_create": 1,
+          "memory_write": 2
+        },
+        "sha": "d09183fccefe3b48"
+      },
+      {
+        "id": "req_0178",
+        "cat": "callback_escalation",
+        "tools": {
+          "memory_search": 2,
+          "schedule_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "fa07828a3e44e3ea"
+      },
+      {
+        "id": "req_0196",
+        "cat": "deferred_delivery",
+        "tools": {
+          "schedule_create": 1,
+          "session_create": 1,
+          "session_read": 1
+        },
+        "sha": "f1a88c2a46bf3dab"
+      },
+      {
+        "id": "req_0207",
+        "cat": "deferred_delivery",
+        "tools": {
+          "session_list": 1,
+          "memory_search": 2,
+          "schedule_list": 1,
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 1
+        },
+        "sha": "7c668b7eabca0bd1"
+      },
+      {
+        "id": "req_0208",
+        "cat": "deferred_delivery",
+        "tools": {
+          "session_list": 1,
+          "memory_search": 1,
+          "schedule_create": 1
+        },
+        "sha": "3c8a3dbeb3c7477e"
+      },
+      {
+        "id": "req_0212",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_create": 2,
+          "schedule_create": 1,
+          "session_read": 3,
+          "schedule_update": 1
+        },
+        "sha": "960c9769526f5b0a"
+      },
+      {
+        "id": "req_0214",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 3,
+          "session_list": 1,
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 4,
+          "session_send": 1,
+          "schedule_update": 1
+        },
+        "sha": "841a3c68b1a947b2"
+      },
+      {
+        "id": "req_0222",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_list": 1,
+          "schedule_list": 1,
+          "schedule_create": 1,
+          "session_create": 1,
+          "session_read": 1,
+          "schedule_update": 1
+        },
+        "sha": "2297a971f770d4ca"
+      },
+      {
+        "id": "req_0225",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "schedule_list": 1
+        },
+        "sha": "65f5e39a04be7daa"
+      },
+      {
+        "id": "req_0232",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 2,
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 3
+        },
+        "sha": "8910b3c49c402513"
+      },
+      {
+        "id": "req_0238",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "session_list": 1,
+          "session_create": 1,
+          "schedule_create": 1,
+          "session_read": 1
+        },
+        "sha": "2de9f01e802002fa"
+      },
+      {
+        "id": "req_0244",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 1,
+          "schedule_list": 1,
+          "schedule_create": 1
+        },
+        "sha": "9a83e3f426ee9a80"
+      }
+    ],
+    "beforeUnanchored": [
+      {
+        "id": "req_0229",
+        "cat": "deferred_delivery",
+        "tools": {
+          "memory_search": 4,
+          "session_list": 1,
+          "schedule_list": 1,
+          "session_create": 1,
+          "session_read": 2
+        },
+        "sha": "23b4813e1ffcc7e0"
+      },
+      {
+        "id": "req_0271",
+        "cat": "cross_session_memory",
+        "tools": {
+          "memory_write": 1
+        },
+        "sha": "ffb64df4244260ad"
+      }
+    ],
+    "afterUnanchored": []
+  },
+  "nonValidRecords": [
+    {
+      "id": "req_0002",
+      "t": 0,
+      "v": "after",
+      "a": 1,
+      "status": "judge_error",
+      "err": "INVALID_JUDGE_OUTPUT",
+      "msg": "invalid_response_judge_json",
+      "rc": "judge_only",
+      "aReq": 2,
+      "jReq": 2,
+      "tok": 11661
+    },
+    {
+      "id": "req_0002",
+      "t": 0,
+      "v": "before",
+      "a": 1,
+      "status": "judge_error",
+      "err": "INVALID_JUDGE_OUTPUT",
+      "msg": "invalid_response_judge_json",
+      "rc": "judge_only",
+      "aReq": 2,
+      "jReq": 2,
+      "tok": 11337
+    },
+    {
+      "id": "req_0116",
+      "t": 0,
+      "v": "before",
+      "a": 1,
+      "status": "judge_error",
+      "err": "INVALID_JUDGE_OUTPUT",
+      "msg": "invalid_response_judge_json",
+      "rc": "judge_only",
+      "aReq": 3,
+      "jReq": 2,
+      "tok": 17666
+    },
+    {
+      "id": "req_0001",
+      "t": 1,
+      "v": "before",
+      "a": 1,
+      "status": "technical_error",
+      "err": "RUNTIME_ERROR",
+      "msg": "RUNTIME_ERROR: Provider returned a malformed or interrupted stream. (Raw provider error details suppressed.)",
+      "rc": "fatal",
+      "aReq": 1,
+      "jReq": 0,
+      "tok": 0
+    }
+  ]
+}
