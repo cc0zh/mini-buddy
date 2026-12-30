@@ -1,0 +1,46 @@
+{
+  "matchedSlots": 150,
+  "totalUnionSlots": 150,
+  "baselineSummary": {
+    "total": 150,
+    "passed": 137,
+    "failed": 12,
+    "errored": 1,
+    "insufficient": 0,
+    "pass1": 0.92,
+    "passK": 0.8571428571428571,
+    "failures": {
+      "model": 12,
+      "grader": 1
+    }
+  },
+  "candidateSummary": {
+    "total": 150,
+    "rulePassed": 140,
+    "passed": 138,
+    "failed": 12,
+    "errored": 0,
+    "insufficient": 0,
+    "pass1": 0.92,
+    "passK": 0.86,
+    "anyPassK": 0.98,
+    "failures": {
+      "model": 12
+    }
+  },
+  "transitionMatrix": {
+    "PASS->PASS": 137,
+    "FAIL->FAIL": 12,
+    "ERROR->PASS": 1
+  },
+  "changedCount": 1,
+  "diffs": [
+    {
+      "slot": "formal:test-approval-deny-01#2",
+      "baselineStatus": "ERROR",
+      "candidateStatus": "PASS",
+      "baselineLabel": "grader",
+      "candidateLabel": null
+    }
+  ]
+}

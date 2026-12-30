@@ -1,0 +1,98 @@
+{
+  "addendumName": "formal50-cand-9d4a5e2-retry3-addendum-20261230",
+  "date": "2026-12-30T07:08:20.190Z",
+  "parentArchiveCommit": "11be99c75b3da79fe4f24b5644c0c56213d4e0de",
+  "parentArchiveDir": "evals/results/formal50-cand-9d4a5e2-live-20261230",
+  "parentArchiveUnmodified": true,
+  "parentFilesReferenced": {
+    "traces-observable.jsonl": "82e6b74ad38e49cfa359808040c54b6258afa23f47094ffdd0c22513fe5f4431",
+    "semantic-verdicts.jsonl": "df5887f5620aac55e219d4fca69d6352c09f39015f4e1c2f839d73981dcc6e7c",
+    "result.json": "c4f57cd007374550c6be7fbfabc8a88a5fbbf1a3183f866c5f8b64fa0067d047",
+    "SHA256SUMS.txt": "3dc00675dff0dfa416a1a9deeb55cd42a8b1380a6c849ee85bc250cf41959cf2"
+  },
+  "candidateCommit": "9d4a5e2d7a05507d1484f0c7eee57674fff4ed8c",
+  "directBaselineCommit": "9622efdf35c3b02c1825cb379ee55970ffe74e7d",
+  "directBaselineArchive": "evals/results/formal50-cand-9622efd-live-20261230",
+  "endpoint": "http://127.0.0.1:3425/v1",
+  "modelId": "opencode-go/deepseek-v4.1-flash",
+  "graderModelId": "opencode-go/deepseek-v4.1-flash",
+  "sameModelGrader": true,
+  "piCacheRetention": "short",
+  "judgeVersion": "eval-v2-structured-3",
+  "judgeMaxTokens": 2048,
+  "reusedCalibrationsCount": 28,
+  "reusedCalibrationsCombinedSha256": "b97a1f9e6966dc40417737b511d1468769f2069053f1f152cdef67b9edbac671",
+  "newCalibrationRequests": 0,
+  "authorizedRetryPolicy": "User-authorized technical retry for non-usable invalid-quote error only; valid FAIL/PASS never replaced.",
+  "replaySummary": {
+    "total": 150,
+    "gradable": 150,
+    "rulePassed": 140,
+    "passed": 138,
+    "failed": 12,
+    "errored": 0,
+    "completeKTasks": 50,
+    "pass1TaskEqual": 0.92,
+    "passKFirstValid": 0.86,
+    "anyPassK": 0.98,
+    "offlineReplayResultSha256": "a4e5f8f39bd2bae42626a5066aed6ed5aca31a71fa5931b5058ea5697077dec1"
+  },
+  "metering": {
+    "validAgent150": {
+      "requests": 1787,
+      "failedRequests": 0,
+      "inputTokens": 12842937,
+      "cacheReadTokens": 10575616,
+      "uncachedInputTokens": 2267321,
+      "outputTokens": 614539,
+      "unknownUsageCount": 3
+    },
+    "initialAgentTimeout2": {
+      "requests": 41,
+      "inputTokens": 578586,
+      "cacheReadTokens": 389376,
+      "outputTokens": 39259
+    },
+    "judgeInitial77": {
+      "requests": 77,
+      "inputTokens": 82275,
+      "cacheReadTokens": 16128,
+      "outputTokens": 33131,
+      "durationMs": 277914,
+      "unknownUsageCount": 0
+    },
+    "judgeRetry2": {
+      "requests": 2,
+      "inputTokens": 1347,
+      "cacheReadTokens": 768,
+      "outputTokens": 438,
+      "durationMs": 5353,
+      "unknownUsageCount": 0
+    },
+    "judgeRetry3": {
+      "requests": 1,
+      "inputTokens": 616,
+      "cacheReadTokens": 256,
+      "outputTokens": 429,
+      "durationMs": 3840,
+      "unknownUsageCount": 0
+    },
+    "judgeCombined80": {
+      "requests": 80,
+      "inputTokens": 84238,
+      "cacheReadTokens": 17152,
+      "outputTokens": 33998,
+      "durationMs": 287107,
+      "unknownUsageCount": 0
+    },
+    "totalKnownHttpRequests": 1908,
+    "totalKnownAgentTokens": {
+      "inputTokens": 13421523,
+      "cacheReadTokens": 10964992,
+      "outputTokens": 653798,
+      "unknownUsageCount": 3
+    },
+    "actualMonetaryCost": "unknown (pricing not provided)"
+  },
+  "privacyScan": "sanitized: no raw transcripts, no evidence blobs, no personal absolute paths, no credentials"
+}
