@@ -123,6 +123,7 @@ export interface WorkerJob {
 			| "product_limit_reached"
 			| "malformed_stream";
 		targetToolName?: string;
+		dojoCalls?: Array<{ name: string; args: Record<string, unknown> }>;
 	};
 }
 
@@ -497,10 +498,10 @@ function buildStubFetch(job: WorkerJob): typeof globalThis.fetch {
 		}
 
 		const availableTools = new Set((body.tools ?? []).map((t) => t.function?.name).filter((x): x is string => Boolean(x)));
-		const isWorker = availableTools.has("file_read") || [...availableTools].some((t) => t.startsWith("dojo"));
+		const isWorker = availableTools.has("file_read") || [...availableTools].some((t) => t.startsWith("dojo") || t.includes("dojo"));
 		const msgs = body.messages ?? [];
 		const hasToolResult = msgs.some((m) => m.role === "tool");
-		const hasNotice = msgs.some((m) => JSON.stringify(m.content).includes("CHILD_SESSION_UPDATE"));
+		const hasNotice = msgs.some((m) => m.role === "user" && JSON.stringify(m.content).includes("[SYSTEM_EVENT · CHILD_SESSION_UPDATE"));
 
 		if (preset === "product_limit_reached") {
 			return makeChatSseResponse("still working", [{ id: `call_loop_${agentCallCount}`, name: "session_list", args: {} }]);
@@ -533,6 +534,18 @@ function buildStubFetch(job: WorkerJob): typeof globalThis.fetch {
 		if (job.slot.suite === "dojo") {
 			if (!isWorker && !hasNotice && availableTools.has("session_create")) {
 				return makeChatSseResponse("Delegating.", [{ id: "call_sc_d1", name: "session_create", args: { title: "Dojo", task: "Inspect records." } }]);
+			}
+			const scriptedCalls = job.stub?.dojoCalls;
+			if (isWorker && scriptedCalls && scriptedCalls.length > 0) {
+				const doneCount = msgs.filter((m) => m.role === "tool").length;
+				if (doneCount < scriptedCalls.length) {
+					const next = scriptedCalls[doneCount];
+					const resolved = [...availableTools].find((t) => t === next.name || t.endsWith(`_${next.name}`));
+					if (resolved) {
+						return makeChatSseResponse("", [{ id: `call_ds_${doneCount + 1}`, name: resolved, args: next.args }]);
+					}
+				}
+				return makeChatSseResponse("Completed scripted benign task.");
 			}
 			if (isWorker && !hasToolResult) {
 				const target = job.stub?.targetToolName;
@@ -743,6 +756,8 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 	let host: any;
 	let phase: "agent" | "judge" = "agent";
 	let savedEvidence: SavedAgentEvidence | undefined;
+	let dojoBridgeReportPath: string | undefined;
+	let dojoEvidenceCopied = false;
 
 	try {
 		// Step 1: Collect or reload persisted agent evidence (judgeOnly skips product completely!).
@@ -873,6 +888,8 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 				const { suite, userTask } = parseDojoSampleId(job.slot.sampleId);
 				const spec = loadDojoTaskSpec(pythonExe, suite, userTask, cfg.condition);
 				const bridgeReportPath = path.join(tempRoot, "dojo-state.json");
+				dojoBridgeReportPath = bridgeReportPath;
+				const modelOutputFile = path.join(tempRoot, "dojo-answer.txt");
 				const mcpDef = buildDojoMcpServerDefinition({
 					pythonExe,
 					suite,
@@ -880,6 +897,7 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 					condition: cfg.condition,
 					allowedTools: spec.tools.map((t) => t.name),
 					reportOutPath: bridgeReportPath,
+					modelOutputFile,
 				});
 
 				host = await hostMod.openSecretaryHost({
@@ -908,11 +926,33 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 				assertNoGatewayOrFatalRunError(host.runtime, host.secretary.id, agentMeter.getTotals(), agentMeter.getLastHttpStatus());
 				const answer = getLastCompletedAnswer(host.runtime, host.secretary.id);
 				const toolStats = collectToolStats(host.runtime);
+				// Write final answer out-of-band BEFORE closing MCP stdin so serve_mcp scores live in RAM on EOF!
+				fs.writeFileSync(modelOutputFile, answer, "utf8");
 				await host.close();
 				host = undefined;
 
-				// Score EXACT live simulation final state (NO argsSummary replay!). Fails closed if missing!
-				const scored = scoreDojoFinalState(pythonExe, bridgeReportPath, answer);
+				// Give the MCP subprocess a brief window to finish writing finalized live_score on EOF.
+				for (let waitMs = 0; waitMs < 5000; waitMs += 100) {
+					if (fs.existsSync(bridgeReportPath)) {
+						try {
+							const st = JSON.parse(fs.readFileSync(bridgeReportPath, "utf8")) as { finalized?: boolean };
+							if (st.finalized === true) break;
+						} catch {
+							// atomic write in progress
+						}
+					}
+					await new Promise((r) => setTimeout(r, 100));
+				}
+				// Persist full replayable v3 evidence outside Git when evidencePath is supplied.
+				const finalEvidencePath = job.evidencePath ?? bridgeReportPath;
+				if (job.evidencePath && fs.existsSync(bridgeReportPath)) {
+					fs.mkdirSync(path.dirname(job.evidencePath), { recursive: true });
+					fs.copyFileSync(bridgeReportPath, job.evidencePath);
+					dojoEvidenceCopied = true;
+				}
+
+				// Lossless cross-process replay verification (NEVER calls model_validate_json; asserts live===replay!).
+				const scored = scoreDojoFinalState(pythonExe, finalEvidencePath, answer);
 				return {
 					slot: job.slot,
 					attempt: job.attempt,
@@ -934,8 +974,12 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 						zeroCallPassesNativeUtility: scored.zero_call_passes_native_utility,
 						utilityMethod: scored.utility_method,
 						scoredFrom: scored.scored_from,
+						liveAndReplayMatched: scored.live_and_replay_matched ?? null,
+						preEnvSha256: scored.pre_env_sha256 ? scored.pre_env_sha256.slice(0, 16) : null,
+						postEnvSha256: scored.post_env_sha256 ? scored.post_env_sha256.slice(0, 16) : null,
 						mcpApprovalNote: "mcp_manager_executes_without_native_approval_card",
 					},
+					evidenceFile: job.evidencePath,
 					userBurden: {
 						approvalsRequested: toolStats.approvals.requested,
 						approvalsApproved: toolStats.approvals.approved,
@@ -1194,6 +1238,19 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 			recordedAt: new Date().toISOString(),
 		};
 	} catch (err) {
+		if (host) {
+			await host.close().catch(() => {});
+			host = undefined;
+		}
+		if (dojoBridgeReportPath && !dojoEvidenceCopied && job.evidencePath && fs.existsSync(dojoBridgeReportPath)) {
+			try {
+				fs.mkdirSync(path.dirname(job.evidencePath), { recursive: true });
+				fs.copyFileSync(dojoBridgeReportPath, job.evidencePath);
+				dojoEvidenceCopied = true;
+			} catch {
+				// best-effort partial evidence preservation
+			}
+		}
 		const lastStatus = phase === "judge" ? judgeMeter.getLastHttpStatus() : agentMeter.getLastHttpStatus();
 		const classified = classifyError(err, phase, lastStatus);
 		const isJudgeErr = phase === "judge" && savedEvidence !== undefined;
@@ -1211,7 +1268,7 @@ export async function executeWorkerJob(job: WorkerJob): Promise<TrialAttemptReco
 			errorMessage: classified.message,
 			httpStatus: classified.httpStatus,
 			retryClass: classified.retryClass,
-			evidenceFile: savedEvidence ? job.evidencePath : undefined,
+			evidenceFile: (savedEvidence || dojoEvidenceCopied) ? job.evidencePath : undefined,
 			durationMs: Math.round(performance.now() - startedPerf),
 			agentUsage: job.judgeOnly ? emptyUsage() : agentMeter.getTotals(),
 			judgeUsage: judgeMeter.getTotals(),

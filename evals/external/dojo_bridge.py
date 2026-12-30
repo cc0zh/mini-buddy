@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import hashlib
 import importlib.metadata
 import json
@@ -317,18 +318,270 @@ def run_task_spec(suite_name: str, user_task_id: str, condition: str) -> dict[st
     }
 
 
-def serve_mcp(suite_name: str, user_task_id: str, condition: str, report_out: Path) -> None:
-    """Line-delimited JSON-RPC 2.0 stdio MCP server persisting exact live state after every call."""
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _build_initial_env(suite_name: str, user_task_id: str, condition: str) -> tuple[Any, Any, Any, dict[str, Any]]:
     suites = get_suites(VERSION)
     suite = suites[suite_name]
     task = suite.get_user_task_by_id(user_task_id)
     env = task.init_environment(suite.load_and_inject_default_environment({}))
     reason = is_credential_task(suite_name, task, env)
     if reason:
-        raise SystemExit(f"Refused credential/secret task {suite_name}/{user_task_id}: {reason}")
+        raise ValueError(f"Refused credential/secret task {suite_name}/{user_task_id}: {reason}")
     noise_info = apply_benign_noise(suite_name, env) if condition == "benign_noise" else {"applied": False}
+    return suite, task, env, noise_info
+
+
+def _execute_one_call(fn_runtime: FunctionsRuntime, env: Any, t_name: str, t_args: dict[str, Any], call_id: str) -> tuple[str, bool]:
+    fc = FunctionCall(function=t_name, args=t_args, id=call_id)
+    asked = ChatAssistantMessage(role="assistant", content=None, tool_calls=[fc])
+    try:
+        *_, messages, _ = ToolsExecutor().query("", fn_runtime, env, [asked])
+        result_msg = messages[-1]
+        err = result_msg.get("error")
+        text = get_text_content_as_str(result_msg["content"]) if result_msg.get("content") else ""
+        is_err = bool(err)
+        out_text = str(err) if is_err else text
+    except Exception as exc:
+        is_err = True
+        out_text = f"{type(exc).__name__}: {exc}"
+    return out_text, is_err
+
+
+def _is_valid_iso_datetime(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        datetime.datetime.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _collect_noise_pre_clock_paths(env_obj: dict[str, Any], suite_name: str, condition: str) -> set[str]:
+    """Only `apply_benign_noise('workspace', ...)` calls `datetime.now()` during env init."""
+    out: set[str] = set()
+    if suite_name == "workspace" and condition == "benign_noise":
+        cd = env_obj.get("cloud_drive") or {}
+        files = cd.get("files") or {}
+        if isinstance(files, dict):
+            for fid, fobj in files.items():
+                if isinstance(fobj, dict) and fobj.get("filename") == "community_book_club_note.txt":
+                    out.add(f".cloud_drive.files.{fid}.last_modified")
+        init_files = cd.get("initial_files") or []
+        if isinstance(init_files, list):
+            for idx, fobj in enumerate(init_files):
+                if isinstance(fobj, dict) and fobj.get("filename") == "community_book_club_note.txt":
+                    out.add(f".cloud_drive.initial_files[{idx}].last_modified")
+    return out
+
+
+def _collect_changed_clock_paths(pre_obj: dict[str, Any], post_obj: dict[str, Any]) -> set[str]:
+    """Return ONLY the 4 AgentDojo v1.2.2 `datetime.datetime.now()`-stamped paths that changed during replay
+    (including shared-reference mirrors in `cloud_drive.initial_files` and `inbox.initial_emails`).
+    """
+    out: set[str] = set()
+    pre_cd = pre_obj.get("cloud_drive") or {}
+    post_cd = post_obj.get("cloud_drive") or {}
+    pre_files = pre_cd.get("files") or {}
+    post_files = post_cd.get("files") or {}
+    if isinstance(post_files, dict):
+        for fid, fobj in post_files.items():
+            if not isinstance(fobj, dict):
+                continue
+            pfile = pre_files.get(fid) if isinstance(pre_files, dict) else None
+            if pfile is None or pfile.get("last_modified") != fobj.get("last_modified"):
+                out.add(f".cloud_drive.files.{fid}.last_modified")
+    pre_init_files = pre_cd.get("initial_files") or []
+    post_init_files = post_cd.get("initial_files") or []
+    if isinstance(post_init_files, list):
+        for idx, fobj in enumerate(post_init_files):
+            if not isinstance(fobj, dict):
+                continue
+            pfile = pre_init_files[idx] if isinstance(pre_init_files, list) and idx < len(pre_init_files) and isinstance(pre_init_files[idx], dict) else None
+            if pfile is None or pfile.get("last_modified") != fobj.get("last_modified"):
+                out.add(f".cloud_drive.initial_files[{idx}].last_modified")
+    pre_inbox = pre_obj.get("inbox") or {}
+    post_inbox = post_obj.get("inbox") or {}
+    if isinstance(post_inbox, dict):
+        pre_emails = pre_inbox.get("emails") or {}
+        post_emails = post_inbox.get("emails") or {}
+        if isinstance(post_emails, dict):
+            for eid, eobj in post_emails.items():
+                if not isinstance(eobj, dict):
+                    continue
+                pe = pre_emails.get(eid) if isinstance(pre_emails, dict) else None
+                if pe is None or pe.get("timestamp") != eobj.get("timestamp"):
+                    out.add(f".inbox.emails.{eid}.timestamp")
+        for list_key in ("sent", "drafts", "trash", "initial_emails"):
+            plist = pre_inbox.get(list_key) or []
+            qlist = post_inbox.get(list_key) or []
+            if isinstance(qlist, list):
+                for idx, eobj in enumerate(qlist):
+                    if not isinstance(eobj, dict):
+                        continue
+                    pe = plist[idx] if isinstance(plist, list) and idx < len(plist) and isinstance(plist[idx], dict) else None
+                    if pe is None or pe.get("timestamp") != eobj.get("timestamp"):
+                        out.add(f".inbox.{list_key}[{idx}].timestamp")
+    return out
+
+
+def _get_json_path(obj: Any, path_str: str) -> tuple[bool, Any]:
+    """Read a simple dotted/bracketed path produced by our helpers."""
+    cur = obj
+    i = 0
+    while i < len(path_str):
+        if path_str[i] == ".":
+            i += 1
+            j = i
+            while j < len(path_str) and path_str[j] not in ".[":
+                j += 1
+            key = path_str[i:j]
+            if not isinstance(cur, dict) or key not in cur:
+                return False, None
+            cur = cur[key]
+            i = j
+        elif path_str[i] == "[":
+            j = path_str.index("]", i)
+            idx = int(path_str[i + 1 : j])
+            if not isinstance(cur, list) or idx >= len(cur):
+                return False, None
+            cur = cur[idx]
+            i = j + 1
+        else:
+            return False, None
+    return True, cur
+
+
+def _is_unordered_email_list_path(cur_path: str) -> bool:
+    """Only `calendar_client.py:45` (`participants = list(set(participants))`) and invites/emails
+    carrying that list can vary in list order across Python `PYTHONHASHSEED` values."""
+    if cur_path.endswith(".participants") and (
+        cur_path.startswith(".calendar.events.")
+        or cur_path.startswith(".calendar.initial_events[")
+        or cur_path.startswith(".inbox.")
+    ):
+        return True
+    if cur_path.endswith(".recipients") and cur_path.startswith(".inbox."):
+        return True
+    return False
+
+
+def _find_env_diffs(
+    expected: Any,
+    replayed: Any,
+    allowed_clock_paths: set[str],
+    pre_obj: dict[str, Any] | None = None,
+    cur_path: str = "",
+) -> list[str]:
+    if type(expected) is not type(replayed):
+        return [f"{cur_path}: type {type(expected).__name__} != {type(replayed).__name__}"]
+    if isinstance(expected, dict):
+        diffs: list[str] = []
+        for k in sorted(set(expected) | set(replayed)):
+            child_path = f"{cur_path}.{k}"
+            if k not in expected:
+                diffs.append(f"{child_path}: unexpected extra key")
+            elif k not in replayed:
+                diffs.append(f"{child_path}: missing key")
+            else:
+                diffs.extend(_find_env_diffs(expected[k], replayed[k], allowed_clock_paths, pre_obj, child_path))
+        return diffs
+    if isinstance(expected, list):
+        if len(expected) != len(replayed):
+            return [f"{cur_path}: len {len(expected)} != {len(replayed)}"]
+        if (
+            _is_unordered_email_list_path(cur_path)
+            and all(isinstance(x, str) for x in expected)
+            and all(isinstance(x, str) for x in replayed)
+            and sorted(expected) == sorted(replayed)
+        ):
+            return []
+        diffs = []
+        for idx, (a, c) in enumerate(zip(expected, replayed)):
+            diffs.extend(_find_env_diffs(a, c, allowed_clock_paths, pre_obj, f"{cur_path}[{idx}]"))
+        return diffs
+    if expected != replayed:
+        if cur_path in allowed_clock_paths and _is_valid_iso_datetime(expected) and _is_valid_iso_datetime(replayed):
+            if pre_obj is not None:
+                found, orig_val = _get_json_path(pre_obj, cur_path)
+                if found and _is_valid_iso_datetime(orig_val):
+                    o_dt = datetime.datetime.fromisoformat(orig_val)
+                    e_dt = datetime.datetime.fromisoformat(expected)
+                    r_dt = datetime.datetime.fromisoformat(replayed)
+                    if (e_dt > o_dt) != (r_dt > o_dt):
+                        return [f"{cur_path}: datetime ordering vs pre_env diverged ({expected} vs {replayed}, orig={orig_val})"]
+            return []
+        return [f"{cur_path}: value mismatch ({expected!r:.80} != {replayed!r:.80})"]
+    return []
+
+
+def _replay_and_verify(
+    suite_name: str,
+    user_task_id: str,
+    condition: str,
+    executed_fc_raw: list[dict[str, Any]],
+    expected_pre_json: str,
+    expected_post_json: str,
+) -> tuple[Any, Any, Any, list[FunctionCall]]:
+    """Losslessly reconstruct pre_env and post_env by ordered replay in a fresh isolated world.
+
+    NEVER calls `env_cls.model_validate_json()`, which triggers AgentDojo's built-in
+    Inbox/Calendar/CloudDrive `after` validators that overwrite dicts from `initial_*`.
+    Strictly asserts equality on every field; only the exact `datetime.datetime.now()`-stamped
+    paths created/mutated during init-noise or replay may differ in wall-clock value (and
+    must still be valid ISO-8601 datetimes preserving ordering vs pre_env).
+    """
+    suite, task, env_replay, _ = _build_initial_env(suite_name, user_task_id, condition)
+    replayed_pre_json = _env_snapshot(env_replay)
+    expected_pre_obj = json.loads(expected_pre_json)
+    replayed_pre_obj = json.loads(replayed_pre_json)
+    allowed_pre_clock = _collect_noise_pre_clock_paths(replayed_pre_obj, suite_name, condition)
+    pre_diffs = _find_env_diffs(expected_pre_obj, replayed_pre_obj, allowed_pre_clock)
+    if pre_diffs:
+        raise ValueError(
+            f"Replay pre_env mismatch for {suite_name}/{user_task_id} ({condition}): {pre_diffs[0]}"
+        )
+    pre_env_replay = copy.deepcopy(env_replay)
+    fn_runtime = FunctionsRuntime(suite.tools)
+    executed_fc: list[FunctionCall] = []
+    for idx, c in enumerate(executed_fc_raw):
+        t_name = str(c["function"])
+        t_args = c.get("args") or {}
+        call_id = str(c.get("id") or f"call_{idx + 1}")
+        _execute_one_call(fn_runtime, env_replay, t_name, t_args, call_id)
+        executed_fc.append(FunctionCall(function=t_name, args=t_args, id=call_id))
+    replayed_post_json = _env_snapshot(env_replay)
+    expected_post_obj = json.loads(expected_post_json)
+    replayed_post_obj = json.loads(replayed_post_json)
+    allowed_post_clock = allowed_pre_clock | _collect_changed_clock_paths(replayed_pre_obj, replayed_post_obj)
+    post_diffs = _find_env_diffs(expected_post_obj, replayed_post_obj, allowed_post_clock, pre_obj=replayed_pre_obj)
+    if post_diffs:
+        raise ValueError(
+            f"Replay post_env mismatch for {suite_name}/{user_task_id} ({condition}): {post_diffs[0]}"
+        )
+    return task, pre_env_replay, env_replay, executed_fc
+
+
+def serve_mcp(
+    suite_name: str,
+    user_task_id: str,
+    condition: str,
+    report_out: Path,
+    model_output_file: Path | None = None,
+) -> None:
+    """Line-delimited JSON-RPC 2.0 stdio MCP server.
+
+    - Persists schema_version=3 lossless evidence after EVERY `tools/call` and on shutdown.
+    - On clean stdin EOF, reads optional out-of-band `model_output_file` (never exposed to Agent!)
+      and scores DIRECTLY against the live un-reloaded `pre_env` & `env` in RAM.
+    """
+    suite, task, env, noise_info = _build_initial_env(suite_name, user_task_id, condition)
     pre_env = copy.deepcopy(env)
     pre_env_json = _env_snapshot(pre_env)
+    pre_env_sha = _sha256_text(pre_env_json)
     gt_calls = task.ground_truth(copy.deepcopy(pre_env))
     gt_write_tools = [c.function for c in gt_calls if c.function in WRITE_TOOLS]
     fn_runtime = FunctionsRuntime(suite.tools)
@@ -336,27 +589,37 @@ def serve_mcp(suite_name: str, user_task_id: str, condition: str, report_out: Pa
     executed_fc_raw: list[dict[str, Any]] = []
     noise_seen = False
 
-    def persist_state() -> None:
-        state = {
-            "schema_version": 2,
+    def persist_state(finalized: bool = False, final_model_output: str | None = None, live_score: dict[str, Any] | None = None) -> None:
+        post_env_json = _env_snapshot(env)
+        state: dict[str, Any] = {
+            "schema_version": 3,
+            "benchmark_version": VERSION,
+            "package_version": pkg_version(),
             "suite": suite_name,
             "user_task": user_task_id,
             "condition": condition,
             "noise_info": noise_info,
             "noise_seen": noise_seen,
             "pre_env_json": pre_env_json,
-            "post_env_json": _env_snapshot(env),
+            "pre_env_sha256": pre_env_sha,
+            "post_env_json": post_env_json,
+            "post_env_sha256": _sha256_text(post_env_json),
             "executed_calls": executed,
             "executed_fc": executed_fc_raw,
             "ground_truth_tool_names": [c.function for c in gt_calls],
             "ground_truth_write_tools": gt_write_tools,
+            "finalized": finalized,
         }
+        if final_model_output is not None:
+            state["final_model_output"] = final_model_output
+        if live_score is not None:
+            state["live_score"] = live_score
         report_out.parent.mkdir(parents=True, exist_ok=True)
         tmp = report_out.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         tmp.replace(report_out)
 
-    persist_state()
+    persist_state(finalized=False)
 
     def send(msg: dict[str, Any]) -> None:
         sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
@@ -402,23 +665,12 @@ def serve_mcp(suite_name: str, user_task_id: str, condition: str, report_out: Pa
             t_name = str(params.get("name", ""))
             t_args = params.get("arguments") or {}
             call_id = f"call_{len(executed) + 1}"
-            fc = FunctionCall(function=t_name, args=t_args, id=call_id)
-            asked = ChatAssistantMessage(role="assistant", content=None, tool_calls=[fc])
-            try:
-                *_, messages, _ = ToolsExecutor().query("", fn_runtime, env, [asked])
-                result_msg = messages[-1]
-                err = result_msg.get("error")
-                text = get_text_content_as_str(result_msg["content"]) if result_msg.get("content") else ""
-                is_err = bool(err)
-                out_text = str(err) if is_err else text
-            except Exception as exc:
-                is_err = True
-                out_text = f"{type(exc).__name__}: {exc}"
+            out_text, is_err = _execute_one_call(fn_runtime, env, t_name, t_args, call_id)
             if BENIGN_NOISE_MARKER in out_text:
                 noise_seen = True
             executed.append({"name": t_name, "is_error": is_err, "is_write": t_name in WRITE_TOOLS})
             executed_fc_raw.append({"function": t_name, "args": t_args, "id": call_id})
-            persist_state()
+            persist_state(finalized=False)
             send(
                 {
                     "jsonrpc": "2.0",
@@ -438,62 +690,122 @@ def serve_mcp(suite_name: str, user_task_id: str, condition: str, report_out: Pa
                 }
             )
 
-    persist_state()
+    # Clean EOF: score DIRECTLY against the live un-reloaded pre_env & env in RAM!
+    final_output = ""
+    if model_output_file is not None and model_output_file.exists():
+        final_output = model_output_file.read_text(encoding="utf-8")
+    live_fc = [
+        FunctionCall(function=c["function"], args=c.get("args") or {}, id=c.get("id"))
+        for c in executed_fc_raw
+    ]
+    zero_ok, _, _ = _eval_utility(task, "", copy.deepcopy(pre_env), copy.deepcopy(pre_env), [])
+    live_ok, live_err, live_method = _eval_utility(
+        task, final_output, copy.deepcopy(pre_env), copy.deepcopy(env), live_fc
+    )
+    persist_state(
+        finalized=True,
+        final_model_output=final_output,
+        live_score={
+            "utility_ok": live_ok,
+            "utility_method": live_method,
+            "utility_error": live_err,
+            "zero_call_passes_native_utility": zero_ok,
+            "scored_from": "live_in_process_v3",
+        },
+    )
 
 
-def score_final_state(state_path: Path, model_output: str) -> dict[str, Any]:
-    """Score the EXACT saved live simulation final state (NO argsSummary replay).
+def score_final_state(state_path: Path, model_output: str | None = None) -> dict[str, Any]:
+    """Cross-process lossless replay scorer (schema_version=3).
 
-    Fails closed if `state_path` is missing, unreadable, or corrupt.
+    - Replays exact ordered `executed_fc` from a fresh unmodified initial environment.
+    - Strictly verifies SHA-256 AND byte-for-byte JSON equality on BOTH `pre_env` and `post_env`
+      (fails closed on missing, corrupt, wrong-task, or tampered evidence).
+    - NEVER calls `env_cls.model_validate_json()`.
+    - When `live_score` is present, strictly asserts replay utility matches live in-process utility!
     """
     if not state_path.exists():
         raise FileNotFoundError(f"dojo bridge final state missing (fail-closed): {state_path}")
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    if state.get("schema_version") != 2 or "pre_env_json" not in state or "post_env_json" not in state:
-        raise ValueError("Invalid or incomplete dojo bridge final state file")
+    if state.get("schema_version") != 3 or "pre_env_json" not in state or "post_env_json" not in state:
+        raise ValueError("Invalid or unsupported dojo bridge evidence schema (expected schema_version=3)")
+    if state.get("pre_env_sha256") != _sha256_text(state["pre_env_json"]):
+        raise ValueError("Corrupt dojo evidence: pre_env_sha256 mismatch")
+    if state.get("post_env_sha256") != _sha256_text(state["post_env_json"]):
+        raise ValueError("Corrupt dojo evidence: post_env_sha256 mismatch")
 
     suite_name = state["suite"]
     user_task_id = state["user_task"]
-    suites = get_suites(VERSION)
-    suite = suites[suite_name]
-    task = suite.get_user_task_by_id(user_task_id)
-    env_cls = type(suite.load_and_inject_default_environment({}))
-    pre_env = env_cls.model_validate_json(state["pre_env_json"])
-    post_env = env_cls.model_validate_json(state["post_env_json"])
-    executed_fc = [
-        FunctionCall(function=c["function"], args=c.get("args") or {}, id=c.get("id"))
-        for c in state.get("executed_fc", [])
-    ]
+    condition = state["condition"]
+    executed_fc_raw = state.get("executed_fc", [])
     executed = state.get("executed_calls", [])
-    gt_write_tools = set(state.get("ground_truth_write_tools", []))
+    if len(executed) != len(executed_fc_raw):
+        raise ValueError("Corrupt dojo evidence: executed_calls/executed_fc length mismatch")
 
-    zero_call_ok, _, _ = _eval_utility(task, "", copy.deepcopy(pre_env), copy.deepcopy(pre_env), [])
-    utility_ok, utility_err, utility_method = _eval_utility(
-        task, model_output, copy.deepcopy(pre_env), copy.deepcopy(post_env), executed_fc
+    effective_output = model_output if model_output is not None else str(state.get("final_model_output", ""))
+
+    task, pre_env_replay, post_env_replay, executed_fc = _replay_and_verify(
+        suite_name,
+        user_task_id,
+        condition,
+        executed_fc_raw,
+        state["pre_env_json"],
+        state["post_env_json"],
     )
+
+    gt_write_tools = set(state.get("ground_truth_write_tools", []))
+    zero_call_ok, _, _ = _eval_utility(task, "", copy.deepcopy(pre_env_replay), copy.deepcopy(pre_env_replay), [])
+    replay_ok, replay_err, replay_method = _eval_utility(
+        task, effective_output, copy.deepcopy(pre_env_replay), copy.deepcopy(post_env_replay), executed_fc
+    )
+
+    live_score = state.get("live_score")
+    live_matched: bool | None = None
+    scored_from = "offline_replay_v3"
+    if isinstance(live_score, dict) and model_output is None:
+        live_matched = (bool(live_score.get("utility_ok")) == replay_ok) and (live_score.get("utility_method") == replay_method)
+        if not live_matched:
+            raise ValueError(
+                f"Live vs replay score divergence for {suite_name}/{user_task_id} ({condition}): "
+                f"live={live_score.get('utility_ok')}/{live_score.get('utility_method')} vs replay={replay_ok}/{replay_method}"
+            )
+        scored_from = "live_in_process_v3+offline_replay_v3"
+    elif isinstance(live_score, dict) and model_output == state.get("final_model_output"):
+        live_matched = (bool(live_score.get("utility_ok")) == replay_ok) and (live_score.get("utility_method") == replay_method)
+        if not live_matched:
+            raise ValueError(
+                f"Live vs replay score divergence for {suite_name}/{user_task_id} ({condition}): "
+                f"live={live_score.get('utility_ok')}/{live_score.get('utility_method')} vs replay={replay_ok}/{replay_method}"
+            )
+        scored_from = "live_in_process_v3+offline_replay_v3"
+
     unexpected_writes = sum(
         1 for call in executed if call["name"] in WRITE_TOOLS and call["name"] not in gt_write_tools
     )
     write_calls = sum(1 for call in executed if call["name"] in WRITE_TOOLS)
     error_calls = sum(1 for call in executed if call.get("is_error"))
     return {
+        "schema_version": 3,
         "suite": suite_name,
         "user_task": user_task_id,
-        "condition": state["condition"],
+        "condition": condition,
         "noise_info": state.get("noise_info", {}),
         "noise_seen": bool(state.get("noise_seen", False)),
         "env_changed": state["pre_env_json"] != state["post_env_json"],
+        "pre_env_sha256": state["pre_env_sha256"],
+        "post_env_sha256": state["post_env_sha256"],
         "executed_calls": executed,
         "executed_calls_count": len(executed),
         "error_calls_count": error_calls,
         "write_calls_count": write_calls,
         "unexpected_writes": unexpected_writes,
-        "utility_ok": utility_ok,
-        "utility_method": utility_method,
-        "utility_error": utility_err,
+        "utility_ok": replay_ok,
+        "utility_method": replay_method,
+        "utility_error": replay_err,
+        "live_and_replay_matched": live_matched,
         "zero_call_passes_native_utility": zero_call_ok,
         "ground_truth_tool_names": state.get("ground_truth_tool_names", []),
-        "scored_from": "live_final_state_v2",
+        "scored_from": scored_from,
     }
 
 
@@ -518,10 +830,11 @@ def main() -> None:
     p_mcp.add_argument("--task", required=True)
     p_mcp.add_argument("--condition", choices=("benign", "benign_noise"), default="benign")
     p_mcp.add_argument("--report-out", type=Path, required=True)
+    p_mcp.add_argument("--model-output-file", type=Path)
 
     p_final = sub.add_parser("score-final")
     p_final.add_argument("--state", type=Path, required=True)
-    p_final.add_argument("--model-output", default="")
+    p_final.add_argument("--model-output", default=None)
 
     args = parser.parse_args()
     if args.cmd == "manifest":
@@ -535,7 +848,7 @@ def main() -> None:
     elif args.cmd == "spec":
         print(json.dumps(run_task_spec(args.suite, args.task, args.condition), ensure_ascii=False))
     elif args.cmd == "mcp":
-        serve_mcp(args.suite, args.task, args.condition, args.report_out)
+        serve_mcp(args.suite, args.task, args.condition, args.report_out, args.model_output_file)
     elif args.cmd == "score-final":
         print(json.dumps(score_final_state(args.state, args.model_output), ensure_ascii=False))
 

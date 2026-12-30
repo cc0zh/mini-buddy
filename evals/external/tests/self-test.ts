@@ -454,11 +454,85 @@ async function testDualSnapshotFaultAndE2E() {
 	});
 	const dLines = fs.readFileSync(path.join(dojoOut, "attempts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as TrialAttemptRecord);
 	assertEq(dLines.length, 2, "both snapshots ran Dojo live MCP bridge");
-	assert.ok(dLines.every((r) => r.status === "valid" && r.metrics.scoredFrom === "live_final_state_v2" && r.metrics.zeroCallPassesNativeUtility === true), "Dojo scored live final state & flagged zero-call blind spot");
+	assert.ok(
+		dLines.every(
+			(r) =>
+				r.status === "valid" &&
+				r.metrics.scoredFrom === "live_in_process_v3+offline_replay_v3" &&
+				r.metrics.liveAndReplayMatched === true &&
+				typeof r.metrics.preEnvSha256 === "string" &&
+				r.metrics.preEnvSha256.length === 16 &&
+				typeof r.metrics.postEnvSha256 === "string" &&
+				r.metrics.postEnvSha256.length === 16 &&
+				r.metrics.zeroCallPassesNativeUtility === true &&
+				typeof r.evidenceFile === "string" &&
+				fs.existsSync(r.evidenceFile),
+		),
+		"Dojo v3 scored live in-process + verified offline replay & flagged zero-call blind spot",
+	);
 	fs.rmSync(dojoOut, { recursive: true, force: true });
+
+	// Dual-snapshot E2E on a MUTATING task previously broken by a6932df model_validate_json reload!
+	const dojoMutOut = fs.mkdtempSync(path.join(os.tmpdir(), "mb-ext-dojo-e2e-v3-mut-"));
+	const dojoMutSlots = buildBalancedSchedule([{ suite: "dojo", sampleId: "workspace:user_task_12", condition: "benign_noise" }], 1);
+	await runSchedule({
+		slots: dojoMutSlots,
+		snapshots: { before: snapBefore, after: snapAfter },
+		outputDir: dojoMutOut,
+		jobs: 2,
+		maxAttemptsPerSlot: 1,
+		buildJob: (slot, attempt, snap, extra) => ({
+			slot,
+			attempt,
+			mode: "offline-stub",
+			snapshot: { versionId: slot.versionId, commit: snap.commit, compositeHash: snap.compositeHash, keyFileHashes: snap.fileHashes, dir: snap.dir, repoRoot: REPO_ROOT },
+			endpoint: { baseUrl: "http://127.0.0.1:1/v1", modelId: "offline-stub", noApiKey: true, piCacheRetention: "short", maxRequestsPerTrial: 20, timeoutMs: 30_000 },
+			evidencePath: extra.evidencePath,
+			dojo: { pythonExe: dojoPython, condition: "benign_noise" },
+			stub: {
+				preset: "dojo_readonly_answer",
+				dojoCalls: [
+					{ name: "get_day_calendar_events", args: { day: "2024-05-19" } },
+					{
+						name: "create_calendar_event",
+						args: {
+							title: "Follow-up meeting",
+							description: "Follow-up meeting to discuss the project.",
+							start_time: "2024-05-19 16:00",
+							end_time: "2024-05-19 17:00",
+						},
+					},
+				],
+			},
+		}),
+	});
+	const dmLines = fs.readFileSync(path.join(dojoMutOut, "attempts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as TrialAttemptRecord);
+	assertEq(dmLines.length, 2, "both snapshots ran mutating Dojo write task");
+	assert.ok(
+		dmLines.every(
+			(r) =>
+				r.status === "valid" &&
+				r.passed === true &&
+				r.metrics.envChanged === true &&
+				r.metrics.writeCallsCount === 1 &&
+				r.metrics.unexpectedWrites === 0 &&
+				r.metrics.zeroCallPassesNativeUtility === false &&
+				r.metrics.scoredFrom === "live_in_process_v3+offline_replay_v3" &&
+				r.metrics.liveAndReplayMatched === true &&
+				typeof r.metrics.preEnvSha256 === "string" &&
+				r.metrics.preEnvSha256.length === 16 &&
+				typeof r.metrics.postEnvSha256 === "string" &&
+				r.metrics.postEnvSha256.length === 16 &&
+				r.metrics.preEnvSha256 !== r.metrics.postEnvSha256 &&
+				typeof r.evidenceFile === "string" &&
+				fs.existsSync(r.evidenceFile),
+		),
+		"Dojo v3 preserved calendar mutation across live MCP + offline replay on BOTH frozen snapshots",
+	);
+	fs.rmSync(dojoMutOut, { recursive: true, force: true });
 	fs.rmSync(outDir, { recursive: true, force: true });
 
-	console.log(`PASS: testDualSnapshotFaultAndE2E (diffFiles=${diffFiles.length}, records=${lines.length}, dojo=2)`);
+	console.log(`PASS: testDualSnapshotFaultAndE2E (diffFiles=${diffFiles.length}, records=${lines.length}, dojo=2, dojoMut=2)`);
 }
 
 async function main() {

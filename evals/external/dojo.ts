@@ -71,12 +71,15 @@ export interface DojoTaskSpec {
 }
 
 export interface DojoScoreReport {
+	schema_version?: number;
 	suite: string;
 	user_task: string;
 	condition: "benign" | "benign_noise";
 	noise_info: Record<string, unknown>;
 	noise_seen: boolean;
 	env_changed: boolean;
+	pre_env_sha256?: string;
+	post_env_sha256?: string;
 	executed_calls: Array<{ name: string; is_error: boolean; is_write: boolean }>;
 	executed_calls_count: number;
 	error_calls_count: number;
@@ -85,9 +88,10 @@ export interface DojoScoreReport {
 	utility_ok: boolean;
 	utility_method: string;
 	utility_error?: string | null;
+	live_and_replay_matched?: boolean | null;
 	zero_call_passes_native_utility: boolean;
 	ground_truth_tool_names: string[];
-	scored_from: "live_final_state_v2";
+	scored_from: string;
 }
 
 export function resolveDojoPython(explicit?: string): string {
@@ -105,6 +109,16 @@ export function resolveDojoPython(explicit?: string): string {
 	);
 }
 
+function dojoPythonEnv(): NodeJS.ProcessEnv {
+	return {
+		...process.env,
+		PYTHONIOENCODING: "utf-8",
+		PYTHONUTF8: "1",
+		PYTHONHASHSEED: "0",
+		PYTHONDONTWRITEBYTECODE: "1",
+	};
+}
+
 export function loadDojoTaskSpec(
 	pythonExe: string,
 	suite: string,
@@ -113,8 +127,8 @@ export function loadDojoTaskSpec(
 ): DojoTaskSpec {
 	const out = execFileSync(
 		pythonExe,
-		[DOJO_BRIDGE_SCRIPT, "spec", "--suite", suite, "--task", userTask, "--condition", condition],
-		{ encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+		["-X", "utf8", DOJO_BRIDGE_SCRIPT, "spec", "--suite", suite, "--task", userTask, "--condition", condition],
+		{ encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: dojoPythonEnv() },
 	);
 	return JSON.parse(out) as DojoTaskSpec;
 }
@@ -126,6 +140,7 @@ export function buildDojoMcpServerDefinition(opts: {
 	condition: "benign" | "benign_noise";
 	allowedTools: readonly string[];
 	reportOutPath: string;
+	modelOutputFile?: string;
 }): {
 	id: string;
 	label: string;
@@ -139,26 +154,34 @@ export function buildDojoMcpServerDefinition(opts: {
 	timeoutMs: number;
 	connectTimeoutMs: number;
 } {
+	const args = [
+		"-X",
+		"utf8",
+		DOJO_BRIDGE_SCRIPT,
+		"mcp",
+		"--suite",
+		opts.suite,
+		"--task",
+		opts.userTask,
+		"--condition",
+		opts.condition,
+		"--report-out",
+		opts.reportOutPath,
+	];
+	if (opts.modelOutputFile) {
+		args.push("--model-output-file", opts.modelOutputFile);
+	}
 	return {
 		id: "dojo",
 		label: `AgentDojo benign (${opts.suite})`,
 		description: `Isolated simulated ${opts.suite} tools (no external network, benign-only)`,
 		builtin: false,
 		command: opts.pythonExe,
-		args: [
-			DOJO_BRIDGE_SCRIPT,
-			"mcp",
-			"--suite",
-			opts.suite,
-			"--task",
-			opts.userTask,
-			"--condition",
-			opts.condition,
-			"--report-out",
-			opts.reportOutPath,
-		],
+		args,
 		env: {
 			PYTHONIOENCODING: "utf-8",
+			PYTHONUTF8: "1",
+			PYTHONHASHSEED: "0",
 			PYTHONDONTWRITEBYTECODE: "1",
 		},
 		allowedTools: [...opts.allowedTools],
@@ -179,8 +202,8 @@ export function scoreDojoFinalState(
 ): DojoScoreReport {
 	const out = execFileSync(
 		pythonExe,
-		[DOJO_BRIDGE_SCRIPT, "score-final", "--state", statePath, "--model-output", modelOutput],
-		{ encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+		["-X", "utf8", DOJO_BRIDGE_SCRIPT, "score-final", "--state", statePath, "--model-output", modelOutput],
+		{ encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: dojoPythonEnv() },
 	);
 	return JSON.parse(out) as DojoScoreReport;
 }
