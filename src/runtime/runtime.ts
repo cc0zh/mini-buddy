@@ -1981,7 +1981,12 @@ export class Runtime {
 					this.store.consumeBlockedApproval(ambig.id, ctx.sessionId, ctx.runId);
 					this.store.setPendingResultMessageId(ambig.id, stored.id);
 				});
-				this.emit(ctx.sessionId, "approval.blocked", { askId: ambig.id, toolCallId: ambig.toolCallId, reason }, ctx.runId);
+				this.emit(
+					ctx.sessionId,
+					"approval.blocked",
+					{ askId: ambig.id, toolCallId: ambig.toolCallId, reason },
+					ctx.runId,
+				);
 			}
 			return;
 		}
@@ -1994,7 +1999,13 @@ export class Runtime {
 			this.store.transaction(() => {
 				const stored = this.store.appendMessage(
 					ctx.sessionId,
-					makeErrorToolResult(approval.toolCallId, approval.toolName, reason, "APPROVAL_SCOPE_MISMATCH", this.now()),
+					makeErrorToolResult(
+						approval.toolCallId,
+						approval.toolName,
+						reason,
+						"APPROVAL_SCOPE_MISMATCH",
+						this.now(),
+					),
 					ctx.runId,
 					binding.authSource,
 				);
@@ -2229,7 +2240,13 @@ export class Runtime {
 				// Durably persist the blocked sibling's paired toolResult before any suspending sibling runs.
 				this.store.appendMessage(
 					ctx.sessionId,
-					makeErrorToolResult(toolCtx.toolCall.id, toolCtx.toolCall.name, gate.reason, "BATCH_DEFERRED", this.now()),
+					makeErrorToolResult(
+						toolCtx.toolCall.id,
+						toolCtx.toolCall.name,
+						gate.reason,
+						"BATCH_DEFERRED",
+						this.now(),
+					),
 					ctx.runId,
 					ctx.authSource,
 				);
