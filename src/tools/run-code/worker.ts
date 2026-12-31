@@ -9,6 +9,7 @@ import {
 	type QuickJSWASMModule,
 	RELEASE_SYNC,
 } from "quickjs-emscripten";
+import { countRawToolEnvelopes, projectToolResult, type RunCodeRawResultEnvelope } from "./projection.ts";
 import type { WorkerInboundMessage, WorkerOutboundMessage } from "./types.ts";
 
 if (!parentPort) {
@@ -133,6 +134,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 	let memoryExceeded = false;
 	let module: QuickJSWASMModule | undefined;
 	const pending = new Map<string, QuickJSDeferredPromise>();
+	const pendingToolNames = new Map<string, string>();
 	let nextReqSeq = 0;
 	let consoleBytesUsed = 0;
 	let consoleTruncated = false;
@@ -226,18 +228,45 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 		let outerDoneResolver: (() => void) | undefined;
 		let toolCallCount = 0;
 
+		const hideDuplicatesRes = ctx.evalCode(
+			'(o) => { if (!o || typeof o !== "object") return o; Object.defineProperty(o, "text", { value: o.text, enumerable: false, writable: false, configurable: false }); Object.defineProperty(o, "details", { value: o.details, enumerable: false, writable: false, configurable: false }); return o; }',
+			"host-dedupe.js",
+		);
+		const hideDuplicatesFn = "value" in hideDuplicatesRes ? hideDuplicatesRes.value : undefined;
+		if ("error" in hideDuplicatesRes) {
+			safeDispose(hideDuplicatesRes.error);
+		}
+
 		const settleReply = (reply: Extract<WorkerInboundMessage, { type: "tool_result" }>) => {
 			const deferred = pending.get(reply.requestId);
 			if (!deferred) return;
 			pending.delete(reply.requestId);
+			const toolName = pendingToolNames.get(reply.requestId) ?? "";
+			pendingToolNames.delete(reply.requestId);
 			if (reply.ok && reply.resultJson !== undefined) {
-				const jsonStr = ctx.newString(reply.resultJson);
+				let payloadJson = reply.resultJson;
+				let dedupeTextDetails = false;
+				try {
+					const parsed = JSON.parse(reply.resultJson) as RunCodeRawResultEnvelope;
+					const projected = projectToolResult(toolName, parsed);
+					dedupeTextDetails = projected.dedupeTextDetails === true;
+					delete projected.dedupeTextDetails;
+					payloadJson = JSON.stringify(projected);
+				} catch {
+					// Keep raw JSON if projection fails unexpectedly.
+				}
+				const jsonStr = ctx.newString(payloadJson);
 				const parseRes = ctx.evalCode("JSON.parse", "host-parse.js");
 				if ("value" in parseRes) {
 					const callRes = ctx.callFunction(parseRes.value, ctx.undefined, jsonStr);
 					safeDispose(parseRes.value);
 					safeDispose(jsonStr);
 					if ("value" in callRes) {
+						if (dedupeTextDetails && hideDuplicatesFn) {
+							const applied = ctx.callFunction(hideDuplicatesFn, ctx.undefined, callRes.value);
+							if ("value" in applied) safeDispose(applied.value);
+							else safeDispose(applied.error);
+						}
 						deferred.resolve(callRes.value);
 						safeDispose(callRes.value);
 					} else {
@@ -378,6 +407,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 				const requestId = `req_${++nextReqSeq}`;
 				const deferred = ctx.newPromise();
 				pending.set(requestId, deferred);
+				pendingToolNames.set(requestId, name);
 				post({ type: "tool_call", requestId, name, argsJson });
 				return deferred.handle;
 			});
@@ -416,10 +446,15 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 					} else {
 						const bytes = encoder.encode(serialized).byteLength;
 						if (bytes > limits.maxResultBytes) {
+							const envCount = countRawToolEnvelopes(dumped);
+							const hint =
+								envCount > 0
+									? ` Detected ${envCount} raw tool-result envelope(s) ({ok,isError,text,details,data}) in return value; extract only needed fields (e.g. data.content snippets, counts, conflicts, source readPath) instead of returning full tool responses.`
+									: " Filter or aggregate further before returning.";
 							outerSettled = {
 								ok: false,
 								code: "RESULT_TOO_LARGE",
-								message: `Return value (${bytes} bytes) exceeds maxResultBytes (${limits.maxResultBytes}). Filter or aggregate further before returning.`,
+								message: `Return value (${bytes} bytes) exceeds maxResultBytes (${limits.maxResultBytes}).${hint}`,
 							};
 						} else {
 							outerSettled = { ok: true, hasValue: true, valueJson: serialized };
@@ -490,6 +525,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			safeDispose(evalRes.value);
 			safeDispose(resolveFnHandle);
 			safeDispose(rejectFnHandle);
+			safeDispose(hideDuplicatesFn);
 			ctx.dispose();
 			runtime.dispose();
 			post({
@@ -506,6 +542,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			safeDispose(evalRes.error);
 			safeDispose(resolveFnHandle);
 			safeDispose(rejectFnHandle);
+			safeDispose(hideDuplicatesFn);
 			ctx.dispose();
 			runtime.dispose();
 			post({
@@ -554,7 +591,9 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			def.dispose();
 		}
 		pending.clear();
+		pendingToolNames.clear();
 
+		safeDispose(hideDuplicatesFn);
 		try {
 			ctx.dispose();
 		} catch {

@@ -37,6 +37,7 @@ import {
 	createSubagentToolSpec,
 	createWebFetchTool,
 	createWebSearchTool,
+	DEFAULT_RUN_CODE_LIMITS,
 	DEFAULT_SUBAGENT_LIMITS,
 	describeFileWriteApproval,
 	type HostResolver,
@@ -138,6 +139,12 @@ export interface WorkerBindingFactoryOptions {
 	authSource: string;
 	maxTurns: number;
 	maxToolCalls: number;
+	/**
+	 * Optional explicit run-wide cap on nested `run_code` child calls.
+	 * Left undefined by default so existing callers keep the strict shared `maxToolCalls` pool.
+	 * When set, outer `maxToolCalls` counts model-emitted calls while nested calls use this cap.
+	 */
+	maxNestedToolCalls?: number;
 }
 
 export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
@@ -242,11 +249,16 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			);
 		}
 		if (opts.enableRunCode) {
+			const perScriptCap =
+				opts.maxNestedToolCalls !== undefined
+					? Math.max(1, Math.min(DEFAULT_RUN_CODE_LIMITS.maxToolCalls, opts.maxNestedToolCalls))
+					: undefined;
 			tools.push(
 				createRunCodeToolSpec({
 					getCandidateTools: getCandidateSpecs,
 					isEnabled: runCodeEnabledFn,
 					redactText: opts.redactText,
+					...(perScriptCap !== undefined ? { limits: { maxToolCalls: perScriptCap } } : {}),
 				}),
 			);
 		}
@@ -276,7 +288,11 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools,
 			model: opts.model,
 			authSource: opts.authSource,
-			limits: { maxTurns: opts.maxTurns, maxToolCalls: opts.maxToolCalls },
+			limits: {
+				maxTurns: opts.maxTurns,
+				maxToolCalls: opts.maxToolCalls,
+				...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
+			},
 		};
 	};
 }
@@ -310,6 +326,11 @@ export interface OpenSecretaryHostOptions {
 	maxAutoRounds?: number;
 	maxTurns?: number;
 	maxToolCalls?: number;
+	/**
+	 * Optional explicit run-wide nested `run_code` call budget for Workers.
+	 * Left undefined by default so legacy shared `maxToolCalls` enforcement is unchanged.
+	 */
+	maxNestedToolCalls?: number;
 	startScheduler?: boolean;
 	now?: () => number;
 	onNotify?: (event: ScheduleNotificationEvent) => boolean;
@@ -435,6 +456,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		authSource: opts.modelBundle.authSource,
 		maxTurns,
 		maxToolCalls,
+		...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
 	});
 
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {

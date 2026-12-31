@@ -5,6 +5,14 @@ import { getToolExecutionContext } from "../../runtime/tool-runner.ts";
 import type { RuntimeToolSpec } from "../../runtime/types.ts";
 import { executeQuickJsInWorker, type QuickJsRuntimeAssets } from "./executor.ts";
 import {
+	countRawToolEnvelopes,
+	looksLikeListingDisplayLine,
+	projectToolResult,
+	type RunCodeCompleteness,
+	type RunCodeProjectedResult,
+	type RunCodeStructuredError,
+} from "./projection.ts";
+import {
 	DEFAULT_RUN_CODE_LIMITS,
 	isAllowedReadOnlyToolName,
 	MAX_RUN_CODE_WALL_CLOCK_MS,
@@ -15,9 +23,18 @@ import {
 	type RunCodeChildCallSummary,
 	type RunCodeDetails,
 	type RunCodeLimits,
+	type RunCodeNestedBudgetSummary,
 } from "./types.ts";
 
 export { executeQuickJsInWorker, type QuickJsRuntimeAssets, resolveQuickJsAssets } from "./executor.ts";
+export {
+	countRawToolEnvelopes,
+	looksLikeListingDisplayLine,
+	projectToolResult,
+	type RunCodeCompleteness,
+	type RunCodeProjectedResult,
+	type RunCodeStructuredError,
+};
 export {
 	DEFAULT_RUN_CODE_LIMITS,
 	isAllowedReadOnlyToolName,
@@ -30,6 +47,7 @@ export {
 	type RunCodeChildCallSummary,
 	type RunCodeDetails,
 	type RunCodeLimits,
+	type RunCodeNestedBudgetSummary,
 } from "./types.ts";
 
 export interface RunCodeToolOptions {
@@ -106,12 +124,12 @@ function buildRunCodeDescription(allowedNames: readonly string[], limits: RunCod
 			? `Callable read-only tools via \`await tools.<name>(args)\`: ${allowedNames.join(", ")}.`
 			: "No read-only tools are currently callable inside this sandbox.";
 	return [
-		"Execute isolated JavaScript inside a dedicated QuickJS WebAssembly worker to loop, filter, transform, and aggregate results from multiple granted read-only tool calls in a single turn — keeping bulky intermediate outputs out of the model context.",
-		"NO filesystem, host environment, Node APIs, or raw network access are exposed.",
-		"Shell, write/patch, approval, memory, scheduling, delegation, and nested run_code calls are strictly forbidden.",
+		"Isolated QuickJS WASM for batch filter/dedup/compute/conflict extraction over granted read-only tools. Use direct tools for 1-2 reads.",
+		"No FS, env, Node, or raw network. Shell/write/patch/approval/memory/schedule/delegation/nested run_code forbidden.",
 		toolsText,
-		"Each `tools.<name>(args)` resolves to `{ ok, text, details, isError }`. Always check `details.scanComplete`/`details.truncated`/`details.truncationReason` for `glob`/`grep` and `details.nextPages`/`details.nextPageOffset` for PDF `file_read` before assuming results are complete.",
-		`Return a compact JSON-serializable summary via \`return ...;\`. Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxConcurrent=${limits.maxConcurrentToolCalls}, maxConcurrentSandboxes=${limits.maxConcurrentExecutions}, maxBridgeMsg=${Math.round(limits.maxBridgeMessageBytes / 1024)}KiB, maxTotalBridge=${Math.round(limits.maxTotalBridgeBytes / 1024)}KiB, maxConsole=${Math.round(limits.maxConsoleBytes / 1024)}KiB, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
+		"Returns `{ ok, isError, data, completeness?, error? }` (plus non-enumerable `text`/`details` for built-in read/search/calc tools): read `data.paths`/`readPath`, `data.content`, `data.value`, check `completeness` & `ok`/`error.code`.",
+		"Return compact facts, conflicts, and source `readPath` via `return ...;`.",
+		`Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxConcurrent=${limits.maxConcurrentToolCalls}, maxConcurrentSandboxes=${limits.maxConcurrentExecutions}, maxBridgeMsg=${Math.round(limits.maxBridgeMessageBytes / 1024)}KiB, maxTotalBridge=${Math.round(limits.maxTotalBridgeBytes / 1024)}KiB, maxConsole=${Math.round(limits.maxConsoleBytes / 1024)}KiB, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
 	].join(" ");
 }
 
@@ -153,8 +171,82 @@ function extractTextFromContent(content: unknown): string {
 }
 
 function previewArgs(argsJson: string, redactText?: (t: string, max?: number) => string): string {
-	const raw = redactText ? redactText(argsJson, 200) : argsJson;
-	return raw.length > 200 ? `${raw.slice(0, 197)}...` : raw;
+	try {
+		const raw = redactText ? redactText(argsJson, 200) : argsJson;
+		return raw.length > 200 ? `${raw.slice(0, 197)}...` : raw;
+	} catch {
+		return "[REDACTION_ERROR]";
+	}
+}
+
+const MAX_BRIDGE_REDACT_DEPTH = 16;
+const PATH_FIELDS = new Set(["path", "readPath", "disambiguatePath"]);
+
+function sanitizeBridgeDetails(
+	input: unknown,
+	redactText: (t: string, max?: number) => string,
+	maxStringChars: number,
+): { value: unknown; changed: boolean } {
+	let changed = false;
+	const seen = new WeakSet<object>();
+	const walk = (val: unknown, depth: number): unknown => {
+		if (val === null || val === undefined || typeof val === "number" || typeof val === "boolean") {
+			return val;
+		}
+		if (typeof val === "string") {
+			const scrubbed = redactText(val, maxStringChars);
+			if (scrubbed !== val) changed = true;
+			return scrubbed;
+		}
+		if (typeof val === "bigint") {
+			changed = true;
+			return val.toString();
+		}
+		if (typeof val !== "object") {
+			changed = true;
+			return redactText(String(val), maxStringChars);
+		}
+		if (seen.has(val as object)) {
+			changed = true;
+			return "[Circular]";
+		}
+		if (depth >= MAX_BRIDGE_REDACT_DEPTH) {
+			changed = true;
+			return "[MaxDepth]";
+		}
+		seen.add(val as object);
+		if (Array.isArray(val)) {
+			return val.map((item) => walk(item, depth + 1));
+		}
+		const out: Record<string, unknown> = {};
+		let pathChanged = false;
+		for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+			const safeKey = redactText(k, maxStringChars);
+			if (safeKey !== k) changed = true;
+			if (typeof v === "string" && PATH_FIELDS.has(k)) {
+				const scrubbed = redactText(v, maxStringChars);
+				if (scrubbed !== v) {
+					changed = true;
+					pathChanged = true;
+				}
+				out[safeKey] = scrubbed;
+			} else {
+				out[safeKey] = walk(v, depth + 1);
+			}
+		}
+		// Never hand a redacted path string as a followable `readPath` / `disambiguatePath`
+		// (prevents accidentally reading a different file whose real name contains `[REDACTED]`).
+		if (pathChanged) {
+			out.redactedPath = true;
+			delete out.readPath;
+			delete out.disambiguatePath;
+		}
+		return out;
+	};
+	return {
+		value: walk(input, 0),
+		changed,
+	};
 }
 
 function formatRunCodeOutput(input: {
@@ -170,21 +262,31 @@ function formatRunCodeOutput(input: {
 	computeMs: number;
 	wallClockMs: number;
 	bridgeBytesUsed: number;
+	maxConsoleBytes: number;
+	maxResultBytes: number;
 	redactText?: (t: string, max?: number) => string;
 }): string {
+	const safeRedact = (value: string, maxChars: number): string => {
+		if (!input.redactText) return value;
+		try {
+			return input.redactText(value, maxChars);
+		} catch {
+			return "[REDACTION_ERROR]";
+		}
+	};
 	const header = `[run_code ${input.ok ? "ok" : `error=${input.code ?? "FAILED"}`} calls=${input.toolCallCount}${input.deniedCallCount > 0 ? ` denied=${input.deniedCallCount}` : ""} computeMs=${input.computeMs} wallMs=${input.wallClockMs} bridgeBytes=${input.bridgeBytesUsed}]`;
 	const parts: string[] = [header];
 	if (!input.ok && input.errorMessage) {
-		const safeErr = input.redactText ? input.redactText(input.errorMessage, 2048) : input.errorMessage;
+		const safeErr = safeRedact(input.errorMessage, 2048);
 		parts.push(safeErr);
 	}
 	if (input.consoleText.length > 0) {
-		const safeConsole = input.redactText ? input.redactText(input.consoleText, 16 * 1024) : input.consoleText;
+		const safeConsole = safeRedact(input.consoleText, input.maxConsoleBytes);
 		parts.push(`--- console${input.consoleTruncated ? " (truncated)" : ""} ---\n${safeConsole.trimEnd()}`);
 	}
 	if (input.ok) {
 		if (input.hasValue && input.valueJson !== undefined) {
-			const safeVal = input.redactText ? input.redactText(input.valueJson, 32 * 1024) : input.valueJson;
+			const safeVal = safeRedact(input.valueJson, input.maxResultBytes);
 			parts.push(safeVal);
 		} else if (input.consoleText.length === 0) {
 			parts.push("(no return value)");
@@ -258,6 +360,8 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 			let toolCallCount = 0;
 			let deniedCallCount = 0;
 			let seq = 0;
+			const consecutiveInvalidByTool = new Map<string, number>();
+			let latestNestedBudget: RunCodeNestedBudgetSummary | undefined;
 
 			try {
 				const candidates = opts.getCandidateTools();
@@ -343,6 +447,17 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 							);
 						}
 
+						const prevInvalid = consecutiveInvalidByTool.get(name) ?? 0;
+						const maxInvalid =
+							limits.maxConsecutiveInvalidCalls ?? DEFAULT_RUN_CODE_LIMITS.maxConsecutiveInvalidCalls ?? 3;
+						if (prevInvalid >= maxInvalid) {
+							return recordBlocked(
+								"REPEATED_INVALID_CALL",
+								`Stopped batch after ${prevInvalid} consecutive invalid calls to "${name}". Use structured r.data.paths / r.details.entries[i].readPath instead of parsing display text or repeating bad arguments.`,
+								argsPreview,
+							);
+						}
+
 						let parsedArgs: Record<string, unknown>;
 						try {
 							const v = JSON.parse(argsJson) as unknown;
@@ -367,6 +482,14 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 							const budget = nestedHooks.chargeBudget();
 							if (!budget.ok) {
 								return recordBlocked(budget.code, budget.reason, parsedArgs);
+							}
+							if (budget.mode && typeof budget.used === "number" && typeof budget.limit === "number") {
+								latestNestedBudget = {
+									mode: budget.mode,
+									used: budget.used,
+									limit: budget.limit,
+									remaining: Math.max(0, budget.limit - budget.used),
+								};
 							}
 						}
 
@@ -413,13 +536,55 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 
 						const durationMs = Math.round(performance.now() - started);
 						const rawText = extractTextFromContent(callOutcome.result.content);
-						const text = opts.redactText ? opts.redactText(rawText, limits.maxBridgeMessageBytes) : rawText;
+						let text: string;
+						let detailsForBridge: unknown = callOutcome.result.details ?? null;
+						try {
+							if (opts.redactText) {
+								text = opts.redactText(rawText, limits.maxBridgeMessageBytes);
+								const sanitized = sanitizeBridgeDetails(
+									detailsForBridge,
+									opts.redactText,
+									limits.maxBridgeMessageBytes,
+								);
+								detailsForBridge = sanitized.value;
+								if (
+									(rawText !== text || sanitized.changed) &&
+									detailsForBridge &&
+									typeof detailsForBridge === "object" &&
+									!Array.isArray(detailsForBridge) &&
+									"bodyStartOffset" in detailsForBridge
+								) {
+									const clone = { ...(detailsForBridge as Record<string, unknown>) };
+									delete clone.bodyStartOffset;
+									detailsForBridge = clone;
+								}
+							} else {
+								text = rawText;
+							}
+						} catch (err) {
+							const msg = err instanceof Error ? err.message : String(err);
+							nestedHooks?.recordSubCallAudit({
+								subCallId,
+								toolName: name,
+								args: parsedArgs,
+								replayPolicy: "safe",
+								status: "error",
+								isError: true,
+								durationMs,
+								errorSummary: `REDACTION_ERROR: ${msg.slice(0, 180)}`,
+							});
+							return {
+								ok: false as const,
+								errorCode: "REDACTION_ERROR",
+								errorMessage: "Tool result could not be safely sanitized before entering sandbox.",
+							};
+						}
 						const isError = callOutcome.isError;
 						const payload = JSON.stringify({
 							ok: !isError,
 							isError,
 							text,
-							details: callOutcome.result.details ?? null,
+							details: detailsForBridge,
 						});
 						const responseBytes = Buffer.byteLength(payload, "utf8");
 						const errorCode =
@@ -430,6 +595,12 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 								: isError
 									? "TOOL_ERROR"
 									: undefined;
+
+						if (!isError) {
+							consecutiveInvalidByTool.delete(name);
+						} else if (errorCode === "INVALID_PATH" || errorCode === "INVALID_ARGS") {
+							consecutiveInvalidByTool.set(name, (consecutiveInvalidByTool.get(name) ?? 0) + 1);
+						}
 
 						nestedHooks?.recordSubCallAudit({
 							subCallId,
@@ -469,6 +640,8 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 					computeMs: outcome.computeMs,
 					wallClockMs: outcome.wallClockMs,
 					bridgeBytesUsed: outcome.bridgeBytesUsed,
+					maxConsoleBytes: limits.maxConsoleBytes,
+					maxResultBytes: limits.maxResultBytes,
 					redactText: opts.redactText,
 				});
 
@@ -486,6 +659,7 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 						childCalls,
 						allowedTools: allowedToolNames,
 						sandbox: "quickjs-wasm-worker",
+						...(latestNestedBudget ? { nestedBudget: latestNestedBudget } : {}),
 					},
 					isError: !outcome.ok,
 				};

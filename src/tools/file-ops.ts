@@ -39,6 +39,8 @@ export interface FileListEntry {
 	kind: "file" | "dir";
 	sizeBytes?: number;
 	disambiguatePath?: string;
+	/** Safe path ready to pass directly to `file_read` / `file_list` / `glob` / `grep` (`disambiguatePath ?? path`). */
+	readPath?: string;
 }
 
 export interface FileListWritableRootSummary {
@@ -409,10 +411,14 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 				const k = compareKey(e.path);
 				counts.set(k, (counts.get(k) ?? 0) + 1);
 			}
-			const rawEntries: FileListEntry[] = internalEntries.map(({ actualPath, ...e }) => ({
-				...e,
-				...((counts.get(compareKey(e.path)) ?? 0) > 1 ? { disambiguatePath: actualPath } : {}),
-			}));
+			const rawEntries: FileListEntry[] = internalEntries.map(({ actualPath, ...e }) => {
+				const needsDisambig = (counts.get(compareKey(e.path)) ?? 0) > 1;
+				return {
+					...e,
+					...(needsDisambig ? { disambiguatePath: actualPath } : {}),
+					readPath: needsDisambig ? actualPath : e.path,
+				};
+			});
 
 			const writableRootsSummary: FileListWritableRootSummary[] = writeResolved.map((r) => {
 				const k = compareKey(r);

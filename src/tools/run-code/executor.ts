@@ -141,6 +141,7 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 	let consoleTruncated = false;
 	let bridgeBytesUsed = 0;
 	let inFlightCalls = 0;
+	const waitQueue: Array<{ run: () => void; requestId: string }> = [];
 	const pendingIds = new Set<string>();
 	let wallTimer: NodeJS.Timeout | undefined;
 	let killTimer: NodeJS.Timeout | undefined;
@@ -155,12 +156,20 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 	};
 
 	return await new Promise<ExecuteQuickJsOutcome>((resolve) => {
+		const drainWaitQueue = () => {
+			while (waitQueue.length > 0) {
+				const next = waitQueue.shift()!;
+				pendingIds.delete(next.requestId);
+			}
+		};
+
 		const finalize = (outcome: ExecuteQuickJsOutcome) => {
 			if (finished) return;
 			finished = true;
 			clearTimeout(wallTimer);
 			clearTimeout(killTimer);
 			input.signal?.removeEventListener("abort", onExternalAbort);
+			drainWaitQueue();
 			workerController.abort();
 			void worker.terminate().catch(() => {});
 			resolve(outcome);
@@ -171,6 +180,7 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 			stopping = true;
 			stopCode = code;
 			stopMessage = message;
+			drainWaitQueue();
 			workerController.abort(message);
 			send({ type: "abort", reason: message });
 			// Always hard-terminate the Worker thread quickly so synchronous WASM loops or deadlocks cannot hang desktop UI.
@@ -204,10 +214,18 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 		}, input.limits.maxWallClockMs);
 		wallTimer.unref?.();
 
-		const handleToolCall = async (msg: Extract<WorkerOutboundMessage, { type: "tool_call" }>) => {
-			if (stopping || finished) return;
-			pendingIds.add(msg.requestId);
+		const startNextQueued = () => {
+			while (!stopping && !finished && inFlightCalls < input.limits.maxConcurrentToolCalls && waitQueue.length > 0) {
+				const next = waitQueue.shift()!;
+				next.run();
+			}
+		};
 
+		const runToolCallMessage = async (msg: Extract<WorkerOutboundMessage, { type: "tool_call" }>) => {
+			if (stopping || finished) {
+				pendingIds.delete(msg.requestId);
+				return;
+			}
 			const reqBytes = encoder.encode(msg.argsJson).byteLength;
 			if (reqBytes > input.limits.maxBridgeMessageBytes) {
 				pendingIds.delete(msg.requestId);
@@ -228,17 +246,6 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 					ok: false,
 					errorCode: "BRIDGE_BYTES_EXCEEDED",
 					errorMessage: `Cumulative bridge data limit (${input.limits.maxTotalBridgeBytes} bytes) exceeded.`,
-				});
-				return;
-			}
-			if (inFlightCalls >= input.limits.maxConcurrentToolCalls) {
-				pendingIds.delete(msg.requestId);
-				send({
-					type: "tool_result",
-					requestId: msg.requestId,
-					ok: false,
-					errorCode: "CONCURRENCY_LIMIT",
-					errorMessage: `Too many concurrent tool calls inside run_code (limit ${input.limits.maxConcurrentToolCalls}).`,
 				});
 				return;
 			}
@@ -302,7 +309,29 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 			} finally {
 				inFlightCalls--;
 				pendingIds.delete(msg.requestId);
+				startNextQueued();
 			}
+		};
+
+		const handleToolCall = (msg: Extract<WorkerOutboundMessage, { type: "tool_call" }>) => {
+			if (stopping || finished) return;
+			pendingIds.add(msg.requestId);
+			if (inFlightCalls < input.limits.maxConcurrentToolCalls && waitQueue.length === 0) {
+				void runToolCallMessage(msg);
+				return;
+			}
+			if (waitQueue.length >= input.limits.maxToolCalls) {
+				pendingIds.delete(msg.requestId);
+				send({
+					type: "tool_result",
+					requestId: msg.requestId,
+					ok: false,
+					errorCode: "CONCURRENCY_LIMIT",
+					errorMessage: `Too many queued concurrent tool calls inside run_code (limit ${input.limits.maxConcurrentToolCalls} active / ${input.limits.maxToolCalls} queued).`,
+				});
+				return;
+			}
+			waitQueue.push({ requestId: msg.requestId, run: () => void runToolCallMessage(msg) });
 		};
 
 		worker.on("message", (msg: WorkerOutboundMessage) => {

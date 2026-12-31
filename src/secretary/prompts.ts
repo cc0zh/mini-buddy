@@ -28,10 +28,10 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 		tools.push("file_list（受限目录枚举，隐藏敏感文件，标注 read-only / read-write）");
 	}
 	if (cap.hasGlob) {
-		tools.push("glob（按通配符查找授权目录内嵌套文件/目录，隐藏敏感文件，防越权链接）");
+		tools.push("glob（通配符查找授权目录文件/目录，含 readPath，隐藏敏感文件）");
 	}
 	if (cap.hasGrep) {
-		tools.push("grep（在授权目录文本中按字面量或安全正则搜索，返回文件/行号及可选上下文）");
+		tools.push("grep（字面量/安全正则搜索，含文件/行号/readPath 及可选上下文）");
 	}
 	if (cap.hasFileRead) {
 		const scope =
@@ -71,7 +71,7 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	}
 	if (cap.hasRunCode) {
 		tools.push(
-			"run_code（隔离 QuickJS/WASM Worker 沙箱，支持异步循环筛选与聚合；仅桥接当前已授予的只读工具，拒绝 shell/写入/审批/记忆/委派/嵌套 run_code；无文件系统/宿主环境/原生网络）",
+			"run_code（QuickJS 沙箱，用于批量筛选/去重/计算/冲突提取；桥接只读工具用 data.paths/readPath、data.content、completeness 与 ok/error；禁 shell/写入/审批/记忆/委派/嵌套 run_code）",
 		);
 	}
 	if (cap.hasSubagent) {
@@ -185,6 +185,11 @@ export function buildWorkerSystemPrompt(cap: RoleCapabilities): string {
 		"执行准则：",
 		"- 仅使用你获准的工具获取事实、完成计算和写入；不得猜测文件名、内容、心算替代 calculate，或宣称未实际执行的写入已成功。",
 		"- 若未指明具体文件名，先调用 file_list 枚举授权目录，不要盲猜或直接反问用户。",
+		...(cap.hasRunCode
+			? [
+					"- 1-2 个简单读写直调工具；批量任务用 run_code（读取 r.data/completeness，勿拆 r.text 展示行，返回精简证据与 readPath）。",
+				]
+			: []),
 		"- 新建文件仅使用 file_write（拒绝覆盖）；修改已有文件前必须先调用 file_read 获取最新版本（version）和精确原文，再用 file_patch 提交单文件 *** Begin Patch / *** Update File: <path> / *** End Patch 并传入 expectedVersion，严格保留用户备注与无关段落。",
 		"- 若遭遇版本冲突（VERSION_CONFLICT），重新 file_read 最新内容后仅针对目标段落生成新补丁，禁止覆盖用户新加内容；若遭遇匹配歧义、无写授权或审批拒绝，如实报错并停止。",
 		"- 若任务涉及外部调研且有对应技能（skill_read），按需先读技能规范；检索（web_search）只提供摘要，对关键官方来源须调用 web_fetch 读正文后再下结论。遵循适量取证原则：抓到足以支撑关键结论的一手官方资料后即停手整理产出，给写入/修改与复核回执留出余量，不要无界扩散抓取。报告中必须区分「已读取正文（含 url/status）」「仅检索摘要」「无法访问/失败页面」。请求中禁止携带任何私密资料、凭据、本地路径或会话内容。",

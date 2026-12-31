@@ -5,6 +5,17 @@ import type { AgentExecutionLimits } from "../model/index.ts";
 
 export type ReplayPolicy = "safe" | "query" | "never";
 
+export interface RuntimeExecutionLimits extends AgentExecutionLimits {
+	/**
+	 * Optional run-wide cap on nested programmatic tool calls (e.g. inside `run_code`).
+	 * When omitted (default), nested calls charge the shared `maxToolCalls` pool so existing
+	 * callers and evals keep their exact hard cap unchanged.
+	 * When explicitly set to a positive integer, nested calls use this dedicated per-run budget
+	 * so batch read-only loops do not starve outer delivery calls (`file_write`, `file_patch`, etc.).
+	 */
+	maxNestedToolCalls?: number;
+}
+
 export type ToolExecutionStatus = "intent" | "completed" | "error" | "denied" | "blocked" | "unknown";
 
 export type RunStatus =
@@ -209,6 +220,10 @@ export interface RunExecutionFacts {
 	/** Actual physical provider/stream requests dispatched for this run (including auxiliary summary and overflow retries). */
 	providerRequestsUsed: number;
 	planRevision?: number;
+	/** Executed nested programmatic tool calls across this run (e.g. `run_code` child calls). */
+	nestedToolCallsUsed?: number;
+	/** Configured separate run-wide nested budget (absent in legacy shared `maxToolCalls` mode). */
+	maxNestedToolCalls?: number;
 }
 
 export interface ProgressPolicy {
@@ -222,9 +237,18 @@ export interface ProgressPolicy {
 	maxTruncatedToolTurns?: number;
 }
 
+export type NestedBudgetChargeResult =
+	| {
+			ok: true;
+			mode?: "shared" | "separate";
+			used?: number;
+			limit?: number;
+	  }
+	| { ok: false; code: string; reason: string };
+
 export interface NestedToolBridgeHooks {
-	/** Atomically checks & charges one unit against the active run's `maxToolCalls` budget. */
-	chargeBudget: () => { ok: true } | { ok: false; code: string; reason: string };
+	/** Atomically checks & charges one unit against either the dedicated `maxNestedToolCalls` or legacy shared `maxToolCalls` budget. */
+	chargeBudget: () => NestedBudgetChargeResult;
 	/** Persists a durable `tool_executions` audit row for a nested sub-call WITHOUT polluting LLM `messages`. */
 	recordSubCallAudit: (entry: {
 		subCallId: string;
@@ -338,6 +362,8 @@ export interface RunRecord {
 	providerRequestsUsed: number;
 	maxTurns: number;
 	maxToolCalls: number;
+	/** Persisted explicit run-wide nested `run_code` budget (`undefined` = legacy shared `maxToolCalls` pool). */
+	maxNestedToolCalls?: number;
 	limitKind?: "max_turns" | "max_tool_calls";
 	limitUsed?: number;
 	limitMax?: number;
@@ -479,7 +505,7 @@ export type ToolBindingEntry = AgentTool<any> | RuntimeToolSpec;
 
 export interface SessionExecutionBinding {
 	tools?: readonly ToolBindingEntry[];
-	limits?: AgentExecutionLimits;
+	limits?: RuntimeExecutionLimits;
 	model?: Model<Api>;
 	authSource?: string;
 	streamFn?: StreamFn;
@@ -526,7 +552,7 @@ export interface CreateSessionOptions extends SessionExecutionBinding {
 
 export interface SubmitRunOptions {
 	runId?: string;
-	limits?: AgentExecutionLimits;
+	limits?: RuntimeExecutionLimits;
 	sourceEventId?: number;
 	/** Additional child event IDs atomically acknowledged by this same notice run (coalesced delivery). */
 	additionalSourceEventIds?: readonly number[];
@@ -629,7 +655,7 @@ export interface RuntimeOptions {
 	defaultAuthSource?: string;
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
-	defaultLimits?: AgentExecutionLimits;
+	defaultLimits?: RuntimeExecutionLimits;
 	defaultQuestionTtlMs?: number;
 	defaultApprovalTtlMs?: number;
 	maxConcurrentRuns?: number;

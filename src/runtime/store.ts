@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	provider_requests_used INTEGER NOT NULL DEFAULT 0,
 	max_turns INTEGER NOT NULL,
 	max_tool_calls INTEGER NOT NULL,
+	max_nested_tool_calls INTEGER,
 	limit_kind TEXT,
 	limit_used INTEGER,
 	limit_max INTEGER,
@@ -300,6 +301,9 @@ function mapRun(row: Record<string, any>): RunRecord {
 		providerRequestsUsed: (row.provider_requests_used as number | undefined) ?? 0,
 		maxTurns: row.max_turns as number,
 		maxToolCalls: row.max_tool_calls as number,
+		...(row.max_nested_tool_calls !== null && row.max_nested_tool_calls !== undefined
+			? { maxNestedToolCalls: row.max_nested_tool_calls as number }
+			: {}),
 		...(row.limit_kind !== null && row.limit_kind !== undefined
 			? { limitKind: row.limit_kind as "max_turns" | "max_tool_calls" }
 			: {}),
@@ -501,6 +505,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
+				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
 				this.ensureColumn(
 					"runs",
 					"input_kind",
@@ -524,6 +529,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
+				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
 				this.ensureColumn("messages", "source_kind", "TEXT");
 				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
 				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -541,6 +547,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
+				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
 				this.ensureColumn("messages", "source_kind", "TEXT");
 				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
 				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -712,6 +719,7 @@ export class RuntimeStore {
 		promptText: string;
 		maxTurns: number;
 		maxToolCalls: number;
+		maxNestedToolCalls?: number;
 		sourceEventId?: number;
 		additionalSourceEventIds?: readonly number[];
 		originMessageId?: number;
@@ -742,8 +750,8 @@ export class RuntimeStore {
 					: null;
 			this.db
 				.prepare(
-					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, trigger_chain_id, expected_output, sources_json, input_kind, created_at, started_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, max_nested_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, trigger_chain_id, expected_output, sources_json, input_kind, created_at, started_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					input.id,
@@ -753,6 +761,7 @@ export class RuntimeStore {
 					safePrompt,
 					input.maxTurns,
 					input.maxToolCalls,
+					input.maxNestedToolCalls ?? null,
 					input.sourceEventId ?? null,
 					input.originMessageId ?? null,
 					input.originRunId ?? null,

@@ -23,6 +23,7 @@ import {
 	resolveAndAuthorizePath,
 	sha256BufferHex,
 } from "./path-security.ts";
+import { looksLikeListingDisplayLine } from "./run-code/projection.ts";
 
 export { resolveAllowedRoots } from "./path-security.ts";
 export {
@@ -82,6 +83,8 @@ export interface FileReadDetails {
 	startLine?: number;
 	endLine?: number;
 	linesReturned?: number;
+	/** Exact UTF-16 code-unit offset where file body starts in `content[0].text` (avoids header regex parsing). */
+	bodyStartOffset?: number;
 	totalLinesKnown?: number;
 	bytesReturned?: number;
 	truncated?: boolean;
@@ -230,11 +233,12 @@ async function readBoundedTextFile(
 
 		if (st.size === 0) {
 			const emptyVersion = sha256BufferHex(Buffer.alloc(0));
+			const text = `[file_read] path=${target.displayPath} lines=0-0 totalLines=0 truncated=false version=${emptyVersion}\n(empty file)`;
 			return {
 				content: [
 					{
 						type: "text",
-						text: `[file_read] path=${target.displayPath} lines=0-0 totalLines=0 truncated=false version=${emptyVersion}\n(empty file)`,
+						text,
 					},
 				],
 				details: {
@@ -243,6 +247,7 @@ async function readBoundedTextFile(
 					startLine: 0,
 					endLine: 0,
 					linesReturned: 0,
+					bodyStartOffset: text.length,
 					totalLinesKnown: 0,
 					bytesReturned: 0,
 					truncated: false,
@@ -425,8 +430,10 @@ async function readBoundedTextFile(
 			...(version ? [`version=${version}`] : []),
 		];
 
+		const header = headerParts.join(" ");
 		const body = lines.join("\n");
-		const text = body.length > 0 ? `${headerParts.join(" ")}\n${body}` : headerParts.join(" ");
+		const text = body.length > 0 ? `${header}\n${body}` : header;
+		const bodyStartOffset = body.length > 0 ? header.length + 1 : text.length;
 
 		return {
 			content: [{ type: "text", text }],
@@ -436,6 +443,7 @@ async function readBoundedTextFile(
 				startLine: lastReturnedLine > 0 ? startLine : 0,
 				endLine: lastReturnedLine,
 				linesReturned: lines.length,
+				bodyStartOffset,
 				...(totalLinesKnown !== undefined ? { totalLinesKnown } : {}),
 				bytesReturned: outputBytes,
 				truncated,
@@ -526,7 +534,11 @@ export function createFileReadTool(
 			}
 			const auth = await resolveAndAuthorizePath(params.path, allowedRoots, signal);
 			if (!auth.ok) {
-				return errorResult(auth.message, auth.code);
+				const msg =
+					(auth.code === "INVALID_PATH" || auth.code === "NOT_FOUND") && looksLikeListingDisplayLine(params.path)
+						? `${auth.message} If you intended to read an entry from glob/file_list/grep, pass its structured readPath (in run_code: r.data.paths[i] or r.details.entries[i].readPath) instead of parsing display text.`
+						: auth.message;
+				return errorResult(msg, auth.code);
 			}
 
 			if (isPdfExtension(auth.target.realPath)) {

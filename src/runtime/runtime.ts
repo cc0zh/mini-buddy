@@ -11,7 +11,6 @@ import {
 } from "../context/index.ts";
 import type { Agent, AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "../engine/index.ts";
 import {
-	type AgentExecutionLimits,
 	type AgentLimitReached,
 	createConversationAgent,
 	createModelRegistry,
@@ -82,6 +81,7 @@ import type {
 	RuntimeEvent,
 	RuntimeEventListener,
 	RuntimeEventType,
+	RuntimeExecutionLimits,
 	RuntimeOptions,
 	RuntimeStreamEvent,
 	RuntimeStreamListener,
@@ -104,7 +104,7 @@ export const OUTPUT_TRUNCATED_ERROR =
 
 interface ResolvedBinding {
 	tools: RuntimeToolSpec[];
-	limits?: AgentExecutionLimits;
+	limits?: RuntimeExecutionLimits;
 	model: Model<Api>;
 	authSource: string;
 	streamFn?: StreamFn;
@@ -154,6 +154,8 @@ interface ActiveRunContext {
 	providerRequestsUsed: number;
 	maxTurns: number;
 	maxToolCalls: number;
+	nestedToolCallsUsed: number;
+	maxNestedToolCalls?: number;
 	inFlightSteers: PendingSteer[];
 	consumedAwaitingRequest: PendingSteer[];
 	limitHit?: AgentLimitReached;
@@ -217,6 +219,16 @@ function resolveLimit(val: number | undefined, fallback: number, name: string): 
 	return resolved;
 }
 
+function resolveOptionalLimit(val: number | undefined, name: string): number | undefined {
+	if (val === undefined) return undefined;
+	return resolveLimit(val, 1, name);
+}
+
+function countExecutedNestedCalls(executions: readonly ToolExecutionRecord[]): number {
+	return executions.filter((e) => e.toolCallId.includes(":sub:") && e.status !== "blocked" && e.status !== "denied")
+		.length;
+}
+
 /**
  * M2 Runtime coordinator:
  * - Single-owner advisory lock + `readOnly: true` inspection mode
@@ -237,7 +249,7 @@ export class Runtime {
 	private readonly defaultAuthSource: string;
 	private readonly defaultStreamFn?: StreamFn;
 	private readonly defaultFetch?: FetchFunction;
-	private readonly defaultLimits?: AgentExecutionLimits;
+	private readonly defaultLimits?: RuntimeExecutionLimits;
 	private readonly defaultQuestionTtlMs?: number;
 	private readonly defaultApprovalTtlMs?: number;
 	private readonly maxConcurrentRuns: number;
@@ -1458,6 +1470,12 @@ export class Runtime {
 			DEFAULT_MAX_TOOL_CALLS,
 			"maxToolCalls",
 		);
+		const maxNestedToolCalls = resolveOptionalLimit(
+			options.limits?.maxNestedToolCalls ??
+				binding.limits?.maxNestedToolCalls ??
+				this.defaultLimits?.maxNestedToolCalls,
+			"maxNestedToolCalls",
+		);
 
 		const dependsOn = this.validateEdgeRefs(options.dependsOn, "dependsOn");
 		const supersedes = this.validateEdgeRefs(options.supersedes, "supersedes");
@@ -1484,6 +1502,7 @@ export class Runtime {
 				promptText: prompt,
 				maxTurns,
 				maxToolCalls,
+				...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
 				sourceEventId: options.sourceEventId,
 				additionalSourceEventIds: normalizedAdditionalEventIds,
 				originMessageId: options.originMessageId,
@@ -1525,6 +1544,7 @@ export class Runtime {
 			promptText: prompt,
 			maxTurns,
 			maxToolCalls,
+			...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
 			sourceEventId: options.sourceEventId,
 			additionalSourceEventIds: normalizedAdditionalEventIds,
 			originMessageId: options.originMessageId,
@@ -2778,6 +2798,22 @@ export class Runtime {
 								if (!this.isCurrentEpoch(ctx)) {
 									return { ok: false, code: "STALE_RUN", reason: "Run epoch is no longer active." };
 								}
+								if (ctx.maxNestedToolCalls !== undefined) {
+									if (ctx.nestedToolCallsUsed >= ctx.maxNestedToolCalls) {
+										return {
+											ok: false,
+											code: "NESTED_LIMIT_REACHED",
+											reason: `Execution limit reached: maximum nested tool calls (${ctx.maxNestedToolCalls}) exceeded.`,
+										};
+									}
+									ctx.nestedToolCallsUsed++;
+									return {
+										ok: true,
+										mode: "separate" as const,
+										used: ctx.nestedToolCallsUsed,
+										limit: ctx.maxNestedToolCalls,
+									};
+								}
 								if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
 									return {
 										ok: false,
@@ -2787,7 +2823,13 @@ export class Runtime {
 								}
 								this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
 								ctx.toolCallsUsed++;
-								return { ok: true };
+								ctx.nestedToolCallsUsed++;
+								return {
+									ok: true,
+									mode: "shared" as const,
+									used: ctx.toolCallsUsed,
+									limit: ctx.maxToolCalls,
+								};
 							},
 							recordSubCallAudit: (entry) => {
 								const argsHash = sha256Hex(canonicalJson(entry.args));
@@ -3079,6 +3121,10 @@ export class Runtime {
 							p.status === "revoked"),
 				);
 
+		// Single source of truth: read the run's persisted budget directly from SQLite `runs.max_nested_tool_calls`.
+		const maxNestedToolCalls = run.maxNestedToolCalls;
+		const nestedToolCallsUsed = countExecutedNestedCalls(this.store.listToolExecutions(run.sessionId, run.id));
+
 		const ctx: ActiveRunContext = {
 			sessionId: run.sessionId,
 			runId: run.id,
@@ -3101,6 +3147,8 @@ export class Runtime {
 			providerRequestsUsed: run.providerRequestsUsed,
 			maxTurns: run.maxTurns,
 			maxToolCalls: run.maxToolCalls,
+			nestedToolCallsUsed,
+			...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
 			inFlightSteers: [],
 			consumedAwaitingRequest: [],
 			promise,
@@ -3651,15 +3699,18 @@ export class Runtime {
 			const buildFacts = (
 				stopCause: Parameters<RunProgressGuard["buildFacts"]>[0]["stopCause"],
 				finalText = ctx.lastAssistantText ?? "",
-			) =>
-				ctx.progress.buildFacts({
+			) => ({
+				...ctx.progress.buildFacts({
 					stopCause,
 					inputKind: ctx.inputKind,
 					finalText,
 					providerRequestsUsed: ctx.providerRequestsUsed,
 					plan: latestPlan,
 					...(ctx.forceBlockedOutcome ? { overrideOutcome: "blocked" as const } : {}),
-				});
+				}),
+				...(ctx.nestedToolCallsUsed > 0 ? { nestedToolCallsUsed: ctx.nestedToolCallsUsed } : {}),
+				...(ctx.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: ctx.maxNestedToolCalls } : {}),
+			});
 
 			if (ctx.suspend) {
 				// Preserve unconsumed `accepted` steers and waiting_* status cleanly.
