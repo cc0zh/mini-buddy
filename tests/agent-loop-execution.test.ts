@@ -416,12 +416,14 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rA?.status).toBe("failed");
 		expect(rA?.errorSummary).toContain("OUTPUT_TRUNCATED:");
 		expect(rA?.executionFacts?.stopCause).toBe("length");
-		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc(path="a.md")']);
-		expect(rA?.executionFacts?.openGaps).toEqual(['Unresolved truncated tool call(s): write_doc(path="a.md")']);
+		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc({"content":"half","path":"a.md"})']);
+		expect(rA?.executionFacts?.openGaps).toEqual([
+			'Unresolved truncated tool call(s): write_doc({"content":"half","path":"a.md"})',
+		]);
 		expect(rA?.executionFacts?.deliverable).toBe(false);
 		expect(sA.requests[1].serialized).toContain("stopReason=length");
 
-		// Case B: truncated tool call -> re-issued cleanly -> succeeds once and records truncatedTurnCount=1 fact!
+		// Case B: truncated tool call -> re-issued cleanly on same domain-declared recovery key -> succeeds once!
 		const sB = makeCapturingStream((idx) => {
 			if (idx === 0) {
 				return asstMsg(
@@ -443,7 +445,10 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 			streamFn: sB.streamFn,
 		}).runtime;
 		onTestFinished(() => rtB.close());
-		const sessB = rtB.createSession({ id: "sb", tools: [writeTool] });
+		const sessB = rtB.createSession({
+			id: "sb",
+			tools: [{ tool: writeTool, getRecoveryKey: (a) => (a as { path?: string }).path }],
+		});
 		const rB = await rtB.waitForRun(sessB.id, rtB.submit(sessB.id, "write b.md").runId);
 		expect(writeCount).toBe(1);
 		expect(rB?.status).toBe("completed");
@@ -518,7 +523,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(r1?.status).toBe("completed");
 		expect(r1?.outcome).toBe("partial");
 		expect(r1?.executionFacts?.deliverable).toBe(false);
-		expect(r1?.executionFacts?.unresolvedFailedTools).toEqual(['probe_api(target="bad")']);
+		expect(r1?.executionFacts?.unresolvedFailedTools).toEqual(['probe_api({"target":"bad"})']);
 		expect(rt1.listEvents(sess1.id, r1?.id).some((e) => e.type === "progress.blocked")).toBe(true);
 
 		// 2. Stuck hammering loop terminates cleanly as no_progress (never burns maxTurns=8)
@@ -665,7 +670,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rFail?.status).toBe("completed");
 		expect(rFail?.outcome).toBe("partial");
 		expect(rFail?.executionFacts?.deliverable).toBe(false);
-		expect(rFail?.executionFacts?.unresolvedFailedTools).toEqual(['fetch_url(url="https://example.invalid/x")']);
+		expect(rFail?.executionFacts?.unresolvedFailedTools).toEqual(['fetch_url({"url":"https://example.invalid/x"})']);
 
 		mode = "unknown";
 		step = 0;
@@ -843,7 +848,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(ra?.status).toBe("completed");
 		expect(ra?.outcome).toBe("partial");
 		expect(ra?.executionFacts?.deliverable).toBe(false);
-		expect(ra?.executionFacts?.unresolvedFailedTools).toEqual(['read_doc(path="missing.md")']);
+		expect(ra?.executionFacts?.unresolvedFailedTools).toEqual(['read_doc({"path":"missing.md"})']);
 
 		// Truncated write on a.md, complete write on b.md -> a.md MUST stay unresolved!
 		let idxB = 0;
@@ -872,7 +877,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		const rb = await rtB.waitForRun(sb.id, rtB.submit(sb.id, "write both").runId);
 		expect(rb?.status).toBe("failed");
 		expect(rb?.executionFacts?.stopCause).toBe("length");
-		expect(rb?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc(path="a.md")']);
+		expect(rb?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc({"content":"cut","path":"a.md"})']);
 		expect(rb?.executionFacts?.deliverable).toBe(false);
 	});
 
@@ -1781,5 +1786,242 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rSecNotice?.status).toBe("completed");
 		expect(rSecNotice?.outcome).toBe("notice_completed");
 		expect(rSecNotice?.executionFacts?.deliverable).toBe(true);
+	});
+
+	it("uses canonical operation identity (no business field heuristic): distinct line ranges/pages never erase each other, key-order variants & real recovery resolve cleanly, and tool getRecoveryKey is respected safely", async () => {
+		const dir = makeTempDir("mb-al-eq-");
+		const docPath = path.join(dir, "notes.txt");
+		let totalLines = 20;
+		const writeDocFile = () =>
+			fs.writeFileSync(docPath, Array.from({ length: totalLines }, (_, i) => `L${i + 1}`).join("\n"), "utf8");
+		writeDocFile();
+
+		const fileSlice = {
+			name: "file_slice",
+			label: "file_slice",
+			description: "read inclusive line range from file",
+			parameters: obj({ path: str(), startLine: num(), endLine: num() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { path: string; startLine: number; endLine: number }) => {
+				const lines = fs.readFileSync(p.path, "utf8").split("\n");
+				if (p.startLine > lines.length) {
+					return {
+						content: [{ type: "text" as const, text: `OUT_OF_RANGE:${p.startLine}-${p.endLine}` }],
+						details: { code: "OUT_OF_RANGE" },
+						isError: true,
+					};
+				}
+				return {
+					content: [{ type: "text" as const, text: lines.slice(p.startLine - 1, p.endLine).join("\n") }],
+					details: {},
+				};
+			},
+		};
+		const fetchPage = {
+			name: "fetch_page",
+			label: "fetch_page",
+			description: "read numbered page of a document",
+			parameters: obj({ doc: str(), page: num() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { doc: string; page: number }) => {
+				if (p.page === 9) {
+					return {
+						content: [{ type: "text" as const, text: "PAGE_MISSING" }],
+						details: { code: "PAGE_MISSING" },
+						isError: true,
+					};
+				}
+				return { content: [{ type: "text" as const, text: `${p.doc}#${p.page}` }], details: {} };
+			},
+		};
+
+		// 1. Cross-turn exact counter-example: read 1-10 ok -> read 500-510 fail -> re-read 1-10 ok => 500-510 MUST remain unresolved!
+		let idx1 = 0;
+		const s1 = makeCapturingStream(() => {
+			const i = idx1++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "r_a",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 1, endLine: 10 },
+					},
+				]);
+			}
+			if (i === 1) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "r_b",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 500, endLine: 510 },
+					},
+				]);
+			}
+			if (i === 2) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "r_c",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 1, endLine: 10 },
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Read lines 1-10 again." }], "stop");
+		});
+		const rt1 = openRuntime({
+			dbPath: path.join(dir, "e1.db"),
+			defaultModel: fakeModel(),
+			streamFn: s1.streamFn,
+		}).runtime;
+		onTestFinished(() => rt1.close());
+		const ss1 = rt1.createSession({ id: "ss1", tools: [fileSlice] });
+		const r1 = await rt1.waitForRun(ss1.id, rt1.submit(ss1.id, "read ranges").runId);
+		expect(r1?.status).toBe("completed");
+		expect(r1?.outcome).toBe("partial");
+		expect(r1?.executionFacts?.deliverable).toBe(false);
+		expect(r1?.executionFacts?.unresolvedFailedTools).toHaveLength(1);
+		expect(r1?.executionFacts?.unresolvedFailedTools[0]).toContain('"startLine":500');
+		expect(r1?.executionFacts?.unresolvedFailedTools[0]).toContain('"endLine":510');
+
+		// 2. Same-batch order variants: [1-10 ok, 500-510 fail] AND [500-510 fail, 1-10 ok] both keep 500-510 unresolved!
+		for (const reverse of [false, true]) {
+			let bIdx = 0;
+			const sb = makeCapturingStream(() => {
+				if (bIdx++ === 0) {
+					const okCall = {
+						type: "toolCall" as const,
+						id: "bo",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 1, endLine: 10 },
+					};
+					const badCall = {
+						type: "toolCall" as const,
+						id: "bb",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 500, endLine: 510 },
+					};
+					return asstMsg(reverse ? [badCall, okCall] : [okCall, badCall]);
+				}
+				return asstMsg([{ type: "text", text: "partial batch" }], "stop");
+			});
+			const rtb = openRuntime({
+				dbPath: path.join(dir, `eb_${reverse}.db`),
+				defaultModel: fakeModel(),
+				streamFn: sb.streamFn,
+			}).runtime;
+			onTestFinished(() => rtb.close());
+			const ssb = rtb.createSession({ id: `ssb_${reverse}`, tools: [fileSlice] });
+			const rb = await rtb.waitForRun(ssb.id, rtb.submit(ssb.id, "batch").runId);
+			expect(rb?.status).toBe("completed");
+			expect(rb?.outcome).toBe("partial");
+			expect(rb?.executionFacts?.deliverable).toBe(false);
+			expect(rb?.executionFacts?.unresolvedFailedTools[0]).toContain('"startLine":500');
+		}
+
+		// 3. Different pages on same doc: page 1 ok -> page 9 fail -> page 1 ok => page 9 stays unresolved!
+		let pIdx = 0;
+		const sp = makeCapturingStream(() => {
+			const i = pIdx++;
+			if (i === 0) {
+				return asstMsg([{ type: "toolCall", id: "p1", name: "fetch_page", arguments: { doc: "spec", page: 1 } }]);
+			}
+			if (i === 1) {
+				return asstMsg([{ type: "toolCall", id: "p9", name: "fetch_page", arguments: { doc: "spec", page: 9 } }]);
+			}
+			if (i === 2) {
+				return asstMsg([{ type: "toolCall", id: "p1b", name: "fetch_page", arguments: { doc: "spec", page: 1 } }]);
+			}
+			return asstMsg([{ type: "text", text: "Read page 1." }], "stop");
+		});
+		const rtp = openRuntime({
+			dbPath: path.join(dir, "ep.db"),
+			defaultModel: fakeModel(),
+			streamFn: sp.streamFn,
+		}).runtime;
+		onTestFinished(() => rtp.close());
+		const ssp = rtp.createSession({ id: "ssp", tools: [fetchPage] });
+		const rp = await rtp.waitForRun(ssp.id, rtp.submit(ssp.id, "pages").runId);
+		expect(rp?.outcome).toBe("partial");
+		expect(rp?.executionFacts?.deliverable).toBe(false);
+		expect(rp?.executionFacts?.unresolvedFailedTools).toEqual(['fetch_page({"doc":"spec","page":9})']);
+
+		// 4. Format variant (reordered keys + undefined omitted) + genuine same-operation recovery resolves cleanly!
+		totalLines = 20;
+		writeDocFile();
+		let recIdx = 0;
+		const sRec = makeCapturingStream(() => {
+			const i = recIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "rc1",
+						name: "file_slice",
+						arguments: { path: docPath, startLine: 500, endLine: 510 },
+					},
+				]);
+			}
+			if (i === 1) {
+				totalLines = 520;
+				writeDocFile();
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "rc2",
+						name: "file_slice",
+						arguments: { endLine: 510, startLine: 500, path: docPath },
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Recovered lines 500-510." }], "stop");
+		});
+		const rtRec = openRuntime({
+			dbPath: path.join(dir, "erec.db"),
+			defaultModel: fakeModel(),
+			streamFn: sRec.streamFn,
+		}).runtime;
+		onTestFinished(() => rtRec.close());
+		const ssRec = rtRec.createSession({ id: "ssrec", tools: [fileSlice] });
+		const rRec = await rtRec.waitForRun(ssRec.id, rtRec.submit(ssRec.id, "recover 500-510").runId);
+		expect(rRec?.status).toBe("completed");
+		expect(rRec?.outcome).toBe("ready_for_review");
+		expect(rRec?.executionFacts?.deliverable).toBe(true);
+		expect(rRec?.executionFacts?.unresolvedFailedTools).toEqual([]);
+
+		// 5. Tool whose getRecoveryKey throws falls back safely to exact canonicalJson identity!
+		let thIdx = 0;
+		const sTh = makeCapturingStream(() => {
+			const i = thIdx++;
+			if (i === 0) {
+				return asstMsg([{ type: "toolCall", id: "t1", name: "fetch_page", arguments: { doc: "x", page: 9 } }]);
+			}
+			if (i === 1) {
+				return asstMsg([{ type: "toolCall", id: "t2", name: "fetch_page", arguments: { doc: "x", page: 1 } }]);
+			}
+			return asstMsg([{ type: "text", text: "done" }], "stop");
+		});
+		const rtTh = openRuntime({
+			dbPath: path.join(dir, "eth.db"),
+			defaultModel: fakeModel(),
+			streamFn: sTh.streamFn,
+		}).runtime;
+		onTestFinished(() => rtTh.close());
+		const ssTh = rtTh.createSession({
+			id: "ssth",
+			tools: [
+				{
+					tool: fetchPage,
+					getRecoveryKey: () => {
+						throw new Error("boom");
+					},
+				},
+			],
+		});
+		const rTh = await rtTh.waitForRun(ssTh.id, rtTh.submit(ssTh.id, "throw fallback").runId);
+		expect(rTh?.outcome).toBe("partial");
+		expect(rTh?.executionFacts?.unresolvedFailedTools).toEqual(['fetch_page({"doc":"x","page":9})']);
 	});
 });

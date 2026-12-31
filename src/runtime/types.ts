@@ -401,6 +401,13 @@ export interface RuntimeToolSpec {
 	verifyPermission?: (args: unknown) => boolean | string | Promise<boolean | string>;
 	/** Probe invoked during `resumeRun()` when a `QUERY` tool has an unfinished `intent`. */
 	verify?: (ctx: ToolVerifyContext) => Promise<ToolVerificationResult>;
+	/**
+	 * Optional domain-owned equivalence key identifying when a later successful call genuinely
+	 * replaces an earlier failed or truncated call to this same tool (e.g. a rewritten file path).
+	 * When omitted, Runtime falls back strictly to exact `(toolName, canonicalJson(args))` identity
+	 * so distinct slices/pages/ranges on the same resource never erase each other's gaps.
+	 */
+	getRecoveryKey?: (args: unknown) => string | undefined;
 }
 
 export type ToolBindingEntry = AgentTool<any> | RuntimeToolSpec;

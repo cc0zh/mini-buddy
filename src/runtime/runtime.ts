@@ -488,6 +488,22 @@ export class Runtime {
 		};
 	}
 
+	private createProgressGuard(binding: ResolvedBinding): RunProgressGuard {
+		const recoveryKeyByToolName = new Map<string, (args: unknown) => string | undefined>();
+		for (const spec of binding.tools) {
+			if (spec.getRecoveryKey) {
+				recoveryKeyByToolName.set(spec.tool.name, spec.getRecoveryKey);
+			}
+		}
+		return new RunProgressGuard(binding.progressPolicy, {
+			resolveRecoveryKey:
+				recoveryKeyByToolName.size > 0
+					? (toolName, args) => recoveryKeyByToolName.get(toolName)?.(args)
+					: undefined,
+			formatText: (raw, maxChars) => this.redactor.text(raw, maxChars),
+		});
+	}
+
 	private expireDueRequests(): number {
 		const expired = this.store.expireDuePendingRequests(this.now());
 		for (const req of expired) {
@@ -513,7 +529,7 @@ export class Runtime {
 				);
 				this.store.setPendingResultMessageId(req.id, stored.id);
 				this.fillMissingToolResults(req.sessionId, req.runId, reason);
-				const expGuard = new RunProgressGuard(this.getBinding(req.sessionId).progressPolicy);
+				const expGuard = this.createProgressGuard(this.getBinding(req.sessionId));
 				const expMsgs = this.store.listMessages(req.sessionId).filter((m) => m.runId === req.runId);
 				expGuard.hydrateFromRunHistory(expMsgs, this.store.listToolExecutions(req.sessionId, req.runId), false);
 				const expFacts = expGuard.buildFacts({
@@ -1830,7 +1846,7 @@ export class Runtime {
 			const prevStatus = run.status;
 			const cancelledPending = this.store.cancelPendingRequestsForRun(sessionId, runId, "Run cancelled by user.");
 			this.fillMissingToolResults(sessionId, runId, "Operation cancelled by user.");
-			const cancelGuard = new RunProgressGuard(this.getBinding(sessionId).progressPolicy);
+			const cancelGuard = this.createProgressGuard(this.getBinding(sessionId));
 			const cancelMsgs = this.store.listMessages(sessionId).filter((m) => m.runId === runId);
 			cancelGuard.hydrateFromRunHistory(cancelMsgs, this.store.listToolExecutions(sessionId, runId), false);
 			const cancelFacts = cancelGuard.buildFacts({
@@ -2423,7 +2439,7 @@ export class Runtime {
 		if (remTurns <= 0) {
 			const summary = `Stopped: reached max_turns limit (${run.turnsUsed}/${run.maxTurns}).`;
 			this.fillMissingToolResults(run.sessionId, run.id, summary);
-			const guard = new RunProgressGuard(binding.progressPolicy);
+			const guard = this.createProgressGuard(binding);
 			const runMsgs = this.store.listMessages(run.sessionId).filter((m) => m.runId === run.id);
 			guard.hydrateFromRunHistory(runMsgs, this.store.listToolExecutions(run.sessionId, run.id), false);
 			const facts = guard.buildFacts({
@@ -2495,7 +2511,7 @@ export class Runtime {
 			authSource: binding.authSource,
 			cancelled: false,
 			closing: false,
-			progress: new RunProgressGuard(binding.progressPolicy),
+			progress: this.createProgressGuard(binding),
 			callArgsById: new Map<string, unknown>(),
 			replayByToolName,
 			resumedAfterUserInput: hasResolvedUserPending,
