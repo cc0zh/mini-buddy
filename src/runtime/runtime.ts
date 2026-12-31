@@ -4,6 +4,8 @@ import {
 	type ContextStrategy,
 	createReadOnlyFoldStrategy,
 	formatToolResultRef,
+	type MessageSourceInfo,
+	type MessageSourceKind,
 	type SessionSummaryState,
 	type ToolResultRefInfo,
 } from "../context/index.ts";
@@ -2202,16 +2204,23 @@ export class Runtime {
 		})();
 		const history = historyRows.map((m) => m.message);
 		const refByMessageObj = new WeakMap<AgentMessage, ToolResultRefInfo>();
+		const sourceByMessageObj = new WeakMap<AgentMessage, MessageSourceInfo>();
 		const registerHistoryRows = (rows: readonly StoredMessageRecord[]) => {
 			for (const row of rows) {
-				if (row.role === "user" || row.role === "assistant" || row.role === "toolResult") {
-					refByMessageObj.set(row.message, {
-						ref: formatToolResultRef(row.id),
-						messageId: row.id,
-						...(row.runId ? { runId: row.runId } : {}),
-						...(row.toolCallId ? { toolCallId: row.toolCallId } : {}),
-					});
-				}
+				const ref =
+					row.role === "user" || row.role === "assistant" || row.role === "toolResult"
+						? {
+								ref: formatToolResultRef(row.id),
+								messageId: row.id,
+								...(row.runId ? { runId: row.runId } : {}),
+								...(row.toolCallId ? { toolCallId: row.toolCallId } : {}),
+							}
+						: undefined;
+				if (ref) refByMessageObj.set(row.message, ref);
+				sourceByMessageObj.set(row.message, {
+					sourceKind: row.sourceKind,
+					...(ref ? { ref } : {}),
+				});
 			}
 		};
 		registerHistoryRows(historyRows);
@@ -2382,6 +2391,7 @@ export class Runtime {
 				contextStrategy,
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),
+				resolveMessageSource: (msg) => sourceByMessageObj.get(msg),
 				getInjectedViewMessages: viewProvider,
 				projectMessageForView: viewProjector,
 				// Keep scheduled trigger chains strictly isolated from the normal user session summary.
@@ -2657,24 +2667,30 @@ export class Runtime {
 			const msg = event.message;
 
 			if (msg.role === "user") {
+				let sourceKind: MessageSourceKind = "unknown";
 				if (!ctx.sawInitialPromptUser) {
 					ctx.sawInitialPromptUser = true;
+					sourceKind =
+						run.triggerChainId !== undefined ? "scheduled" : run.inputKind === "notice" ? "notice" : "user";
 				} else if (ctx.inFlightSteers.length > 0) {
 					const text = this.redactor.text(extractUserText(msg), 16_384);
 					if (ctx.inFlightSteers[0].text === text) {
 						const item = ctx.inFlightSteers.shift()!;
+						sourceKind = "steer";
 						if (this.store.markInputConsumed(item.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
 							this.emit(ctx.sessionId, "input.consumed", { inputId: item.inputId }, ctx.runId);
 							ctx.consumedAwaitingRequest.push(item);
 						}
 					}
 				}
-				const storedUser = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
-				refByMessageObj.set(msg, {
+				const storedUser = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource, sourceKind);
+				const userRef: ToolResultRefInfo = {
 					ref: formatToolResultRef(storedUser.id),
 					messageId: storedUser.id,
 					...(storedUser.runId ? { runId: storedUser.runId } : {}),
-				});
+				};
+				refByMessageObj.set(msg, userRef);
+				sourceByMessageObj.set(msg, { sourceKind: storedUser.sourceKind, ref: userRef });
 				return;
 			}
 

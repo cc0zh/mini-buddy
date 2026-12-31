@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { CoveredMessageRef, SessionSummaryState } from "../context/index.ts";
+import type {
+	EvidenceRefEntry,
+	InputAnchorEntry,
+	MessageSourceKind,
+	SessionSummaryState,
+	SummaryMeta,
+} from "../context/index.ts";
+import { MAX_EVIDENCE_REFS, MAX_USER_ANCHORS, resolveAuthoritativeSourceKind } from "../context/index.ts";
 import type { AgentMessage } from "../engine/index.ts";
 import type { Redactor } from "./redact.ts";
 import type {
@@ -93,6 +100,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	seq INTEGER NOT NULL,
 	role TEXT NOT NULL,
 	tool_call_id TEXT,
+	source_kind TEXT,
 	payload_json TEXT NOT NULL,
 	created_at INTEGER NOT NULL
 );
@@ -185,7 +193,9 @@ CREATE TABLE IF NOT EXISTS session_summaries (
 	summary_text TEXT NOT NULL,
 	covered_up_to_message_id INTEGER NOT NULL,
 	source_model TEXT NOT NULL,
-	covered_refs_json TEXT NOT NULL DEFAULT '[]',
+	input_anchors_json TEXT NOT NULL DEFAULT '[]',
+	evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+	summary_meta_json TEXT NOT NULL DEFAULT '{}',
 	revision INTEGER NOT NULL DEFAULT 1,
 	updated_at INTEGER NOT NULL
 );
@@ -345,6 +355,11 @@ function mapEvent(row: Record<string, any>): RuntimeEvent {
 }
 
 function mapMessage(row: Record<string, any>): StoredMessageRecord {
+	const message = JSON.parse(row.payload_json as string) as AgentMessage;
+	const rawSource = typeof row.source_kind === "string" && row.source_kind.length > 0 ? row.source_kind : undefined;
+	const sourceKind: MessageSourceKind = rawSource
+		? (rawSource as MessageSourceKind)
+		: resolveAuthoritativeSourceKind(message);
 	return {
 		id: row.id as number,
 		sessionId: row.session_id as string,
@@ -352,7 +367,8 @@ function mapMessage(row: Record<string, any>): StoredMessageRecord {
 		seq: row.seq as number,
 		role: row.role as AgentMessage["role"],
 		...(row.tool_call_id !== null ? { toolCallId: row.tool_call_id as string } : {}),
-		message: JSON.parse(row.payload_json as string) as AgentMessage,
+		sourceKind,
+		message,
 		createdAt: row.created_at as number,
 	};
 }
@@ -448,6 +464,10 @@ export class RuntimeStore {
 					"input_kind",
 					"TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice'))",
 				);
+				this.ensureColumn("messages", "source_kind", "TEXT");
+				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -455,11 +475,15 @@ export class RuntimeStore {
 				return;
 			}
 			if (version === 4 || version === 5) {
-				// Safe in-place upgrade from v4/v5 -> v6: adds optional outcome/facts_json, provider_requests_used, and run_plans table.
+				// Safe in-place additive upgrade to v6: preserves all user data, combines execution + context columns.
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
+				this.ensureColumn("messages", "source_kind", "TEXT");
+				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -471,6 +495,10 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
+				this.ensureColumn("messages", "source_kind", "TEXT");
+				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
+				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				return;
 			}
@@ -948,7 +976,13 @@ export class RuntimeStore {
 		return info.changes > 0;
 	}
 
-	appendMessage(sessionId: string, message: AgentMessage, runId: string, authSource?: string): StoredMessageRecord {
+	appendMessage(
+		sessionId: string,
+		message: AgentMessage,
+		runId: string,
+		authSource?: string,
+		explicitSourceKind?: MessageSourceKind,
+	): StoredMessageRecord {
 		return this.transaction(() => {
 			const sanitized = this.redactor.sanitizeMessage(message, authSource);
 			const toolCallId =
@@ -959,13 +993,14 @@ export class RuntimeStore {
 					.get(runId, toolCallId) as Record<string, any> | undefined;
 				if (existing) return mapMessage(existing);
 			}
+			const sourceKind: MessageSourceKind = explicitSourceKind ?? resolveAuthoritativeSourceKind(sanitized);
 			const seq = this.allocateSeq(sessionId);
 			const createdAt = this.now();
 			const info = this.db
 				.prepare(
-					"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+					"INSERT INTO messages (session_id, run_id, seq, role, tool_call_id, source_kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 				)
-				.run(sessionId, runId, seq, sanitized.role, toolCallId, JSON.stringify(sanitized), createdAt);
+				.run(sessionId, runId, seq, sanitized.role, toolCallId, sourceKind, JSON.stringify(sanitized), createdAt);
 			return {
 				id: Number(info.lastInsertRowid),
 				sessionId,
@@ -973,6 +1008,7 @@ export class RuntimeStore {
 				seq,
 				role: sanitized.role,
 				...(toolCallId !== null ? { toolCallId } : {}),
+				sourceKind,
 				message: sanitized,
 				createdAt,
 			};
@@ -1308,18 +1344,34 @@ export class RuntimeStore {
 			| Record<string, any>
 			| undefined;
 		if (!row) return undefined;
-		let coveredRefs: CoveredMessageRef[] = [];
+		let inputAnchors: InputAnchorEntry[] = [];
+		let evidenceRefs: EvidenceRefEntry[] = [];
+		let meta: SummaryMeta = {};
 		try {
-			const parsed = JSON.parse(String(row.covered_refs_json ?? "[]"));
-			if (Array.isArray(parsed)) coveredRefs = parsed as CoveredMessageRef[];
+			const parsed = JSON.parse(String(row.input_anchors_json ?? "[]"));
+			if (Array.isArray(parsed)) inputAnchors = parsed as InputAnchorEntry[];
 		} catch {
-			coveredRefs = [];
+			inputAnchors = [];
+		}
+		try {
+			const parsed = JSON.parse(String(row.evidence_refs_json ?? "[]"));
+			if (Array.isArray(parsed)) evidenceRefs = parsed as EvidenceRefEntry[];
+		} catch {
+			evidenceRefs = [];
+		}
+		try {
+			const parsed = JSON.parse(String(row.summary_meta_json ?? "{}"));
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) meta = parsed as SummaryMeta;
+		} catch {
+			meta = {};
 		}
 		return {
 			summaryText: String(row.summary_text),
 			coveredUpToMessageId: Number(row.covered_up_to_message_id),
 			sourceModel: String(row.source_model),
-			coveredRefs,
+			inputAnchors,
+			evidenceRefs,
+			meta,
 			revision: Number(row.revision),
 			updatedAt: Number(row.updated_at),
 		};
@@ -1335,22 +1387,40 @@ export class RuntimeStore {
 				return false;
 			}
 			const safeText = this.redactor.text(summary.summaryText, 4_000);
-			const safeRefs = JSON.stringify(
-				summary.coveredRefs.slice(0, 12).map((r) => ({
+			const safeAnchors = JSON.stringify(
+				summary.inputAnchors.slice(0, MAX_USER_ANCHORS).map((a) => ({
+					ref: String(a.ref).slice(0, 32),
+					messageId: Number(a.messageId),
+					kind: a.kind === "steer" || a.kind === "unknown" ? a.kind : "user",
+					tag: this.redactor.text(String(a.tag), 64),
+				})),
+			);
+			const safeEvidence = JSON.stringify(
+				summary.evidenceRefs.slice(0, MAX_EVIDENCE_REFS).map((r) => ({
 					ref: String(r.ref).slice(0, 32),
 					role: String(r.role).slice(0, 64),
 					tag: this.redactor.text(String(r.tag), 64),
 				})),
 			);
+			const safeMeta = JSON.stringify({
+				...(summary.meta.omittedUserCount ? { omittedUserCount: Number(summary.meta.omittedUserCount) } : {}),
+				...(summary.meta.noticeCount ? { noticeCount: Number(summary.meta.noticeCount) } : {}),
+				...(summary.meta.scheduledCount ? { scheduledCount: Number(summary.meta.scheduledCount) } : {}),
+				...(summary.meta.excerptedMessageCount
+					? { excerptedMessageCount: Number(summary.meta.excerptedMessageCount) }
+					: {}),
+			});
 			this.db
 				.prepare(
-					`INSERT INTO session_summaries (session_id, summary_text, covered_up_to_message_id, source_model, covered_refs_json, revision, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?)
+					`INSERT INTO session_summaries (session_id, summary_text, covered_up_to_message_id, source_model, input_anchors_json, evidence_refs_json, summary_meta_json, revision, updated_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 					 ON CONFLICT(session_id) DO UPDATE SET
 					   summary_text = excluded.summary_text,
 					   covered_up_to_message_id = excluded.covered_up_to_message_id,
 					   source_model = excluded.source_model,
-					   covered_refs_json = excluded.covered_refs_json,
+					   input_anchors_json = excluded.input_anchors_json,
+					   evidence_refs_json = excluded.evidence_refs_json,
+					   summary_meta_json = excluded.summary_meta_json,
 					   revision = excluded.revision,
 					   updated_at = excluded.updated_at`,
 				)
@@ -1359,7 +1429,9 @@ export class RuntimeStore {
 					safeText,
 					summary.coveredUpToMessageId,
 					String(summary.sourceModel).slice(0, 120),
-					safeRefs,
+					safeAnchors,
+					safeEvidence,
+					safeMeta,
 					summary.revision,
 					summary.updatedAt,
 				);

@@ -3,12 +3,35 @@ import type { AgentMessage } from "../engine/index.ts";
 /**
  * Distinct measurement units for context sizing.
  * Never conflate UTF-8 bytes, UTF-16 code units (`string.length`),
- * `pi-ai` heuristic token estimates (`chars / 3.5`), and real provider usage.
+ * Unicode code points, `pi-ai` heuristic estimates, conservative local estimates,
+ * and real provider usage.
  */
 export interface TextMetrics {
 	utf8Bytes: number;
 	chars: number;
 	piAiEstTokens: number;
+}
+
+/**
+ * Authoritative message source recorded at trusted host/runtime boundaries.
+ * Program logic never infers authority or origin by regex-parsing message text.
+ */
+export type MessageSourceKind =
+	| "system"
+	| "user"
+	| "steer"
+	| "notice"
+	| "scheduled"
+	| "assistant"
+	| "tool_result"
+	| "tool_result_untrusted"
+	| "context_summary"
+	| "ephemeral_view"
+	| "unknown";
+
+export interface MessageSourceInfo {
+	sourceKind: MessageSourceKind;
+	ref?: ToolResultRefInfo;
 }
 
 export interface ToolResultRefInfo {
@@ -34,8 +57,8 @@ export interface ContextFoldPolicy {
 	keepRecentToolTurns?: number;
 	/**
 	 * Number of most recent `history_read` tool results kept verbatim
-	 * (in addition to `keepRecentToolTurns`) so recalled content is never
-	 * folded before the model finishes using it. Defaults to `4`.
+	 * (in addition to `keepRecentToolTurns`) under normal/pressure tiers so recalled
+	 * content is never folded before the model finishes using it. Defaults to `4`.
 	 */
 	keepRecentHistoryReads?: number;
 	/** Only fold read-only tool results strictly longer than this character count. Defaults to `4_000`. */
@@ -48,6 +71,62 @@ export interface ContextFoldPolicy {
 }
 
 export type ContextPressureLevel = "normal" | "pressure" | "tight" | "over_budget_irreducible";
+
+export type ContextStage = "initial" | "exploring" | "recalling" | "pressure" | "tight";
+
+export type SelectionAction = "keep_verbatim" | "fold_excerpt" | "fold_stub";
+
+export type SelectionReason =
+	| "prior_folded"
+	| "recent_turn"
+	| "recent_recall"
+	| "protected_error_or_signal"
+	| "protected_write_or_non_eligible"
+	| "unpaired"
+	| "missing_ref"
+	| "small_result"
+	| "retained_worker_file"
+	| "budget_pressure"
+	| "budget_tight"
+	| "recall_budget_pressure"
+	| "superseded_snapshot"
+	| "aged_out"
+	| "secretary_live_snapshot";
+
+export interface SelectionDecision {
+	messageId?: number;
+	toolCallId: string;
+	toolName: string;
+	action: SelectionAction;
+	reason: SelectionReason;
+	score: number;
+	supersededBy?: string;
+	recallCount: number;
+}
+
+export type UsageAnchorInvalidationReason =
+	| "none"
+	| "disabled"
+	| "no_anchor"
+	| "folded"
+	| "unfolded_restoration"
+	| "summary_applied"
+	| "summary_changed"
+	| "view_changed"
+	| "tools_changed"
+	| "projected";
+
+export interface ContextBudgetOverhead {
+	/** System prompt sent outside `messages` (e.g. first turn when `history.length === 0`). */
+	systemPromptChars?: number;
+	systemPromptUtf8Bytes?: number;
+	systemPromptTokens?: number;
+	/** Serialized tool schema definitions sent on every turn. */
+	toolsChars?: number;
+	toolsUtf8Bytes?: number;
+	toolsTokens?: number;
+	toolCount?: number;
+}
 
 export interface ContextBudgetBreakdown {
 	systemAndToolsChars: number;
@@ -64,10 +143,22 @@ export interface ContextBudgetReport {
 	outputReserveTokens: number;
 	safetyMarginTokens: number;
 	maxInputTokens: number;
+	/** Low-watermark target used by high/low hysteresis folding (stops clearing once <= lowWaterTokens). */
+	lowWaterTokens: number;
 	estimatedInputTokens: number;
 	estimateSource: "usage_anchored" | "local_estimate";
 	/** Real non-error assistant prefix usage (input + cacheRead + cacheWrite), ONLY when prefix is unmodified. */
 	anchoredUsageTokens?: number;
+	/** Why provider usage anchor was skipped/invalidated, when `estimateSource === "local_estimate"`. */
+	usageAnchorInvalidatedReason?: UsageAnchorInvalidationReason;
+	/** Calibrated local token estimate (accounts for CJK, dense JSON punctuation, overhead). */
+	conservativeEstimateTokens?: number;
+	/** Request overhead tokens outside `messages` (tool schemas + out-of-band system prompt). */
+	systemAndToolsTokens?: number;
+	/** True when even most-recent `history_read` results had to be folded to fit tight window. */
+	irreducibleRecallGap?: boolean;
+	cjkChars?: number;
+	densePunctChars?: number;
 	totalChars: number;
 	totalUtf8Bytes: number;
 	overBudget: boolean;
@@ -83,10 +174,24 @@ export interface ContextTransformInput {
 	/** Force a tighter deterministic folding tier (used for one controlled overflow retry). */
 	pressureOverride?: "pressure" | "tight";
 	/**
+	 * Monotonic set of `toolCallId`s already folded earlier in the current Run.
+	 * Items in this set remain folded for the rest of the Run to avoid fold <-> unfold churn.
+	 */
+	priorFoldedIds?: ReadonlySet<string>;
+	/**
 	 * Resolve a persisted canonical reference for a `toolResult` message.
 	 * Fail-safe: when `undefined` is returned, the result MUST NOT be folded.
 	 */
 	resolveToolResultRef: (message: AgentMessage) => ToolResultRefInfo | undefined;
+	/**
+	 * Resolve authoritative host-recorded source kind (`user`, `steer`, `notice`, `scheduled`,
+	 * `context_summary`, `ephemeral_view`, etc.). Program logic never falls back to body-text regex.
+	 */
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
+	/** Out-of-band request overhead (tool schemas and system prompt not inside `messages`). */
+	overhead?: ContextBudgetOverhead;
+	/** Explicit invalidation signal from the hook layer (summary/view/tools/projection changed). */
+	prefixInvalidationReason?: UsageAnchorInvalidationReason;
 	/**
 	 * Optional check indicating whether the current session actually has a tool
 	 * capable of recalling folded results (e.g. `history_read` for Worker or
@@ -98,6 +203,8 @@ export interface ContextTransformInput {
 
 export interface ContextTransformStats {
 	foldedCount: number;
+	excerptedCount?: number;
+	recallFoldedUnderPressureCount?: number;
 	protectedCount: number;
 	missingRefCount: number;
 	legacyTruncatedJsonCount: number;
@@ -111,6 +218,10 @@ export interface ContextTransformResult {
 	messages: AgentMessage[];
 	stats: ContextTransformStats;
 	budget?: ContextBudgetReport;
+	stage?: ContextStage;
+	decisions?: SelectionDecision[];
+	/** Canonical refs (`msg:<id>`) or `toolCallId`s folded on this pass (to keep monotonic in-run). */
+	newlyFoldedIds?: string[];
 }
 
 /**

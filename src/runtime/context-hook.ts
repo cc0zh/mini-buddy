@@ -10,9 +10,17 @@ import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-option
 import {
 	applySummaryToMessages,
 	type ContextStrategy,
+	computeContentHash,
+	computeOverheadBudget,
+	DEFAULT_KEEP_RECENT_MESSAGES,
 	DEFAULT_MAX_CHUNK_INPUT_CHARS,
+	DEFAULT_MAX_SUMMARY_CHARS,
+	DEFAULT_MIN_COMPACTION_SLICE_CHARS,
+	type MessageSourceInfo,
 	planIncrementalCompaction,
 	type SessionSummaryState,
+	type ToolResultRefInfo,
+	type UsageAnchorInvalidationReason,
 	validateCompactionResult,
 } from "../context/index.ts";
 import type { Agent, AgentMessage, StreamFn } from "../engine/index.ts";
@@ -32,7 +40,9 @@ export interface ContextHookDeps {
 	modelBudgetInfo: { contextWindow?: number; maxTokens?: number };
 	contextStrategy: ContextStrategy;
 	canRecall: boolean;
-	resolveRef: (message: AgentMessage) => import("../context/index.ts").ToolResultRefInfo | undefined;
+	resolveRef: (message: AgentMessage) => ToolResultRefInfo | undefined;
+	/** Authoritative host-recorded source metadata (`user`, `steer`, `notice`, `scheduled`, etc.). */
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	getInjectedViewMessages?: () => readonly AgentMessage[];
 	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage;
 	getSummary: () => SessionSummaryState | undefined;
@@ -92,7 +102,7 @@ export function insertAfterSystem(
 }
 
 /**
- * Minimal hook used when M4 folding/compaction is disabled (`contextStrategy: false`)
+ * Minimal hook used when folding/compaction is disabled (`contextStrategy: false`)
  * so ephemeral view providers (such as Memory) continue working independently.
  */
 export function attachViewOnlyContextHook(
@@ -108,10 +118,23 @@ export function attachViewOnlyContextHook(
 	};
 }
 
+interface AnchorFingerprint {
+	summaryRev: number;
+	summaryCoveredUpTo: number;
+	viewHash: string;
+	toolsHash: string;
+	projectedChanged: boolean;
+}
+
 /**
- * Attach bounded, cache-friendly Context transforms (summary view + read-only folding),
- * on-demand incremental compaction (no tools, bounded input/output, charged against `turns_used`),
- * and pre-redaction single overflow retry onto a Pi `Agent` instance.
+ * Attach adaptive Context transforms:
+ * - Structured summary view (tagged strictly via WeakMap as `context_summary`)
+ * - Ephemeral view messages (tagged strictly via WeakMap as `ephemeral_view`)
+ * - Monotonic per-Run `priorFoldedIds` (no fold <-> unfold prefix thrashing)
+ * - Out-of-band overhead & stale-usage-anchor invalidation
+ * - Meaningful-slice gated incremental compaction charged against unified `turns_used`
+ * - Honest `context.recall_budget_pressure` event when tight windows force folding recent recalls
+ * - Pre-redaction single controlled overflow retry
  */
 export function attachContextHooks(deps: ContextHookDeps): void {
 	const {
@@ -120,6 +143,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		modelBudgetInfo,
 		canRecall,
 		resolveRef,
+		resolveMessageSource,
 		getInjectedViewMessages,
 		projectMessageForView,
 		getSummary,
@@ -135,38 +159,114 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	const maxCompactions = deps.maxCompactionCallsPerRun ?? DEFAULT_MAX_COMPACTION_CALLS_PER_RUN;
 	const baseStreamFn = agent.streamFunction;
 	let compactionCallsUsed = 0;
+	let compactionHaltedForRun = false;
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
+	let lastAnchorFp: AnchorFingerprint | undefined;
+	const priorFoldedIds = new Set<string>();
+	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
 	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
 		if (!projectMessageForView) {
-			return { messages: msgs, refFn: resolveRef };
+			return {
+				messages: msgs,
+				refFn: resolveRef,
+				sourceFn: (m: AgentMessage) => ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m),
+				projectedChanged: false,
+			};
 		}
-		const projectedRefMap = new WeakMap<AgentMessage, import("../context/index.ts").ToolResultRefInfo>();
+		const projectedRefMap = new WeakMap<AgentMessage, ToolResultRefInfo>();
+		const projectedSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
+		let projectedChanged = false;
 		const projected = msgs.map((m) => {
 			const next = projectMessageForView(m, purpose);
+			if (next !== m) projectedChanged = true;
 			const ref = resolveRef(m);
 			if (ref) projectedRefMap.set(next, ref);
+			const src = ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m);
+			if (src) projectedSourceMap.set(next, src);
 			return next;
 		});
-		return { messages: projected, refFn: (m: AgentMessage) => projectedRefMap.get(m) ?? resolveRef(m) };
+		return {
+			messages: projected,
+			refFn: (m: AgentMessage) => projectedRefMap.get(m) ?? resolveRef(m),
+			sourceFn: (m: AgentMessage) =>
+				projectedSourceMap.get(m) ?? ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m),
+			projectedChanged,
+		};
+	};
+
+	const computeInvalidationReason = (fp: AnchorFingerprint): UsageAnchorInvalidationReason => {
+		if (fp.projectedChanged) return "projected";
+		if (!lastAnchorFp) {
+			return fp.summaryRev > 0 ? "summary_applied" : "none";
+		}
+		if (fp.summaryRev !== lastAnchorFp.summaryRev || fp.summaryCoveredUpTo !== lastAnchorFp.summaryCoveredUpTo) {
+			return "summary_changed";
+		}
+		if (fp.viewHash !== lastAnchorFp.viewHash) return "view_changed";
+		if (fp.toolsHash !== lastAnchorFp.toolsHash) return "tools_changed";
+		return "none";
 	};
 
 	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
 		const summary = getSummary();
-		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary);
-		const { messages: projected, refFn } = projectSlice(withSummary, "view");
+		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary, (sm) => {
+			ephemeralSourceMap.set(sm, { sourceKind: "context_summary" });
+		});
+		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
+		for (const vm of viewMsgs) {
+			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
+		}
 		const withView = viewMsgs.length > 0 ? insertAfterSystem(projected, viewMsgs) : projected;
-		return contextStrategy.transform({
+		const messagesHaveSystemLead = withView[0]?.role === "system";
+		const overhead = computeOverheadBudget({
+			systemPrompt: agent.state.systemPrompt,
+			tools: agent.state.tools,
+			messagesHaveSystemLead,
+		});
+		const viewHash = viewMsgs.length > 0 ? computeContentHash(JSON.stringify(viewMsgs)) : "empty";
+		const toolsHash =
+			agent.state.tools && agent.state.tools.length > 0
+				? computeContentHash(
+						JSON.stringify(agent.state.tools.map((t) => ({ name: t.name, parameters: t.parameters ?? {} }))),
+					)
+				: "empty";
+		const currentFp: AnchorFingerprint = {
+			summaryRev: summary?.revision ?? 0,
+			summaryCoveredUpTo: summary?.coveredUpToMessageId ?? 0,
+			viewHash,
+			toolsHash,
+			projectedChanged,
+		};
+		const prefixInvalidationReason = computeInvalidationReason(currentFp);
+
+		const result = contextStrategy.transform({
 			sessionId: deps.sessionId,
 			role: deps.role,
 			messages: withView,
 			model: modelBudgetInfo,
 			pressureOverride,
+			priorFoldedIds,
 			canRecall,
+			overhead,
+			prefixInvalidationReason,
+			resolveMessageSource: sourceFn,
 			resolveToolResultRef: refFn,
 		});
+		for (const id of result.newlyFoldedIds ?? []) {
+			priorFoldedIds.add(id);
+		}
+		if ((result.stats.recallFoldedUnderPressureCount ?? 0) > 0) {
+			emit("context.recall_budget_pressure", {
+				count: result.stats.recallFoldedUnderPressureCount,
+				level: result.budget?.level ?? "tight",
+				maxInputTokens: result.budget?.maxInputTokens,
+				estimatedInputTokens: result.budget?.estimatedInputTokens,
+			});
+		}
+		return { result, currentFp };
 	};
 
 	const tryCompact = async (
@@ -174,6 +274,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		model: Model<any>,
 		signal: AbortSignal | undefined,
 		trigger: "budget" | "overflow",
+		prevRenderedSize?: { chars: number; utf8Bytes: number },
 	): Promise<{ compacted: boolean; reason: string; summary?: SessionSummaryState }> => {
 		if (signal?.aborted || isCancelled() || !isCurrentEpoch()) {
 			return { compacted: false, reason: "cancelled_or_stale" };
@@ -189,36 +290,57 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			typeof modelBudgetInfo.maxTokens === "number" && modelBudgetInfo.maxTokens > 0
 				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, modelBudgetInfo.maxTokens)
 				: DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS;
-		// Keep summary input bounded well under the model window (never send overflowing full history!).
 		const maxChunkInputChars =
 			typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
-		const { messages: compactMsgs, refFn: compactRefFn } = projectSlice(rawMessages, "compaction");
+		const {
+			messages: compactMsgs,
+			refFn: compactRefFn,
+			sourceFn: compactSourceFn,
+		} = projectSlice(rawMessages, "compaction");
+		const keepRecentMessages = trigger === "overflow" ? 1 : DEFAULT_KEEP_RECENT_MESSAGES;
+		// Proactive budget compaction requires a meaningfully large new slice to prevent
+		// re-compacting tiny 300-char deltas on every single turn across tight windows.
+		const minSliceChars =
+			trigger === "overflow"
+				? DEFAULT_MIN_COMPACTION_SLICE_CHARS
+				: Math.max(
+						600,
+						typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
+							? Math.min(2_400, Math.floor(modelBudgetInfo.contextWindow * 0.2))
+							: 800,
+					);
+
 		let plan = planIncrementalCompaction({
 			messages: compactMsgs,
 			resolveRef: compactRefFn,
+			resolveMessageSource: compactSourceFn,
 			previousSummary: prev,
+			keepRecentMessages,
 			maxChunkInputChars,
+			minSliceChars,
 		});
 		if (!plan) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			return { compacted: false, reason: "no_compressible_slice" };
 		}
 
 		let summaryContext = normalizeContext({
 			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
 		});
-		// Reuse pi-ai's own output-budget clamp so we never burn a turn/request on a summary call
-		// whose effective max_output_tokens is too small to produce a usable summary.
 		let effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
 			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
 			const shrunkPlan = planIncrementalCompaction({
 				messages: compactMsgs,
 				resolveRef: compactRefFn,
+				resolveMessageSource: compactSourceFn,
 				previousSummary: prev,
+				keepRecentMessages,
 				maxChunkInputChars: shrunkChunkChars,
+				minSliceChars,
 			});
 			if (shrunkPlan) {
 				const shrunkContext = normalizeContext({
@@ -235,6 +357,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			}
 		}
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			emit("context.compaction_skipped", {
 				trigger,
 				reason: "summary_budget_insufficient",
@@ -244,7 +367,6 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			return { compacted: false, reason: "summary_budget_insufficient" };
 		}
 
-		// Charge against Run's existing maxTurns budget before dispatching the auxiliary summary request.
 		chargeBudgetTurn();
 		compactionCallsUsed++;
 		let resultMsg: AssistantMessage;
@@ -280,8 +402,10 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const validated = validateCompactionResult({
 			rawSummaryText: rawText,
 			coveredSliceChars: plan.coveredSliceChars,
+			maxSummaryChars: DEFAULT_MAX_SUMMARY_CHARS,
 		});
 		if (!validated.ok) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			emit("context.compaction_skipped", { trigger, reason: validated.reason });
 			return { compacted: false, reason: validated.reason };
 		}
@@ -290,7 +414,9 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			summaryText: validated.summaryText,
 			coveredUpToMessageId: plan.coveredUpToMessageId,
 			sourceModel: `${model.provider}/${model.id}`,
-			coveredRefs: plan.coveredRefs,
+			inputAnchors: plan.inputAnchors,
+			evidenceRefs: plan.evidenceRefs,
+			meta: plan.meta,
 			revision: plan.previousRevision + 1,
 			updatedAt: now(),
 		};
@@ -299,6 +425,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			emit("context.compaction_skipped", { trigger, reason: "persist_rejected" });
 			return { compacted: false, reason: "persist_rejected" };
 		}
+		const afterRendered = prevRenderedSize ? renderView(rawMessages).result : undefined;
+		const afterSize = afterRendered ? serializedSize(afterRendered.messages) : undefined;
 		emit("context.compacted", {
 			trigger,
 			revision: nextState.revision,
@@ -307,6 +435,17 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			coveredSliceChars: plan.coveredSliceChars,
 			summaryChars: nextState.summaryText.length,
 			summaryInputChars: plan.summaryPrompt.length,
+			excerptedMessageCount: plan.excerptedMessageCount,
+			userAnchorCount: nextState.inputAnchors.length,
+			evidenceRefCount: nextState.evidenceRefs.length,
+			noticeCount: nextState.meta.noticeCount ?? 0,
+			scheduledCount: nextState.meta.scheduledCount ?? 0,
+			...(prevRenderedSize && afterSize
+				? {
+						netSavedChars: prevRenderedSize.chars - afterSize.chars,
+						netSavedBytes: prevRenderedSize.utf8Bytes - afterSize.utf8Bytes,
+					}
+				: {}),
 			compactionCallsUsed,
 		});
 		return { compacted: true, reason: "ok", summary: nextState };
@@ -315,20 +454,34 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
 		lastRawMessages = messages;
-		let view = renderView(messages);
-		if (
-			view.budget?.level === "over_budget_irreducible" &&
-			view.budget.overBudget &&
+		let rendered = renderView(messages);
+		while (
+			!compactionHaltedForRun &&
+			rendered.result.budget?.level === "over_budget_irreducible" &&
+			rendered.result.budget.overBudget &&
+			compactionCallsUsed < maxCompactions &&
+			canChargeBudgetTurn() &&
 			!isCancelled() &&
 			isCurrentEpoch()
 		) {
-			const compacted = await tryCompact(messages, agent.state.model, signal, "budget");
-			if (compacted.compacted) {
-				view = renderView(messages);
+			const beforeSize = serializedSize(rendered.result.messages);
+			const beforeCovered = getSummary()?.coveredUpToMessageId ?? 0;
+			const compacted = await tryCompact(messages, agent.state.model, signal, "budget", beforeSize);
+			if (!compacted.compacted) break;
+			const afterCovered = compacted.summary?.coveredUpToMessageId ?? beforeCovered;
+			if (afterCovered <= beforeCovered) break;
+			const nextRendered = renderView(messages);
+			const afterSize = serializedSize(nextRendered.result.messages);
+			rendered = nextRendered;
+			// Stop looping if compaction didn't materially shrink the outbound request.
+			if (beforeSize.chars - afterSize.chars < 150) {
+				compactionHaltedForRun = true;
+				break;
 			}
 		}
-		lastSentMessages = view.messages;
-		return view.messages;
+		lastSentMessages = rendered.result.messages;
+		lastAnchorFp = rendered.result.stats.foldedCount === 0 ? rendered.currentFp : undefined;
+		return rendered.result.messages;
 	};
 
 	agent.streamFunction = (model, llmContext, options) => {
@@ -370,16 +523,18 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 						}
 
 						const prevSize = serializedSize(lastSentMessages);
-						let candidate = renderView(lastRawMessages, "tight");
+						let rendered = renderView(lastRawMessages, "tight");
+						let candidate = rendered.result;
 						let nextSize = serializedSize(candidate.messages);
 						let savedChars = prevSize.chars - nextSize.chars;
 						let minSaving = Math.max(400, Math.ceil(prevSize.chars * 0.05));
 						let strategyUsed: "fold" | "compaction" = "fold";
 
 						if (savedChars < minSaving || savedChars <= 0) {
-							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow");
+							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow", prevSize);
 							if (comp.compacted) {
-								candidate = renderView(lastRawMessages, "tight");
+								rendered = renderView(lastRawMessages, "tight");
+								candidate = rendered.result;
 								nextSize = serializedSize(candidate.messages);
 								savedChars = prevSize.chars - nextSize.chars;
 								minSaving = Math.max(150, Math.ceil(prevSize.chars * 0.05));
@@ -400,6 +555,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 						}
 
 						lastSentMessages = candidate.messages;
+						lastAnchorFp = undefined;
 						emit("context.overflow_retry", {
 							attempt: 1,
 							strategy: strategyUsed,

@@ -1,5 +1,5 @@
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
-import type { ContextStrategy } from "../context/index.ts";
+import type { ContextStrategy, MessageSourceKind } from "../context/index.ts";
 import type { AgentMessage, AgentTool, AgentToolResult, StreamFn } from "../engine/index.ts";
 import type { AgentExecutionLimits } from "../model/index.ts";
 
@@ -59,7 +59,8 @@ export type RuntimeEventType =
 	| "context.overflow_retry"
 	| "context.overflow_unrecoverable"
 	| "context.compacted"
-	| "context.compaction_skipped";
+	| "context.compaction_skipped"
+	| "context.recall_budget_pressure";
 
 export type RunInputKind = "user" | "notice";
 
@@ -282,6 +283,8 @@ export interface StoredMessageRecord {
 	seq: number;
 	role: AgentMessage["role"];
 	toolCallId?: string;
+	/** Authoritative host-recorded source kind (`unknown` for pre-v6 legacy user rows). */
+	sourceKind: MessageSourceKind;
 	message: AgentMessage;
 	createdAt: number;
 }
