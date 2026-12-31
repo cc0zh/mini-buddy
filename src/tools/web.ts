@@ -21,6 +21,8 @@ export type WebSearchProviderKind = "auto" | "bing-rss" | "brave" | "tavily" | "
 
 export interface WebNetworkOptions {
 	enabled: boolean;
+	/** Optional live host kill-switch checked at execution time and on redirect hops. */
+	isEnabled?: () => boolean;
 	allowedDomains?: readonly string[];
 	timeoutMs?: number;
 	maxRedirects?: number;
@@ -440,10 +442,19 @@ async function safeFetchText(
 		resolveHost: HostResolver;
 		headers: Record<string, string>;
 		signal?: AbortSignal;
+		isEnabled?: () => boolean;
 	},
 ): Promise<SafeFetchResult> {
 	if (options.signal?.aborted) {
 		return { ok: false, code: "ABORTED", message: "Operation aborted.", requestedUrl: rawUrl };
+	}
+	if (options.isEnabled && !options.isEnabled()) {
+		return {
+			ok: false,
+			code: "WEB_DISABLED",
+			message: "Network access is disabled by the host.",
+			requestedUrl: rawUrl,
+		};
 	}
 	let currentUrl = rawUrl;
 	let redirectCount = 0;
@@ -451,6 +462,15 @@ async function safeFetchText(
 	const combinedSignal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 
 	while (true) {
+		if (options.isEnabled && !options.isEnabled()) {
+			return {
+				ok: false,
+				code: "WEB_DISABLED",
+				message: "Network access was revoked by the host.",
+				requestedUrl: rawUrl,
+				finalUrl: currentUrl,
+			};
+		}
 		const check = await validatePublicHttpUrl(currentUrl, {
 			allowedDomains: options.allowedDomains,
 			resolveHost: options.resolveHost,
@@ -676,7 +696,7 @@ export function createWebFetchTool(options: WebNetworkOptions): AgentTool<any, W
 		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
-			if (!options.enabled) {
+			if (!options.enabled || (options.isEnabled && !options.isEnabled())) {
 				return fetchError("WEB_DISABLED", "Network access is disabled by the host.");
 			}
 			const fetched = await safeFetchText(params.url, {
@@ -691,6 +711,7 @@ export function createWebFetchTool(options: WebNetworkOptions): AgentTool<any, W
 					Accept: "text/html,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.1",
 				},
 				signal,
+				isEnabled: options.isEnabled,
 			});
 			if (!fetched.ok) {
 				return fetchError(fetched.code, fetched.message, {
@@ -945,7 +966,7 @@ export function createWebSearchTool(options: WebSearchToolOptions): AgentTool<an
 		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
-			if (!options.enabled) {
+			if (!options.enabled || (options.isEnabled && !options.isEnabled())) {
 				return {
 					content: [{ type: "text", text: "Error (WEB_DISABLED): Network search is disabled by the host." }],
 					details: { ok: false, code: "WEB_DISABLED" },
@@ -986,6 +1007,7 @@ export function createWebSearchTool(options: WebSearchToolOptions): AgentTool<an
 						resolveHost,
 						headers,
 						signal: sig,
+						isEnabled: options.isEnabled,
 					}),
 			});
 			if (!outcome.ok) {
