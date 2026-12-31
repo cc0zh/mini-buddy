@@ -204,7 +204,8 @@ describe("grep tool", () => {
 
 		const emptyRes = await grep.execute("g4", { pattern: "NON_EXISTENT_XYZ" });
 		expect(emptyRes.details.matchesReturned).toBe(0);
-		expect((emptyRes.content[0] as { text: string }).text).toContain("(no matches)");
+		expect(emptyRes.details.scanComplete).toBe(false);
+		expect((emptyRes.content[0] as { text: string }).text).toContain("scan incomplete");
 	});
 
 	it("handles multi-root disambiguation, maxMatches, maxMatchesPerFile, and cancellation", async () => {
@@ -229,5 +230,76 @@ describe("grep tool", () => {
 		const ab = await grep.execute("g3", { pattern: "hit" }, ac.signal);
 		expect(ab.isError).toBe(true);
 		expect(ab.details.code).toBe("ABORTED");
+	});
+
+	it("reports depth limits, long lines, maxMatchesPerFile, and first-block maxOutputBytes truthfully", async () => {
+		const root = makeTempDir("mb-search-truth-");
+		// Build nested directory > 20 levels (22 levels deep)
+		let cur = root;
+		for (let i = 1; i <= 22; i++) {
+			cur = path.join(cur, `d${i}`);
+		}
+		fs.mkdirSync(cur, { recursive: true });
+		fs.writeFileSync(path.join(cur, "deep.txt"), "DEEP-NEEDLE-XYZ\n");
+
+		const glob = createGlobTool({ readRoots: [root] });
+		const gDeep = await glob.execute("gd", { pattern: "deep.txt" });
+		expect(gDeep.details.entries).toEqual([]);
+		expect(gDeep.details.skippedDepthLimit).toBeGreaterThan(0);
+		expect(gDeep.details.truncated).toBe(true);
+		expect(gDeep.details.truncationReason).toBe("max_depth");
+		expect(gDeep.details.scanComplete).toBe(false);
+		expect((gDeep.content[0] as { text: string }).text).toContain("scan incomplete");
+
+		const grep = createGrepTool({ readRoots: [root] });
+		const rDeep = await grep.execute("rd", { pattern: "DEEP-NEEDLE-XYZ" });
+		expect(rDeep.details.matchesReturned).toBe(0);
+		expect(rDeep.details.skippedDepthLimit).toBeGreaterThan(0);
+		expect(rDeep.details.truncated).toBe(true);
+		expect(rDeep.details.truncationReason).toBe("max_depth");
+		expect(rDeep.details.scanComplete).toBe(false);
+		expect((rDeep.content[0] as { text: string }).text).toContain("scan incomplete");
+
+		// Long line > 8192 chars with match at column 9000
+		const longRoot = makeTempDir("mb-search-long-");
+		fs.writeFileSync(path.join(longRoot, "wide.txt"), `${"a".repeat(9_000)}COL9000_NEEDLE\n`);
+		const grepLong = createGrepTool({ readRoots: [longRoot], maxRegexLineChars: 4_096 });
+		const litLong = await grepLong.execute("ll", { pattern: "COL9000_NEEDLE" });
+		expect(litLong.details.matchesReturned).toBe(1);
+		expect(litLong.details.scanComplete).toBe(true);
+		expect(litLong.details.truncated).toBe(false);
+
+		const reLong = await grepLong.execute("rl", { pattern: "COL9000_NEEDLE", regex: true });
+		expect(reLong.details.matchesReturned).toBe(0);
+		expect(reLong.details.skippedLongLines).toBe(1);
+		expect(reLong.details.truncated).toBe(true);
+		expect(reLong.details.truncationReason).toBe("max_line_length");
+		expect(reLong.details.scanComplete).toBe(false);
+
+		// Reliable empty result when everything was scanned
+		const cleanEmpty = await grepLong.execute("ce", { pattern: "ABSENT_LITERAL" });
+		expect(cleanEmpty.details.matchesReturned).toBe(0);
+		expect(cleanEmpty.details.truncated).toBe(false);
+		expect(cleanEmpty.details.scanComplete).toBe(true);
+		expect((cleanEmpty.content[0] as { text: string }).text).toContain("(no matches)");
+
+		// maxMatchesPerFile=1 must set global truncated=true and truncationReason="max_matches_per_file"
+		fs.writeFileSync(path.join(longRoot, "multi.txt"), "M\nM\nM\n");
+		const perFile = await grepLong.execute("pf", { pattern: "M", maxMatchesPerFile: 1, glob: "multi.txt" });
+		expect(perFile.details.matchesReturned).toBe(1);
+		expect(perFile.details.truncated).toBe(true);
+		expect(perFile.details.truncationReason).toBe("max_matches_per_file");
+		expect(perFile.details.scanComplete).toBe(false);
+
+		// First block exceeding maxOutputBytes=40 keeps text, filesMatched, matchesReturned consistent
+		const tinyGrep = createGrepTool({ readRoots: [longRoot], maxOutputBytes: 40 });
+		const tinyOut = await tinyGrep.execute("to", { pattern: "M", glob: "multi.txt" });
+		expect(tinyOut.details.filesMatched).toBe(0);
+		expect(tinyOut.details.matchesReturned).toBe(0);
+		expect(tinyOut.details.results).toEqual([]);
+		expect(tinyOut.details.omittedMatches).toBe(3);
+		expect(tinyOut.details.truncated).toBe(true);
+		expect(tinyOut.details.truncationReason).toBe("max_output_bytes");
+		expect((tinyOut.content[0] as { text: string }).text).toContain("output omitted");
 	});
 });

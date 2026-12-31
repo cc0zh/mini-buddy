@@ -29,6 +29,7 @@ export const DEFAULT_GREP_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_GREP_MAX_FILES_SCANNED = 5_000;
 export const DEFAULT_GREP_MAX_OUTPUT_BYTES = 16_384;
 export const DEFAULT_GREP_TIMEOUT_MS = 5_000;
+export const DEFAULT_GREP_MAX_REGEX_LINE_CHARS = 65_536;
 const MAX_LINE_PREVIEW_CHARS = 400;
 const MAX_GREP_PATTERN_LENGTH = 200;
 const MAX_BRACE_EXPANSIONS = 16;
@@ -37,7 +38,7 @@ const BINARY_SNIFF_BYTES = 8_192;
 
 const SKIPPED_DEFAULT_DIRS = new Set([".git", "node_modules"]);
 
-export type GlobTruncationReason = "max_results" | "max_visited" | "max_output_bytes" | "timeout";
+export type GlobTruncationReason = "max_results" | "max_visited" | "max_depth" | "max_output_bytes" | "timeout";
 
 export interface GlobEntry {
 	path: string;
@@ -58,6 +59,7 @@ export interface GlobDetails {
 	skippedUnreadable?: number;
 	skippedUnsafe?: number;
 	skippedDepthLimit?: number;
+	scanComplete?: boolean;
 	truncated?: boolean;
 	truncationReason?: GlobTruncationReason;
 }
@@ -72,7 +74,15 @@ export interface GlobToolOptions {
 	timeoutMs?: number;
 }
 
-export type GrepTruncationReason = "max_matches" | "max_files_scanned" | "max_output_bytes" | "timeout";
+export type GrepTruncationReason =
+	| "max_matches"
+	| "max_matches_per_file"
+	| "max_files_scanned"
+	| "max_visited"
+	| "max_depth"
+	| "max_line_length"
+	| "max_output_bytes"
+	| "timeout";
 
 export interface GrepContextLine {
 	line: number;
@@ -100,12 +110,16 @@ export interface GrepDetails {
 	filesSearched?: number;
 	filesMatched?: number;
 	matchesReturned?: number;
+	/** Matches discovered in scanned files that could not fit into `maxOutputBytes`. */
+	omittedMatches?: number;
 	skippedBinary?: number;
 	skippedInvalidUtf8?: number;
 	skippedTooLarge?: number;
 	skippedUnreadable?: number;
 	skippedUnsafe?: number;
+	skippedDepthLimit?: number;
 	skippedLongLines?: number;
+	scanComplete?: boolean;
 	truncated?: boolean;
 	truncationReason?: GrepTruncationReason;
 	results?: GrepFileMatch[];
@@ -118,6 +132,9 @@ export interface GrepToolOptions {
 	maxMatchesPerFile?: number;
 	maxFileBytes?: number;
 	maxFilesScanned?: number;
+	maxVisited?: number;
+	maxDepth?: number;
+	maxRegexLineChars?: number;
 	maxOutputBytes?: number;
 	timeoutMs?: number;
 }
@@ -128,16 +145,6 @@ function errorResult<T extends { ok: boolean; code?: string }>(message: string, 
 		details: { ok: false, code } as T,
 		isError: true,
 	};
-}
-
-function truncateUtf8(text: string, maxBytes: number): { value: string; bytes: number; cut: boolean } {
-	const buf = Buffer.from(text, "utf8");
-	if (buf.byteLength <= maxBytes) return { value: text, bytes: buf.byteLength, cut: false };
-	if (maxBytes <= 0) return { value: "", bytes: 0, cut: true };
-	let end = maxBytes;
-	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
-	const slice = buf.subarray(0, end);
-	return { value: slice.toString("utf8"), bytes: slice.byteLength, cut: true };
 }
 
 function truncateLineChars(line: string, maxChars = MAX_LINE_PREVIEW_CHARS): { text: string; truncated: boolean } {
@@ -214,7 +221,6 @@ function expandGlobBraces(pattern: string): { ok: true; patterns: string[] } | {
 			}
 		}
 		if (close === -1) {
-			// Unmatched brace: treat literally by advancing past it.
 			idx++;
 			continue;
 		}
@@ -323,7 +329,6 @@ function matchSegmentTokens(tokens: readonly SegmentToken[], text: string, ignor
 
 /**
  * Iterative DP segment-array matcher supporting `**` across zero or more path segments.
- * Completely immune to catastrophic backtracking (no JS RegExp generated from glob input).
  */
 function matchGlobSegments(
 	patternSegs: readonly (SegmentToken[] | "**")[],
@@ -428,7 +433,7 @@ export function buildSafeGlobMatcher(
 
 /**
  * Conservatively validate a user/model-supplied regex against catastrophic backtracking (ReDoS).
- * Rejects backreferences, lookarounds, nested quantifiers, and oversized patterns.
+ * Rejects backreferences, lookarounds, nested quantifiers, quantified alternations, and oversized patterns.
  */
 export function validateSafeRegex(
 	pattern: string,
@@ -444,7 +449,6 @@ export function validateSafeRegex(
 		return { ok: false, message: "Regex pattern must not contain NUL bytes." };
 	}
 
-	// Scan tokens outside character classes to reject backreferences, lookarounds, and nested quantifiers.
 	let inClass = false;
 	let escaped = false;
 	const groupHasQuantifier: boolean[] = [];
@@ -501,7 +505,10 @@ export function validateSafeRegex(
 			if (pattern[i + 1] === "?") {
 				const mod = pattern[i + 2];
 				if (mod === "=" || mod === "!" || mod === "<") {
-					return { ok: false, message: "Lookahead/lookbehind assertions are not allowed in grep regex patterns." };
+					return {
+						ok: false,
+						message: "Lookahead/lookbehind assertions are not allowed in grep regex patterns.",
+					};
 				}
 				if (mod !== ":") {
 					return { ok: false, message: "Unsupported group syntax in grep regex pattern." };
@@ -559,7 +566,6 @@ export function validateSafeRegex(
 					message: "Stacked quantifiers are rejected in grep regex patterns.",
 				};
 			}
-			// Check unbounded wildcard followed by another unbounded quantifier is handled naturally at line level.
 			markQuantifier();
 			i = qEnd;
 			lastAtomWasQuantified = true;
@@ -589,6 +595,161 @@ export function validateSafeRegex(
 interface SearchTargetRoot {
 	dir: string;
 	baseRoot: string;
+}
+
+interface WalkedEntry {
+	realPath: string;
+	entryRoot: string;
+	searchRoot: string;
+	displayPath: string;
+	relToSearchRoot: string;
+	kind: "file" | "dir";
+	sizeBytes: number;
+}
+
+interface WalkStats {
+	totalVisited: number;
+	skippedUnreadable: number;
+	skippedUnsafe: number;
+	skippedDepthLimit: number;
+	aborted: boolean;
+	stopReason?: "max_visited" | "timeout";
+}
+
+/**
+ * Shared bounded BFS directory walker used by BOTH `glob` and `grep`.
+ * Enforces realpath containment, sensitive path filtering, symlink-loop dedupe,
+ * depth/visit caps, wall-clock deadline, and AbortSignal uniformly.
+ */
+async function walkAuthorizedEntries(
+	targets: readonly SearchTargetRoot[],
+	allRoots: readonly string[],
+	opts: {
+		maxVisited: number;
+		maxDepth: number;
+		deadline: number;
+		signal?: AbortSignal;
+		onEntry: (entry: WalkedEntry) => boolean; // return false to stop early
+	},
+): Promise<WalkStats> {
+	const stats: WalkStats = {
+		totalVisited: 0,
+		skippedUnreadable: 0,
+		skippedUnsafe: 0,
+		skippedDepthLimit: 0,
+		aborted: false,
+	};
+	const seenRealDirs = new Set<string>();
+	const seenRealEntries = new Set<string>();
+	const queue: Array<{ dir: string; root: string; depth: number }> = targets.map((t) => ({
+		dir: t.dir,
+		root: t.baseRoot,
+		depth: 0,
+	}));
+
+	let qIdx = 0;
+	while (qIdx < queue.length) {
+		if (opts.signal?.aborted) {
+			stats.aborted = true;
+			return stats;
+		}
+		if (Date.now() > opts.deadline) {
+			stats.stopReason = "timeout";
+			return stats;
+		}
+		const { dir, root, depth } = queue[qIdx++];
+		const realDirKey = compareKey(dir);
+		if (seenRealDirs.has(realDirKey)) continue;
+		seenRealDirs.add(realDirKey);
+
+		let dirents: Dirent[];
+		try {
+			dirents = await fs.readdir(dir, { withFileTypes: true });
+		} catch {
+			stats.skippedUnreadable++;
+			continue;
+		}
+		dirents.sort((a, b) => a.name.localeCompare(b.name));
+
+		for (const d of dirents) {
+			if (opts.signal?.aborted) {
+				stats.aborted = true;
+				return stats;
+			}
+			if (Date.now() > opts.deadline) {
+				stats.stopReason = "timeout";
+				return stats;
+			}
+			stats.totalVisited++;
+			if (stats.totalVisited > opts.maxVisited) {
+				stats.stopReason = "max_visited";
+				return stats;
+			}
+
+			const isDirHint = d.isDirectory();
+			if (isDirHint && SKIPPED_DEFAULT_DIRS.has(d.name.toLowerCase())) continue;
+			if (isSensitiveSegmentName(d.name, isDirHint)) {
+				stats.skippedUnsafe++;
+				continue;
+			}
+
+			const fullPath = path.join(dir, d.name);
+			let realEntry: string;
+			try {
+				realEntry = await fs.realpath(fullPath);
+			} catch {
+				stats.skippedUnreadable++;
+				continue;
+			}
+			const entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
+			if (!entryRoot) {
+				stats.skippedUnsafe++;
+				continue;
+			}
+			const relToAuthRoot = path.relative(entryRoot, realEntry);
+			if (isSensitiveRelativePath(relToAuthRoot)) {
+				stats.skippedUnsafe++;
+				continue;
+			}
+
+			let st: Awaited<ReturnType<typeof fs.stat>>;
+			try {
+				st = await fs.stat(realEntry);
+			} catch {
+				stats.skippedUnreadable++;
+				continue;
+			}
+			const kind: "file" | "dir" | undefined = st.isDirectory() ? "dir" : st.isFile() ? "file" : undefined;
+			if (!kind) continue;
+
+			const realKey = compareKey(realEntry);
+			if (seenRealEntries.has(realKey)) continue;
+			seenRealEntries.add(realKey);
+
+			const entry: WalkedEntry = {
+				realPath: realEntry,
+				entryRoot,
+				searchRoot: root,
+				displayPath: toDisplayRelativePath(realEntry, entryRoot),
+				relToSearchRoot: toDisplayRelativePath(realEntry, root),
+				kind,
+				sizeBytes: st.size,
+			};
+			if (opts.onEntry(entry) === false) {
+				return stats;
+			}
+
+			if (kind === "dir" && !SKIPPED_DEFAULT_DIRS.has(path.basename(realEntry).toLowerCase())) {
+				if (depth + 1 > opts.maxDepth) {
+					stats.skippedDepthLimit++;
+				} else {
+					queue.push({ dir: realEntry, root, depth: depth + 1 });
+				}
+			}
+		}
+	}
+
+	return stats;
 }
 
 async function resolveSearchScope(
@@ -674,7 +835,7 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 		name: "glob",
 		label: "Glob Files",
 		description:
-			"Find files and directories matching a glob pattern inside explicitly granted directories (read-only, no shell). Supports '*', '?', '**', '[abc]', and '{a,b}'. Hides sensitive files/dirs, skips symlink escapes, handles CJK/space paths, and reports truncation or unreadable directories clearly.",
+			"Find files and directories matching a glob pattern inside explicitly granted directories (read-only, no shell). Supports '*', '?', '**', '[abc]', and '{a,b}'. Hides sensitive files/dirs, skips symlink escapes, handles CJK/space paths, and reports truncation or unreadable directories truthfully.",
 		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
@@ -694,9 +855,6 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 			let skippedDepthLimit = 0;
 			let truncated = false;
 			let truncationReason: GlobTruncationReason | undefined;
-
-			const seenRealDirs = new Set<string>();
-			const seenRealEntries = new Set<string>();
 			const internal: Array<GlobEntry & { actualPath: string }> = [];
 
 			if (scope.isSingleFile) {
@@ -716,114 +874,44 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 					}
 				}
 			} else {
-				const queue: Array<{ dir: string; root: string; depth: number }> = scope.targets.map((t) => ({
-					dir: t.dir,
-					root: t.baseRoot,
-					depth: 0,
-				}));
-				let qIdx = 0;
-				while (qIdx < queue.length) {
-					if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-					if (Date.now() > deadline) {
-						truncated = true;
-						truncationReason = "timeout";
-						break;
-					}
-					const { dir, root, depth } = queue[qIdx++];
-					const realDirKey = compareKey(dir);
-					if (seenRealDirs.has(realDirKey)) continue;
-					seenRealDirs.add(realDirKey);
-
-					let dirents: Dirent[];
-					try {
-						dirents = await fs.readdir(dir, { withFileTypes: true });
-					} catch {
-						skippedUnreadable++;
-						continue;
-					}
-					dirents.sort((a, b) => a.name.localeCompare(b.name));
-
-					for (const d of dirents) {
-						if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-						if (Date.now() > deadline) {
-							truncated = true;
-							truncationReason = "timeout";
-							break;
-						}
-						totalVisited++;
-						if (totalVisited > maxVisited) {
-							truncated = true;
-							truncationReason = "max_visited";
-							break;
-						}
-						const isDirHint = d.isDirectory();
-						if (isDirHint && SKIPPED_DEFAULT_DIRS.has(d.name.toLowerCase())) continue;
-						if (isSensitiveSegmentName(d.name, isDirHint)) {
-							skippedUnsafe++;
-							continue;
-						}
-
-						const fullPath = path.join(dir, d.name);
-						let realEntry: string;
-						try {
-							realEntry = await fs.realpath(fullPath);
-						} catch {
-							skippedUnreadable++;
-							continue;
-						}
-						const entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
-						if (!entryRoot) {
-							skippedUnsafe++;
-							continue;
-						}
-						const relToAuthRoot = path.relative(entryRoot, realEntry);
-						if (isSensitiveRelativePath(relToAuthRoot)) {
-							skippedUnsafe++;
-							continue;
-						}
-
-						let st: Awaited<ReturnType<typeof fs.stat>>;
-						try {
-							st = await fs.stat(realEntry);
-						} catch {
-							skippedUnreadable++;
-							continue;
-						}
-						const kind: "file" | "dir" | undefined = st.isDirectory() ? "dir" : st.isFile() ? "file" : undefined;
-						if (!kind) continue;
-
-						const realKey = compareKey(realEntry);
-						if (seenRealEntries.has(realKey)) continue;
-						seenRealEntries.add(realKey);
-
-						const relForMatch = toDisplayRelativePath(realEntry, root);
-						const relToDisplayRoot = toDisplayRelativePath(realEntry, entryRoot);
-						if (compiled.matcher.match(relForMatch) || compiled.matcher.match(relToDisplayRoot)) {
+				const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
+					maxVisited,
+					maxDepth,
+					deadline,
+					signal,
+					onEntry(entry) {
+						if (compiled.matcher.match(entry.relToSearchRoot) || compiled.matcher.match(entry.displayPath)) {
 							if (internal.length >= cap) {
 								truncated = true;
 								truncationReason = "max_results";
-								break;
+								return false;
 							}
-							const isWritable = findMostSpecificRoot(realEntry, writeResolved, kind === "dir") !== undefined;
+							const isWritable =
+								findMostSpecificRoot(entry.realPath, writeResolved, entry.kind === "dir") !== undefined;
 							internal.push({
-								path: relToDisplayRoot,
-								rootLabel: path.basename(entryRoot),
+								path: entry.displayPath,
+								rootLabel: path.basename(entry.entryRoot),
 								access: isWritable ? "read-write" : "read-only",
-								kind,
-								...(kind === "file" ? { sizeBytes: st.size } : {}),
-								actualPath: realEntry,
+								kind: entry.kind,
+								...(entry.kind === "file" ? { sizeBytes: entry.sizeBytes } : {}),
+								actualPath: entry.realPath,
 							});
 						}
-
-						if (kind === "dir") {
-							if (depth + 1 > maxDepth) {
-								skippedDepthLimit++;
-							} else if (!SKIPPED_DEFAULT_DIRS.has(path.basename(realEntry).toLowerCase())) {
-								queue.push({ dir: realEntry, root, depth: depth + 1 });
-							}
-						}
-					}
-					if (truncated) break;
+						return true;
+					},
+				});
+				if (walkStats.aborted) return errorResult("Operation aborted.", "ABORTED");
+				totalVisited = walkStats.totalVisited;
+				skippedUnreadable = walkStats.skippedUnreadable;
+				skippedUnsafe = walkStats.skippedUnsafe;
+				skippedDepthLimit = walkStats.skippedDepthLimit;
+				if (walkStats.stopReason) {
+					truncated = true;
+					truncationReason = truncationReason ?? walkStats.stopReason;
+				}
+				if (skippedDepthLimit > 0) {
+					truncated = true;
+					truncationReason = truncationReason ?? "max_depth";
 				}
 			}
 
@@ -856,17 +944,32 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 				outputBytes += lineBytes;
 			}
 
+			const scanComplete = !truncated && skippedUnreadable === 0;
 			const header = [
 				`[glob] pattern=${JSON.stringify(params.pattern)}`,
 				`matches=${entries.length}`,
 				`visited=${totalVisited}`,
+				`scanComplete=${scanComplete}`,
 				`truncated=${truncated}`,
 				...(truncationReason ? [`reason=${truncationReason}`] : []),
 				...(skippedUnreadable > 0 ? [`unreadable=${skippedUnreadable}`] : []),
 				...(skippedUnsafe > 0 ? [`skippedUnsafe=${skippedUnsafe}`] : []),
 				...(skippedDepthLimit > 0 ? [`skippedDepthLimit=${skippedDepthLimit}`] : []),
 			].join(" ");
-			const body = lines.length > 0 ? lines.join("\n") : "(no matches)";
+			let body: string;
+			if (lines.length > 0) {
+				body = lines.join("\n");
+			} else if (scanComplete) {
+				body = "(no matches)";
+			} else if (internal.length > 0 && truncationReason === "max_output_bytes") {
+				body = `(matches found but output omitted: first entry exceeds maxOutputBytes=${maxOutputBytes})`;
+			} else {
+				const notes: string[] = [];
+				if (truncationReason) notes.push(truncationReason);
+				if (skippedDepthLimit > 0) notes.push(`skippedDepthLimit=${skippedDepthLimit}`);
+				if (skippedUnreadable > 0) notes.push(`unreadable=${skippedUnreadable}`);
+				body = `(no matches in scanned subset; scan incomplete: ${notes.join(", ")})`;
+			}
 			return {
 				content: [{ type: "text", text: `${header}\n${body}` }],
 				details: {
@@ -878,6 +981,7 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 					skippedUnreadable,
 					skippedUnsafe,
 					skippedDepthLimit,
+					scanComplete,
 					truncated,
 					...(truncationReason ? { truncationReason } : {}),
 				},
@@ -901,6 +1005,13 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 	);
 	const maxFileBytes = normalizePosLimit(options.maxFileBytes, DEFAULT_GREP_MAX_FILE_BYTES, 16 * 1024 * 1024);
 	const maxFilesScanned = normalizePosLimit(options.maxFilesScanned, DEFAULT_GREP_MAX_FILES_SCANNED, 50_000);
+	const maxVisited = normalizePosLimit(options.maxVisited, DEFAULT_GLOB_MAX_VISITED, 100_000);
+	const maxDepth = normalizePosLimit(options.maxDepth, DEFAULT_GLOB_MAX_DEPTH, 50);
+	const maxRegexLineChars = normalizePosLimit(
+		options.maxRegexLineChars,
+		DEFAULT_GREP_MAX_REGEX_LINE_CHARS,
+		256 * 1024,
+	);
 	const maxOutputBytes = normalizePosLimit(options.maxOutputBytes, DEFAULT_GREP_MAX_OUTPUT_BYTES, 128 * 1024);
 	const timeoutMs = normalizePosLimit(options.timeoutMs, DEFAULT_GREP_TIMEOUT_MS, 30_000);
 
@@ -949,7 +1060,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 		name: "grep",
 		label: "Grep Content",
 		description:
-			"Search UTF-8 text files inside explicitly granted directories (read-only, no shell). Literal substring match by default; optional regex mode rejects ReDoS-prone constructs. Returns locatable file:line matches with optional context lines, skips binary/oversized/sensitive/hard-linked files and symlink escapes, and reports truncation/errors clearly.",
+			"Search UTF-8 text files inside explicitly granted directories (read-only, no shell). Literal substring match scans full lines losslessly; optional regex mode rejects ReDoS-prone constructs and bounds extreme line lengths truthfully. Returns locatable file:line matches with optional context lines, skips binary/oversized/sensitive/hard-linked files and symlink escapes, and keeps visible output, details, and scan completeness consistent.",
 		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
@@ -1002,11 +1113,13 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 			const deadline = Date.now() + timeoutMs;
 			let filesSearched = 0;
 			let totalMatchesReturned = 0;
+			let omittedMatches = 0;
 			let skippedBinary = 0;
 			let skippedInvalidUtf8 = 0;
 			let skippedTooLarge = 0;
 			let skippedUnreadable = 0;
 			let skippedUnsafe = 0;
+			let skippedDepthLimit = 0;
 			let skippedLongLines = 0;
 			let truncated = false;
 			let truncationReason: GrepTruncationReason | undefined;
@@ -1024,99 +1137,42 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					filesToSearch.push({ realPath: f.realPath, entryRoot: f.root, displayPath: f.displayPath });
 				}
 			} else {
-				const seenRealDirs = new Set<string>();
-				const seenRealFiles = new Set<string>();
-				const queue: Array<{ dir: string; root: string; depth: number }> = scope.targets.map((t) => ({
-					dir: t.dir,
-					root: t.baseRoot,
-					depth: 0,
-				}));
-				let qIdx = 0;
-				while (qIdx < queue.length) {
-					if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-					if (Date.now() > deadline) {
-						truncated = true;
-						truncationReason = "timeout";
-						break;
-					}
-					const { dir, root, depth } = queue[qIdx++];
-					const dirKey = compareKey(dir);
-					if (seenRealDirs.has(dirKey)) continue;
-					seenRealDirs.add(dirKey);
-
-					let dirents: Dirent[];
-					try {
-						dirents = await fs.readdir(dir, { withFileTypes: true });
-					} catch {
-						skippedUnreadable++;
-						continue;
-					}
-					dirents.sort((a, b) => a.name.localeCompare(b.name));
-
-					for (const d of dirents) {
-						if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-						if (Date.now() > deadline) {
-							truncated = true;
-							truncationReason = "timeout";
-							break;
+				const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
+					maxVisited,
+					maxDepth,
+					deadline,
+					signal,
+					onEntry(entry) {
+						if (entry.kind !== "file") return true;
+						if (
+							globMatcher &&
+							!globMatcher.match(entry.relToSearchRoot) &&
+							!globMatcher.match(entry.displayPath)
+						) {
+							return true;
 						}
-						const isDirHint = d.isDirectory();
-						if (isDirHint && SKIPPED_DEFAULT_DIRS.has(d.name.toLowerCase())) continue;
-						if (isSensitiveSegmentName(d.name, isDirHint)) {
-							skippedUnsafe++;
-							continue;
-						}
-						const fullPath = path.join(dir, d.name);
-						let realEntry: string;
-						try {
-							realEntry = await fs.realpath(fullPath);
-						} catch {
-							skippedUnreadable++;
-							continue;
-						}
-						const entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
-						if (!entryRoot) {
-							skippedUnsafe++;
-							continue;
-						}
-						const relToAuth = path.relative(entryRoot, realEntry);
-						if (isSensitiveRelativePath(relToAuth)) {
-							skippedUnsafe++;
-							continue;
-						}
-						let st: Awaited<ReturnType<typeof fs.stat>>;
-						try {
-							st = await fs.stat(realEntry);
-						} catch {
-							skippedUnreadable++;
-							continue;
-						}
-						if (st.isDirectory()) {
-							if (
-								depth + 1 <= DEFAULT_GLOB_MAX_DEPTH &&
-								!SKIPPED_DEFAULT_DIRS.has(path.basename(realEntry).toLowerCase())
-							) {
-								queue.push({ dir: realEntry, root, depth: depth + 1 });
-							}
-							continue;
-						}
-						if (!st.isFile()) continue;
-						const fileKey = compareKey(realEntry);
-						if (seenRealFiles.has(fileKey)) continue;
-						seenRealFiles.add(fileKey);
-
-						const displayPath = toDisplayRelativePath(realEntry, entryRoot);
-						if (globMatcher) {
-							const relSearch = toDisplayRelativePath(realEntry, root);
-							if (!globMatcher.match(relSearch) && !globMatcher.match(displayPath)) continue;
-						}
-						filesToSearch.push({ realPath: realEntry, entryRoot, displayPath });
-					}
-					if (truncated) break;
+						filesToSearch.push({
+							realPath: entry.realPath,
+							entryRoot: entry.entryRoot,
+							displayPath: entry.displayPath,
+						});
+						return true;
+					},
+				});
+				if (walkStats.aborted) return errorResult("Operation aborted.", "ABORTED");
+				skippedUnreadable += walkStats.skippedUnreadable;
+				skippedUnsafe += walkStats.skippedUnsafe;
+				skippedDepthLimit += walkStats.skippedDepthLimit;
+				if (walkStats.stopReason) {
+					truncated = true;
+					truncationReason = truncationReason ?? walkStats.stopReason;
+				}
+				if (skippedDepthLimit > 0) {
+					truncated = true;
+					truncationReason = truncationReason ?? "max_depth";
 				}
 			}
 
-			// Precompute collisions across roots for disambiguation.
 			const pathCounts = new Map<string, number>();
 			for (const f of filesToSearch) {
 				const k = compareKey(f.displayPath);
@@ -1126,6 +1182,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 			const results: GrepFileMatch[] = [];
 			const renderedBlocks: string[] = [];
 			let outputBytes = 0;
+			let firstOmittedHint: string | undefined;
 
 			for (const file of filesToSearch) {
 				if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
@@ -1139,9 +1196,9 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					truncationReason = "max_files_scanned";
 					break;
 				}
-				if (totalMatchesReturned >= maxMatches) {
+				if (totalMatchesReturned + omittedMatches >= maxMatches) {
 					truncated = true;
-					truncationReason = "max_matches";
+					truncationReason = truncationReason ?? "max_matches";
 					break;
 				}
 
@@ -1151,11 +1208,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				try {
 					handle = await fs.open(file.realPath, flags);
 					const st = await handle.stat();
-					if (!st.isFile()) {
-						skippedUnsafe++;
-						continue;
-					}
-					if (st.nlink > 1) {
+					if (!st.isFile() || st.nlink > 1) {
 						skippedUnsafe++;
 						continue;
 					}
@@ -1202,7 +1255,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				const lines = text.split("\n");
 				const fileMatchIndices: number[] = [];
 				let fileMatchesTruncated = false;
-				const remainingGlobal = maxMatches - totalMatchesReturned;
+				const remainingGlobal = maxMatches - (totalMatchesReturned + omittedMatches);
 				const fileCap = Math.min(maxPerFile, remainingGlobal);
 
 				for (let idx = 0; idx < lines.length; idx++) {
@@ -1215,15 +1268,22 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 						}
 					}
 					const cleanLine = lines[idx].replace(/\r$/, "");
-					const candidate = cleanLine.length > 8_192 ? cleanLine.slice(0, 8_192) : cleanLine;
-					if (cleanLine.length > 8_192) skippedLongLines++;
+					let candidate = cleanLine;
+					if (isRegex && cleanLine.length > maxRegexLineChars) {
+						candidate = cleanLine.slice(0, maxRegexLineChars);
+						skippedLongLines++;
+						truncated = true;
+						truncationReason = truncationReason ?? "max_line_length";
+					}
 					if (lineMatcher(candidate)) {
 						if (fileMatchIndices.length >= fileCap) {
 							fileMatchesTruncated = true;
-							if (fileCap === remainingGlobal) {
-								truncated = true;
-								truncationReason = "max_matches";
-							}
+							truncated = true;
+							truncationReason =
+								truncationReason ??
+								(fileCap === remainingGlobal && remainingGlobal <= maxPerFile
+									? "max_matches"
+									: "max_matches_per_file");
 							break;
 						}
 						fileMatchIndices.push(idx);
@@ -1231,7 +1291,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				}
 
 				if (fileMatchIndices.length === 0) {
-					if (truncated) break;
+					if (truncated && truncationReason === "timeout") break;
 					continue;
 				}
 
@@ -1286,11 +1346,10 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				const blockText = blockLines.join("\n");
 				const blockBytes = Buffer.byteLength(blockText, "utf8") + (renderedBlocks.length > 0 ? 1 : 0);
 				if (outputBytes + blockBytes > maxOutputBytes) {
-					if (renderedBlocks.length === 0) {
-						const cut = truncateUtf8(blockText, maxOutputBytes);
-						renderedBlocks.push(cut.value);
-						outputBytes = cut.bytes;
-					}
+					// Never emit a half-sliced block whose visible matches contradict `matchesReturned`/`filesMatched`.
+					omittedMatches += fileMatchIndices.length;
+					const hintPath = needsDisambig ? file.realPath : file.displayPath;
+					firstOmittedHint = firstOmittedHint ?? `${hintPath}:${fileMatchIndices[0] + 1}`;
 					truncated = true;
 					truncationReason = "max_output_bytes";
 					break;
@@ -1308,8 +1367,18 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					...(contextLines > 0 ? { context: contextItems } : {}),
 					...(fileMatchesTruncated ? { fileMatchesTruncated: true } : {}),
 				});
-				if (truncated) break;
+				if (truncated && truncationReason === "timeout") break;
 			}
+
+			// Binary files are expected non-text skips; incomplete scan reflects missed/unreadable/capped text scope.
+			const scanComplete =
+				!truncated &&
+				skippedUnreadable === 0 &&
+				skippedTooLarge === 0 &&
+				skippedInvalidUtf8 === 0 &&
+				skippedDepthLimit === 0 &&
+				skippedLongLines === 0 &&
+				omittedMatches === 0;
 
 			const header = [
 				`[grep] pattern=${JSON.stringify(params.pattern)}`,
@@ -1318,6 +1387,8 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				`filesSearched=${filesSearched}`,
 				`filesMatched=${results.length}`,
 				`matches=${totalMatchesReturned}`,
+				...(omittedMatches > 0 ? [`omittedMatches=${omittedMatches}`] : []),
+				`scanComplete=${scanComplete}`,
 				`truncated=${truncated}`,
 				...(truncationReason ? [`reason=${truncationReason}`] : []),
 				...(skippedBinary > 0 ? [`skippedBinary=${skippedBinary}`] : []),
@@ -1325,9 +1396,32 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				...(skippedTooLarge > 0 ? [`skippedTooLarge=${skippedTooLarge}`] : []),
 				...(skippedUnreadable > 0 ? [`skippedUnreadable=${skippedUnreadable}`] : []),
 				...(skippedUnsafe > 0 ? [`skippedUnsafe=${skippedUnsafe}`] : []),
+				...(skippedDepthLimit > 0 ? [`skippedDepthLimit=${skippedDepthLimit}`] : []),
 				...(skippedLongLines > 0 ? [`skippedLongLines=${skippedLongLines}`] : []),
 			].join(" ");
-			const body = renderedBlocks.length > 0 ? renderedBlocks.join("\n") : "(no matches)";
+
+			let body: string;
+			if (renderedBlocks.length > 0) {
+				body = renderedBlocks.join("\n");
+				if (omittedMatches > 0 && firstOmittedHint) {
+					body += `\n…[output truncated at maxOutputBytes=${maxOutputBytes}; ${omittedMatches} matched line(s) omitted starting at ${firstOmittedHint}]`;
+				}
+			} else if (omittedMatches > 0) {
+				const hint = firstOmittedHint ? ` (first match at ${firstOmittedHint})` : "";
+				body = `(matches found but output omitted: first match block exceeds maxOutputBytes=${maxOutputBytes}${hint}; narrow path/pattern or raise maxOutputBytes)`;
+			} else if (scanComplete) {
+				body = "(no matches)";
+			} else {
+				const notes: string[] = [];
+				if (truncationReason) notes.push(truncationReason);
+				if (skippedDepthLimit > 0) notes.push(`skippedDepthLimit=${skippedDepthLimit}`);
+				if (skippedLongLines > 0) notes.push(`skippedLongLines=${skippedLongLines}`);
+				if (skippedTooLarge > 0) notes.push(`skippedTooLarge=${skippedTooLarge}`);
+				if (skippedInvalidUtf8 > 0) notes.push(`skippedInvalidUtf8=${skippedInvalidUtf8}`);
+				if (skippedUnreadable > 0) notes.push(`unreadable=${skippedUnreadable}`);
+				body = `(no matches in scanned subset; scan incomplete: ${notes.join(", ")})`;
+			}
+
 			return {
 				content: [{ type: "text", text: `${header}\n${body}` }],
 				details: {
@@ -1338,12 +1432,15 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					filesSearched,
 					filesMatched: results.length,
 					matchesReturned: totalMatchesReturned,
+					...(omittedMatches > 0 ? { omittedMatches } : {}),
 					skippedBinary,
 					skippedInvalidUtf8,
 					skippedTooLarge,
 					skippedUnreadable,
 					skippedUnsafe,
+					skippedDepthLimit,
 					skippedLongLines,
+					scanComplete,
 					truncated,
 					...(truncationReason ? { truncationReason } : {}),
 					results,
