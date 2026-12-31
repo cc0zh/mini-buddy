@@ -216,7 +216,10 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 
 			expect(approvalStep).toBe(3);
 			expect(observedListTexts[0]).toContain("writableRoots=1");
-			expect(observedListTexts[0]).toContain("outbox:empty");
+			expect(observedListTexts[0]).toContain('"outbox" (0 visible entries)');
+			expect(observedListTexts[0]).toContain(
+				"new files can be requested via file_write, require approval, refuse overwrite",
+			);
 			expect(observedListTexts[0]).not.toContain(base);
 
 			// Final file preserves external edit AND applies patch!
@@ -295,8 +298,8 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 			const res = await tool.execute("v", variant ? { path: variant } : {});
 			const txt = res.content[0].type === "text" ? res.content[0].text : "";
 			expect(txt).toContain("writableRoots=2");
-			expect(txt).toContain("out#1:empty");
-			expect(txt).toContain("out#2:1 visible");
+			expect(txt).toContain('"out#1" (0 visible entries)');
+			expect(txt).toContain('"out#2" (1 visible)');
 			expect(txt).not.toContain(base);
 			expect(txt).not.toContain("team-a");
 			expect(txt).not.toContain("team-b");
@@ -309,7 +312,8 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 		const rBoth = await bothEmptyTool.execute("be", {});
 		const tBoth = rBoth.content[0].type === "text" ? rBoth.content[0].text : "";
 		expect(tBoth).toContain("entries=0 truncated=false writableRoots=1");
-		expect(tBoth).toContain("empty-only:empty");
+		expect(tBoth).toContain('"empty-only" (0 visible entries)');
+		expect(tBoth).toContain("(no visible entries)");
 		expect(tBoth).not.toContain("guaranteed");
 
 		// Scoped path into empty write subdir
@@ -317,8 +321,11 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 		fs.mkdirSync(emptySub, { recursive: true });
 		const rSub = await bothEmptyTool.execute("sub", { path: "drafts" });
 		const tSub = rSub.content[0].type === "text" ? rSub.content[0].text : "";
-		expect(tSub).toContain("scope=read-write,empty");
+		expect(tSub).toContain("scope=read-write (0 visible entries)");
 		expect(tSub).not.toContain(base);
+		expect(rSub.details.writableRoots).toEqual([
+			{ label: "empty-only", state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+		]);
 	});
 
 	it("SR-2: genuine missing tool spec still reports unavailable and consumes the approval; explicit deny after conflict leaves external file untouched", async () => {

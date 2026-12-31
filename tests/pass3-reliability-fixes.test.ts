@@ -7,6 +7,7 @@ import { Runtime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/coordinator.ts";
 import { createFileListTool } from "../src/tools/file-ops.ts";
 import { makeTempDir } from "./helpers/resources.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 function makeFakeModel(): Model<"openai-completions"> {
 	return {
@@ -505,16 +506,30 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		const rEmpty = await mixedTool.execute("t2", {});
 		const tEmpty = rEmpty.content[0].type === "text" ? rEmpty.content[0].text : "";
 		expect(tEmpty).toContain("writableRoots=1");
-		expect(tEmpty).toContain("writable-dir:empty");
+		expect(tEmpty).toContain('"writable-dir" (0 visible entries)');
+		expect(tEmpty).toContain("new files can be requested via file_write, require approval, refuse overwrite");
+		expect(tEmpty).not.toContain(":empty");
 		expect(tEmpty).not.toContain(".env");
 		expect(tEmpty).not.toContain(base);
+		expect(rEmpty.details.writableRoots).toEqual([
+			{
+				label: "writable-dir",
+				state: "no-visible-entries",
+				visibleEntries: 0,
+				inScope: true,
+				canRequestCreate: true,
+			},
+		]);
 
 		// 3. Non-empty writable root
 		fs.writeFileSync(path.join(rw, "out.md"), "ok", "utf8");
 		const rNonEmpty = await mixedTool.execute("t3", {});
 		const tNonEmpty = rNonEmpty.content[0].type === "text" ? rNonEmpty.content[0].text : "";
 		expect(tNonEmpty).toContain("writableRoots=1");
-		expect(tNonEmpty).toContain("writable-dir:1 visible");
+		expect(tNonEmpty).toContain('"writable-dir" (1 visible)');
+		expect(rNonEmpty.details.writableRoots).toEqual([
+			{ label: "writable-dir", state: "non-empty", visibleEntries: 1, inScope: true, canRequestCreate: true },
+		]);
 		expect(tNonEmpty).not.toContain(base);
 
 		// 4. Truncation before visiting writable root must NOT report empty
@@ -522,7 +537,11 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		const rTrunc = await mixedTool.execute("t4", { maxEntries: 1 });
 		const tTrunc = rTrunc.content[0].type === "text" ? rTrunc.content[0].text : "";
 		expect(tTrunc).toContain("truncated=true");
-		expect(tTrunc).not.toContain("writable-dir:empty");
+		expect(tTrunc).toContain('"writable-dir" (scan incomplete)');
+		expect(tTrunc).not.toContain("0 visible entries");
+		expect(rTrunc.details.writableRoots).toEqual([
+			{ label: "writable-dir", state: "not-fully-scanned", inScope: true, canRequestCreate: true },
+		]);
 
 		// 5. Filtered path inside read-only root must NOT leak writable root contents or claim writableRoots=0
 		const roSub = path.join(ro, "sub");
@@ -532,8 +551,158 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		const tScoped = rScoped.content[0].type === "text" ? rScoped.content[0].text : "";
 		expect(tScoped).toContain("writableRoots=1");
 		expect(tScoped).toContain("read-only");
+		expect(tScoped).toContain("outside current path");
+		expect(rScoped.details.writableRoots).toEqual([
+			{ label: "writable-dir", state: "outside-scope", inScope: false, canRequestCreate: true },
+		]);
 		expect(tScoped).not.toContain("out.md");
 		expect(tScoped).not.toContain(base);
+	});
+
+	it("disambiguates same-name read-only root, safely quotes special-char root names, marks broken links incomplete, keeps projection parity, and enforces approval/deny/no-overwrite", async () => {
+		const base = makeTempDir("mb-rc1-indep-");
+		const roSame = path.join(base, "secret-parent-ro", "shared");
+		const rwSame = path.join(base, "secret-parent-rw", "shared");
+		fs.mkdirSync(roSame, { recursive: true });
+		fs.mkdirSync(rwSame, { recursive: true });
+		fs.writeFileSync(path.join(roSame, "ref.txt"), "read-only ref", "utf8");
+
+		// 1. Same-name read-only root vs empty writable root -> unambiguous #rw suffix, zero parent path leak.
+		const sameTool = createFileListTool({ readRoots: [roSame], writeRoots: [rwSame] });
+		const rSame = await sameTool.execute("s1", {});
+		const tSame = rSame.content[0].type === "text" ? rSame.content[0].text : "";
+		expect(tSame).toContain('"shared#rw" (0 visible entries)');
+		expect(tSame).toContain("[read-only|shared] file: ref.txt");
+		expect(tSame).not.toContain("secret-parent-ro");
+		expect(tSame).not.toContain("secret-parent-rw");
+		expect(rSame.details.entries).toHaveLength(1); // No fake synthetic directory entry injected.
+		expect(rSame.details.writableRoots).toEqual([
+			{ label: "shared#rw", state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+		]);
+
+		// 2. Special chars / quotes / colons / commas in writable root name stay safely JSON-escaped.
+		const specialName = "drafts,out(中文);x";
+		const rwSpecial = path.join(base, specialName);
+		fs.mkdirSync(rwSpecial, { recursive: true });
+		const specialTool = createFileListTool({ readRoots: [roSame], writeRoots: [rwSpecial] });
+		const rSpec = await specialTool.execute("s2", {});
+		const tSpec = rSpec.content[0].type === "text" ? rSpec.content[0].text : "";
+		expect(tSpec).toContain(`${JSON.stringify(specialName)} (0 visible entries)`);
+		expect(rSpec.details.writableRoots).toEqual([
+			{ label: specialName, state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+		]);
+
+		// 3. Projection parity with run_code projectToolResult (exact same structured writableRoots, zero fake paths).
+		const { projectToolResult } = await import("../src/tools/run-code/projection.ts");
+		const proj = projectToolResult("file_list", {
+			ok: true,
+			isError: false,
+			text: tSpec,
+			details: rSpec.details as unknown as Record<string, unknown>,
+		});
+		expect((proj.data as any)?.writableRoots).toEqual(rSpec.details.writableRoots);
+		expect((proj.data as any)?.paths).toEqual(["ref.txt"]);
+
+		// 4. Broken symlink inside empty writable root AND scoped writable subdir MUST report scan incomplete (not empty).
+		const rwBroken = path.join(base, "broken-rw");
+		const rwSubBroken = path.join(rwBroken, "nested");
+		fs.mkdirSync(rwSubBroken, { recursive: true });
+		let symlinkCreated = false;
+		try {
+			fs.symlinkSync(path.join(base, "does-not-exist-target"), path.join(rwBroken, "dangling.txt"));
+			fs.symlinkSync(path.join(base, "does-not-exist-sub"), path.join(rwSubBroken, "dangling-sub.txt"));
+			symlinkCreated = true;
+		} catch {
+			// Windows without symlink privilege may reject symlink creation; skip only the OS-gated check.
+		}
+		if (symlinkCreated) {
+			const brokenTool = createFileListTool({ readRoots: [], writeRoots: [rwBroken] });
+			const rBrk = await brokenTool.execute("sb1", {});
+			const tBrk = rBrk.content[0].type === "text" ? rBrk.content[0].text : "";
+			expect(tBrk).toContain('"broken-rw" (scan incomplete)');
+			expect(rBrk.details.writableRoots?.[0]?.state).toBe("not-fully-scanned");
+
+			const rBrkSub = await brokenTool.execute("sb2", { path: "nested" });
+			const tBrkSub = rBrkSub.content[0].type === "text" ? rBrkSub.content[0].text : "";
+			expect(tBrkSub).toContain("scope=read-write (scan incomplete)");
+			expect(rBrkSub.details.writableRoots?.[0]?.state).toBe("not-fully-scanned");
+		}
+
+		// 5. Real Runtime end-to-end: discover empty write root -> request file_write approval -> deny (no file) -> approve (created once) -> overwrite refused.
+		const { createFileWriteTool, describeFileWriteApproval } = await import("../src/tools/index.ts");
+		const rtDir = makeTempDir("mb-rc1-rt-");
+		const rwReal = path.join(rtDir, "out-notes");
+		fs.mkdirSync(rwReal, { recursive: true });
+		const rt = new Runtime({
+			dbPath: path.join(rtDir, "rt.db"),
+			defaultModel: makeFakeModel(),
+			streamFn: makeStream((idx) => {
+				if (idx === 0) {
+					return asstMsg([{ type: "toolCall", id: "fl1", name: "file_list", arguments: {} }]);
+				}
+				if (idx === 1) {
+					return asstMsg([
+						{ type: "toolCall", id: "fw1", name: "file_write", arguments: { path: "memo.md", content: "v1" } },
+					]);
+				}
+				if (idx === 2) {
+					return asstMsg([
+						{ type: "toolCall", id: "fw2", name: "file_write", arguments: { path: "memo.md", content: "v1" } },
+					]);
+				}
+				if (idx === 3) {
+					return asstMsg([
+						{
+							type: "toolCall",
+							id: "fw3",
+							name: "file_write",
+							arguments: { path: "memo.md", content: "overwrite" },
+						},
+					]);
+				}
+				return asstMsg([{ type: "text", text: "done" }], "stop");
+			}),
+		});
+		try {
+			rt.createSession({
+				id: "w_ind",
+				role: "worker",
+				tools: [
+					{ tool: createFileListTool({ readRoots: [roSame], writeRoots: [rwReal] }), replay: "safe" },
+					{
+						tool: createFileWriteTool({ allowedWriteRoots: [rwReal] }),
+						replay: "never",
+						requiresApproval: true,
+						describeApproval: describeFileWriteApproval,
+					},
+				],
+			});
+			const sub = rt.submit("w_ind", "create memo");
+			await waitFor(() => rt.getPendingRequests("w_ind", false).length === 1, "first write approval");
+			const p1 = rt.getPendingRequests("w_ind", false)[0]!;
+			rt.decideApproval("w_ind", p1.id, { approved: false, note: "deny first" });
+
+			await waitFor(() => rt.getPendingRequests("w_ind", false).length === 1, "second write approval");
+			expect(fs.existsSync(path.join(rwReal, "memo.md"))).toBe(false);
+			const p2 = rt.getPendingRequests("w_ind", false)[0]!;
+			rt.decideApproval("w_ind", p2.id, { approved: true });
+
+			await waitFor(() => rt.getPendingRequests("w_ind", false).length === 1, "overwrite approval attempt");
+			const p3 = rt.getPendingRequests("w_ind", false)[0]!;
+			rt.decideApproval("w_ind", p3.id, { approved: true });
+
+			await rt.waitForRun("w_ind", sub.runId);
+			const histText = rt
+				.getHistory("w_ind")
+				.map((m) => JSON.stringify(m.message))
+				.join("\n");
+			expect(histText).toContain('\\"out-notes\\" (0 visible entries)');
+			expect(histText).toContain("require approval, refuse overwrite");
+			expect(fs.readFileSync(path.join(rwReal, "memo.md"), "utf8")).toBe("v1");
+			expect(histText).toContain("ALREADY_EXISTS");
+		} finally {
+			await rt.close();
+		}
 	});
 });
 
