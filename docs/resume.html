@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>mini-buddy | 桌面个人 AI 秘书</title>
+<title>mini-buddy | 个人桌面 AI 秘书</title>
 <style>
   :root {
     --paper: #f8f6f0;
@@ -194,6 +194,11 @@
   }
 
   @media print {
+    :root {
+      --font-serif: "STSong", "SimSun", Georgia, serif;
+      --font-sans: "Microsoft YaHei", "DengXian", sans-serif;
+    }
+
     html,
     body {
       width: 210mm;
@@ -214,6 +219,10 @@
       font-size: 26pt;
       line-height: 1.28;
       margin-bottom: 4mm;
+    }
+
+    .title .sep {
+      font-weight: 400;
     }
 
     .meta {
@@ -255,15 +264,15 @@
 </head>
 <body>
   <main class="sheet">
-    <h1 class="title"><span class="nw">mini-buddy</span><span class="sep">|</span>桌面个人 AI 秘书</h1>
+    <h1 class="title"><span class="nw">mini-buddy</span><span class="sep">|</span>个人桌面 AI 秘书</h1>
     <p class="meta"><span class="role">个人项目 · 设计与开发</span> <span class="date">2026.12</span></p>
     <p class="stack"><span class="label">技术栈</span> <span class="nw">TypeScript</span>、<span class="nw">Node.js</span>、<span class="nw">Electron</span>、<span class="nw">React</span>、<span class="nw">SQLite</span>、<span class="nw">Pi Agent Core</span>、<span class="nw">MCP</span></p>
-    <p class="summary">开发支持并行处理多项委托的桌面 AI 秘书。用户可在同一对话中追加要求、停止指定任务，<span class="nw">审阅</span>文件差异后再决定是否写入。支持跨会话偏好记忆和定时跟进。</p>
+    <p class="summary">将多项委托交给后台并行处理，用户可在主对话随时补充要求或叫停指定任务，<span class="nw">审阅</span>文件差异后再决定是否写入。支持跨会话偏好记忆和定时跟进。</p>
     <ul class="points">
-      <li><strong class="lead">评测与优化</strong> 构建 <span class="nw">50 道</span>固定黑盒任务，依据实际交付、审批和交互判分，同一模型每题<span class="nw">跑 3 次</span>。两轮整体优化后，三次全过占比由 <strong class="nw">70%</strong> 升至 <strong class="nw">86%</strong>。接入 AgentDojo 后，用标准操作回放定位评分器重载丢失写入的缺陷，改为现场判分并用操作记录复核。修复评分后，<span class="nw">93 道</span>普通模拟业务任务单轮通过数由 <strong class="nw">72/93</strong> 升至 <strong class="nw">81/93</strong>。</li>
-      <li><strong class="lead">可恢复运行时</strong> 在 <span class="nw">Pi Agent Core</span> 上构建运行时，用 <span class="nw">SQLite</span> 记录工具意图和回执，重启后<span class="nw">不自动</span>重试结果不明的写入。修改已有文件时携带读取时的 <span class="nw">SHA-256</span> 版本号。若文件在等待审批<span class="nw">期间</span>被外部改动，执行前复查版本会阻止覆盖，避免静默丢失外部变更。</li>
-      <li><strong class="lead">多 Agent 协作</strong> 将秘书与执行者拆为独立会话，支持后台派工并把结果定向回传给主对话。排查发现同批工具等待审批时会丢失工具结果，旧审批也会在重试时错配。改为先落盘同批工具结果再通知等待，并使失效审批立即作废。首轮修复前后各 <span class="nw">150 次</span>运行中，“工具调用与结果未配对”错误记录由 <strong class="nw">11 条</strong>降至 <strong class="nw">0 条</strong>。</li>
-      <li><strong class="lead">上下文管理</strong> 为避免过早压缩导致执行者反复读文件，按预算保留本次任务近期读过的原文，将更早的输出折叠为引用并支持按需取回。同一长文档 <span class="nw">4 题</span>（<span class="nw">各 3 次</span>）的相邻版本对照中，历史回读由 <strong class="nw">27 次</strong>降至 <strong class="nw">9 次</strong>，非缓存输入 Token 减少 <strong class="nw">21.2%</strong>。</li>
+      <li><strong class="lead">评测与优化</strong> 自建 <span class="nw">50 道</span>黑盒任务，结合交付文件、审批记录与用户交互判分。固定模型，每题执行 <span class="nw">3 次</span>。两轮优化后，三次均通过的任务占比从 <strong class="nw">70%</strong> 升至 <strong class="nw">86%</strong>。接入 AgentDojo 时，通过标准操作回放发现环境重载会丢失写入，改为现场判分、离线复核。用同一评分器重测优化前后两个产品版本，<span class="nw">93 道</span>普通模拟任务分别通过 <strong class="nw">72 道</strong>和 <strong class="nw">81 道</strong>。</li>
+      <li><strong class="lead">可恢复运行时</strong> 在 <span class="nw">Pi Agent Core</span> 上构建运行时，用 <span class="nw">SQLite</span> 记录工具意图和回执，重启后<span class="nw">不自动</span>重试结果不明的写入。修改已有文件时携带读取时的 <span class="nw">SHA-256</span> 版本号。若文件在等待审批<span class="nw">期间</span>被外部改动，执行前复查版本会拦截本次写入。</li>
+      <li><strong class="lead">多 Agent 协作</strong> 将秘书与执行者拆为独立会话，按任务定向传递补充指令与执行结果。针对并行调用中审批挂起引发的回执丢失，先保存同批其他工具的结果，再发出等待通知。遇到版本冲突时同步作废旧审批，防止重试错配。首轮修复前后各运行 <span class="nw">150 次</span>，工具调用与结果未配对的错误记录从 <strong class="nw">11 条</strong>降至 <strong class="nw">0 条</strong>。</li>
+      <li><strong class="lead">上下文管理</strong> 针对大段工具输出过早折叠导致的反复回读，按预算保留当前任务最近读取的文件原文，较早的内容折叠为可按需取回的引用。第二轮优化与上一版对照，在 <span class="nw">4 道</span>长文档任务（<span class="nw">每题 3 次</span>）中，历史回读从 <strong class="nw">27 次</strong>降至 <strong class="nw">9 次</strong>，非缓存输入 Token 减少 <strong class="nw">21.2%</strong>。</li>
     </ul>
   </main>
 </body>
