@@ -22,6 +22,7 @@ import {
 	createShellToolSpec,
 	resolveAndAuthorizeShellCwd,
 	type ShellToolDetails,
+	trimIncompleteUtf8Tail,
 } from "../src/tools/shell.ts";
 import { waitFor } from "./helpers/wait.ts";
 
@@ -121,6 +122,25 @@ describe("controlled shell tool unit & boundary tests", () => {
 		const bigDetails = bigRes.details as ShellToolDetails;
 		expect(bigDetails.stdoutTruncated).toBe(true);
 		expect(bigDetails.stdoutBytes ?? 0).toBeGreaterThan(512);
+
+		// Multi-byte UTF-8 boundary truncation must never leave trailing U+FFFD replacement chars.
+		const cjkCmd = process.platform === "win32" ? "Write-Output ('你好世界' * 80)" : "printf '你好世界%.0s' {1..80}";
+		const cjkRes = await tool.execute("tc-cjk-trunc", { command: cjkCmd });
+		const cjkText = (cjkRes.content[0] as { type: "text"; text: string }).text;
+		expect((cjkRes.details as ShellToolDetails).stdoutTruncated).toBe(true);
+		expect(cjkText).not.toContain("\uFFFD");
+
+		// Unit check across 2-byte, 3-byte, and 4-byte UTF-8 split boundaries.
+		const twoByte = Buffer.from("aé", "utf8"); // 1 + 2 = 3 bytes
+		expect(trimIncompleteUtf8Tail(twoByte.subarray(0, 2)).toString("utf8")).toBe("a");
+		expect(trimIncompleteUtf8Tail(twoByte).toString("utf8")).toBe("aé");
+		const threeByte = Buffer.from("a中", "utf8"); // 1 + 3 = 4 bytes
+		expect(trimIncompleteUtf8Tail(threeByte.subarray(0, 2)).toString("utf8")).toBe("a");
+		expect(trimIncompleteUtf8Tail(threeByte.subarray(0, 3)).toString("utf8")).toBe("a");
+		expect(trimIncompleteUtf8Tail(threeByte).toString("utf8")).toBe("a中");
+		const fourByte = Buffer.from("a😀", "utf8"); // 1 + 4 = 5 bytes
+		expect(trimIncompleteUtf8Tail(fourByte.subarray(0, 3)).toString("utf8")).toBe("a");
+		expect(trimIncompleteUtf8Tail(fourByte).toString("utf8")).toBe("a😀");
 	});
 
 	it("minimizes inherited environment variables and blocks secret leakage", async () => {
@@ -510,4 +530,184 @@ describe("shell approval, revocation, restart recovery, and desktop defaults", (
 			await server.close();
 		}
 	});
+
+	it("aborts an approved in-flight shell command on stopRun, prevents delayed side effect, keeps positive control and unrelated sessions intact", async () => {
+		const work = makeTmp("mb-shell-stop-apr-");
+		const dbPath = path.join(makeTmp("mb-shell-stop-db-"), "stop.sqlite");
+		const buildDelayedCmd = (startedPath: string, latePath: string) =>
+			process.platform === "win32"
+				? `Set-Content -LiteralPath '${startedPath}' -Value 'running'; Start-Sleep -Milliseconds 2500; Set-Content -LiteralPath '${latePath}' -Value 'wrote'`
+				: `echo running > '${startedPath}'; sleep 2.5; echo wrote > '${latePath}'`;
+		const okCmd = process.platform === "win32" ? "Write-Output 'FOLLOWUP_OK'" : "echo FOLLOWUP_OK";
+
+		const modelCalls = new Map<string, number>();
+		const { runtime } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			maxConcurrentRuns: 3,
+			streamFn: async (_model, context) => {
+				const lastUser = [...context.messages].reverse().find((m) => m.role === "user");
+				const prompt =
+					lastUser && Array.isArray(lastUser.content)
+						? lastUser.content.map((b) => (b.type === "text" ? b.text : "")).join("")
+						: "";
+				const count = (modelCalls.get(prompt) ?? 0) + 1;
+				modelCalls.set(prompt, count);
+				const last = context.messages.at(-1);
+
+				if (prompt.startsWith("CMD:") && count === 1) {
+					return {
+						[Symbol.asyncIterator]: async function* () {
+							yield {
+								type: "done" as const,
+								reason: "toolUse" as const,
+								message: makeAssistantMessage(
+									[
+										{
+											type: "toolCall",
+											id: `tc-${Math.random().toString(16).slice(2, 8)}`,
+											name: "shell",
+											arguments: { command: prompt.slice(4) },
+										},
+									],
+									"toolUse",
+								),
+							};
+						},
+					} as any;
+				}
+				const resultText =
+					last?.role === "toolResult" ? last.content.map((b) => (b.type === "text" ? b.text : "")).join("") : "";
+				return {
+					[Symbol.asyncIterator]: async function* () {
+						yield {
+							type: "done" as const,
+							reason: "stop" as const,
+							message: makeAssistantMessage([{ type: "text", text: `RES:${resultText || prompt}` }], "stop"),
+						};
+					},
+				} as any;
+			},
+		});
+
+		try {
+			const spec = createShellToolSpec({ allowedRoots: [work], isEnabled: () => true });
+			runtime.createSession({ id: "w-stop", role: "worker", tools: [spec] });
+			runtime.createSession({ id: "w-other", role: "worker", tools: [spec] });
+
+			// Unrelated session stays healthy.
+			const otherRun = runtime.submit("w-other", "PLAIN_OTHER");
+
+			// Case A: stop AFTER approval while command is genuinely running (synced via startedMarker).
+			const startedA = path.join(work, "a-started.txt");
+			const lateA = path.join(work, "a-late.txt");
+			const runA = runtime.submit("w-stop", `CMD:${buildDelayedCmd(startedA, lateA)}`);
+			await waitFor(() => runtime.getPendingRequests("w-stop", false).length > 0, "A approval pending");
+			const reqA = runtime.getPendingRequests("w-stop", false)[0];
+			runtime.decideApproval("w-stop", reqA.id, { approved: true });
+			await waitFor(() => fs.existsSync(startedA), "A shell actually started", 8_000);
+
+			const tStop = Date.now();
+			const stopRes = runtime.stopRun("w-stop", runA.runId);
+			expect(stopRes.cancelled).toBe(true);
+			await waitFor(
+				() => runtime.getRun("w-stop", runA.runId)?.status === "cancelled",
+				"A cancelled promptly",
+				5_000,
+			);
+			const stopElapsedMs = Date.now() - tStop;
+			expect(stopElapsedMs).toBeLessThan(2_200);
+
+			const execsA = runtime.getToolExecutions("w-stop", runA.runId);
+			expect(execsA).toHaveLength(1);
+			expect(execsA[0].status).toBe("error");
+			expect(execsA[0].isError).toBe(true);
+
+			// Actually wait past the original 2.5s write deadline to confirm process tree died.
+			await new Promise((r) => setTimeout(r, 2_900));
+			expect(fs.existsSync(lateA)).toBe(false);
+
+			// Unrelated session completed normally.
+			await waitFor(() => runtime.getRun("w-other", otherRun.runId)?.status === "completed", "other session ok");
+
+			// Case B: subsequent approved task on the SAME session still runs cleanly (and positive control for delayed write!).
+			const startedB = path.join(work, "b-started.txt");
+			const lateB = path.join(work, "b-late.txt");
+			const runB = runtime.submit("w-stop", `CMD:${buildDelayedCmd(startedB, lateB)}`);
+			await waitFor(() => runtime.getPendingRequests("w-stop", false).length > 0, "B approval pending");
+			const reqB = runtime.getPendingRequests("w-stop", false)[0];
+			runtime.decideApproval("w-stop", reqB.id, { approved: true });
+			await waitFor(
+				() => runtime.getRun("w-stop", runB.runId)?.status === "completed",
+				"B positive control ok",
+				10_000,
+			);
+			expect(fs.existsSync(lateB)).toBe(true);
+
+			// Follow-up fast command succeeds.
+			const runC = runtime.submit("w-stop", `CMD:${okCmd}`);
+			await waitFor(() => runtime.getPendingRequests("w-stop", false).length > 0, "C approval pending");
+			const reqC = runtime.getPendingRequests("w-stop", false)[0];
+			runtime.decideApproval("w-stop", reqC.id, { approved: true });
+			await waitFor(() => runtime.getRun("w-stop", runC.runId)?.status === "completed", "C followup ok", 8_000);
+			expect(runtime.getRun("w-stop", runC.runId)?.resultText).toContain("FOLLOWUP_OK");
+		} finally {
+			await runtime.close();
+		}
+	}, 25_000);
+
+	it("interrupts an approved in-flight shell on runtime.close(), kills the process, marks UNKNOWN_EFFECT, and never auto-replays", async () => {
+		const work = makeTmp("mb-shell-close-apr-");
+		const dbPath = path.join(makeTmp("mb-shell-close-db-"), "close.sqlite");
+		const startedPath = path.join(work, "c-started.txt");
+		const latePath = path.join(work, "c-late.txt");
+		const cmd =
+			process.platform === "win32"
+				? `Set-Content -LiteralPath '${startedPath}' -Value 'running'; Start-Sleep -Milliseconds 2500; Set-Content -LiteralPath '${latePath}' -Value 'wrote'`
+				: `echo running > '${startedPath}'; sleep 2.5; echo wrote > '${latePath}'`;
+		const spec = createShellToolSpec({ allowedRoots: [work], isEnabled: () => true });
+
+		const first = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			streamFn: async () =>
+				({
+					[Symbol.asyncIterator]: async function* () {
+						yield {
+							type: "done" as const,
+							reason: "toolUse" as const,
+							message: makeAssistantMessage(
+								[{ type: "toolCall", id: "sh-close-1", name: "shell", arguments: { command: cmd } }],
+								"toolUse",
+							),
+						};
+					},
+				}) as any,
+		});
+		first.runtime.createSession({ id: "w-close", role: "worker", tools: [spec] });
+		const sub = first.runtime.submit("w-close", "run and close");
+		await waitFor(() => first.runtime.getPendingRequests("w-close", false).length > 0, "close approval pending");
+		const req = first.runtime.getPendingRequests("w-close", false)[0];
+		first.runtime.decideApproval("w-close", req.id, { approved: true });
+		await waitFor(() => fs.existsSync(startedPath), "close shell started", 8_000);
+
+		await first.runtime.close();
+
+		// Wait past delayed write deadline -> process tree must have been terminated during close().
+		await new Promise((r) => setTimeout(r, 2_900));
+		expect(fs.existsSync(latePath)).toBe(false);
+
+		const second = openRuntime({ dbPath, defaultModel: fakeModel() });
+		try {
+			second.runtime.configureSession("w-close", { tools: [spec] });
+			const runRec = second.runtime.getRun("w-close", sub.runId);
+			expect(runRec?.status).toBe("interrupted");
+			const resumed = await second.runtime.resumeRun("w-close", sub.runId);
+			expect(resumed.status).toBe("blocked_unknown");
+			expect(resumed.unknownToolCalls?.[0]?.toolName).toBe("shell");
+			expect(fs.existsSync(latePath)).toBe(false);
+		} finally {
+			await second.runtime.close();
+		}
+	}, 20_000);
 });

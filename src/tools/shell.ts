@@ -196,6 +196,58 @@ function safeResolveRoots(rawRoots: readonly string[]): string[] {
 	return resolveAllowedRoots(rawRoots);
 }
 
+type CwdAuthResult =
+	| { ok: true; cwd: string; root: string; roots: string[] }
+	| { ok: false; code: string; message: string };
+
+function prepareCwdCandidate(
+	requestedCwd: string | undefined,
+	rawRoots: readonly string[],
+): { ok: true; rawTarget: string; candidate: string; roots: string[] } | { ok: false; code: string; message: string } {
+	let roots: string[];
+	try {
+		roots = safeResolveRoots(rawRoots);
+	} catch (error) {
+		return {
+			ok: false,
+			code: "INVALID_ALLOWED_ROOTS",
+			message: error instanceof Error ? error.message : String(error),
+		};
+	}
+	if (roots.length === 0) {
+		return {
+			ok: false,
+			code: "NO_ALLOWED_ROOTS",
+			message: "No authorized directories are configured. Grant at least one folder before running shell commands.",
+		};
+	}
+	const rawTarget = requestedCwd?.trim() ? requestedCwd.trim() : roots[0];
+	if (rawTarget.includes("\0")) {
+		return { ok: false, code: "INVALID_CWD", message: "Working directory must not contain NUL bytes." };
+	}
+	if (/^(\\\\|\/\/)/.test(rawTarget)) {
+		return {
+			ok: false,
+			code: "INVALID_CWD",
+			message: "Network/UNC/device paths are not permitted as shell working directories.",
+		};
+	}
+	const candidate = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(roots[0], rawTarget);
+	return { ok: true, rawTarget, candidate, roots };
+}
+
+function authorizeRealCwd(rawTarget: string, realTarget: string, roots: string[]): CwdAuthResult {
+	const matchedRoot = roots.find((r) => isPathInsideOrEqualRoot(realTarget, r));
+	if (!matchedRoot) {
+		return {
+			ok: false,
+			code: "CWD_OUTSIDE_ALLOWED_ROOTS",
+			message: `Working directory "${rawTarget}" is outside authorized directories.`,
+		};
+	}
+	return { ok: true, cwd: realTarget, root: matchedRoot, roots };
+}
+
 /**
  * Validate that the requested starting `cwd` exists, is a directory, and resolves inside (or equal to)
  * one of the granted local roots. Note: starting cwd is NOT a filesystem sandbox.
@@ -203,121 +255,66 @@ function safeResolveRoots(rawRoots: readonly string[]): string[] {
 export function resolveAndAuthorizeShellCwd(
 	requestedCwd: string | undefined,
 	rawRoots: readonly string[],
-): { ok: true; cwd: string; root: string; roots: string[] } | { ok: false; code: string; message: string } {
-	let roots: string[];
-	try {
-		roots = safeResolveRoots(rawRoots);
-	} catch (error) {
-		return {
-			ok: false,
-			code: "INVALID_ALLOWED_ROOTS",
-			message: error instanceof Error ? error.message : String(error),
-		};
-	}
-	if (roots.length === 0) {
-		return {
-			ok: false,
-			code: "NO_ALLOWED_ROOTS",
-			message: "No authorized directories are configured. Grant at least one folder before running shell commands.",
-		};
-	}
-
-	const rawTarget = requestedCwd?.trim() ? requestedCwd.trim() : roots[0];
-	if (rawTarget.includes("\0")) {
-		return { ok: false, code: "INVALID_CWD", message: "Working directory must not contain NUL bytes." };
-	}
-	if (/^(\\\\|\/\/)/.test(rawTarget)) {
-		return {
-			ok: false,
-			code: "INVALID_CWD",
-			message: "Network/UNC/device paths are not permitted as shell working directories.",
-		};
-	}
-
-	const candidate = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(roots[0], rawTarget);
+): CwdAuthResult {
+	const prep = prepareCwdCandidate(requestedCwd, rawRoots);
+	if (!prep.ok) return prep;
 	let realTarget: string;
 	try {
-		const st = statSync(candidate);
+		const st = statSync(prep.candidate);
 		if (!st.isDirectory()) {
-			return { ok: false, code: "INVALID_CWD", message: `Working directory is not a folder: "${rawTarget}".` };
+			return { ok: false, code: "INVALID_CWD", message: `Working directory is not a folder: "${prep.rawTarget}".` };
 		}
-		realTarget = realpathSync(candidate);
+		realTarget = realpathSync(prep.candidate);
 	} catch {
 		return {
 			ok: false,
 			code: "CWD_NOT_FOUND",
-			message: `Working directory does not exist or is inaccessible: "${rawTarget}".`,
+			message: `Working directory does not exist or is inaccessible: "${prep.rawTarget}".`,
 		};
 	}
-
-	const matchedRoot = roots.find((r) => isPathInsideOrEqualRoot(realTarget, r));
-	if (!matchedRoot) {
-		return {
-			ok: false,
-			code: "CWD_OUTSIDE_ALLOWED_ROOTS",
-			message: `Working directory "${rawTarget}" is outside authorized directories.`,
-		};
-	}
-
-	return { ok: true, cwd: realTarget, root: matchedRoot, roots };
+	return authorizeRealCwd(prep.rawTarget, realTarget, prep.roots);
 }
 
 async function resolveAndAuthorizeShellCwdAsync(
 	requestedCwd: string | undefined,
 	rawRoots: readonly string[],
-): Promise<{ ok: true; cwd: string; root: string; roots: string[] } | { ok: false; code: string; message: string }> {
-	let roots: string[];
-	try {
-		roots = safeResolveRoots(rawRoots);
-	} catch (error) {
-		return {
-			ok: false,
-			code: "INVALID_ALLOWED_ROOTS",
-			message: error instanceof Error ? error.message : String(error),
-		};
-	}
-	if (roots.length === 0) {
-		return {
-			ok: false,
-			code: "NO_ALLOWED_ROOTS",
-			message: "No authorized directories are configured. Grant at least one folder before running shell commands.",
-		};
-	}
-	const rawTarget = requestedCwd?.trim() ? requestedCwd.trim() : roots[0];
-	if (rawTarget.includes("\0")) {
-		return { ok: false, code: "INVALID_CWD", message: "Working directory must not contain NUL bytes." };
-	}
-	if (/^(\\\\|\/\/)/.test(rawTarget)) {
-		return {
-			ok: false,
-			code: "INVALID_CWD",
-			message: "Network/UNC/device paths are not permitted as shell working directories.",
-		};
-	}
-	const candidate = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(roots[0], rawTarget);
+): Promise<CwdAuthResult> {
+	const prep = prepareCwdCandidate(requestedCwd, rawRoots);
+	if (!prep.ok) return prep;
 	let realTarget: string;
 	try {
-		const st = await fs.stat(candidate);
+		const st = await fs.stat(prep.candidate);
 		if (!st.isDirectory()) {
-			return { ok: false, code: "INVALID_CWD", message: `Working directory is not a folder: "${rawTarget}".` };
+			return { ok: false, code: "INVALID_CWD", message: `Working directory is not a folder: "${prep.rawTarget}".` };
 		}
-		realTarget = await fs.realpath(candidate);
+		realTarget = await fs.realpath(prep.candidate);
 	} catch {
 		return {
 			ok: false,
 			code: "CWD_NOT_FOUND",
-			message: `Working directory does not exist or is inaccessible: "${rawTarget}".`,
+			message: `Working directory does not exist or is inaccessible: "${prep.rawTarget}".`,
 		};
 	}
-	const matchedRoot = roots.find((r) => isPathInsideOrEqualRoot(realTarget, r));
-	if (!matchedRoot) {
-		return {
-			ok: false,
-			code: "CWD_OUTSIDE_ALLOWED_ROOTS",
-			message: `Working directory "${rawTarget}" is outside authorized directories.`,
-		};
+	return authorizeRealCwd(prep.rawTarget, realTarget, prep.roots);
+}
+
+/** Trim any trailing incomplete multi-byte UTF-8 sequence so truncated output never ends with U+FFFD. */
+export function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
+	const len = buf.length;
+	if (len === 0) return buf;
+	// Scan backward up to 3 bytes to locate the lead byte of the final sequence.
+	let idx = len - 1;
+	while (idx >= 0 && idx >= len - 4 && (buf[idx] & 0xc0) === 0x80) {
+		idx--;
 	}
-	return { ok: true, cwd: realTarget, root: matchedRoot, roots };
+	if (idx < 0 || (buf[idx] & 0x80) === 0) {
+		// Final byte is ASCII (or orphan continuations beyond 4 bytes).
+		return buf;
+	}
+	const lead = buf[idx];
+	const expectedLen = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 1;
+	const actualLen = len - idx;
+	return actualLen < expectedLen ? buf.subarray(0, idx) : buf;
 }
 
 class BoundedStreamCollector {
@@ -350,7 +347,9 @@ class BoundedStreamCollector {
 
 	toString(): string {
 		if (this.chunks.length === 0) return "";
-		return Buffer.concat(this.chunks, this.keptBytes).toString("utf8");
+		const raw = Buffer.concat(this.chunks, this.keptBytes);
+		const safe = this.truncated ? trimIncompleteUtf8Tail(raw) : raw;
+		return safe.toString("utf8");
 	}
 }
 

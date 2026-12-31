@@ -135,6 +135,8 @@ export interface RunCodeChildCallSummary {
 	toolName: string;
 	argsPreview: string;
 	status: "completed" | "error" | "blocked";
+	/** True only when the underlying child tool actually started executing. */
+	executed: boolean;
 	isError: boolean;
 	durationMs: number;
 	responseBytes: number;

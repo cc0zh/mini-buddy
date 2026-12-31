@@ -132,6 +132,7 @@ interface ActiveRunContext {
 	kind: "prompt" | "continue";
 	inputKind: RunInputKind;
 	agent: Agent;
+	abortController: AbortController;
 	authSource: string;
 	cancelled: boolean;
 	closing: boolean;
@@ -2328,6 +2329,7 @@ export class Runtime {
 		const live = this.activeByRun.get(runId);
 		if (live && live.sessionId === sessionId) {
 			live.cancelled = true;
+			live.abortController.abort("cancelled");
 			if (live.agent.hasQueuedMessages()) live.agent.clearAllQueues();
 			live.agent.abort();
 		} else {
@@ -2361,6 +2363,7 @@ export class Runtime {
 		const inFlightRuns = Array.from(this.activeByRun.values());
 		for (const ctx of inFlightRuns) {
 			ctx.closing = true;
+			ctx.abortController.abort("closing");
 			if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
 			ctx.agent.abort();
 		}
@@ -2701,6 +2704,9 @@ export class Runtime {
 					};
 				}
 
+				const combinedSignal = signal
+					? AbortSignal.any([signal, ctx.abortController.signal])
+					: ctx.abortController.signal;
 				return (
 					await executeTrackedTool(this.toolRunnerDeps(), {
 						sessionId: ctx.sessionId,
@@ -2710,13 +2716,13 @@ export class Runtime {
 						toolCallId,
 						spec,
 						args: params,
-						signal,
+						signal: combinedSignal,
 						onUpdate,
 						isCancelled: () => ctx.cancelled,
 						isClosing: () => ctx.closing || this.closing,
 						nestedCall: {
 							chargeBudget: () => {
-								if (ctx.cancelled || signal?.aborted || ctx.closing || this.closing) {
+								if (ctx.cancelled || combinedSignal.aborted || ctx.closing || this.closing) {
 									return { ok: false, code: "CANCELLED", reason: "Run cancelled." };
 								}
 								if (!this.isCurrentEpoch(ctx)) {
@@ -2750,6 +2756,11 @@ export class Runtime {
 									durationMs: entry.durationMs,
 									errorSummary: entry.errorSummary,
 								});
+								// Refused/blocked calls never executed — persist their audit row without emitting
+								// synthetic `tool.intent` / `tool.completed` execution events.
+								if (entry.status === "blocked" || entry.status === "denied") {
+									return;
+								}
 								if (entry.status === "intent") {
 									this.emit(
 										ctx.sessionId,
@@ -2882,6 +2893,7 @@ export class Runtime {
 			args: tc.arguments,
 			assistantMessage: lastAssistant,
 			approval,
+			signal: ctx.abortController.signal,
 			isCancelled: () => ctx.cancelled,
 			isClosing: () => ctx.closing || this.closing,
 			checkAndChargeBudget: () => {
@@ -3025,6 +3037,7 @@ export class Runtime {
 			kind,
 			inputKind: run.inputKind,
 			agent: undefined as unknown as Agent,
+			abortController: new AbortController(),
 			authSource: binding.authSource,
 			cancelled: false,
 			closing: false,
@@ -3520,7 +3533,7 @@ export class Runtime {
 					await agent.prompt(run.promptText);
 				} else {
 					await this.executeApprovedCallIfPending(ctx, binding);
-					if (ctx.cancelled || ctx.limitHit || ctx.forceBlockedOutcome) return;
+					if (ctx.cancelled || ctx.closing || this.closing || ctx.limitHit || ctx.forceBlockedOutcome) return;
 					if (!this.hasCompleteToolPairing(ctx.sessionId, ctx.runId)) {
 						ctx.lastStopReason = "error";
 						ctx.lastErrorMessage = "Transcript has unpaired tool calls; refusing to continue.";

@@ -30,7 +30,7 @@
 ## 4. 七项能力集成与本地复现
 
 本分支已合入：
-- `feat/buddy-worker-execution`（`27e2856`）：受控 `shell`、隔离 QuickJS `run_code`
+- `feat/buddy-worker-execution`（`27e2856` 及修复 `1f56e7c`）：受控 `shell`（含审批后 `stopRun` AbortSignal 传播与终止进程树）、隔离 QuickJS `run_code`（含 UTF-8 截断与未执行子调用审计区分）
 - `feat/buddy-worker-materials`（`d67f571`）：`glob`/`grep` 共享有界遍历与完整性标注、桌面 Web、`file_read` PDF（含 `pageOffset` 同页续读）与图片（视觉开关与预算去重）、4 个文档处理 Skills（含 PowerShell 5.1 语法与 XLSX sharedStrings）
 - 本分支 P2：Worker 内部一层只读 `subagent`
 
@@ -53,7 +53,6 @@ $env:MINI_BUDDY_ELECTRON_PATH = "D:\Code\mini-buddy\node_modules\.pnpm\electron@
 node tests/desktop/run-capabilities-e2e.mjs
 ```
 
-### 已知限制与待合入项
+### 已知限制
 
-- **待上游增量修复合入**：独验在 `shell` 审批通过后发现 `stopRun` 取消时实际进程可能仍有晚到写入；执行分支原作者正在修复，待提供增量 ref 后再合入本候选并复跑验证。
 - **开发环境 Electron 二进制**：本工作树自身 `node_modules` 未单独下载 `electron.exe`，上述 E2E 通过只读复用本机主仓完全匹配的 `electron@43.10.1` 二进制完成（独立临时 `userData`，未修改主检出）。
