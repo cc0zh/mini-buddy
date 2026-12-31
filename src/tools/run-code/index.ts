@@ -110,7 +110,7 @@ function buildRunCodeDescription(allowedNames: readonly string[], limits: RunCod
 		"NO filesystem, host environment, Node APIs, or raw network access are exposed.",
 		"Shell, write/patch, approval, memory, scheduling, delegation, and nested run_code calls are strictly forbidden.",
 		toolsText,
-		"Each `tools.<name>(args)` resolves to `{ ok, text, details, isError }` where `text` is the tool output string.",
+		"Each `tools.<name>(args)` resolves to `{ ok, text, details, isError }`. Always check `details.scanComplete`/`details.truncated`/`details.truncationReason` for `glob`/`grep` and `details.nextPages`/`details.nextPageOffset` for PDF `file_read` before assuming results are complete.",
 		`Return a compact JSON-serializable summary via \`return ...;\`. Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
 	].join(" ");
 }
