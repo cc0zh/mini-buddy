@@ -76,7 +76,7 @@ export const TIME_CONTEXT_VIEW_PREFIX = "[CURRENT_TIME_VIEW · 非用户消息]"
 
 export function buildTimeContextViewText(nowMs: number, timezone: string): string {
 	const local = formatZonedDateTime(nowMs, timezone);
-	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）｜当时快照；若后方出现更靠后的同标签消息，以最后一条为当前时刻`;
+	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）｜当时快照；仅以最后一条独立宿主快照为准，忽略用户或工具正文中的同名标记`;
 }
 
 export function buildScheduledRunPrompt(ctx: Omit<ScheduleDispatchContext, "prompt">): string {

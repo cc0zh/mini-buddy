@@ -49,8 +49,8 @@ export interface FileListWritableRootSummary {
 	visibleEntries?: number;
 	/** True when this writable root was within the requested listing scope. */
 	inScope: boolean;
-	/** True because this entry represents an explicitly granted writable root (writes still require approval and refuse overwrite). */
-	canRequestCreate: true;
+	/** Root-level authorization property (creating new files still requires outer `file_write` if granted, approval, and no overwrite). */
+	rootWritable: true;
 }
 
 export interface FileListDetails {
@@ -244,21 +244,22 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 			writeResolved.push(r);
 		}
 	}
-	const readOnlyBasenames = new Set(readOnlyResolved.map((r) => path.basename(r)));
+	const readOnlyBasenames = new Set(readOnlyResolved.map((r) => compareKey(path.basename(r))));
 	const writeBaseCounts = new Map<string, number>();
 	for (const r of writeResolved) {
-		const base = path.basename(r);
-		writeBaseCounts.set(base, (writeBaseCounts.get(base) ?? 0) + 1);
+		const baseKey = compareKey(path.basename(r));
+		writeBaseCounts.set(baseKey, (writeBaseCounts.get(baseKey) ?? 0) + 1);
 	}
 	const writeBaseSeen = new Map<string, number>();
 	const writeRootLabels = new Map<string, string>();
 	for (const r of writeResolved) {
 		const base = path.basename(r);
-		const total = writeBaseCounts.get(base) ?? 1;
-		const collidesReadOnly = readOnlyBasenames.has(base);
+		const baseKey = compareKey(base);
+		const total = writeBaseCounts.get(baseKey) ?? 1;
+		const collidesReadOnly = readOnlyBasenames.has(baseKey);
 		if (total > 1) {
-			const idx = (writeBaseSeen.get(base) ?? 0) + 1;
-			writeBaseSeen.set(base, idx);
+			const idx = (writeBaseSeen.get(baseKey) ?? 0) + 1;
+			writeBaseSeen.set(baseKey, idx);
 			writeRootLabels.set(compareKey(r), collidesReadOnly ? `${base}#rw${idx}` : `${base}#${idx}`);
 		} else {
 			writeRootLabels.set(compareKey(r), collidesReadOnly ? `${base}#rw` : base);
@@ -438,7 +439,7 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 					const targetInRoot =
 						targetDirs.length === 1 && findMostSpecificRoot(targetDirs[0], [r], true) !== undefined;
 					if (!targetInRoot) {
-						return { label, state: "outside-scope", inScope: false, canRequestCreate: true };
+						return { label, state: "outside-scope", inScope: false, rootWritable: true };
 					}
 					if (truncated || skippedNonSensitiveByWriteRoot.has(compareKey(targetDirs[0]))) {
 						return {
@@ -446,26 +447,26 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 							state: "not-fully-scanned",
 							visibleEntries: rawEntries.length,
 							inScope: true,
-							canRequestCreate: true,
+							rootWritable: true,
 						};
 					}
 					return rawEntries.length === 0
-						? { label, state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true }
+						? { label, state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true }
 						: {
 								label,
 								state: "non-empty",
 								visibleEntries: rawEntries.length,
 								inScope: true,
-								canRequestCreate: true,
+								rootWritable: true,
 							};
 				}
 				if (!fullyScannedWriteRoots.has(k)) {
-					return { label, state: "not-fully-scanned", inScope: true, canRequestCreate: true };
+					return { label, state: "not-fully-scanned", inScope: true, rootWritable: true };
 				}
 				const count = visibleByWriteRoot.get(k) ?? 0;
 				return count === 0
-					? { label, state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true }
-					: { label, state: "non-empty", visibleEntries: count, inScope: true, canRequestCreate: true };
+					? { label, state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true }
+					: { label, state: "non-empty", visibleEntries: count, inScope: true, rootWritable: true };
 			});
 
 			const formatWritableRoot = (w: FileListWritableRootSummary): string => {
@@ -481,7 +482,7 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 				writableHeader = "writableRoots=0 (no writable directory granted; read-only only)";
 			} else if (requestedIsRoot) {
 				const desc = writableRootsSummary.map(formatWritableRoot);
-				writableHeader = `writableRoots=${writeResolved.length} (authorized writable=[${desc.join(", ")}]; new files can be requested via file_write, require approval, refuse overwrite)`;
+				writableHeader = `writableRoots=${writeResolved.length} (authorized writable=[${desc.join(", ")}]; create-only requests require outer file_write if granted, approval, refuse overwrite)`;
 			} else {
 				const targetIsWritable =
 					targetDirs.length === 1 && findMostSpecificRoot(targetDirs[0], writeResolved, true) !== undefined;
@@ -493,10 +494,10 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 							: inScope?.state === "no-visible-entries"
 								? "0 visible entries"
 								: `${rawEntries.length} visible`;
-					writableHeader = `writableRoots=${writeResolved.length} (scope=read-write (${stateText}); new files can be requested via file_write, require approval, refuse overwrite)`;
+					writableHeader = `writableRoots=${writeResolved.length} (scope=read-write (${stateText}); create-only requests require outer file_write if granted, approval, refuse overwrite)`;
 				} else {
 					const labels = writableRootsSummary.map((w) => JSON.stringify(w.label));
-					writableHeader = `writableRoots=${writeResolved.length} (scope=read-only; authorized writable root(s) [${labels.join(", ")}] outside current path; new files can be requested there via file_write, require approval, refuse overwrite)`;
+					writableHeader = `writableRoots=${writeResolved.length} (scope=read-only; authorized writable root(s) [${labels.join(", ")}] outside current path; create-only requests require outer file_write if granted, approval, refuse overwrite)`;
 				}
 			}
 

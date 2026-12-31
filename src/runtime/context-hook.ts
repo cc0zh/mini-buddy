@@ -483,7 +483,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		}
 		const maxKeep = keepOnlyLatest ? 1 : MAX_TIME_ANCHORS_PER_SESSION;
 		if (timeViewAnchors.length > maxKeep) {
-			timeViewAnchors.splice(0, timeViewAnchors.length - maxKeep);
+			// Evict the penultimate anchor (not the oldest) so turns 1..(t-2) stay byte-identical and cached.
+			timeViewAnchors.splice(maxKeep - 1, timeViewAnchors.length - maxKeep);
 		}
 		return { anchors: timeViewAnchors.slice(), liveFallback: [] };
 	};

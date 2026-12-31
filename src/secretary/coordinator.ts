@@ -135,7 +135,8 @@ interface NoticeApprovalOutcome {
 	toolCallId: string;
 	ref?: string;
 	resultCode?: string;
-	decisionNote?: string;
+	/** Indicates a persisted decision note exists; inspect via `session_read` instead of inlining raw free text/paths. */
+	hasDecisionNote?: true;
 }
 
 function formatSystemNotice(payload: Record<string, unknown>): string {
@@ -1110,7 +1111,7 @@ export class SecretaryCoordinator {
 										: linkedExec?.resultMessageId !== undefined
 											? formatToolResultRef(linkedExec.resultMessageId)
 											: undefined;
-								const decisionNote = p.decisionNote?.trim() ? p.decisionNote.trim().slice(0, 120) : undefined;
+								const hasDecisionNote = Boolean(p.decisionNote?.trim());
 								approvalOutcomeCandidates.push({
 									risky: outcomeStatus !== "succeeded",
 									item: {
@@ -1121,7 +1122,7 @@ export class SecretaryCoordinator {
 										toolCallId: p.toolCallId,
 										...(ref ? { ref } : {}),
 										...(resultCode ? { resultCode } : {}),
-										...(decisionNote ? { decisionNote } : {}),
+										...(hasDecisionNote ? { hasDecisionNote: true } : {}),
 									},
 								});
 							}

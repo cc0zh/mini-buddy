@@ -507,18 +507,12 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		const tEmpty = rEmpty.content[0].type === "text" ? rEmpty.content[0].text : "";
 		expect(tEmpty).toContain("writableRoots=1");
 		expect(tEmpty).toContain('"writable-dir" (0 visible entries)');
-		expect(tEmpty).toContain("new files can be requested via file_write, require approval, refuse overwrite");
+		expect(tEmpty).toContain("create-only requests require outer file_write if granted, approval, refuse overwrite");
 		expect(tEmpty).not.toContain(":empty");
 		expect(tEmpty).not.toContain(".env");
 		expect(tEmpty).not.toContain(base);
 		expect(rEmpty.details.writableRoots).toEqual([
-			{
-				label: "writable-dir",
-				state: "no-visible-entries",
-				visibleEntries: 0,
-				inScope: true,
-				canRequestCreate: true,
-			},
+			{ label: "writable-dir", state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true },
 		]);
 
 		// 3. Non-empty writable root
@@ -528,7 +522,7 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		expect(tNonEmpty).toContain("writableRoots=1");
 		expect(tNonEmpty).toContain('"writable-dir" (1 visible)');
 		expect(rNonEmpty.details.writableRoots).toEqual([
-			{ label: "writable-dir", state: "non-empty", visibleEntries: 1, inScope: true, canRequestCreate: true },
+			{ label: "writable-dir", state: "non-empty", visibleEntries: 1, inScope: true, rootWritable: true },
 		]);
 		expect(tNonEmpty).not.toContain(base);
 
@@ -540,7 +534,7 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		expect(tTrunc).toContain('"writable-dir" (scan incomplete)');
 		expect(tTrunc).not.toContain("0 visible entries");
 		expect(rTrunc.details.writableRoots).toEqual([
-			{ label: "writable-dir", state: "not-fully-scanned", inScope: true, canRequestCreate: true },
+			{ label: "writable-dir", state: "not-fully-scanned", inScope: true, rootWritable: true },
 		]);
 
 		// 5. Filtered path inside read-only root must NOT leak writable root contents or claim writableRoots=0
@@ -553,7 +547,7 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		expect(tScoped).toContain("read-only");
 		expect(tScoped).toContain("outside current path");
 		expect(rScoped.details.writableRoots).toEqual([
-			{ label: "writable-dir", state: "outside-scope", inScope: false, canRequestCreate: true },
+			{ label: "writable-dir", state: "outside-scope", inScope: false, rootWritable: true },
 		]);
 		expect(tScoped).not.toContain("out.md");
 		expect(tScoped).not.toContain(base);
@@ -577,8 +571,25 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		expect(tSame).not.toContain("secret-parent-rw");
 		expect(rSame.details.entries).toHaveLength(1); // No fake synthetic directory entry injected.
 		expect(rSame.details.writableRoots).toEqual([
-			{ label: "shared#rw", state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+			{ label: "shared#rw", state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true },
 		]);
+
+		// 1b. Windows case-insensitive basename collision (read-only Docs vs writable docs).
+		if (process.platform === "win32") {
+			const roCase = path.join(base, "case-ro", "Docs");
+			const rwCase = path.join(base, "case-rw", "docs");
+			fs.mkdirSync(roCase, { recursive: true });
+			fs.mkdirSync(rwCase, { recursive: true });
+			fs.writeFileSync(path.join(roCase, "guide.txt"), "ro", "utf8");
+			const caseTool = createFileListTool({ readRoots: [roCase], writeRoots: [rwCase] });
+			const rCase = await caseTool.execute("scase", {});
+			const tCase = rCase.content[0].type === "text" ? rCase.content[0].text : "";
+			expect(tCase).toContain('"docs#rw" (0 visible entries)');
+			expect(tCase).toContain("[read-only|Docs] file: guide.txt");
+			expect(tCase).not.toContain("case-ro");
+			expect(tCase).not.toContain("case-rw");
+			expect(rCase.details.writableRoots?.[0]?.label).toBe("docs#rw");
+		}
 
 		// 2. Special chars / quotes / colons / commas in writable root name stay safely JSON-escaped.
 		const specialName = "drafts,out(中文);x";
@@ -589,7 +600,7 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 		const tSpec = rSpec.content[0].type === "text" ? rSpec.content[0].text : "";
 		expect(tSpec).toContain(`${JSON.stringify(specialName)} (0 visible entries)`);
 		expect(rSpec.details.writableRoots).toEqual([
-			{ label: specialName, state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+			{ label: specialName, state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true },
 		]);
 
 		// 3. Projection parity with run_code projectToolResult (exact same structured writableRoots, zero fake paths).
@@ -697,7 +708,7 @@ describe("RC-1: file_list distinguishes missing, empty, and non-empty writable r
 				.map((m) => JSON.stringify(m.message))
 				.join("\n");
 			expect(histText).toContain('\\"out-notes\\" (0 visible entries)');
-			expect(histText).toContain("require approval, refuse overwrite");
+			expect(histText).toContain("outer file_write if granted, approval, refuse overwrite");
 			expect(fs.readFileSync(path.join(rwReal, "memo.md"), "utf8")).toBe("v1");
 			expect(histText).toContain("ALREADY_EXISTS");
 		} finally {

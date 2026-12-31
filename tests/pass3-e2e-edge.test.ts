@@ -218,7 +218,7 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 			expect(observedListTexts[0]).toContain("writableRoots=1");
 			expect(observedListTexts[0]).toContain('"outbox" (0 visible entries)');
 			expect(observedListTexts[0]).toContain(
-				"new files can be requested via file_write, require approval, refuse overwrite",
+				"create-only requests require outer file_write if granted, approval, refuse overwrite",
 			);
 			expect(observedListTexts[0]).not.toContain(base);
 
@@ -324,7 +324,7 @@ describe("Independent Pass^3 E2E & Edge Scenarios", () => {
 		expect(tSub).toContain("scope=read-write (0 visible entries)");
 		expect(tSub).not.toContain(base);
 		expect(rSub.details.writableRoots).toEqual([
-			{ label: "empty-only", state: "no-visible-entries", visibleEntries: 0, inScope: true, canRequestCreate: true },
+			{ label: "empty-only", state: "no-visible-entries", visibleEntries: 0, inScope: true, rootWritable: true },
 		]);
 	});
 

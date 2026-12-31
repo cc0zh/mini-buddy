@@ -390,7 +390,9 @@ describe("progressive handoff recall hints, artifact deduplication, and approval
 		const rDeny = runtime.submit(wDeny.id, "write deny", { originMessageId: 11, originRunId: "u11" });
 		await waitFor(() => runtime.getRun(wDeny.id, rDeny.runId)?.status === "waiting_approval", "deny pending");
 		const askDeny = runtime.getPendingRequests(wDeny.id, false)[0]!;
-		runtime.decideApproval(wDeny.id, askDeny.id, { approved: false, note: "暂不落盘" });
+		const syntheticSecretPath = "C:\\Users\\synthetic-alice\\private\\vault.txt";
+		const trickyNote = `x${"🔒".repeat(60)} ${syntheticSecretPath}`;
+		runtime.decideApproval(wDeny.id, askDeny.id, { approved: false, note: trickyNote });
 		await runtime.waitForRun(wDeny.id, rDeny.runId);
 		coord.deliverPending(sec.id);
 		await runtime.waitForSessionIdle(sec.id);
@@ -400,8 +402,17 @@ describe("progressive handoff recall hints, artifact deduplication, and approval
 			askId: askDeny.id,
 			status: "denied",
 			outcomeStatus: "denied",
-			decisionNote: "暂不落盘",
+			hasDecisionNote: true,
 		});
+		expect(notices.ww_deny!.approvalOutcomes[0].decisionNote).toBeUndefined();
+		const denyNoticeRaw = JSON.stringify(notices.ww_deny!);
+		expect(denyNoticeRaw).not.toContain("synthetic-alice");
+		expect(denyNoticeRaw).not.toContain("vault.txt");
+		expect(denyNoticeRaw).not.toContain("🔒");
+		// Zero lone UTF-16 surrogates in the outbound notice payload.
+		expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(denyNoticeRaw)).toBe(false);
+		// Persisted approval record remains intact for authorized viewing via runtime / session_read.
+		expect(runtime.getPendingRequests(wDeny.id, true).find((p) => p.id === askDeny.id)?.decisionNote).toBeDefined();
 
 		// 3. Revoked write: surfaces status=revoked, zero artifacts.
 		const wRev = runtime.createSession({
@@ -436,8 +447,9 @@ describe("progressive handoff recall hints, artifact deduplication, and approval
 			askId: askRev.id,
 			status: "revoked",
 			outcomeStatus: "revoked",
-			decisionNote: "用户撤权",
+			hasDecisionNote: true,
 		});
+		expect(notices.ww_rev!.approvalOutcomes[0].decisionNote).toBeUndefined();
 
 		// 4. Patch resource conflict after approval: surfaces APPROVAL_RESOURCE_CHANGED directly in notice!
 		const targetPath = path.join(outDir, "summary.md");
