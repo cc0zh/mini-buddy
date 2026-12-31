@@ -74,6 +74,8 @@ export interface RunCodeLimits {
 	maxConsoleBytes: number;
 	/** Maximum UTF-8 bytes for the JSON-serialized return value. */
 	maxResultBytes: number;
+	/** Consecutive invalid argument/path errors on the same tool inside one script before circuit-breaking. */
+	maxConsecutiveInvalidCalls?: number;
 }
 
 export const DEFAULT_RUN_CODE_LIMITS: Readonly<RunCodeLimits> = Object.freeze({
@@ -87,7 +89,8 @@ export const DEFAULT_RUN_CODE_LIMITS: Readonly<RunCodeLimits> = Object.freeze({
 	maxBridgeMessageBytes: 512 * 1024,
 	maxTotalBridgeBytes: 2 * 1024 * 1024,
 	maxConsoleBytes: 16 * 1024,
-	maxResultBytes: 32 * 1024,
+	maxResultBytes: 8 * 1024,
+	maxConsecutiveInvalidCalls: 3,
 });
 
 export const MAX_RUN_CODE_WALL_CLOCK_MS = 60_000;
@@ -112,6 +115,13 @@ export function mergeRunCodeLimits(overrides?: Partial<RunCodeLimits>): RunCodeL
 	merged.maxTotalBridgeBytes = Math.max(merged.maxBridgeMessageBytes, Math.trunc(merged.maxTotalBridgeBytes));
 	merged.maxConsoleBytes = Math.max(256, Math.trunc(merged.maxConsoleBytes));
 	merged.maxResultBytes = Math.max(256, Math.trunc(merged.maxResultBytes));
+	merged.maxConsecutiveInvalidCalls = Math.max(
+		1,
+		Math.min(
+			16,
+			Math.trunc(merged.maxConsecutiveInvalidCalls ?? DEFAULT_RUN_CODE_LIMITS.maxConsecutiveInvalidCalls ?? 3),
+		),
+	);
 	return merged;
 }
 
@@ -135,6 +145,13 @@ export interface RunCodeChildCallSummary {
 	errorCode?: string;
 }
 
+export interface RunCodeNestedBudgetSummary {
+	mode: "shared" | "separate";
+	used: number;
+	limit: number;
+	remaining: number;
+}
+
 export interface RunCodeDetails {
 	ok: boolean;
 	code?: string;
@@ -147,6 +164,7 @@ export interface RunCodeDetails {
 	childCalls: RunCodeChildCallSummary[];
 	allowedTools: string[];
 	sandbox: "quickjs-wasm-worker";
+	nestedBudget?: RunCodeNestedBudgetSummary;
 }
 
 export type WorkerInboundMessage =

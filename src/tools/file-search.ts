@@ -47,6 +47,8 @@ export interface GlobEntry {
 	kind: "file" | "dir";
 	sizeBytes?: number;
 	disambiguatePath?: string;
+	/** Safe path ready to pass directly to `file_read` / `glob` / `grep` (`disambiguatePath ?? path`). */
+	readPath?: string;
 }
 
 export interface GlobDetails {
@@ -96,6 +98,8 @@ export interface GrepFileMatch {
 	rootLabel: string;
 	access: "read-only" | "read-write";
 	disambiguatePath?: string;
+	/** Safe path ready to pass directly to `file_read` (`disambiguatePath ?? path`). */
+	readPath?: string;
 	matches: Array<{ line: number; text: string; truncatedLine?: boolean }>;
 	context?: GrepContextLine[];
 	fileMatchesTruncated?: boolean;
@@ -926,9 +930,11 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 			const lines: string[] = [];
 			let outputBytes = 0;
 			for (const { actualPath, ...e } of internal) {
+				const needsDisambig = (counts.get(compareKey(e.path)) ?? 0) > 1;
 				const entry: GlobEntry = {
 					...e,
-					...((counts.get(compareKey(e.path)) ?? 0) > 1 ? { disambiguatePath: actualPath } : {}),
+					...(needsDisambig ? { disambiguatePath: actualPath } : {}),
+					readPath: needsDisambig ? actualPath : e.path,
 				};
 				const sizePart = entry.sizeBytes !== undefined ? ` (${entry.sizeBytes}B)` : "";
 				const disPart = entry.disambiguatePath ? ` path=${entry.disambiguatePath}` : "";
@@ -1363,6 +1369,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					rootLabel,
 					access: isWritable ? "read-write" : "read-only",
 					...(needsDisambig ? { disambiguatePath: file.realPath } : {}),
+					readPath: needsDisambig ? file.realPath : file.displayPath,
 					matches: matchItems,
 					...(contextLines > 0 ? { context: contextItems } : {}),
 					...(fileMatchesTruncated ? { fileMatchesTruncated: true } : {}),

@@ -23,6 +23,7 @@ import {
 	resolveAndAuthorizePath,
 	sha256BufferHex,
 } from "./path-security.ts";
+import { looksLikeListingDisplayLine } from "./run-code/projection.ts";
 
 export { resolveAllowedRoots } from "./path-security.ts";
 export {
@@ -523,6 +524,12 @@ export function createFileReadTool(
 		async execute(_toolCallId, params, signal) {
 			if (signal?.aborted) {
 				return errorResult("Operation aborted.", "ABORTED");
+			}
+			if (looksLikeListingDisplayLine(params.path)) {
+				return errorResult(
+					"Received formatted display text instead of a file path. Pass the entry path directly (in run_code use r.data.paths[i] or r.details.entries[i].readPath instead of splitting r.text).",
+					"INVALID_PATH",
+				);
 			}
 			const auth = await resolveAndAuthorizePath(params.path, allowedRoots, signal);
 			if (!auth.ok) {

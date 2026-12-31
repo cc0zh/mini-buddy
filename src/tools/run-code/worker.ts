@@ -9,6 +9,7 @@ import {
 	type QuickJSWASMModule,
 	RELEASE_SYNC,
 } from "quickjs-emscripten";
+import { countRawToolEnvelopes, projectToolResult, type RunCodeRawResultEnvelope } from "./projection.ts";
 import type { WorkerInboundMessage, WorkerOutboundMessage } from "./types.ts";
 
 if (!parentPort) {
@@ -133,6 +134,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 	let memoryExceeded = false;
 	let module: QuickJSWASMModule | undefined;
 	const pending = new Map<string, QuickJSDeferredPromise>();
+	const pendingToolNames = new Map<string, string>();
 	let nextReqSeq = 0;
 	let consoleBytesUsed = 0;
 	let consoleTruncated = false;
@@ -230,8 +232,17 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			const deferred = pending.get(reply.requestId);
 			if (!deferred) return;
 			pending.delete(reply.requestId);
+			const toolName = pendingToolNames.get(reply.requestId) ?? "";
+			pendingToolNames.delete(reply.requestId);
 			if (reply.ok && reply.resultJson !== undefined) {
-				const jsonStr = ctx.newString(reply.resultJson);
+				let payloadJson = reply.resultJson;
+				try {
+					const parsed = JSON.parse(reply.resultJson) as RunCodeRawResultEnvelope;
+					payloadJson = JSON.stringify(projectToolResult(toolName, parsed));
+				} catch {
+					// Keep raw JSON if projection fails unexpectedly.
+				}
+				const jsonStr = ctx.newString(payloadJson);
 				const parseRes = ctx.evalCode("JSON.parse", "host-parse.js");
 				if ("value" in parseRes) {
 					const callRes = ctx.callFunction(parseRes.value, ctx.undefined, jsonStr);
@@ -378,6 +389,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 				const requestId = `req_${++nextReqSeq}`;
 				const deferred = ctx.newPromise();
 				pending.set(requestId, deferred);
+				pendingToolNames.set(requestId, name);
 				post({ type: "tool_call", requestId, name, argsJson });
 				return deferred.handle;
 			});
@@ -416,10 +428,15 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 					} else {
 						const bytes = encoder.encode(serialized).byteLength;
 						if (bytes > limits.maxResultBytes) {
+							const envCount = countRawToolEnvelopes(dumped);
+							const hint =
+								envCount > 0
+									? ` Detected ${envCount} raw tool-result envelope(s) ({ok,isError,text,details,data}) in return value; extract only needed fields (e.g. data.content snippets, counts, conflicts, source readPath) instead of returning full tool responses.`
+									: " Filter or aggregate further before returning.";
 							outerSettled = {
 								ok: false,
 								code: "RESULT_TOO_LARGE",
-								message: `Return value (${bytes} bytes) exceeds maxResultBytes (${limits.maxResultBytes}). Filter or aggregate further before returning.`,
+								message: `Return value (${bytes} bytes) exceeds maxResultBytes (${limits.maxResultBytes}).${hint}`,
 							};
 						} else {
 							outerSettled = { ok: true, hasValue: true, valueJson: serialized };
@@ -554,6 +571,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			def.dispose();
 		}
 		pending.clear();
+		pendingToolNames.clear();
 
 		try {
 			ctx.dispose();
