@@ -114,13 +114,21 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 		tool: {
 			name: "schedule_list",
 			label: "List Schedules",
-			description: "列出当前秘书会话归属的计划、下次触发时间/时区、最近记录及实时 currentTime。",
+			description: "列出当前秘书会话计划及实时 currentTime；仅需现时传 includeSchedules=false。",
 			parameters: obj({
+				includeSchedules: opt(bool({ description: "false 时仅返回实时 currentTime，不查询计划列表（默认 true）" })),
 				includeCancelled: opt(bool()),
 				includeCompleted: opt(bool()),
 				includeRuns: opt(bool()),
 			}),
 			execute: async (_toolCallId, params) => {
+				if (params.includeSchedules === false) {
+					return jsonResult({
+						ok: true,
+						defaultTimezone: scheduler.getDefaultTimezone(),
+						currentTime: scheduler.getCurrentTimeSnapshot(),
+					});
+				}
 				const schedules = scheduler.list(secretarySessionId, {
 					includeCancelled: params.includeCancelled,
 					includeCompleted: params.includeCompleted,

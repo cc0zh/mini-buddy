@@ -27,8 +27,9 @@ import {
 import type { Agent, AgentMessage, StreamFn } from "../engine/index.ts";
 import { SAFE_CONTEXT_OVERFLOW_ERRORS } from "../model/index.ts";
 import {
-	buildEventTimeContextViewText,
-	parseTimeContextViewText,
+	buildEventTimeLineText,
+	buildTimePolicyNoteText,
+	getHostTimeContext,
 	TIME_CONTEXT_VIEW_PREFIX,
 } from "../scheduler/scheduler.ts";
 import type { Redactor } from "./redact.ts";
@@ -114,6 +115,7 @@ export function insertAfterSystem(
 }
 
 function isTimeContextViewMessage(msg: AgentMessage): boolean {
+	if (getHostTimeContext(msg)) return true;
 	if (msg.role !== "user" && msg.role !== "system") return false;
 	return extractMessageText(msg).startsWith(TIME_CONTEXT_VIEW_PREFIX);
 }
@@ -180,13 +182,16 @@ export function findLastTrustedBoundaryIndex(
 /**
  * Stateless projection placing:
  * - `prefixViews` right after leading `system`
- * - immutable event-time views immediately before each trusted boundary message, derived strictly
- *   from persisted `sourceInfo.createdAt` and the trusted host timezone (never from message text
- *   and never from an in-memory anchor list that shifts or gets lost on restart).
+ * - ONE stable time-policy note right after `prefixViews` (emitted only when at least one
+ *   `[EVENT_TIME]` line is emitted), stating that UTC instants are rendered in the current
+ *   runtime default timezone (NOT the historical timezone at event time)
+ * - minimal immutable `[EVENT_TIME]` lines immediately before each trusted boundary message,
+ *   derived strictly from persisted `sourceInfo.createdAt` and structured host WeakMap metadata
+ *   (`getHostTimeContext`, never parsed from message text).
  * Consecutive boundaries occurring in the same UTC second and timezone share one view.
  * Under tight overflow retry (`keepOnlyLatest`), emits only for the latest trusted boundary.
- * Falls back to inserting the raw `timeViews` before the latest trusted boundary when no
- * persisted `createdAt` or structured host time view is available.
+ * When no structured host metadata exists (display-only view from legacy tests/prompts),
+ * passes the display view through untouched without parsing text or fabricating timestamps.
  */
 export function insertEventTimeViews(
 	messages: readonly AgentMessage[],
@@ -202,9 +207,9 @@ export function insertEventTimeViews(
 		};
 	}
 
-	const parsed = timeViews.length === 1 ? parseTimeContextViewText(extractMessageText(timeViews[0]!)) : undefined;
+	const hostTime = timeViews.length === 1 ? getHostTimeContext(timeViews[0]!) : undefined;
 	const lastBoundaryIdx = findLastTrustedBoundaryIndex(messages, resolveMessageSource);
-	if (!parsed || lastBoundaryIdx < 0) {
+	if (!hostTime || lastBoundaryIdx < 0) {
 		const withTime = insertEphemeralViews(messages, [], timeViews, resolveMessageSource);
 		return {
 			messages: prefixViews.length > 0 ? insertAfterSystem(withTime, prefixViews) : withTime,
@@ -223,14 +228,14 @@ export function insertEventTimeViews(
 			const info = resolveMessageSource?.(msg);
 			const persistedMs =
 				typeof info?.createdAt === "number" && Number.isFinite(info.createdAt) ? info.createdAt : undefined;
-			// Only fall back to live `parsed.nowMs` for the latest unpersisted boundary; never stamp old history with "now".
-			const eventMs = persistedMs ?? (i === lastBoundaryIdx ? parsed.nowMs : undefined);
+			// Only fall back to structured `hostTime.nowMs` for the latest unpersisted boundary; never stamp old history with "now".
+			const eventMs = persistedMs ?? (i === lastBoundaryIdx ? hostTime.nowMs : undefined);
 			if (eventMs !== undefined) {
-				const secondKey = `${Math.floor(eventMs / 1000)}@${parsed.timezone}`;
+				const secondKey = `${Math.floor(eventMs / 1000)}@${hostTime.timezone}`;
 				if (secondKey !== lastSecondKey) {
 					const eventMsg: AgentMessage = {
 						role: "user",
-						content: [{ type: "text", text: buildEventTimeContextViewText(eventMs, parsed.timezone) }],
+						content: [{ type: "text", text: buildEventTimeLineText(eventMs, hostTime.timezone) }],
 						timestamp: 0,
 					};
 					out.push(eventMsg);
@@ -242,9 +247,21 @@ export function insertEventTimeViews(
 		out.push(msg);
 	}
 
+	const policyNote: AgentMessage[] =
+		eventViews.length > 0
+			? [
+					{
+						role: "user",
+						content: [{ type: "text", text: buildTimePolicyNoteText(hostTime.timezone) }],
+						timestamp: 0,
+					},
+				]
+			: [];
+	const leadingViews = [...prefixViews, ...policyNote];
+
 	return {
-		messages: prefixViews.length > 0 ? insertAfterSystem(out, prefixViews) : out,
-		injectedViews: [...prefixViews, ...eventViews],
+		messages: leadingViews.length > 0 ? insertAfterSystem(out, leadingViews) : out,
+		injectedViews: [...leadingViews, ...eventViews],
 	};
 }
 
