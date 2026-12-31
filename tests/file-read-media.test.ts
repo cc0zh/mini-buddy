@@ -7,6 +7,7 @@ import { stripHistoricalToolImages } from "../src/runtime/context-hook.ts";
 import {
 	createFileReadTool,
 	detectImageMime,
+	fitCodePointsToUtf8Bytes,
 	parseImageDimensions,
 	parsePdfPageRange,
 	validatePdfPagesParam,
@@ -240,10 +241,34 @@ describe("file_read image support & context stripping", () => {
 			isError: false,
 			timestamp: 1,
 		};
-		// Fixed conservative token estimate (not ~50k tokens from base64 length!)
+		// Fixed conservative token estimate (counted ONCE — pi-ai already charges ~1372 tok/image!)
 		const est = estimateMessageTokensConservative(msgWithImg);
-		expect(est).toBeLessThan(3_000);
+		expect(est).toBeLessThan(1_600);
 		expect(est).toBeGreaterThanOrEqual(1_200);
+
+		const tinyPng = makeTinyPng(1, 1);
+		const tinyMsg = {
+			role: "toolResult" as const,
+			toolCallId: "tc_tiny",
+			toolName: "file_read",
+			content: [
+				{ type: "text" as const, text: "[file_read] kind=image path=t.png bytes=133" },
+				{ type: "image" as const, data: tinyPng.toString("base64"), mimeType: "image/png" },
+			],
+			details: { path: "t.png" },
+			isError: false,
+			timestamp: 1,
+		};
+		const tinyEst = estimateMessageTokensConservative(tinyMsg);
+		expect(tinyEst).toBeLessThan(1_500);
+		expect(tinyEst).toBeGreaterThanOrEqual(1_300);
+
+		// Degraded text-only metadata result pays NO image token cost
+		const degradedEst = estimateMessageTokensConservative({
+			...tinyMsg,
+			content: [{ type: "text" as const, text: "[file_read] kind=image path=t.png imageDelivered=false" }],
+		});
+		expect(degradedEst).toBeLessThan(100);
 
 		const history = [
 			{ role: "user" as const, content: "turn 1", timestamp: 0 },
@@ -256,12 +281,137 @@ describe("file_read image support & context stripping", () => {
 			},
 		];
 		const stripped = stripHistoricalToolImages(history);
-		// Prior turn image omitted
+		// Prior turn image omitted & placeholder estimate pays NO image cost
 		const oldContent = (stripped.messages[1] as typeof msgWithImg).content;
 		expect(oldContent.some((b) => b.type === "image")).toBe(false);
 		expect((oldContent[1] as { text: string }).text).toContain("image omitted from prior turn");
+		expect(estimateMessageTokensConservative(stripped.messages[1]!)).toBeLessThan(150);
 		// Current turn image preserved
 		const curContent = (stripped.messages[3] as typeof msgWithImg).content;
 		expect(curContent.some((b) => b.type === "image")).toBe(true);
+	});
+});
+
+describe("file_read PDF intra-page continuation regressions", () => {
+	it("continues oversized single-page PDF losslessly to final row anchor under 1024-byte budget", async () => {
+		const root = makeTempDir("mb-pdf-cont-");
+		const rows = Array.from({ length: 64 }, (_, i) => `ROW-${String(i + 1).padStart(4, "0")} DATA-ITEM-${i + 1}`);
+		const longPage = rows.join("\n");
+		fs.writeFileSync(path.join(root, "tall.pdf"), buildSyntheticPdf([longPage]));
+		fs.writeFileSync(path.join(root, "two.pdf"), buildSyntheticPdf([longPage, "SECOND-PAGE-ANCHOR-999"]));
+
+		const read = createFileReadTool({ allowedRoots: [root], limits: { maxPdfOutputBytes: 1_024 } });
+
+		// Single oversized page: must NOT claim unreadRanges=[] or lose ROW-0064
+		let collected = "";
+		let pageOffset: number | undefined;
+		let steps = 0;
+		while (steps < 12) {
+			steps++;
+			const res = await read.execute(`c${steps}`, {
+				path: "tall.pdf",
+				pages: "1",
+				...(pageOffset !== undefined ? { pageOffset } : {}),
+			});
+			expect(res.isError).toBeFalsy();
+			const txt = (res.content[0] as { text: string }).text;
+			const bodyLineStart = txt.indexOf("--- Page 1/1");
+			const bodyContentStart = txt.indexOf("\n", bodyLineStart) + 1;
+			let bodySlice = txt.slice(bodyContentStart);
+			const footerIdx = bodySlice.indexOf("\n…[第 1 页未读完");
+			if (footerIdx !== -1) bodySlice = bodySlice.slice(0, footerIdx);
+			collected += bodySlice;
+
+			if (steps === 1) {
+				expect(res.details.truncated).toBe(true);
+				expect(res.details.partialPages).toEqual([1]);
+				expect(res.details.unreadRanges).toEqual(["1"]);
+				expect(res.details.nextPages).toBe("1");
+				expect(res.details.nextPageOffset).toBeGreaterThan(0);
+				expect(txt).toContain(`pageOffset=${res.details.nextPageOffset}`);
+			}
+			if (!res.details.nextPageOffset) {
+				expect(res.details.truncated).toBe(false);
+				expect(res.details.unreadRanges).toEqual([]);
+				break;
+			}
+			expect(res.details.nextPageOffset).toBeGreaterThan(pageOffset ?? 0);
+			pageOffset = res.details.nextPageOffset;
+		}
+		expect(collected).toContain("ROW-0001");
+		expect(collected).toContain("ROW-0064");
+		expect(collected).not.toContain("\uFFFD");
+
+		// Two-page PDF where page 1 exceeds budget: MUST stay on page 1, NOT jump to page 2!
+		const m1 = await read.execute("m1", { path: "two.pdf", pages: "1-2" });
+		expect(m1.details.partialPages).toEqual([1]);
+		expect(m1.details.unreadRanges).toEqual(["1-2"]);
+		expect(m1.details.nextPages).toBe("1-2");
+		expect(m1.details.nextPageOffset).toBeGreaterThan(0);
+		expect((m1.content[0] as { text: string }).text).toContain("后续未读页: 2");
+		expect((m1.content[0] as { text: string }).text).not.toContain("SECOND-PAGE-ANCHOR-999");
+
+		// Follow continuation until page 2 anchor is reached
+		let curPages: string | undefined = m1.details.nextPages;
+		let curOffset: number | undefined = m1.details.nextPageOffset;
+		let sawPage2 = false;
+		for (let s = 0; s < 12; s++) {
+			const res = await read.execute(`m_step_${s}`, {
+				path: "two.pdf",
+				...(curPages ? { pages: curPages } : {}),
+				...(curOffset !== undefined ? { pageOffset: curOffset } : {}),
+			});
+			expect(res.isError).toBeFalsy();
+			const t = (res.content[0] as { text: string }).text;
+			if (t.includes("SECOND-PAGE-ANCHOR-999")) {
+				sawPage2 = true;
+				expect(res.details.unreadRanges).toEqual([]);
+				break;
+			}
+			curPages = res.details.nextPages;
+			curOffset = res.details.nextPageOffset;
+		}
+		expect(sawPage2).toBe(true);
+
+		// Invalid pageOffset rejected cleanly
+		const oobOff = await read.execute("bad1", { path: "tall.pdf", pages: "1", pageOffset: 999_999 });
+		expect(oobOff.isError).toBe(true);
+		expect(oobOff.details.code).toBe("RANGE_OUT_OF_BOUNDS");
+
+		// Tiny budget unable to make forward progress fails explicitly
+		const tinyRead = createFileReadTool({ allowedRoots: [root], limits: { maxPdfOutputBytes: 16 } });
+		const noProg = await tinyRead.execute("tiny1", { path: "tall.pdf", pages: "1" });
+		expect(noProg.isError).toBe(true);
+		expect(noProg.details.code).toBe("OUTPUT_BUDGET_TOO_SMALL");
+
+		// Empty page rejects positive pageOffset cleanly
+		fs.writeFileSync(path.join(root, "empty-page.pdf"), buildSyntheticPdf([""]));
+		const emptyOff = await read.execute("emp1", { path: "empty-page.pdf", pages: "1", pageOffset: 1 });
+		expect(emptyOff.isError).toBe(true);
+		expect(emptyOff.details.code).toBe("RANGE_OUT_OF_BOUNDS");
+
+		// Exact byte boundary must NOT mark partial or emit nextPageOffset
+		fs.writeFileSync(path.join(root, "exact.pdf"), buildSyntheticPdf(["EXACT-BOUNDARY-12345"]));
+		const probe = await read.execute("ex0", { path: "exact.pdf", pages: "1" });
+		const exactBytes = Buffer.byteLength("--- Page 1/1 ---\nEXACT-BOUNDARY-12345", "utf8");
+		expect(probe.details.bytesReturned).toBe(exactBytes);
+		const exactRead = createFileReadTool({ allowedRoots: [root], limits: { maxPdfOutputBytes: exactBytes } });
+		const exRes = await exactRead.execute("ex1", { path: "exact.pdf", pages: "1" });
+		expect(exRes.isError).toBeFalsy();
+		expect(exRes.details.truncated).toBe(false);
+		expect(exRes.details.partialPages).toBeUndefined();
+		expect(exRes.details.nextPageOffset).toBeUndefined();
+		expect(exRes.details.unreadRanges).toEqual([]);
+
+		// Unicode CJK + emoji surrogate pair safety in fitCodePointsToUtf8Bytes
+		const uText = "中文🚀测试✨结束";
+		const f1 = fitCodePointsToUtf8Bytes(uText, 8); // 2 CJK (6B), emoji needs 4B -> stops cleanly!
+		expect(f1.value).toBe("中文");
+		expect(f1.consumedCodePoints).toBe(2);
+		expect(f1.cut).toBe(true);
+		const f2 = fitCodePointsToUtf8Bytes(Array.from(uText).slice(f1.consumedCodePoints).join(""), 5);
+		expect(f2.value).toBe("🚀");
+		expect(f2.consumedCodePoints).toBe(1);
+		expect(f2.value.includes("\uFFFD")).toBe(false);
 	});
 });

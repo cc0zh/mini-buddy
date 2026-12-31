@@ -92,7 +92,11 @@ export {
 	MAX_GREP_MATCHES_PER_FILE,
 	validateSafeRegex,
 } from "./file-search.ts";
-export { DEFAULT_MAX_FILE_BYTES, sha256BufferHex } from "./path-security.ts";
+export {
+	DEFAULT_MAX_FILE_BYTES,
+	fitCodePointsToUtf8Bytes,
+	sha256BufferHex,
+} from "./path-security.ts";
 export {
 	createSkillReadTool,
 	DEFAULT_MAX_SKILL_BYTES,
@@ -115,6 +119,7 @@ export {
 	decodeHtmlEntities,
 	extractHtmlText,
 	type HostResolver,
+	isBlockedWebHostname,
 	isDomainAllowed,
 	isNonPublicIp,
 	MAX_SEARCH_RESULTS,
