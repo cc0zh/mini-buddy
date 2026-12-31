@@ -10,6 +10,7 @@ import type {
 } from "../context/index.ts";
 import { MAX_EVIDENCE_REFS, MAX_USER_ANCHORS, resolveAuthoritativeSourceKind } from "../context/index.ts";
 import type { AgentMessage } from "../engine/index.ts";
+import { wouldCreateEdgeCycle } from "./lineage.ts";
 import type { Redactor } from "./redact.ts";
 import type {
 	ExecutionPlan,
@@ -19,6 +20,8 @@ import type {
 	PendingRequestRecord,
 	PendingRequestStatus,
 	ReplayPolicy,
+	RunEdgeKind,
+	RunEdgeRecord,
 	RunExecutionFacts,
 	RunInputKind,
 	RunInputRecord,
@@ -35,7 +38,7 @@ import type {
 	UndeliveredChildEventFilter,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -84,6 +87,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	origin_message_id INTEGER,
 	origin_run_id TEXT,
 	trigger_chain_id TEXT,
+	expected_output TEXT,
+	sources_json TEXT,
 	input_kind TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice')),
 	created_at INTEGER NOT NULL,
 	started_at INTEGER,
@@ -211,6 +216,19 @@ CREATE TABLE IF NOT EXISTS run_plans (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_run_plans_session ON run_plans(session_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS run_edges (
+	from_run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	from_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	to_run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	to_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL CHECK (kind IN ('depends_on', 'supersedes')),
+	note TEXT,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (from_run_id, to_run_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_run_edges_to ON run_edges(to_run_id, kind);
+CREATE INDEX IF NOT EXISTS idx_run_edges_from ON run_edges(from_run_id, kind);
 `;
 
 const POST_MIGRATE_INDEX_SQL = `
@@ -292,6 +310,21 @@ function mapRun(row: Record<string, any>): RunRecord {
 			: {}),
 		...(row.trigger_chain_id !== null && row.trigger_chain_id !== undefined
 			? { triggerChainId: row.trigger_chain_id as string }
+			: {}),
+		...(row.expected_output !== null && row.expected_output !== undefined
+			? { expectedOutput: row.expected_output as string }
+			: {}),
+		...(row.sources_json !== null && row.sources_json !== undefined
+			? {
+					sources: (() => {
+						try {
+							const parsed = JSON.parse(row.sources_json as string);
+							return Array.isArray(parsed) ? (parsed as string[]) : undefined;
+						} catch {
+							return undefined;
+						}
+					})(),
+				}
 			: {}),
 		inputKind: (row.input_kind as RunInputKind | undefined) ?? "user",
 		createdAt: row.created_at as number,
@@ -456,6 +489,8 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "origin_message_id", "INTEGER");
 				this.ensureColumn("runs", "origin_run_id", "TEXT");
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "expected_output", "TEXT");
+				this.ensureColumn("runs", "sources_json", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
@@ -474,9 +509,11 @@ export class RuntimeStore {
 					.run(String(SCHEMA_VERSION));
 				return;
 			}
-			if (version === 4 || version === 5) {
-				// Safe in-place additive upgrade to v6: preserves all user data, combines execution + context columns.
+			if (version === 4 || version === 5 || version === 6) {
+				// Safe in-place additive upgrade to v7: preserves all user data, combines execution + context + lineage columns.
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "expected_output", "TEXT");
+				this.ensureColumn("runs", "sources_json", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
@@ -492,6 +529,8 @@ export class RuntimeStore {
 			}
 			if (version === SCHEMA_VERSION) {
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "expected_output", "TEXT");
+				this.ensureColumn("runs", "sources_json", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
 				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
@@ -670,16 +709,33 @@ export class RuntimeStore {
 		originMessageId?: number;
 		originRunId?: string;
 		triggerChainId?: string;
+		expectedOutput?: string;
+		sources?: readonly string[];
+		dependsOn?: readonly { sessionId: string; runId: string; note?: string }[];
+		supersedes?: readonly { sessionId: string; runId: string; note?: string }[];
 		inputKind?: RunInputKind;
 	}): RunRecord {
 		return this.transaction(() => {
 			const now = this.now();
 			const epoch = this.allocateSeq(input.sessionId);
 			const safePrompt = this.redactor.text(input.promptText, 64_000);
+			const safeExpectedOutput = input.expectedOutput?.trim()
+				? this.redactor.text(input.expectedOutput.trim(), 1_024)
+				: null;
+			const safeSources =
+				input.sources && input.sources.length > 0
+					? JSON.stringify(
+							input.sources
+								.map((s) => s.trim())
+								.filter(Boolean)
+								.slice(0, 20)
+								.map((s) => this.redactor.text(s, 300)),
+						)
+					: null;
 			this.db
 				.prepare(
-					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, trigger_chain_id, input_kind, created_at, started_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					`INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, source_event_id, origin_message_id, origin_run_id, trigger_chain_id, expected_output, sources_json, input_kind, created_at, started_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					input.id,
@@ -693,11 +749,59 @@ export class RuntimeStore {
 					input.originMessageId ?? null,
 					input.originRunId ?? null,
 					input.triggerChainId ?? null,
+					safeExpectedOutput,
+					safeSources,
 					input.inputKind ?? "user",
 					now,
 					input.status === "running" ? now : null,
 					now,
 				);
+			const hasEdges = (input.dependsOn?.length ?? 0) > 0 || (input.supersedes?.length ?? 0) > 0;
+			if (hasEdges) {
+				const existingEdges = this.listAllRunEdges();
+				for (const dep of input.dependsOn ?? []) {
+					if (wouldCreateEdgeCycle(existingEdges, input.id, dep.runId, "depends_on")) {
+						throw new Error(`Dependency cycle detected: ${input.id} -> ${dep.runId}.`);
+					}
+					this.insertRunEdge({
+						fromRunId: input.id,
+						fromSessionId: input.sessionId,
+						toRunId: dep.runId,
+						toSessionId: dep.sessionId,
+						kind: "depends_on",
+						note: dep.note,
+					});
+					existingEdges.push({
+						fromRunId: input.id,
+						fromSessionId: input.sessionId,
+						toRunId: dep.runId,
+						toSessionId: dep.sessionId,
+						kind: "depends_on",
+						createdAt: now,
+					});
+				}
+				for (const sup of input.supersedes ?? []) {
+					if (wouldCreateEdgeCycle(existingEdges, input.id, sup.runId, "supersedes")) {
+						throw new Error(`Supersedes cycle detected: ${input.id} -> ${sup.runId}.`);
+					}
+					this.insertRunEdge({
+						fromRunId: input.id,
+						fromSessionId: input.sessionId,
+						toRunId: sup.runId,
+						toSessionId: sup.sessionId,
+						kind: "supersedes",
+						note: sup.note,
+					});
+					existingEdges.push({
+						fromRunId: input.id,
+						fromSessionId: input.sessionId,
+						toRunId: sup.runId,
+						toSessionId: sup.sessionId,
+						kind: "supersedes",
+						createdAt: now,
+					});
+				}
+			}
 			if (input.status === "running") {
 				this.db
 					.prepare("UPDATE sessions SET active_run_id = ?, updated_at = ? WHERE id = ?")
@@ -861,6 +965,75 @@ export class RuntimeStore {
 			.prepare("SELECT * FROM runs WHERE session_id = ? AND status = 'queued' ORDER BY epoch ASC, id ASC LIMIT 1")
 			.get(sessionId) as Record<string, any> | undefined;
 		return row ? mapRun(row) : undefined;
+	}
+
+	listQueuedRuns(sessionId: string): RunRecord[] {
+		const rows = this.db
+			.prepare("SELECT * FROM runs WHERE session_id = ? AND status = 'queued' ORDER BY epoch ASC, id ASC")
+			.all(sessionId) as Record<string, any>[];
+		return rows.map(mapRun);
+	}
+
+	insertRunEdge(input: {
+		fromRunId: string;
+		fromSessionId: string;
+		toRunId: string;
+		toSessionId: string;
+		kind: RunEdgeKind;
+		note?: string;
+	}): void {
+		const safeNote = input.note?.trim() ? this.redactor.text(input.note.trim(), 240) : null;
+		this.db
+			.prepare(
+				`INSERT OR IGNORE INTO run_edges (from_run_id, from_session_id, to_run_id, to_session_id, kind, note, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(input.fromRunId, input.fromSessionId, input.toRunId, input.toSessionId, input.kind, safeNote, this.now());
+	}
+
+	listRunEdgesForRuns(runIds: readonly string[]): RunEdgeRecord[] {
+		if (runIds.length === 0) return [];
+		const unique = Array.from(new Set(runIds));
+		const ph = unique.map(() => "?").join(", ");
+		const rows = this.db
+			.prepare(
+				`SELECT * FROM run_edges
+				 WHERE from_run_id IN (${ph}) OR to_run_id IN (${ph})
+				 ORDER BY created_at ASC, from_run_id ASC, to_run_id ASC`,
+			)
+			.all(...unique, ...unique) as Record<string, any>[];
+		return rows.map((row) => ({
+			fromRunId: String(row.from_run_id),
+			fromSessionId: String(row.from_session_id),
+			toRunId: String(row.to_run_id),
+			toSessionId: String(row.to_session_id),
+			kind: row.kind as RunEdgeKind,
+			...(row.note !== null && row.note !== undefined ? { note: String(row.note) } : {}),
+			createdAt: Number(row.created_at),
+		}));
+	}
+
+	listAllRunEdges(): RunEdgeRecord[] {
+		const rows = this.db
+			.prepare("SELECT * FROM run_edges ORDER BY created_at ASC, from_run_id ASC, to_run_id ASC")
+			.all() as Record<string, any>[];
+		return rows.map((row) => ({
+			fromRunId: String(row.from_run_id),
+			fromSessionId: String(row.from_session_id),
+			toRunId: String(row.to_run_id),
+			toSessionId: String(row.to_session_id),
+			kind: row.kind as RunEdgeKind,
+			...(row.note !== null && row.note !== undefined ? { note: String(row.note) } : {}),
+			createdAt: Number(row.created_at),
+		}));
+	}
+
+	listRunsByIds(runIds: readonly string[]): RunRecord[] {
+		if (runIds.length === 0) return [];
+		const unique = Array.from(new Set(runIds));
+		const ph = unique.map(() => "?").join(", ");
+		const rows = this.db.prepare(`SELECT * FROM runs WHERE id IN (${ph})`).all(...unique) as Record<string, any>[];
+		return rows.map(mapRun);
 	}
 
 	incrementRunBudget(

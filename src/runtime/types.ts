@@ -60,7 +60,87 @@ export type RuntimeEventType =
 	| "context.overflow_unrecoverable"
 	| "context.compacted"
 	| "context.compaction_skipped"
-	| "context.recall_budget_pressure";
+	| "context.recall_budget_pressure"
+	| "delegation.limit_reached";
+
+export type RunEdgeKind = "depends_on" | "supersedes";
+
+export interface RunRef {
+	sessionId: string;
+	runId: string;
+}
+
+export interface RunEdgeRecord {
+	fromRunId: string;
+	fromSessionId: string;
+	toRunId: string;
+	toSessionId: string;
+	kind: RunEdgeKind;
+	note?: string;
+	createdAt: number;
+}
+
+export type RunFreshness = "fresh" | "superseded" | "stale";
+
+export type RunDependencyGate = "none" | "waiting" | "satisfied" | "blocked";
+
+export interface RunStaleReason {
+	kind:
+		| "upstream_superseded"
+		| "upstream_failed"
+		| "upstream_cancelled"
+		| "upstream_interrupted"
+		| "upstream_partial"
+		| "upstream_blocked";
+	upstreamRunId: string;
+	upstreamSessionId: string;
+	supersededByRunIds?: string[];
+	status?: RunStatus;
+	outcome?: RunOutcome;
+}
+
+export interface RunSideEffect {
+	toolCallId: string;
+	toolName: string;
+	status: ToolExecutionStatus;
+	path?: string;
+	version?: string;
+	bytes?: number;
+	resultRef?: string;
+}
+
+export interface DeliveredArtifact {
+	toolCallId: string;
+	toolName: string;
+	path: string;
+	kind: "created" | "patched";
+	version?: string;
+	bytes?: number;
+	resultRef?: string;
+	runId: string;
+}
+
+export interface RunLineageInfo {
+	dependsOn: RunRef[];
+	dependents: RunRef[];
+	supersedes: RunRef[];
+	supersededBy: RunRef[];
+	reworkDepth: number;
+	freshness: RunFreshness;
+	staleReasons: RunStaleReason[];
+	dependencyGate: RunDependencyGate;
+	blockedBy: RunStaleReason[];
+	waitingOn: RunRef[];
+	sideEffects: RunSideEffect[];
+}
+
+export interface ReviewCoverage {
+	ref: string;
+	totalChars: number;
+	viewedRanges: Array<[number, number]>;
+	unreadTailChars: number;
+	fullyRead: boolean;
+}
 
 export type RunInputKind = "user" | "notice";
 
@@ -120,7 +200,10 @@ export interface RunExecutionFacts {
 	unresolvedFailedTools: string[];
 	progressInterventions: number;
 	planRemainingSteps: number;
+	/** True when an existing execution plan predates the latest user steer in this run. */
+	planStale?: boolean;
 	openGaps: string[];
+	/** True only when the run produced a ready deliverable with zero unresolved openGaps. */
 	deliverable: boolean;
 	/** Actual physical provider/stream requests dispatched for this run (including auxiliary summary and overflow retries). */
 	providerRequestsUsed: number;
@@ -198,6 +281,8 @@ export interface RunRecord {
 	originMessageId?: number;
 	originRunId?: string;
 	triggerChainId?: string;
+	expectedOutput?: string;
+	sources?: string[];
 	inputKind: RunInputKind;
 	createdAt: number;
 	startedAt?: number;
@@ -376,6 +461,14 @@ export interface SubmitRunOptions {
 	 * spawned from it so each automated chain gets its own independent `maxAutoRounds` quota.
 	 */
 	triggerChainId?: string;
+	/** Optional explicit upstream deliverable dependencies (immutable `depends_on` edges). */
+	dependsOn?: readonly RunRef[];
+	/** Optional prior runs explicitly replaced/revised by this run (immutable `supersedes` edges). */
+	supersedes?: readonly RunRef[];
+	/** Optional explicit expected deliverable description for review. */
+	expectedOutput?: string;
+	/** Optional explicit source references passed for this run (bounded, redacted). */
+	sources?: readonly string[];
 	inputKind?: RunInputKind;
 	/** When true, return an existing run for the same (sessionId, runId) instead of throwing. */
 	idempotent?: boolean;

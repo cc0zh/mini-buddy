@@ -6,6 +6,8 @@ export {
 	summarizePlanStatus,
 } from "./execution-plan.ts";
 export {
+	type AuthorizedRecallReader,
+	createAuthorizedRecallReader,
 	createHistoryReadTool,
 	DEFAULT_HISTORY_READ_MAX_CHARS,
 	HISTORY_READ_TOOL_NAME,
@@ -15,6 +17,17 @@ export {
 	type ToolResultRecallResponse,
 	type ToolResultRecallView,
 } from "./history-read.ts";
+export {
+	computeReviewCoverage,
+	DEFAULT_UPSTREAM_HANDOFF_MAX_CHARS,
+	deriveRunLineageMap,
+	extractDeliveredArtifacts,
+	extractRunSideEffects,
+	findRunOutputMessageRef,
+	formatUpstreamContextView,
+	type UpstreamDeliverableSnapshot,
+	wouldCreateEdgeCycle,
+} from "./lineage.ts";
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { EMPTY_RESPONSE_ERROR, NO_PROGRESS_ERROR } from "./progress-guard.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
@@ -22,6 +35,7 @@ export { OUTPUT_TRUNCATED_ERROR, openRuntime, Runtime } from "./runtime.ts";
 export { getToolExecutionContext } from "./tool-runner.ts";
 export type {
 	CreateSessionOptions,
+	DeliveredArtifact,
 	ExecutionPlan,
 	ExecutionPlanStep,
 	ListSessionsFilter,
@@ -37,12 +51,21 @@ export type {
 	ResolveUnknownInput,
 	ResolveUnknownResult,
 	ResumeRunResult,
+	ReviewCoverage,
+	RunDependencyGate,
+	RunEdgeKind,
+	RunEdgeRecord,
 	RunExecutionFacts,
+	RunFreshness,
 	RunInputKind,
 	RunInputRecord,
 	RunInputStatus,
+	RunLineageInfo,
 	RunOutcome,
 	RunRecord,
+	RunRef,
+	RunSideEffect,
+	RunStaleReason,
 	RunStatus,
 	RunStopCause,
 	RuntimeEvent,

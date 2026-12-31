@@ -29,11 +29,18 @@ import {
 	type ToolResultRecallQuery,
 	type ToolResultRecallResponse,
 } from "./history-read.ts";
+import {
+	computeReviewCoverage,
+	deriveRunLineageMap,
+	extractDeliveredArtifacts,
+	findRunOutputMessageRef,
+	formatUpstreamContextView,
+	type UpstreamDeliverableSnapshot,
+} from "./lineage.ts";
 import { acquireOwnerLock, type OwnerLockHandle } from "./owner-lock.ts";
 import {
 	buildEphemeralViewMessage,
 	EMPTY_RESPONSE_ERROR,
-	insertViewAfterSystem,
 	NO_PROGRESS_ERROR,
 	RunProgressGuard,
 } from "./progress-guard.ts";
@@ -48,6 +55,7 @@ import {
 } from "./tool-runner.ts";
 import type {
 	CreateSessionOptions,
+	DeliveredArtifact,
 	ExecutionPlan,
 	ListSessionsFilter,
 	PendingRequestRecord,
@@ -59,10 +67,14 @@ import type {
 	ResolveUnknownInput,
 	ResolveUnknownResult,
 	ResumeRunResult,
+	ReviewCoverage,
+	RunEdgeRecord,
 	RunExecutionFacts,
 	RunInputKind,
 	RunInputRecord,
+	RunLineageInfo,
 	RunRecord,
+	RunRef,
 	RuntimeEvent,
 	RuntimeEventListener,
 	RuntimeEventType,
@@ -692,6 +704,159 @@ export class Runtime {
 		return this.store.getRun(sessionId, runId)?.executionFacts;
 	}
 
+	/** Emit a persisted `delegation.limit_reached` event (used when rework or auto-review caps hit). */
+	recordDelegationEvent(
+		sessionId: string,
+		type: "delegation.limit_reached" | "progress.stopped",
+		payload: Record<string, unknown>,
+		runId?: string,
+	): RuntimeEvent {
+		this.assertWritable();
+		return this.emit(sessionId, type, payload, runId);
+	}
+
+	/** Collect the connected subgraph of runs and edges reachable from `seedRunIds`. */
+	private collectLineageComponent(seedRunIds: readonly string[]): {
+		runs: RunRecord[];
+		edges: RunEdgeRecord[];
+	} {
+		const visitedRuns = new Set<string>();
+		const edgeMap = new Map<string, RunEdgeRecord>();
+		let frontier = Array.from(new Set(seedRunIds.filter(Boolean)));
+		while (frontier.length > 0) {
+			for (const id of frontier) visitedRuns.add(id);
+			const foundEdges = this.store.listRunEdgesForRuns(frontier);
+			const nextFrontier: string[] = [];
+			for (const e of foundEdges) {
+				const key = `${e.fromRunId}\0${e.toRunId}\0${e.kind}`;
+				if (!edgeMap.has(key)) edgeMap.set(key, e);
+				if (!visitedRuns.has(e.fromRunId)) nextFrontier.push(e.fromRunId);
+				if (!visitedRuns.has(e.toRunId)) nextFrontier.push(e.toRunId);
+			}
+			frontier = Array.from(new Set(nextFrontier));
+		}
+		const runs = this.store.listRunsByIds(Array.from(visitedRuns));
+		return { runs, edges: Array.from(edgeMap.values()) };
+	}
+
+	/** Derive single-source lineage/freshness/dependencyGate/sideEffects for one or more runs. */
+	getRunLineageMap(seedRunIds: readonly string[]): Map<string, RunLineageInfo> {
+		this.assertOpen();
+		if (seedRunIds.length === 0) return new Map();
+		const { runs, edges } = this.collectLineageComponent(seedRunIds);
+		const execMap = new Map<string, ToolExecutionRecord[]>();
+		for (const r of runs) {
+			execMap.set(r.id, this.store.listToolExecutions(r.sessionId, r.id));
+		}
+		return deriveRunLineageMap({ runs, edges, toolExecutionsByRun: execMap });
+	}
+
+	getRunLineage(sessionId: string, runId: string): RunLineageInfo | undefined {
+		this.assertOpen();
+		const run = this.store.getRun(sessionId, runId);
+		if (!run) return undefined;
+		return this.getRunLineageMap([runId]).get(runId);
+	}
+
+	listRunEdgesForRuns(runIds: readonly string[]): RunEdgeRecord[] {
+		this.assertOpen();
+		return this.store.listRunEdgesForRuns(runIds);
+	}
+
+	/** Extract verified file artifacts delivered by a Worker run (or whole session). */
+	getDeliveredArtifacts(sessionId: string, runId?: string): DeliveredArtifact[] {
+		this.assertOpen();
+		return extractDeliveredArtifacts(this.store.listMessages(sessionId), runId);
+	}
+
+	/** Return the canonical `msg:<id>` reference for a run's final/partial assistant text reply. */
+	getRunOutputRef(
+		sessionId: string,
+		runId: string,
+	): { messageId: number; ref: string; totalChars: number } | undefined {
+		this.assertOpen();
+		const found = findRunOutputMessageRef(this.store.listMessages(sessionId), runId);
+		if (!found) return undefined;
+		return { messageId: found.messageId, ref: found.ref, totalChars: found.totalChars };
+	}
+
+	/** Honest recall coverage derived from Secretary's persisted `session_read` toolResults. */
+	getReviewCoverage(
+		secretarySessionId: string,
+		targetSessionId: string,
+		ref: string,
+		totalChars: number,
+	): ReviewCoverage {
+		this.assertOpen();
+		return computeReviewCoverage(this.store.listMessages(secretarySessionId), targetSessionId, ref, totalChars);
+	}
+
+	/** Compute the bounded upstream deliverable view text for a run's `depends_on` edges. */
+	private buildUpstreamHandoffText(runId: string): string {
+		const edges = this.store
+			.listRunEdgesForRuns([runId])
+			.filter((e) => e.kind === "depends_on" && e.fromRunId === runId);
+		if (edges.length === 0) return "";
+		const lineageMap = this.getRunLineageMap([runId, ...edges.map((e) => e.toRunId)]);
+		const snapshots: UpstreamDeliverableSnapshot[] = [];
+		for (const e of edges) {
+			const depRun = this.store.getRun(e.toSessionId, e.toRunId);
+			if (!depRun) continue;
+			const depSession = this.store.getSession(e.toSessionId);
+			const depHistory = this.store.listMessages(e.toSessionId);
+			const outRef = findRunOutputMessageRef(depHistory, depRun.id);
+			const artifacts = extractDeliveredArtifacts(depHistory, depRun.id);
+			const depLineage = lineageMap.get(depRun.id);
+			snapshots.push({
+				sessionId: e.toSessionId,
+				title: depSession?.title,
+				runId: depRun.id,
+				status: depRun.status,
+				outcome: depRun.outcome,
+				freshness: depLineage?.freshness ?? "fresh",
+				outputRef: outRef?.ref,
+				resultText: depRun.resultText ?? outRef?.text,
+				artifacts,
+				openGaps: depRun.executionFacts?.openGaps ?? [],
+			});
+		}
+		return formatUpstreamContextView(snapshots);
+	}
+
+	private getNextEligibleQueuedRun(sessionId: string): RunRecord | undefined {
+		const queued = this.store.listQueuedRuns(sessionId);
+		if (queued.length === 0) return undefined;
+		for (const candidate of queued) {
+			const deps = this.store
+				.listRunEdgesForRuns([candidate.id])
+				.filter((e) => e.kind === "depends_on" && e.fromRunId === candidate.id);
+			if (deps.length === 0) return candidate;
+			const lineage = this.getRunLineageMap([candidate.id]).get(candidate.id);
+			if (lineage?.dependencyGate === "satisfied") return candidate;
+		}
+		return undefined;
+	}
+
+	/** Validate `dependsOn`/`supersedes` refs exist and resolve cleanly before creating a run. */
+	private validateEdgeRefs(
+		refs: readonly RunRef[] | undefined,
+		label: string,
+	): Array<{ sessionId: string; runId: string }> {
+		if (!refs || refs.length === 0) return [];
+		const out: Array<{ sessionId: string; runId: string }> = [];
+		const seen = new Set<string>();
+		for (const ref of refs) {
+			if (!ref.sessionId || !ref.runId || seen.has(ref.runId)) continue;
+			const existing = this.store.getRun(ref.sessionId, ref.runId);
+			if (!existing) {
+				throw new Error(`Invalid ${label} reference: run "${ref.runId}" not found in session "${ref.sessionId}".`);
+			}
+			seen.add(ref.runId);
+			out.push({ sessionId: existing.sessionId, runId: existing.id });
+		}
+		return out;
+	}
+
 	/**
 	 * Strictly session-scoped, paginated recall of an already-persisted (sanitized) `toolResult`.
 	 * Requires stable `ref: "msg:<id>"` or composite `(runId, toolCallId)` — never bare `toolCallId`.
@@ -820,10 +985,27 @@ export class Runtime {
 			"maxToolCalls",
 		);
 
+		const dependsOn = this.validateEdgeRefs(options.dependsOn, "dependsOn");
+		const supersedes = this.validateEdgeRefs(options.supersedes, "supersedes");
+		const depsPending =
+			dependsOn.length > 0 &&
+			(() => {
+				const depMap = this.getRunLineageMap(dependsOn.map((d) => d.runId));
+				for (const d of dependsOn) {
+					const dr = this.store.getRun(d.sessionId, d.runId);
+					const dl = depMap.get(d.runId);
+					if (!dr || dr.status !== "completed" || dr.outcome === "partial" || dr.outcome === "blocked") {
+						return true;
+					}
+					if (dl && dl.freshness !== "fresh") return true;
+				}
+				return false;
+			})();
+
 		const blocking = this.store.getBlockingRun(sessionId);
 		const slotAvailable = this.canStartRun(sessionId);
 
-		if (blocking || this.activeBySession.has(sessionId) || !slotAvailable) {
+		if (blocking || this.activeBySession.has(sessionId) || !slotAvailable || depsPending) {
 			const run = this.store.createRun({
 				id: runId,
 				sessionId,
@@ -835,6 +1017,10 @@ export class Runtime {
 				originMessageId: options.originMessageId,
 				originRunId: options.originRunId,
 				triggerChainId: options.triggerChainId,
+				expectedOutput: options.expectedOutput,
+				sources: options.sources,
+				dependsOn,
+				supersedes,
 				inputKind: options.inputKind ?? "user",
 			});
 			this.emit(
@@ -845,6 +1031,9 @@ export class Runtime {
 					epoch: run.epoch,
 					inputKind: run.inputKind,
 					...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+					...(dependsOn.length > 0 ? { dependsOnRunIds: dependsOn.map((d) => d.runId) } : {}),
+					...(supersedes.length > 0 ? { supersedesRunIds: supersedes.map((s) => s.runId) } : {}),
+					...(depsPending ? { waitingForDeps: true } : {}),
 				},
 				runId,
 			);
@@ -862,6 +1051,10 @@ export class Runtime {
 			originMessageId: options.originMessageId,
 			originRunId: options.originRunId,
 			triggerChainId: options.triggerChainId,
+			expectedOutput: options.expectedOutput,
+			sources: options.sources,
+			dependsOn,
+			supersedes,
 			inputKind: options.inputKind ?? "user",
 		});
 		this.emit(
@@ -873,6 +1066,8 @@ export class Runtime {
 				kind: "prompt",
 				inputKind: run.inputKind,
 				...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+				...(dependsOn.length > 0 ? { dependsOnRunIds: dependsOn.map((d) => d.runId) } : {}),
+				...(supersedes.length > 0 ? { supersedesRunIds: supersedes.map((s) => s.runId) } : {}),
 			},
 			runId,
 		);
@@ -1797,7 +1992,7 @@ export class Runtime {
 			}
 
 			if (this.store.getBlockingRun(sessionId)) continue;
-			const next = this.store.getNextQueuedRun(sessionId);
+			const next = this.getNextEligibleQueuedRun(sessionId);
 			if (!next) continue;
 			const transitioned = this.store.transitionRunStatus(sessionId, next.id, ["queued"], "running", {
 				expectedEpoch: next.epoch,
@@ -1872,10 +2067,9 @@ export class Runtime {
 		return this.resolveContextStrategy(binding) !== undefined;
 	}
 
-	private shouldIncludeExecutionPlan(session: SessionRecord, binding: ResolvedBinding): boolean {
+	private shouldIncludeExecutionPlan(_session: SessionRecord, binding: ResolvedBinding): boolean {
 		if (binding.enableExecutionPlan === true) return true;
 		if (binding.enableExecutionPlan === false) return false;
-		if (session.role === "secretary") return false;
 		return binding.tools.length > 0;
 	}
 
@@ -2373,8 +2567,36 @@ export class Runtime {
 		ctx.agent = agent;
 
 		const contextStrategy = this.resolveContextStrategy(binding);
-		const viewProvider = binding.getContextViewMessages || undefined;
+		const businessViewProvider = binding.getContextViewMessages || undefined;
 		const viewProjector = binding.projectMessageForView || undefined;
+		const upstreamHandoffText = this.buildUpstreamHandoffText(ctx.runId);
+		// Refresh ephemeral runtime views strictly INSIDE `attachContextHooks` via `getInjectedViewMessages`
+		// so every temporary view (upstream handoff, plan snapshot, execution feedback, memory, time)
+		// is tagged `sourceKind: "ephemeral_view"` (never masquerading as a genuine user message) AND
+		// counted in the real token budget estimate. Latch per-turn parts so compaction re-renders keep them.
+		let turnLatchedPlanView: string | undefined;
+		let turnLatchedFeedbackLines: string[] = [];
+		const combinedViewProvider = (): readonly AgentMessage[] => {
+			const baseViews = businessViewProvider ? businessViewProvider() : [];
+			const freshPlanReason = ctx.progress.consumePlanViewReason();
+			if (freshPlanReason) {
+				const plan = this.store.getRunPlan(ctx.sessionId, ctx.runId);
+				if (plan) turnLatchedPlanView = formatExecutionPlanView(plan, freshPlanReason);
+			}
+			const freshFeedback = ctx.progress.consumePendingFeedback();
+			if (freshFeedback.length > 0) {
+				turnLatchedFeedbackLines = [...turnLatchedFeedbackLines, ...freshFeedback];
+			}
+			const runtimeParts: string[] = [];
+			if (upstreamHandoffText) runtimeParts.push(upstreamHandoffText);
+			if (turnLatchedPlanView) runtimeParts.push(turnLatchedPlanView);
+			if (turnLatchedFeedbackLines.length > 0) {
+				runtimeParts.push(ctx.progress.formatFeedbackView(turnLatchedFeedbackLines));
+			}
+			if (runtimeParts.length === 0) return baseViews;
+			return [...baseViews, buildEphemeralViewMessage(runtimeParts.join("\n\n"))];
+		};
+
 		const canRecall =
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
@@ -2392,7 +2614,7 @@ export class Runtime {
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),
 				resolveMessageSource: (msg) => sourceByMessageObj.get(msg),
-				getInjectedViewMessages: viewProvider,
+				getInjectedViewMessages: combinedViewProvider,
 				projectMessageForView: viewProjector,
 				// Keep scheduled trigger chains strictly isolated from the normal user session summary.
 				getSummary: () =>
@@ -2417,16 +2639,14 @@ export class Runtime {
 					this.emit(ctx.sessionId, type, payload, ctx.runId);
 				},
 			});
-		} else if (viewProvider || viewProjector) {
-			attachViewOnlyContextHook(agent, viewProvider, viewProjector);
+		} else {
+			attachViewOnlyContextHook(agent, combinedViewProvider, viewProjector);
 		}
 
-		// Layer ephemeral execution feedback / active plan snapshot AFTER context hooks
-		// (strictly non-persisted; zero overhead on healthy turns with no feedback needed).
-		const baseTransformContext = agent.transformContext;
+		// Reset per-turn latched ephemeral parts and check low-budget warnings right BEFORE context hooks run.
+		const hookedTransformContext = agent.transformContext;
 		agent.transformContext = async (messages, signal) => {
 			if (signal?.aborted) return messages;
-			const base = baseTransformContext ? await baseTransformContext(messages, signal) : messages;
 			const budgetWarnings = ctx.progress.checkBudgetFeedback(
 				ctx.turnsUsed,
 				ctx.maxTurns,
@@ -2436,20 +2656,9 @@ export class Runtime {
 			for (const msg of budgetWarnings) {
 				this.emit(ctx.sessionId, "progress.warning", { reason: "low_budget", message: msg }, ctx.runId);
 			}
-			const feedbackLines = ctx.progress.consumePendingFeedback();
-			const planReason = ctx.progress.consumePlanViewReason();
-			const planView = planReason ? this.store.getRunPlan(ctx.sessionId, ctx.runId) : undefined;
-			if (feedbackLines.length === 0 && !planView) {
-				return base;
-			}
-			const parts: string[] = [];
-			if (planView) {
-				parts.push(formatExecutionPlanView(planView, planReason));
-			}
-			if (feedbackLines.length > 0) {
-				parts.push(ctx.progress.formatFeedbackView(feedbackLines));
-			}
-			return insertViewAfterSystem(base, buildEphemeralViewMessage(parts.join("\n\n")));
+			turnLatchedPlanView = undefined;
+			turnLatchedFeedbackLines = [];
+			return hookedTransformContext ? hookedTransformContext(messages, signal) : messages;
 		};
 
 		// Wrap prepareRequest: enforce unified maxTurns gate, mark consumed steers `sent_to_model`, and persist `turns_used`.

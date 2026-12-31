@@ -294,10 +294,8 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		const streamFn = (_model: any, context: any) => {
 			const raw = JSON.stringify(context.messages ?? []);
 			const isSummary =
-				(!Array.isArray(context.tools) && raw.includes("总结")) ||
-				raw.includes("摘要") ||
-				raw.includes("SUMMARY") ||
-				(context.messages?.length === 1 && raw.length > 500);
+				!Array.isArray(context.tools) &&
+				(raw.includes("合并为一份紧凑") || raw.includes("[已有摘要") || raw.includes("结构化摘要"));
 			const stream = createAssistantMessageEventStream();
 			queueMicrotask(() => {
 				if (isSummary) {

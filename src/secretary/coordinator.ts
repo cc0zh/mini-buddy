@@ -98,6 +98,7 @@ export interface SecretaryCoordinatorOptions {
 	memory?: SecretaryMemoryOptions;
 	scheduler?: Scheduler;
 	maxAutoRounds?: number;
+	maxReworkDepth?: number;
 	maxPreviewChars?: number;
 	onDelivery?: (summary: DeliveryAttemptSummary) => void;
 }
@@ -118,6 +119,7 @@ export class SecretaryCoordinator {
 	private readonly memory?: SecretaryMemoryOptions;
 	private readonly scheduler?: Scheduler;
 	private readonly maxAutoRounds: number;
+	private readonly maxReworkDepth?: number;
 	private readonly maxPreviewChars?: number;
 	private readonly onDelivery?: (summary: DeliveryAttemptSummary) => void;
 	private unsubscribe?: () => void;
@@ -136,6 +138,7 @@ export class SecretaryCoordinator {
 			throw new Error(`Invalid maxAutoRounds: expected positive integer, got ${maxAuto}.`);
 		}
 		this.maxAutoRounds = maxAuto;
+		this.maxReworkDepth = options.maxReworkDepth;
 		this.maxPreviewChars = options.maxPreviewChars;
 		this.onDelivery = options.onDelivery;
 	}
@@ -311,6 +314,7 @@ export class SecretaryCoordinator {
 			workerSystemPrompt: workerPrompt,
 			createWorkerBinding: this.createWorkerBinding,
 			maxPreviewChars: this.maxPreviewChars,
+			maxReworkDepth: this.maxReworkDepth,
 			canDelegateForRun: this.scheduler
 				? (execCtx) => {
 						const run = this.runtime.getRun(execCtx.sessionId, execCtx.runId);
@@ -611,6 +615,34 @@ export class SecretaryCoordinator {
 									)
 								: [];
 
+						const childRunLineage = this.runtime.getRunLineage(child.id, childRun.id);
+						const childOutRef = !isWaitingEvent ? this.runtime.getRunOutputRef(child.id, childRun.id) : undefined;
+						const childArtifacts = !isWaitingEvent
+							? this.runtime.getDeliveredArtifacts(child.id, childRun.id)
+							: [];
+						const previewBudget = this.maxPreviewChars ?? 1_200;
+						const blockedDependents =
+							!isWaitingEvent && childRunLineage && childRunLineage.dependents.length > 0
+								? (() => {
+										const depLineages = this.runtime.getRunLineageMap(
+											childRunLineage.dependents.map((d) => d.runId),
+										);
+										return childRunLineage.dependents
+											.map((d) => {
+												const dr = this.runtime.getRun(d.sessionId, d.runId);
+												const dl = depLineages.get(d.runId);
+												if (!dr || !dl || dl.dependencyGate !== "blocked") return undefined;
+												return {
+													sessionId: d.sessionId,
+													runId: d.runId,
+													status: dr.status,
+													blockedBy: dl.blockedBy,
+												};
+											})
+											.filter((x): x is NonNullable<typeof x> => x !== undefined);
+									})()
+								: [];
+
 						const payload: Record<string, unknown> = {
 							childSessionId: child.id,
 							childTitle: child.title,
@@ -619,6 +651,57 @@ export class SecretaryCoordinator {
 							eventType: ev.type,
 							status: childRun.status,
 							snapshotOnly: true,
+							...(childRun.outcome ? { outcome: childRun.outcome } : {}),
+							...(childRun.executionFacts
+								? {
+										stopCause: childRun.executionFacts.stopCause,
+										deliverable: childRun.executionFacts.deliverable,
+										providerRequestsUsed: childRun.executionFacts.providerRequestsUsed,
+										...(childRun.executionFacts.openGaps.length > 0
+											? { openGaps: childRun.executionFacts.openGaps }
+											: {}),
+										...(childRun.executionFacts.unresolvedFailedTools.length > 0
+											? { unresolvedFailedTools: childRun.executionFacts.unresolvedFailedTools }
+											: {}),
+										...(childRun.executionFacts.unresolvedTruncatedTools.length > 0
+											? { unresolvedTruncatedTools: childRun.executionFacts.unresolvedTruncatedTools }
+											: {}),
+										...(childRun.executionFacts.planRemainingSteps > 0
+											? { planRemainingSteps: childRun.executionFacts.planRemainingSteps }
+											: {}),
+										...(childRun.executionFacts.planStale ? { planStale: true } : {}),
+										...(childRun.outcome === "ready_for_review" && !childRun.executionFacts.deliverable
+											? { needsSemanticReview: true }
+											: {}),
+									}
+								: {}),
+							...(childRunLineage
+								? {
+										freshness: childRunLineage.freshness,
+										...(childRunLineage.freshness === "superseded"
+											? {
+													staleBySupersede: true,
+													supersededByRunIds: childRunLineage.supersededBy.map((x) => x.runId),
+												}
+											: {}),
+										...(childRunLineage.staleReasons.length > 0
+											? { staleReasons: childRunLineage.staleReasons }
+											: {}),
+										...(childRunLineage.reworkDepth > 0 ? { reworkDepth: childRunLineage.reworkDepth } : {}),
+										...(childRunLineage.sideEffects.length > 0
+											? { sideEffects: childRunLineage.sideEffects }
+											: {}),
+									}
+								: {}),
+							...(blockedDependents.length > 0 ? { blockedDependents } : {}),
+							...(childArtifacts.length > 0 ? { deliveredArtifacts: childArtifacts } : {}),
+							...(childOutRef
+								? {
+										outputRef: childOutRef.ref,
+										resultChars: childOutRef.totalChars,
+										resultRequiresRecall: childOutRef.totalChars > previewBudget,
+									}
+								: {}),
 							// Never stamp live pending asks/approvals as superseded; only note a queued follow-up factually.
 							...(isWaitingEvent && newerRun ? { queuedFollowUpRunId: newerRun.id } : {}),
 							...(!isWaitingEvent && newerRun ? { newerRunId: newerRun.id } : {}),
@@ -672,7 +755,24 @@ export class SecretaryCoordinator {
 							this.maxAutoRounds + 1,
 							triggerChainId,
 						);
+						payload.autoRoundsUsed = consecutive;
+						payload.maxAutoRounds = this.maxAutoRounds;
 						if (consecutive >= this.maxAutoRounds) {
+							// Surface budget exhaustion durably (deduplicated per eventId) instead of silently swallowing it.
+							const alreadyLogged = this.runtime
+								.listEvents(parentId)
+								.some((e) => e.type === "delegation.limit_reached" && e.payload.sourceEventId === ev.id);
+							if (!alreadyLogged) {
+								this.runtime.recordDelegationEvent(parentId, "delegation.limit_reached", {
+									reason: "max_auto_rounds_reached",
+									sourceEventId: ev.id,
+									childSessionId: child.id,
+									childRunId: childRun.id,
+									eventType: ev.type,
+									consecutiveNoticeRuns: consecutive,
+									maxAutoRounds: this.maxAutoRounds,
+								});
+							}
 							summary.suppressedLimit.push({
 								parentSessionId: parentId,
 								childSessionId: child.id,

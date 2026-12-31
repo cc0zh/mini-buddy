@@ -703,7 +703,10 @@ export class RunProgressGuard {
 			}
 		}
 
-		const deliverable = outcome === "ready_for_review" || outcome === "notice_completed";
+		// Separate "ready for review" from "whole-task deliverable":
+		// a normal stop with a stale plan or openGaps stays ready_for_review so Secretary/user can judge
+		// against the latest requirement, but MUST NOT claim deliverable=true with unresolved gaps.
+		const deliverable = outcome === "notice_completed" || (outcome === "ready_for_review" && openGaps.length === 0);
 
 		return {
 			outcome,
@@ -718,6 +721,7 @@ export class RunProgressGuard {
 			unresolvedFailedTools,
 			progressInterventions: this.progressInterventions,
 			planRemainingSteps: planSummary.remainingSteps,
+			...(planIsStale ? { planStale: true } : {}),
 			openGaps,
 			deliverable,
 			providerRequestsUsed: params.providerRequestsUsed,
