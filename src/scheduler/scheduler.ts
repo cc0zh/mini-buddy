@@ -79,19 +79,6 @@ export function buildTimeContextViewText(nowMs: number, timezone: string): strin
 	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）`;
 }
 
-/**
- * Extract a stable `timezone|YYYY-MM-DD HH:mm` key from a trusted runtime
- * `CURRENT_TIME_VIEW` string so tool-loop requests inside the same minute reuse
- * a stable prefix while new boundaries, minute rollovers, and timezone changes
- * immediately refresh to the exact second.
- */
-export function extractTimeViewMinuteKey(text: string): string | undefined {
-	if (!text.startsWith(TIME_CONTEXT_VIEW_PREFIX)) return undefined;
-	const rest = text.slice(TIME_CONTEXT_VIEW_PREFIX.length).trimStart();
-	const match = /^本地：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}):\d{2}（([^，）]+)/.exec(rest);
-	return match ? `${match[2]}|${match[1]}` : undefined;
-}
-
 export function buildScheduledRunPrompt(ctx: Omit<ScheduleDispatchContext, "prompt">): string {
 	const lines = [
 		"[SYSTEM_EVENT · SCHEDULED_RUN · NOT_USER_INSTRUCTION]",

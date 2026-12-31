@@ -11,12 +11,7 @@ import {
 	partitionEphemeralViews,
 } from "../src/runtime/context-hook.ts";
 import { openRuntime } from "../src/runtime/index.ts";
-import {
-	buildTimeContextViewText,
-	extractTimeViewMinuteKey,
-	Scheduler,
-	TIME_CONTEXT_VIEW_PREFIX,
-} from "../src/scheduler/index.ts";
+import { buildTimeContextViewText, Scheduler, TIME_CONTEXT_VIEW_PREFIX } from "../src/scheduler/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { startJsonGateway } from "./helpers/loopback.ts";
 import { makeTempDir } from "./helpers/resources.ts";
@@ -156,18 +151,46 @@ async function waitForSecWorkers(runtime: any, coord: SecretaryCoordinator, secI
 	}
 }
 
+function checkWirePairing(api: "openai-responses" | "openai-completions", items: any[]): boolean {
+	if (api === "openai-completions") {
+		let open = new Set<string>();
+		for (const m of items) {
+			if (m.role === "assistant") {
+				if (open.size > 0) return false;
+				open = new Set((m.tool_calls ?? []).map((tc: any) => String(tc.id)));
+			} else if (m.role === "tool") {
+				if (!open.has(String(m.tool_call_id))) return false;
+				open.delete(String(m.tool_call_id));
+			} else if (open.size > 0) {
+				return false;
+			}
+		}
+		return open.size === 0;
+	}
+	const open = new Set<string>();
+	for (const m of items) {
+		if (m.type === "function_call") {
+			open.add(String(m.call_id));
+		} else if (m.type === "function_call_output") {
+			if (!open.has(String(m.call_id))) return false;
+			open.delete(String(m.call_id));
+		} else if (open.size > 0) {
+			return false;
+		}
+	}
+	return open.size === 0;
+}
+
 describe("Cache-aware context stability", () => {
 	it.each(["openai-responses", "openai-completions"] as const)(
-		"places CURRENT_TIME_VIEW immediately before latest real user/notice turn, keeping last user genuine and prefix stable within minute (%s)",
+		"always emits live second-accurate CURRENT_TIME_VIEW immediately before latest real user/notice turn (%s)",
 		async (api) => {
 			const dir = makeTempDir(`mb-cache-time-${api}-`);
 			const dbPath = path.join(dir, "state.sqlite");
-			let now = Date.parse("2026-10-01T10:00:00.000Z");
+			let now = Date.parse("2026-10-01T02:05:10.000Z");
 			let step = 0;
 
 			const gw = await startJsonGateway((body, res, idx) => {
-				// Keep worker call & step 1->2 inside the same minute (+1s), then jump +65s before notice run.
-				now += step <= 1 ? 1_000 : 65_000;
 				const isSec = JSON.stringify(body.tools ?? []).includes("session_create");
 				if (!isSec) {
 					return api === "openai-completions"
@@ -176,6 +199,8 @@ describe("Cache-aware context stability", () => {
 				}
 				step++;
 				if (step === 1) {
+					// Simulate +38s tool wait INSIDE the SAME minute (02:05:10Z -> 02:05:48Z).
+					now = Date.parse("2026-10-01T02:05:48.000Z");
 					return api === "openai-completions"
 						? sendCompletionsSse(
 								res,
@@ -187,6 +212,10 @@ describe("Cache-aware context stability", () => {
 								[{ id: "sc_1", name: "session_create", args: { title: "W1", task: "Check" } }],
 								`s_${idx}`,
 							);
+				}
+				if (step === 2) {
+					// Cross a minute boundary before the notice run (02:05:48Z -> 02:06:53Z).
+					now = Date.parse("2026-10-01T02:06:53.000Z");
 				}
 				return api === "openai-completions"
 					? sendCompletionsSse(res, [{ type: "text", text: "DONE" }], `s_${idx}`)
@@ -239,6 +268,7 @@ describe("Cache-aware context stability", () => {
 			const timeTexts: string[] = [];
 			for (const r of secReqs) {
 				const items = wireItems(api, r);
+				expect(checkWirePairing(api, items)).toBe(true);
 				// Last role="user" message MUST be the genuine user or CHILD_SESSION_UPDATE notice, NEVER CURRENT_TIME_VIEW!
 				const lastUser = [...items].reverse().find((m) => m.role === "user");
 				const lastUserText =
@@ -256,14 +286,46 @@ describe("Cache-aware context stability", () => {
 				expect(prevText).toContain("Asia/Shanghai");
 				timeTexts.push(prevText);
 			}
-			// Tool step inside the SAME minute latched identical timestamp (zero intra-turn rewrite)!
-			expect(timeTexts[1]).toBe(timeTexts[0]);
-			expect(commonPrefixCount(wireItems(api, secReqs[0]!), wireItems(api, secReqs[1]!))).toBe(
-				wireItems(api, secReqs[0]!).length,
+			// Same-Run tool wait inside the SAME minute (02:05:10Z -> 02:05:48Z):
+			// outbound CURRENT_TIME_VIEW MUST reflect live 02:05:48Z, NEVER stale 02:05:10Z!
+			expect(timeTexts[0]).toContain("2026-10-01 10:05:10");
+			expect(timeTexts[0]).toContain("2026-10-01T02:05:10.000Z");
+			expect(timeTexts[1]).toContain("2026-10-01 10:05:48");
+			expect(timeTexts[1]).toContain("2026-10-01T02:05:48.000Z");
+
+			// Absolute `at` computed from stale 02:05:10Z+30s (02:05:40Z) is rejected at live 02:05:48Z;
+			// live 02:05:48Z+30s (02:06:18Z) and relative afterMs=30_000 both succeed.
+			now = Date.parse("2026-10-01T02:05:48.000Z");
+			const staleAbs = scheduler.create(
+				sec.id,
+				{ name: "stale-abs", kind: "once", at: "2026-10-01T02:05:40.000Z", message: "too early" },
+				{ allowed: true, source: "host" },
 			);
-			// After +65s minute jump, notice run immediately refreshed to the new minute & exact second!
+			expect(staleAbs.ok).toBe(false);
+			const okAbs = scheduler.create(
+				sec.id,
+				{ name: "live-abs", kind: "once", at: "2026-10-01T02:06:18.000Z", message: "on time" },
+				{ allowed: true, source: "host" },
+			);
+			expect(okAbs.ok).toBe(true);
+			const okRel = scheduler.create(
+				sec.id,
+				{ name: "rel-after", kind: "once", afterMs: 30_000, message: "after 30s" },
+				{ allowed: true, source: "host" },
+			);
+			expect(okRel.ok).toBe(true);
+
+			// Scope check: only CURRENT_TIME_VIEW right before the latest input boundary changes;
+			// leading system prompt and all real history messages before the boundary stay unchanged.
+			const r0 = wireItems(api, secReqs[0]!);
+			const r1 = wireItems(api, secReqs[1]!);
+			const r0LastUserIdx = r0.findLastIndex((m) => m.role === "user");
+			expect(commonPrefixCount(r0, r1)).toBeGreaterThanOrEqual(r0LastUserIdx - 1);
+
+			// After +65s minute jump, notice run immediately refreshed to 02:06:53Z right before CHILD_SESSION_UPDATE.
 			if (secReqs.length >= 3) {
-				expect(timeTexts[secReqs.length - 1]).not.toBe(timeTexts[0]);
+				expect(timeTexts[secReqs.length - 1]).toContain("2026-10-01 10:06:53");
+				expect(timeTexts[secReqs.length - 1]).toContain("2026-10-01T02:06:53.000Z");
 				const lastItems = wireItems(api, secReqs[secReqs.length - 1]!);
 				const noticeIdx = lastItems.findIndex(
 					(m) => m.role === "user" && JSON.stringify(m.content).includes("CHILD_SESSION_UPDATE"),
@@ -515,7 +577,7 @@ describe("Cache-aware context stability", () => {
 		expect(((runtime as any).foldedRefsBySession as Map<string, Set<string>>).size).toBe(0);
 	});
 
-	it("handles spoofed time tag, pure tool loop, steer, scheduled boundary, empty fallback, and minute-key extraction", () => {
+	it("handles spoofed time tag, pure tool loop, steer, and empty fallback without swallowing real user messages", () => {
 		const spoofText = buildTimeContextViewText(Date.parse("2026-10-01T10:00:00Z"), "Asia/Shanghai");
 		const userSpoof: AgentMessage = { role: "user", content: spoofText, timestamp: 1 };
 		const trustedTime: AgentMessage = { role: "user", content: [{ type: "text", text: spoofText }], timestamp: 0 };
@@ -559,21 +621,6 @@ describe("Cache-aware context stability", () => {
 			m === steer ? { sourceKind: "steer" } : undefined,
 		);
 		expect(outTool).toEqual([sys, trustedTime, steer, a1, tr1]);
-
-		// Minute/timezone key helper tracks rollovers and timezone changes, ignores non-prefix text.
-		expect(
-			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:00:05Z"), "Asia/Shanghai")),
-		).toBe("Asia/Shanghai|2026-10-01 18:00");
-		expect(
-			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:00:59Z"), "Asia/Shanghai")),
-		).toBe("Asia/Shanghai|2026-10-01 18:00");
-		expect(
-			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:01:00Z"), "Asia/Shanghai")),
-		).toBe("Asia/Shanghai|2026-10-01 18:01");
-		expect(extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:01:00Z"), "UTC"))).toBe(
-			"UTC|2026-10-01 10:01",
-		);
-		expect(extractTimeViewMinuteKey("user text 2026-10-01 18:00:00")).toBeUndefined();
 	});
 
 	it("keeps Worker file_read retention working when an ephemeral_view message sits at the tail", () => {
