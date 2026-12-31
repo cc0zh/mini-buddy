@@ -472,7 +472,10 @@ describe("DesktopController boundaries & projection", () => {
 				const raw = Buffer.concat(chunks).toString("utf8");
 				const body = raw ? JSON.parse(raw) : {};
 				const inputItems = Array.isArray(body.input) ? body.input : [];
-				const lastItem = inputItems[inputItems.length - 1];
+				const nonTimeItems = inputItems.filter(
+					(it: any) => !(it?.role === "user" && JSON.stringify(it).includes("CURRENT_TIME_VIEW")),
+				);
+				const lastItem = nonTimeItems[nonTimeItems.length - 1];
 				const lastText = JSON.stringify(lastItem ?? "");
 				const inputStr = JSON.stringify(inputItems);
 				const tools = (body.tools ?? []).map((t: { name?: string }) => t.name);
@@ -643,7 +646,10 @@ describe("DesktopController boundaries & projection", () => {
 			req.on("end", () => {
 				const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 				const inputItems = Array.isArray(body.input) ? body.input : [];
-				const lastItem = inputItems[inputItems.length - 1];
+				const nonTimeItems = inputItems.filter(
+					(it: any) => !(it?.role === "user" && JSON.stringify(it).includes("CURRENT_TIME_VIEW")),
+				);
+				const lastItem = nonTimeItems[nonTimeItems.length - 1];
 				const lastText = JSON.stringify(lastItem ?? "");
 				const tools = (body.tools ?? []).map((t: { name?: string }) => t.name);
 				const sendEvents = (events: Array<Record<string, unknown>>) => {

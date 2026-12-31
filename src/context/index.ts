@@ -328,9 +328,49 @@ export function extractToolResultMeta(toolName: string, text: string, details: u
 		if (parsed) {
 			const sid = pickString(parsed, "sessionId", 80);
 			const latestRunId = pickString(parsed, "latestRunId", 80);
+			const srMode = pickString(parsed, "mode", 20);
 			if (sid) fields.sessionId = sid;
+			if (srMode) fields.mode = srMode;
 			if (latestRunId) fields.latestRunId = latestRunId;
-			if (Array.isArray(parsed.runs)) fields.runCount = parsed.runs.length;
+			if (srMode === "recall") {
+				const recallMode = pickString(parsed, "recallMode", 20);
+				const ref = pickString(parsed, "ref", 40);
+				const offset = pickNum(parsed, "offset");
+				const totalChars = pickNum(parsed, "totalChars");
+				const hasMore = pickBool(parsed, "hasMore");
+				if (recallMode) fields.recallMode = recallMode;
+				if (ref) fields.ref = ref;
+				if (offset !== undefined) fields.offset = offset;
+				if (totalChars !== undefined) fields.totalChars = totalChars;
+				if (hasMore !== undefined) fields.hasMore = hasMore;
+			}
+			if (Array.isArray(parsed.runs)) {
+				fields.runCount = parsed.runs.length;
+				const latestRun =
+					parsed.runs.find((r) => asRecord(r)?.isLatest === true) ?? parsed.runs[parsed.runs.length - 1];
+				const latestObj = asRecord(latestRun);
+				const latestStatus = pickString(latestObj, "status", 32);
+				const latestOutcome = pickString(latestObj, "outcome", 32);
+				const deliverable = pickBool(latestObj, "currentlyDeliverable");
+				const outputRef = pickString(latestObj, "outputRef", 40);
+				const errorSummary = pickString(latestObj, "errorSummary", 100);
+				if (latestStatus) fields.latestStatus = latestStatus;
+				if (latestOutcome) fields.latestOutcome = latestOutcome;
+				if (deliverable !== undefined) fields.deliverable = deliverable;
+				if (outputRef) fields.outputRef = outputRef;
+				const facts = asRecord(latestObj?.executionFacts);
+				if (Array.isArray(facts?.openGaps) && facts.openGaps.length > 0) {
+					fields.openGapCount = facts.openGaps.length;
+				}
+				if (Array.isArray(latestObj?.deliveredArtifacts) && latestObj.deliveredArtifacts.length > 0) {
+					const paths = latestObj.deliveredArtifacts
+						.slice(0, 3)
+						.map((a) => pickString(asRecord(a), "path", 60))
+						.filter((p): p is string => Boolean(p));
+					if (paths.length > 0) fields.artifactPaths = capString(paths.join(","), 120);
+				}
+				if (errorSummary) fields.errorSummary = errorSummary;
+			}
 			if (Array.isArray(parsed.toolExecutions)) fields.toolExecutionCount = parsed.toolExecutions.length;
 			if (Array.isArray(parsed.pendingRequests)) fields.pendingCount = parsed.pendingRequests.length;
 			if (Array.isArray(parsed.approvalOutcomes)) fields.approvalOutcomeCount = parsed.approvalOutcomes.length;
@@ -624,12 +664,18 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 
 		for (let i = src.length - 1; i >= 0; i--) {
 			const origMsg = src[i]!;
-			if (origMsg.role === "user") break;
+			if (origMsg.role === "user") {
+				if (input.resolveMessageSource?.(origMsg)?.sourceKind === "ephemeral_view") continue;
+				break;
+			}
 			const curMsg = out[i]!;
 			if (origMsg.role !== "toolResult" || curMsg.role !== "toolResult") continue;
 			if (origMsg.toolName !== "file_read" || origMsg.isError) continue;
 			// Monotonicity: never restore an item that was already folded earlier in this Run.
-			if (input.priorFoldedIds?.has(origMsg.toolCallId)) continue;
+			const origRef = input.resolveToolResultRef(origMsg);
+			if (input.priorFoldedIds?.has(origMsg.toolCallId) || (origRef && input.priorFoldedIds?.has(origRef.ref))) {
+				continue;
+			}
 			if (supersededSnapshotByIdx.has(i)) continue;
 			const curText = extractToolResultText(curMsg);
 			if (!curText.startsWith("[folded_tool_result")) continue;
@@ -659,6 +705,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			extraConservativeTok += deltaTok;
 			restoredCount++;
 			restoredIds.add(origMsg.toolCallId);
+			if (origRef) restoredIds.add(origRef.ref);
 			if (curText.includes("\n[outline ")) {
 				restoredExcerptedCount++;
 			}
@@ -779,13 +826,15 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			tier.level === "tight"
 				? [...latestTurnSet].filter((idx) => {
 						const m = src[idx];
+						const mRef = m?.role === "toolResult" ? input.resolveToolResultRef(m) : undefined;
 						return (
 							m?.role === "toolResult" &&
 							m.toolName === "history_read" &&
 							!m.isError &&
 							signals.pairedIndices.has(idx) &&
 							!input.priorFoldedIds?.has(m.toolCallId) &&
-							Boolean(input.resolveToolResultRef(m))
+							!(mRef && input.priorFoldedIds?.has(mRef.ref)) &&
+							Boolean(mRef)
 						);
 					})
 				: [];
@@ -832,7 +881,9 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			const supersededBy = signals.supersededSnapshotByIdx.get(i);
 			const turnsAgo = Math.max(0, totalTurns - 1 - turnIdx);
 			const baseScore = Math.max(0, 100 - turnsAgo * 12) + recallCount * 25 - (supersededBy ? 60 : 0);
-			const isPriorFolded = Boolean(input.priorFoldedIds?.has(msg.toolCallId));
+			const isPriorFolded = Boolean(
+				input.priorFoldedIds?.has(msg.toolCallId) || (refInfo && input.priorFoldedIds?.has(refInfo.ref)),
+			);
 
 			const keepOriginal = (reason: SelectionDecision["reason"]) => {
 				stats.protectedCount++;
@@ -875,6 +926,18 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 				}
 				if (origMetrics.chars <= tier.foldThresholdChars) {
 					keepOriginal("small_result");
+					continue;
+				}
+				// Cache-aware deferral on default `normal` tier: avoid sliding-window in-place
+				// folding of `session_read` / `session_list` while comfortably below pressure.
+				// Once total estimated input crosses high-water (0.85), `pressure` tier folds
+				// oldest items in one batch down to `lowWaterTokens` (0.65).
+				if (
+					tier.level === "normal" &&
+					enableWorkerFileRetention &&
+					(msg.toolName === "session_read" || msg.toolName === "session_list")
+				) {
+					keepOriginal("cache_stable_normal");
 					continue;
 				}
 				// Low-watermark stop: under proactive pressure hysteresis, stop folding once <= lowWaterTokens.
@@ -929,7 +992,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			}
 			stats.transformedChars += nextMetrics.chars;
 			stats.transformedUtf8Bytes += nextMetrics.utf8Bytes;
-			if (!isPriorFolded) newlyFoldedIds.push(msg.toolCallId);
+			if (!isPriorFolded) newlyFoldedIds.push(refInfo.ref);
 
 			const reason: SelectionDecision["reason"] = isPriorFolded
 				? "prior_folded"

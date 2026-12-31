@@ -72,9 +72,11 @@ export function formatNotificationLine(event: ScheduleNotificationEvent): string
 	return `${tag} (${event.scheduleId}) ${event.name}：${event.message}`;
 }
 
+export const TIME_CONTEXT_VIEW_PREFIX = "[CURRENT_TIME_VIEW · 非用户消息]";
+
 export function buildTimeContextViewText(nowMs: number, timezone: string): string {
 	const local = formatZonedDateTime(nowMs, timezone);
-	return `[CURRENT_TIME_VIEW · 非用户消息] 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）`;
+	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）`;
 }
 
 export function buildScheduledRunPrompt(ctx: Omit<ScheduleDispatchContext, "prompt">): string {

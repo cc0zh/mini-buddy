@@ -246,6 +246,7 @@ export class Runtime {
 	private readonly activatedSessions = new Set<string>();
 	private readonly activeBySession = new Map<string, ActiveRunContext>();
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
+	private readonly foldedRefsBySession = new Map<string, Set<string>>();
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
@@ -3147,6 +3148,15 @@ export class Runtime {
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
 		if (contextStrategy) {
+			const sessionFoldedRefs =
+				run.triggerChainId === undefined
+					? (this.foldedRefsBySession.get(ctx.sessionId) ??
+						(() => {
+							const s = new Set<string>();
+							this.foldedRefsBySession.set(ctx.sessionId, s);
+							return s;
+						})())
+					: undefined;
 			attachContextHooks({
 				agent,
 				sessionId: ctx.sessionId,
@@ -3160,6 +3170,7 @@ export class Runtime {
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),
 				resolveMessageSource: (msg) => sourceByMessageObj.get(msg),
+				priorFoldedIds: sessionFoldedRefs,
 				getInjectedViewMessages: combinedViewProvider,
 				projectMessageForView: viewProjector,
 				// Keep scheduled trigger chains strictly isolated from the normal user session summary.
@@ -3181,6 +3192,16 @@ export class Runtime {
 				emit: (type, payload) => {
 					if (type === "context.compacted") {
 						ctx.progress.markPlanViewNeeded("after_compaction");
+						const covered =
+							typeof payload.coveredUpToMessageId === "number" ? payload.coveredUpToMessageId : undefined;
+						if (covered !== undefined && sessionFoldedRefs) {
+							for (const ref of sessionFoldedRefs) {
+								const match = /^msg:([1-9]\d*)$/.exec(ref);
+								if (match && Number(match[1]) <= covered) {
+									sessionFoldedRefs.delete(ref);
+								}
+							}
+						}
 					}
 					this.emit(ctx.sessionId, type, payload, ctx.runId);
 				},

@@ -6,7 +6,14 @@ import { parseSecretaryArgs, resolveChildConcurrencyCap } from "../src/dev/secre
 import { openRuntime } from "../src/runtime/index.ts";
 import { createSecretaryTools, SecretaryCoordinator } from "../src/secretary/index.ts";
 import { responsesGateway } from "./helpers/gateway.ts";
-import { getItems, getTurnOutputs, getUserTexts, isSecretaryReq, parseCalcValue } from "./helpers/requests.ts";
+import {
+	getItems,
+	getLastUserText,
+	getTurnOutputs,
+	getUserTexts,
+	isSecretaryReq,
+	parseCalcValue,
+} from "./helpers/requests.ts";
 import { makeTempDir } from "./helpers/resources.ts";
 import { sendCalls, sendText } from "./helpers/responses.ts";
 import { waitFor as waitForCondition } from "./helpers/wait.ts";
@@ -97,8 +104,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 
 		const gw = await startGateway(async (body, res, seq) => {
 			if (isSecretaryReq(body)) {
-				const users = getUserTexts(body);
-				const lastUser = users[users.length - 1] ?? "";
+				const lastUser = getLastUserText(body);
 				const outs = getTurnOutputs(body);
 				reqOrder.push(`S:${lastUser.slice(0, 18)}:${outs.length}`);
 
