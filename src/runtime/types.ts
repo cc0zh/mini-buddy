@@ -56,6 +56,7 @@ export type RuntimeEventType =
 	| "approval.decided"
 	| "approval.revoked"
 	| "approval.blocked"
+	| "approval.direct_delivered"
 	| "ask.expired"
 	| "tool.intent"
 	| "tool.started"

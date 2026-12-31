@@ -1454,6 +1454,45 @@ export class Runtime {
 		return this.store.getEventById(eventId);
 	}
 
+	hasDirectApprovalDelivered(sessionId: string, runId: string, askId: string): boolean {
+		this.assertOpen();
+		return this.store
+			.listEvents(sessionId, runId)
+			.some((e) => e.type === "approval.direct_delivered" && e.payload.askId === askId);
+	}
+
+	recordDirectApprovalDelivered(sessionId: string, runId: string, askId: string, sourceEventId: number): boolean {
+		this.assertWritable();
+		return this.store.transaction(() => {
+			if (
+				this.store
+					.listEvents(sessionId, runId)
+					.some((e) => e.type === "approval.direct_delivered" && e.payload.askId === askId)
+			) {
+				return false;
+			}
+			this.store.appendEvent(sessionId, "approval.direct_delivered", { askId, sourceEventId }, runId);
+			return true;
+		});
+	}
+
+	private assertSupersedesNoUnresolvedEffects(supersedes: readonly RunRef[]): void {
+		for (const sup of supersedes) {
+			const execs = this.store.listToolExecutions(sup.sessionId, sup.runId);
+			const unresolved = execs.find((e) => e.status === "intent" || e.status === "unknown");
+			if (unresolved) {
+				const err = new Error(
+					`APPROVAL_EXECUTION_STARTED: Cannot supersede run "${sup.runId}" because tool "${unresolved.toolName}" (${unresolved.toolCallId}) has unresolved status "${unresolved.status}".`,
+				) as Error & { code?: string; runId?: string; toolCallId?: string; execStatus?: string };
+				err.code = "APPROVAL_EXECUTION_STARTED";
+				err.runId = sup.runId;
+				err.toolCallId = unresolved.toolCallId;
+				err.execStatus = unresolved.status;
+				throw err;
+			}
+		}
+	}
+
 	async waitForRun(sessionId: string, runId: string): Promise<RunRecord | undefined> {
 		const live = this.activeByRun.get(runId);
 		if (live && live.sessionId === sessionId) {
@@ -1552,6 +1591,10 @@ export class Runtime {
 
 		const dependsOn = this.validateEdgeRefs(options.dependsOn, "dependsOn");
 		const supersedes = this.validateEdgeRefs(options.supersedes, "supersedes");
+		// Authoritative pre-commit check across ALL entry points (independent of whether pending_requests is empty).
+		if (supersedes.length > 0) {
+			this.assertSupersedesNoUnresolvedEffects(supersedes);
+		}
 		const depsPending =
 			dependsOn.length > 0 &&
 			(() => {

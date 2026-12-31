@@ -182,6 +182,40 @@ function validateOwnedRunRefs(
 	return { ok: true, refs: out };
 }
 
+function checkSupersedesNoUnresolvedEffects(
+	runtime: Runtime,
+	supersedes: readonly RunRef[],
+):
+	| { ok: true }
+	| {
+			ok: false;
+			status: "blocked_irreversible";
+			code: string;
+			sessionId: string;
+			runId: string;
+			toolCallId: string;
+			execStatus: string;
+			error: string;
+	  } {
+	for (const sup of supersedes) {
+		const execs = runtime.getToolExecutions(sup.sessionId, sup.runId);
+		const unresolved = execs.find((e) => e.status === "intent" || e.status === "unknown");
+		if (unresolved) {
+			return {
+				ok: false,
+				status: "blocked_irreversible",
+				code: "APPROVAL_EXECUTION_STARTED",
+				sessionId: sup.sessionId,
+				runId: sup.runId,
+				toolCallId: unresolved.toolCallId,
+				execStatus: unresolved.status,
+				error: `目标旧 Run "${sup.runId}" 存在未决执行（${unresolved.toolName}: ${unresolved.status}），不能静默替代或假装回滚。`,
+			};
+		}
+	}
+	return { ok: true };
+}
+
 function checkSupersedesBudget(
 	runtime: Runtime,
 	secretarySessionId: string,
@@ -494,6 +528,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				if (!depCheck.ok) return jsonResult(depCheck, true);
 				const supCheck = validateOwnedRunRefs(runtime, secretarySessionId, params.supersedes, "supersedes");
 				if (!supCheck.ok) return jsonResult(supCheck, true);
+				const effCheck = checkSupersedesNoUnresolvedEffects(runtime, supCheck.refs);
+				if (!effCheck.ok) return jsonResult(effCheck, true);
 				const readyCheck = checkDependsOnDispatchable(runtime, depCheck.refs);
 				if (!readyCheck.ok) return jsonResult(readyCheck, true);
 				const reworkCheck = checkSupersedesBudget(
@@ -1471,6 +1507,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				if (!depCheck.ok) return jsonResult(depCheck, true);
 				const supCheck = validateOwnedRunRefs(runtime, secretarySessionId, params.supersedes, "supersedes");
 				if (!supCheck.ok) return jsonResult(supCheck, true);
+				const effCheck = checkSupersedesNoUnresolvedEffects(runtime, supCheck.refs);
+				if (!effCheck.ok) return jsonResult(effCheck, true);
 				const readyCheck = checkDependsOnDispatchable(runtime, depCheck.refs);
 				if (!readyCheck.ok) return jsonResult(readyCheck, true);
 				const reworkCheck = checkSupersedesBudget(
@@ -1544,18 +1582,45 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 								expectedOutput: params.expectedOutput,
 							})
 						: params.message;
-				const submitted = runtime.submit(params.sessionId, briefText, {
-					runId: childRunId,
-					idempotent: true,
-					originMessageId: origin.originMessageId,
-					originRunId: origin.originRunId,
-					triggerChainId: origin.triggerChainId,
-					expectedOutput: params.expectedOutput,
-					sources: params.sources,
-					dependsOn: depCheck.refs,
-					supersedes: supCheck.refs,
-					inputKind: "user",
-				});
+				let submitted: ReturnType<Runtime["submit"]>;
+				try {
+					submitted = runtime.submit(params.sessionId, briefText, {
+						runId: childRunId,
+						idempotent: true,
+						originMessageId: origin.originMessageId,
+						originRunId: origin.originRunId,
+						triggerChainId: origin.triggerChainId,
+						expectedOutput: params.expectedOutput,
+						sources: params.sources,
+						dependsOn: depCheck.refs,
+						supersedes: supCheck.refs,
+						inputKind: "user",
+					});
+				} catch (err) {
+					const e = err as {
+						code?: string;
+						message?: string;
+						runId?: string;
+						toolCallId?: string;
+						execStatus?: string;
+					};
+					if (e?.code === "APPROVAL_EXECUTION_STARTED") {
+						return jsonResult(
+							{
+								ok: false,
+								status: "blocked_irreversible",
+								code: e.code,
+								sessionId: params.sessionId,
+								runId: e.runId,
+								toolCallId: e.toolCallId,
+								execStatus: e.execStatus,
+								error: e.message,
+							},
+							true,
+						);
+					}
+					throw err;
+				}
 				const queuedBehindActive = Boolean(activeRun && submitted.status === "queued");
 				if (supersededPendingApprovalIds.length > 0 && submitted.status === "queued") {
 					runtime.getPendingRequests(params.sessionId, true);

@@ -1436,20 +1436,38 @@ export class SecretaryCoordinator {
 								continue;
 							}
 							if (ev.type === "run.waiting_approval" && this.onDirectApproval) {
-								const handled = this.onDirectApproval({
-									parentSessionId: parentId,
-									childSessionId: child.id,
-									childRunId: childRun.id,
-									eventId: ev.id,
-									askId: req.id,
-									toolName: req.toolName,
-									toolCallId: req.toolCallId,
-									prompt: req.prompt,
-									...(req.argsSummary !== undefined ? { argsSummary: req.argsSummary } : {}),
-									...(req.resourceVersion !== undefined ? { resourceVersion: req.resourceVersion } : {}),
-									...(req.expiresAt !== undefined ? { expiresAt: req.expiresAt } : {}),
-								});
+								if (this.runtime.hasDirectApprovalDelivered(child.id, childRun.id, req.id)) {
+									summary.skippedStale.push({
+										parentSessionId: parentId,
+										childSessionId: child.id,
+										childRunId: childRun.id,
+										eventId: ev.id,
+										eventType: ev.type,
+										reason: "direct_already_delivered",
+									});
+									continue;
+								}
+								let handled = false;
+								try {
+									handled =
+										this.onDirectApproval({
+											parentSessionId: parentId,
+											childSessionId: child.id,
+											childRunId: childRun.id,
+											eventId: ev.id,
+											askId: req.id,
+											toolName: req.toolName,
+											toolCallId: req.toolCallId,
+											prompt: req.prompt,
+											...(req.argsSummary !== undefined ? { argsSummary: req.argsSummary } : {}),
+											...(req.resourceVersion !== undefined ? { resourceVersion: req.resourceVersion } : {}),
+											...(req.expiresAt !== undefined ? { expiresAt: req.expiresAt } : {}),
+										}) === true;
+								} catch {
+									handled = false;
+								}
 								if (handled) {
+									this.runtime.recordDirectApprovalDelivered(child.id, childRun.id, req.id, ev.id);
 									if (!summary.directApprovals) summary.directApprovals = [];
 									summary.directApprovals.push({
 										parentSessionId: parentId,
@@ -1458,6 +1476,26 @@ export class SecretaryCoordinator {
 										eventId: ev.id,
 										askId: req.id,
 										toolName: req.toolName,
+									});
+									continue;
+								}
+								// Callback declined or threw: re-read live state before falling back so we never
+								// double-notify an approval that was decided/revoked/expired during the callback.
+								const reqAfter = this.runtime.getPendingRequests(child.id, true).find((p) => p.id === req.id);
+								const runAfter = this.runtime.getRun(child.id, childRun.id);
+								if (
+									!reqAfter ||
+									reqAfter.status !== "pending" ||
+									!runAfter ||
+									runAfter.status !== "waiting_approval"
+								) {
+									summary.skippedStale.push({
+										parentSessionId: parentId,
+										childSessionId: child.id,
+										childRunId: childRun.id,
+										eventId: ev.id,
+										eventType: ev.type,
+										reason: reqAfter ? `request_${reqAfter.status}` : "request_missing",
 									});
 									continue;
 								}

@@ -478,22 +478,60 @@ describe("Secretary & Runtime bounded efficiency/correctness refactor", () => {
 		});
 		const sub = runtime.submit(w.id, "write d.md");
 		await waitFor(() => runtime.getPendingRequests(w.id, false).length === 1, "pending approval");
-		const d1 = coord.deliverPending(sec.id);
-		expect(d1.delivered).toHaveLength(0);
-		expect(directReceived).toHaveLength(1);
-		expect(secWakeups).toBe(0);
-
-		// If host consumer returns false (fallback), Secretary MUST be woken up (never silently lost).
+		// 1. If host consumer returns false (fallback), Secretary MUST be woken up (and NOT marked direct-delivered).
 		allowDirect = false;
-		const d2 = coord.deliverPending(sec.id);
-		expect(d2.delivered).toHaveLength(1);
+		const dFallback = coord.deliverPending(sec.id);
+		expect(dFallback.delivered).toHaveLength(1);
+		expect(directReceived).toHaveLength(0);
 		await runtime.waitForSessionIdle(sec.id);
 		expect(secWakeups).toBe(1);
-
-		// Direct approval decision still executes properly on the real Runtime.
-		runtime.decideApproval(w.id, directReceived[0]!.askId, { approved: true });
+		runtime.decideApproval(w.id, runtime.getPendingRequests(w.id, false)[0]!.id, { approved: true });
 		await runtime.waitForRun(w.id, sub.runId);
 		expect(fs.readFileSync(path.join(outDir, "d.md"), "utf8")).toBe("direct");
+
+		// 2. When host consumer returns true, skip Secretary wake-up and durably dedupe same askId.
+		allowDirect = true;
+		secWakeups = 0;
+		const w2 = runtime.createSession({
+			id: "w_appr_2",
+			role: "worker",
+			parentSessionId: sec.id,
+			model: fakeModel(),
+			authSource: "mock",
+			tools: [
+				{
+					tool: createFileWriteTool({ allowedWriteRoots: [outDir] }),
+					replay: "never",
+					requiresApproval: true,
+					describeApproval: describeFileWriteApproval,
+				},
+			],
+			streamFn: (_m, ctx) =>
+				ctx.messages.some((m) => m.role === "toolResult")
+					? streamMsg(asst([{ type: "text", text: "written 2" }]))
+					: streamMsg(
+							asst([
+								{
+									type: "toolCall",
+									id: "fw_direct_2",
+									name: "file_write",
+									arguments: { path: "d2.md", content: "direct2" },
+								},
+							]),
+						),
+		});
+		const sub2 = runtime.submit(w2.id, "write d2.md");
+		await waitFor(() => runtime.getPendingRequests(w2.id, false).length === 1, "pending approval 2");
+		const d1 = coord.deliverPending(sec.id);
+		expect(d1.delivered.filter((x) => x.eventType === "run.waiting_approval")).toHaveLength(0);
+		expect(directReceived).toHaveLength(1);
+		expect(secWakeups).toBe(0);
+		const dDup = coord.deliverPending(sec.id);
+		expect(dDup.directApprovals ?? []).toHaveLength(0);
+		expect(directReceived).toHaveLength(1);
+		runtime.decideApproval(w2.id, directReceived[0]!.askId, { approved: true });
+		await runtime.waitForRun(w2.id, sub2.runId);
+		expect(fs.readFileSync(path.join(outDir, "d2.md"), "utf8")).toBe("direct2");
 	});
 
 	it("keeps waiting_input questions intact under supersedes, blocks irreversible intent/unknown executions, and handles restart idempotently", async () => {
@@ -652,6 +690,195 @@ describe("Secretary & Runtime bounded efficiency/correctness refactor", () => {
 			expect(d.delivered.filter((x) => x.eventType === "run.waiting_approval")).toHaveLength(0);
 			expect(directAfterRestart).toContain(askU.id);
 			expect(secAfterRestart).toBe(0);
+		} finally {
+			await reopened.runtime.close();
+		}
+	});
+
+	it("isolates throwing onDirectApproval, dedupes confirmed direct approvals across rescan/restart, and blocks supersedes over unknown/intent even when pending is empty", async () => {
+		const dir = makeTempDir("mb-ref-r3-");
+		const dbPath = path.join(dir, "rt.sqlite");
+		const outDir = path.join(dir, "out");
+		fs.mkdirSync(outDir, { recursive: true });
+
+		let shouldThrow = true;
+		let directCalls = 0;
+		let secCalls = 0;
+
+		const { runtime } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			streamFn: () => streamMsg(asst([{ type: "text", text: "ok" }])),
+		});
+		let closed = false;
+		const closeOnce = async () => {
+			if (!closed) {
+				closed = true;
+				await runtime.close();
+			}
+		};
+		cleanups.push(closeOnce);
+
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasFileWrite: true, hasCalculate: false },
+			createWorkerBinding: () => ({ model: fakeModel(), authSource: "mock", tools: [] }),
+			secretaryBinding: {
+				model: fakeModel(),
+				authSource: "mock",
+				streamFn: () => {
+					secCalls++;
+					return streamMsg(asst([{ type: "text", text: "sec fallback ok" }]));
+				},
+			},
+			onDirectApproval: () => {
+				directCalls++;
+				if (shouldThrow) throw new Error("boom in direct approval UI");
+				return true;
+			},
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_r3" });
+
+		// Worker A enters waiting_approval; Worker B completes normally.
+		const wA = runtime.createSession({
+			id: "w_r3_a",
+			role: "worker",
+			parentSessionId: sec.id,
+			model: fakeModel(),
+			authSource: "mock",
+			tools: [
+				{
+					tool: createFileWriteTool({ allowedWriteRoots: [outDir] }),
+					replay: "never",
+					requiresApproval: true,
+					describeApproval: describeFileWriteApproval,
+				},
+			],
+			streamFn: () =>
+				streamMsg(
+					asst([
+						{
+							type: "toolCall",
+							id: "fw_r3_a",
+							name: "file_write",
+							arguments: { path: "a.md", content: "a" },
+						},
+					]),
+				),
+		});
+		const wB = runtime.createSession({
+			id: "w_r3_b",
+			role: "worker",
+			parentSessionId: sec.id,
+			model: fakeModel(),
+			authSource: "mock",
+			tools: [],
+			streamFn: () => streamMsg(asst([{ type: "text", text: "sibling done" }])),
+		});
+		runtime.submit(wA.id, "write a.md");
+		const rB = runtime.submit(wB.id, "sibling task");
+		await waitFor(() => runtime.getPendingRequests(wA.id, false).length === 1, "wA waiting_approval");
+		await runtime.waitForRun(wB.id, rB.runId);
+
+		// 1. Throwing onDirectApproval MUST NOT throw out of deliverPending; MUST fall back for wA AND deliver unrelated wB!
+		const dThrow = coord.deliverPending(sec.id);
+		expect(dThrow.delivered.some((d) => d.childSessionId === wA.id && d.eventType === "run.waiting_approval")).toBe(
+			true,
+		);
+		expect(dThrow.delivered.some((d) => d.childSessionId === wB.id && d.eventType === "run.completed")).toBe(true);
+		await runtime.waitForSessionIdle(sec.id);
+		expect(secCalls).toBeGreaterThanOrEqual(1);
+
+		// 2. Now succeed on a fresh pending approval -> rescan AND restart MUST NOT re-invoke onDirectApproval for same askId.
+		const wC = runtime.createSession({
+			id: "w_r3_c",
+			role: "worker",
+			parentSessionId: sec.id,
+			model: fakeModel(),
+			authSource: "mock",
+			tools: [
+				{
+					tool: createFileWriteTool({ allowedWriteRoots: [outDir] }),
+					replay: "never",
+					requiresApproval: true,
+					describeApproval: describeFileWriteApproval,
+				},
+			],
+			streamFn: () =>
+				streamMsg(
+					asst([
+						{
+							type: "toolCall",
+							id: "fw_r3_c",
+							name: "file_write",
+							arguments: { path: "c.md", content: "c" },
+						},
+					]),
+				),
+		});
+		runtime.submit(wC.id, "write c.md");
+		await waitFor(() => runtime.getPendingRequests(wC.id, false).length === 1, "wC waiting_approval");
+		const askC = runtime.getPendingRequests(wC.id, false)[0]!;
+		shouldThrow = false;
+		directCalls = 0;
+		const dOk1 = coord.deliverPending(sec.id);
+		expect(dOk1.directApprovals?.some((x) => x.askId === askC.id)).toBe(true);
+		expect(directCalls).toBe(1);
+		// Re-scan in same process -> must NOT re-invoke onDirectApproval.
+		const dOk2 = coord.deliverPending(sec.id);
+		expect(dOk2.directApprovals ?? []).toHaveLength(0);
+		expect(directCalls).toBe(1);
+
+		// Seed an `unknown` execution with ZERO pending requests (simulates post-crash consumed approval).
+		const db = runtime.getDatabase();
+		db.prepare(
+			"INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, input_kind, created_at, updated_at) VALUES (?, ?, 1, 'interrupted', 'crashed write', 1, 1, 5, 10, 0, 'user', 1, 1)",
+		).run("r_unk_nopend", wC.id);
+		db.prepare(
+			"INSERT INTO tool_executions (id, session_id, run_id, tool_call_id, tool_name, args_hash, replay_policy, retry_allowed, status, is_error, attempt, created_at, updated_at) VALUES (?, ?, ?, 'tc_unk_np', 'file_write', 'h2', 'never', 0, 'unknown', 0, 1, 1, 1)",
+		).run("tex_unk_np", wC.id, "r_unk_nopend");
+
+		await closeOnce();
+
+		// Reopen: (a) askC MUST still be pending & queryable, yet NOT re-delivered to onDirectApproval;
+		// (b) session_send(supersedes) AND session_create(supersedes) AND runtime.submit(supersedes) over r_unk_nopend MUST be blocked!
+		let restartDirectCalls = 0;
+		const reopened = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			streamFn: () => streamMsg(asst([{ type: "text", text: "ok" }])),
+		});
+		try {
+			const coord2 = new SecretaryCoordinator({
+				runtime: reopened.runtime,
+				capabilities: { hasFileRead: false, hasFileWrite: true, hasCalculate: false },
+				createWorkerBinding: () => ({ model: fakeModel(), authSource: "mock", tools: [] }),
+				onDirectApproval: () => {
+					restartDirectCalls++;
+					return true;
+				},
+			});
+			coord2.deliverPending(sec.id);
+			expect(reopened.runtime.getPendingRequests(wC.id, false).some((p) => p.id === askC.id)).toBe(true);
+			expect(restartDirectCalls).toBe(0);
+
+			// Direct Runtime.submit(supersedes) over unknown execution with ZERO pending MUST reject!
+			expect(() =>
+				reopened.runtime.submit(wC.id, "mask unknown", {
+					supersedes: [{ sessionId: wC.id, runId: "r_unk_nopend" }],
+				}),
+			).toThrow(/APPROVAL_EXECUTION_STARTED|unknown/);
+			expect(reopened.runtime.getToolExecution("r_unk_nopend", "tc_unk_np")?.status).toBe("unknown");
+
+			// Positive control: completed read/write run revised via supersedes MUST still succeed (preserving completed fact).
+			const rDone = reopened.runtime.submit(wB.id, "done task v1");
+			await reopened.runtime.waitForRun(wB.id, rDone.runId);
+			const rRev = reopened.runtime.submit(wB.id, "revise to v2", {
+				supersedes: [{ sessionId: wB.id, runId: rDone.runId }],
+			});
+			expect(rRev.runId).toBeTruthy();
 		} finally {
 			await reopened.runtime.close();
 		}
