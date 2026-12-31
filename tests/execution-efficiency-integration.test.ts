@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createReadOnlyFoldStrategy, type MessageSourceInfo } from "../src/context/index.ts";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import type { AgentMessage, StreamFn } from "../src/engine/index.ts";
-import { createWorkerBindingFactory, DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS } from "../src/host/secretary-host.ts";
+import { createWorkerBindingFactory } from "../src/host/secretary-host.ts";
 import { attachViewOnlyContextHook } from "../src/runtime/context-hook.ts";
 import { openRuntime, type RuntimeEvent } from "../src/runtime/index.ts";
 import { RunProgressGuard } from "../src/runtime/progress-guard.ts";
@@ -276,17 +276,40 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 		}
 	});
 
-	it("wires DesktopController PTC layered budget only when explicitly enabled and preserves legacy default-off shared pool", async () => {
+	it("keeps desktop PTC on the shared 24-call hard cap (blocks 25th before execution) and only enables layered budgets via explicit opt-in", async () => {
 		const userData = makeTmp("mb-dc-ptc-ud-");
 		const work = makeTmp("mb-dc-ptc-work-");
-		fs.writeFileSync(path.join(work, "item.txt"), "value=42", "utf8");
+		for (let i = 1; i <= 24; i++) {
+			fs.writeFileSync(path.join(work, `item${i}.txt`), `v=${i}`, "utf8");
+		}
+		const script24Inner = `
+			const ok = [];
+			const blocked = [];
+			for (let i = 1; i <= 24; i++) {
+				const r = await tools.file_read({ path: "item" + i + ".txt" });
+				if (r.ok) ok.push(i);
+				else blocked.push({ i, code: r.error && r.error.code });
+			}
+			return { okCount: ok.length, blocked };
+		`;
 
 		let spawnNext = false;
+		let run24InnerNext = false;
+		let capturedRunCodeSummary = "";
 		const server = await startLoopbackResponsesServer((body, _idx) => {
 			const isSecretary = Array.isArray(body?.tools) && body.tools.some((t: any) => t?.name === "session_create");
 			if (spawnNext && isSecretary) {
 				spawnNext = false;
-				return { toolCalls: [{ id: "sc_1", name: "session_create", args: { task: "read item.txt" } }] };
+				return { toolCalls: [{ id: "sc_1", name: "session_create", args: { task: "read items" } }] };
+			}
+			const isWorkerWithPtc = Array.isArray(body?.tools) && body.tools.some((t: any) => t?.name === "run_code");
+			if (run24InnerNext && isWorkerWithPtc) {
+				run24InnerNext = false;
+				return { toolCalls: [{ id: "rc_shared_24", name: "run_code", args: { code: script24Inner } }] };
+			}
+			const lastText = JSON.stringify(body?.input ?? []);
+			if (lastText.includes("rc_shared_24")) {
+				capturedRunCodeSummary = lastText;
 			}
 			return { text: "worker_spawned done" };
 		});
@@ -302,7 +325,7 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 			});
 			expect(saved.ok).toBe(true);
 
-			// Default OFF: codeExecutionEnabled is false and runs persist max_nested_tool_calls = NULL.
+			// Default OFF: codeExecutionEnabled is false, max_nested_tool_calls = NULL.
 			const hostOff = (ctrl as any).host;
 			spawnNext = true;
 			hostOff.runtime.submit(hostOff.secretary.id, "check item.txt");
@@ -316,11 +339,12 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 			const rOff = hostOff.runtime.getLatestRun(wOff.id)!;
 			expect(rOff.maxNestedToolCalls).toBeUndefined();
 
-			// Explicitly enable PTC on desktop: backend opts into DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS (24).
+			// Only enabling PTC on desktop MUST keep the legacy shared 24-call hard cap (no silent budget expansion).
 			const onRes = await ctrl.setCodeExecutionEnabled(true);
 			expect(onRes.ok).toBe(true);
 			const hostOn = (ctrl as any).host;
 			spawnNext = true;
+			run24InnerNext = true;
 			hostOn.runtime.submit(hostOn.secretary.id, "check item.txt with ptc");
 			await hostOn.runtime.waitForSessionIdle(hostOn.secretary.id);
 			const rSecOn = hostOn.runtime.getLatestRun(hostOn.secretary.id);
@@ -330,11 +354,133 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 			const wOn = workersOn.find((w: { id: string }) => w.id !== wOff.id)!;
 			await hostOn.runtime.waitForSessionIdle(wOn.id);
 			const rOn = hostOn.runtime.getLatestRun(wOn.id)!;
-			expect(DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS).toBe(24);
-			expect(rOn.maxNestedToolCalls).toBe(24);
+			expect(rOn.maxNestedToolCalls).toBeUndefined();
+			expect(rOn.toolCallsUsed).toBe(24);
+			const subExecs = hostOn.runtime
+				.getToolExecutions(wOn.id, rOn.id)
+				.filter((e: { toolCallId: string }) => e.toolCallId.includes(":sub:"));
+			const completedSubs = subExecs.filter((e: { status: string }) => e.status === "completed");
+			const blockedSubs = subExecs.filter((e: { status: string }) => e.status === "blocked");
+			expect(completedSubs).toHaveLength(23);
+			expect(blockedSubs).toHaveLength(1);
+			expect(capturedRunCodeSummary).toContain("LIMIT_REACHED");
 		} finally {
 			await ctrl.dispose();
 			await server.close();
+		}
+
+		// Explicit API opt-in layered mode: maxToolCalls=4, maxNestedToolCalls=10 are enforced separately.
+		const layeredDb = path.join(makeTmp("mb-optin-layered-"), "r.sqlite");
+		const script11Inner = `
+			const ok = [];
+			const blocked = [];
+			for (let i = 1; i <= 11; i++) {
+				const r = await tools.file_read({ path: "item" + i + ".txt" });
+				if (r.ok) ok.push(i);
+				else blocked.push({ i, code: r.error && r.error.code });
+			}
+			return { okCount: ok.length, blocked };
+		`;
+		let lStep = 0;
+		let layeredResultText = "";
+		let layeredSecondResultText = "";
+		const layeredRT = openRuntime({
+			dbPath: layeredDb,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			streamFn: (_model, ctx) => {
+				lStep++;
+				if (lStep === 1) {
+					return streamFromMessage(
+						asstMsg(
+							[{ type: "toolCall", id: "rc_sep", name: "run_code", arguments: { code: script11Inner } }],
+							"toolUse",
+						),
+					);
+				}
+				if (lStep === 2) {
+					layeredResultText = extractText(ctx.messages.at(-1));
+					return streamFromMessage(
+						asstMsg(
+							[
+								{
+									type: "toolCall",
+									id: "rc_sep_2",
+									name: "run_code",
+									arguments: { code: 'return await tools.file_read({ path: "item1.txt" });' },
+								},
+							],
+							"toolUse",
+						),
+					);
+				}
+				layeredSecondResultText = extractText(ctx.messages.at(-1));
+				return streamFromMessage(asstMsg([{ type: "text", text: "layered ok" }]));
+			},
+		});
+		try {
+			const factory = createWorkerBindingFactory({
+				allowDirs: [work],
+				allowWriteDirs: [],
+				enableCalculate: false,
+				enableWeb: false,
+				enableRunCode: true,
+				enableSubagent: false,
+				allowDomains: [],
+				skillCatalog: [],
+				model: fakeModel(),
+				authSource: "mock",
+				maxTurns: 4,
+				maxToolCalls: 4,
+				maxNestedToolCalls: 10,
+			});
+			layeredRT.runtime.createSession({ id: "w_lay", role: "worker", ...factory() });
+			const sub = layeredRT.runtime.submit("w_lay", "read 11 with cap 10");
+			await layeredRT.runtime.waitForSessionIdle("w_lay");
+			const rLay = layeredRT.runtime.getRun("w_lay", sub.runId)!;
+			expect(rLay.maxNestedToolCalls).toBe(10);
+			expect(rLay.toolCallsUsed).toBe(2);
+			expect(rLay.executionFacts?.nestedToolCallsUsed).toBe(10);
+			expect(layeredResultText).toContain("TOOL_CALL_LIMIT");
+			expect(layeredSecondResultText).toContain("NESTED_LIMIT_REACHED");
+
+			// Seed one legacy shared Run (NULL) and one explicit layered Run (10) in SQLite to prove reopen preserves each.
+			const db = layeredRT.runtime.getDatabase();
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, max_nested_tool_calls, cancel_requested, input_kind, created_at, updated_at) VALUES (?, ?, 1, 'queued', 'legacy shared', 0, 0, 4, 24, NULL, 0, 'user', 1, 1)",
+			).run("r_persisted_shared", "w_lay");
+			db.prepare(
+				"INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, max_nested_tool_calls, cancel_requested, input_kind, created_at, updated_at) VALUES (?, ?, 1, 'queued', 'explicit layered', 0, 0, 4, 4, 10, 0, 'user', 2, 2)",
+			).run("r_persisted_layered", "w_lay");
+		} finally {
+			await layeredRT.runtime.close();
+		}
+
+		// Reopen with opposite binding defaults: persisted per-run values MUST win and never drift.
+		const reopenedLayered = openRuntime({
+			dbPath: layeredDb,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			defaultLimits: { maxTurns: 4, maxToolCalls: 4, maxNestedToolCalls: 50 },
+		});
+		try {
+			expect(reopenedLayered.runtime.getRun("w_lay", "r_persisted_shared")?.maxNestedToolCalls).toBeUndefined();
+			expect(reopenedLayered.runtime.getRun("w_lay", "r_persisted_layered")?.maxNestedToolCalls).toBe(10);
+		} finally {
+			await reopenedLayered.runtime.close();
+		}
+
+		const reopenedShared = openRuntime({
+			dbPath: layeredDb,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			defaultLimits: { maxTurns: 4, maxToolCalls: 24 },
+		});
+		try {
+			expect(reopenedShared.runtime.getRun("w_lay", "r_persisted_shared")?.maxNestedToolCalls).toBeUndefined();
+			expect(reopenedShared.runtime.getRun("w_lay", "r_persisted_layered")?.maxNestedToolCalls).toBe(10);
+		} finally {
+			await reopenedShared.runtime.close();
 		}
 	});
 
@@ -413,57 +559,165 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 		const dir = makeTmp("mb-ref-guard-");
 		const dbPath = path.join(dir, "ref.sqlite");
 
-		// 1. Unit check on RunProgressGuard: varying msg: IDs still warn on 2nd and stop on 3rd; valid call resets & clears stale ref error.
-		const guard = new RunProgressGuard();
-		const errRes = (toolName: string, id: string, code: string) => ({
+		const scopeResolver = (toolName: string, args: unknown) => {
+			if (toolName === "history_read") return { container: "self" };
+			if (toolName === "session_read" && args && typeof args === "object") {
+				const o = args as { sessionId?: unknown; runId?: unknown };
+				if (typeof o.sessionId === "string" && o.sessionId) {
+					return typeof o.runId === "string" && o.runId
+						? { container: `session:${o.sessionId}`, runId: o.runId }
+						: { container: `session:${o.sessionId}` };
+				}
+			}
+			return undefined;
+		};
+		const errRes = (
+			toolName: string,
+			id: string,
+			code: string,
+			availableRefs?: Array<{ ref: string; runId?: string }>,
+		) => ({
 			role: "toolResult" as const,
 			toolCallId: id,
 			toolName,
 			content: [{ type: "text" as const, text: `Error (${code}): missing` }],
-			details: { ok: false, code },
+			details: { ok: false, code, ...(availableRefs ? { availableRefs } : {}) },
 			isError: true,
 			timestamp: Date.now(),
 		});
-		expect(
-			guard.recordToolResult(
-				errRes("session_read", "c1", "NOT_FOUND_OR_DENIED"),
-				{ sessionId: "w1", resultRef: "msg:901" },
-				"safe",
-			).kind,
-		).toBe("none");
-		const warn2 = guard.recordToolResult(
-			errRes("session_read", "c2", "NOT_FOUND_OR_DENIED"),
-			{ sessionId: "w1", resultRef: "msg:902" },
-			"safe",
-		);
-		expect(warn2.kind).toBe("warning");
-		expect(guard.shouldStopNoProgress()).toBe(false);
+		const okRes = (toolName: string, id: string, details: any) => ({
+			role: "toolResult" as const,
+			toolCallId: id,
+			toolName,
+			content: [{ type: "text" as const, text: '{"ok":true}' }],
+			details,
+			isError: false,
+			timestamp: Date.now(),
+		});
 
-		// Positive control: recovery call resets streak and clears prior invalid-ref gap.
-		guard.recordToolResult(
-			{
-				role: "toolResult",
-				toolCallId: "c_ok",
-				toolName: "session_read",
-				content: [{ type: "text", text: '{"ok":true}' }],
-				isError: false,
-				timestamp: Date.now(),
-			},
-			{ sessionId: "w1" },
+		// 1a. Three different Workers (A, B, C) each hitting NOT_FOUND_OR_DENIED once MUST NOT trip no_progress.
+		const guardCross = new RunProgressGuard(undefined, { resolveRefScope: scopeResolver });
+		for (const wid of ["wA", "wB", "wC"]) {
+			expect(
+				guardCross.recordToolResult(
+					errRes("session_read", `err_${wid}`, "NOT_FOUND_OR_DENIED", [
+						{ ref: `msg:${wid}_1`, runId: `r_${wid}` },
+					]),
+					{ sessionId: wid, resultRef: "msg:999" },
+					"safe",
+				).kind,
+			).toBe("none");
+		}
+		expect(guardCross.shouldStopNoProgress()).toBe(false);
+
+		// 1b. Reading unrelated Worker B/C overview, wA overview, or wA unrelated runId=r2 MUST NOT clear wA/r1's gap.
+		const guardIso = new RunProgressGuard(undefined, { resolveRefScope: scopeResolver });
+		guardIso.recordToolResult(
+			errRes("session_read", "a1", "NOT_FOUND_OR_DENIED", [{ ref: "msg:42", runId: "r1" }]),
+			{ sessionId: "wA", runId: "r1", resultRef: "msg:901" },
 			"safe",
 		);
-		const recoveredFacts = guard.buildFacts({
+		guardIso.recordToolResult(
+			okRes("session_read", "b_ov", { ok: true, mode: "overview", sessionId: "wB" }),
+			{ sessionId: "wB" },
+			"safe",
+		);
+		guardIso.recordToolResult(
+			okRes("session_read", "a_ov", { ok: true, mode: "overview", sessionId: "wA" }),
+			{ sessionId: "wA" },
+			"safe",
+		);
+		guardIso.recordToolResult(
+			okRes("session_read", "a_r2", { ok: true, mode: "recall", sessionId: "wA", runId: "r2", ref: "msg:88" }),
+			{ sessionId: "wA", runId: "r2", resultRef: "msg:88" },
+			"safe",
+		);
+		const stillOpen = guardIso.buildFacts({
+			stopCause: "stop",
+			inputKind: "user",
+			finalText: "done?",
+			providerRequestsUsed: 1,
+		});
+		expect(stillOpen.deliverable).toBe(false);
+		expect(stillOpen.unresolvedFailedTools.length).toBe(1);
+		expect(stillOpen.openGaps.length).toBeGreaterThan(0);
+
+		// Legitimate recovery: reading a valid ref belonging to wA/r1 (even with omitted runId) clears ONLY wA/r1's gap.
+		guardIso.recordToolResult(
+			okRes("session_read", "a_ok", { ok: true, mode: "recall", sessionId: "wA", runId: "r1", ref: "msg:42" }),
+			{ sessionId: "wA", resultRef: "msg:42" },
+			"safe",
+		);
+		const recoveredFacts = guardIso.buildFacts({
 			stopCause: "stop",
 			inputKind: "user",
 			finalText: "done",
-			providerRequestsUsed: 1,
+			providerRequestsUsed: 2,
 		});
 		expect(recoveredFacts.outcome).toBe("ready_for_review");
 		expect(recoveredFacts.deliverable).toBe(true);
 		expect(recoveredFacts.unresolvedFailedTools).toEqual([]);
 
-		// 3 consecutive guessed refs -> stops cleanly instead of burning 7+ turns.
-		const guardStop = new RunProgressGuard();
+		// 1c. Interleaved same-target guessing warns on 2nd and stops on 3rd without polluting other targets.
+		const guardInterleaved = new RunProgressGuard(undefined, { resolveRefScope: scopeResolver });
+		expect(
+			guardInterleaved.recordToolResult(
+				errRes("session_read", "i1", "NOT_FOUND_OR_DENIED"),
+				{ sessionId: "wA", runId: "r1", resultRef: "msg:901" },
+				"safe",
+			).kind,
+		).toBe("none");
+		expect(
+			guardInterleaved.recordToolResult(
+				errRes("session_read", "ib", "NOT_FOUND_OR_DENIED"),
+				{ sessionId: "wB", runId: "r9", resultRef: "msg:777" },
+				"safe",
+			).kind,
+		).toBe("none");
+		expect(
+			guardInterleaved.recordToolResult(
+				errRes("session_read", "i2", "NOT_FOUND_OR_DENIED"),
+				{ sessionId: "wA", runId: "r1", resultRef: "msg:902" },
+				"safe",
+			).kind,
+		).toBe("warning");
+		expect(guardInterleaved.shouldStopNoProgress()).toBe(false);
+		expect(
+			guardInterleaved.recordToolResult(
+				errRes("session_read", "i3", "NOT_FOUND_OR_DENIED"),
+				{ sessionId: "wA", runId: "r1", resultRef: "msg:903" },
+				"safe",
+			).kind,
+		).toBe("warning");
+		expect(guardInterleaved.shouldStopNoProgress()).toBe(true);
+
+		// 1d. history_read unrelated older doc page MUST NOT clear a missing-ref gap; suggested valid ref DOES; 3 guesses stop.
+		const guardHist = new RunProgressGuard(undefined, { resolveRefScope: scopeResolver });
+		guardHist.recordToolResult(
+			errRes("history_read", "hg1", "NOT_FOUND_OR_DENIED", [{ ref: "msg:42" }]),
+			{ ref: "msg:999" },
+			"safe",
+		);
+		guardHist.recordToolResult(
+			okRes("history_read", "hg_other", { ok: true, mode: "page", ref: "msg:10" }),
+			{ ref: "msg:10" },
+			"safe",
+		);
+		expect(
+			guardHist.buildFacts({ stopCause: "stop", inputKind: "user", finalText: "x", providerRequestsUsed: 1 })
+				.deliverable,
+		).toBe(false);
+		guardHist.recordToolResult(
+			okRes("history_read", "hg_fix", { ok: true, mode: "page", ref: "msg:42" }),
+			{ ref: "msg:42" },
+			"safe",
+		);
+		expect(
+			guardHist.buildFacts({ stopCause: "stop", inputKind: "user", finalText: "x", providerRequestsUsed: 2 })
+				.deliverable,
+		).toBe(true);
+
+		const guardStop = new RunProgressGuard(undefined, { resolveRefScope: scopeResolver });
 		expect(
 			guardStop.recordToolResult(errRes("history_read", "h1", "INVALID_REF"), { ref: "bad-1" }, "safe").kind,
 		).toBe("none");
@@ -693,6 +947,163 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 					(n) => n.includes("CHILD_SESSION_BATCH_UPDATE") && n.includes(rA.runId) && n.includes(rB.runId),
 				),
 			).toBe(true);
+		} finally {
+			await runtime.close();
+		}
+	});
+
+	it("enforces target-scoped session_read ref errors end-to-end through real Runtime & SecretaryCoordinator", async () => {
+		const dbPath = path.join(makeTmp("mb-sec-scope-"), "r.sqlite");
+		let scenario: "abc" | "b_overview_no_clear" | "a_valid_ref_clears" = "abc";
+		let step = 0;
+		let wARef = "";
+		let rAId = "";
+		const secStream: StreamFn = () => {
+			step++;
+			if (scenario === "abc") {
+				if (step === 1) {
+					return streamFromMessage(
+						asstMsg(
+							[
+								{
+									type: "toolCall",
+									id: "sr_a",
+									name: "session_read",
+									arguments: { sessionId: "w_scope_a", resultRef: "msg:999991" },
+								},
+								{
+									type: "toolCall",
+									id: "sr_b",
+									name: "session_read",
+									arguments: { sessionId: "w_scope_b", resultRef: "msg:999992" },
+								},
+								{
+									type: "toolCall",
+									id: "sr_c",
+									name: "session_read",
+									arguments: { sessionId: "w_scope_c", resultRef: "msg:999993" },
+								},
+							],
+							"toolUse",
+						),
+					);
+				}
+				return streamFromMessage(asstMsg([{ type: "text", text: "abc checked" }]));
+			}
+			if (scenario === "b_overview_no_clear") {
+				if (step === 1) {
+					return streamFromMessage(
+						asstMsg(
+							[
+								{
+									type: "toolCall",
+									id: "sr_a_err",
+									name: "session_read",
+									arguments: { sessionId: "w_scope_a", runId: rAId, resultRef: "msg:999994" },
+								},
+							],
+							"toolUse",
+						),
+					);
+				}
+				if (step === 2) {
+					return streamFromMessage(
+						asstMsg(
+							[{ type: "toolCall", id: "sr_b_ov", name: "session_read", arguments: { sessionId: "w_scope_b" } }],
+							"toolUse",
+						),
+					);
+				}
+				return streamFromMessage(asstMsg([{ type: "text", text: "only read b" }]));
+			}
+			if (step === 1) {
+				return streamFromMessage(
+					asstMsg(
+						[
+							{
+								type: "toolCall",
+								id: "sr_a_bad",
+								name: "session_read",
+								arguments: { sessionId: "w_scope_a", runId: rAId, resultRef: "msg:999995" },
+							},
+						],
+						"toolUse",
+					),
+				);
+			}
+			if (step === 2) {
+				return streamFromMessage(
+					asstMsg(
+						[
+							{
+								type: "toolCall",
+								id: "sr_a_good",
+								name: "session_read",
+								arguments: { sessionId: "w_scope_a", runId: rAId, resultRef: wARef },
+							},
+						],
+						"toolUse",
+					),
+				);
+			}
+			return streamFromMessage(asstMsg([{ type: "text", text: "recovered a" }]));
+		};
+		const { runtime } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			defaultAuthSource: "mock",
+			streamFn: () => streamFromMessage(asstMsg([{ type: "text", text: "worker ok" }])),
+		});
+		try {
+			const coordinator = new SecretaryCoordinator({
+				runtime,
+				capabilities: { hasFileRead: false, hasCalculate: false },
+				createWorkerBinding: () => ({
+					tools: [],
+					model: fakeModel(),
+					authSource: "mock",
+					streamFn: () => streamFromMessage(asstMsg([{ type: "text", text: "worker evidence" }])),
+				}),
+				secretaryBinding: { model: fakeModel(), authSource: "mock", streamFn: secStream },
+			});
+			const sec = coordinator.ensureSecretarySession({ id: "sec_scope" });
+			for (const id of ["w_scope_a", "w_scope_b", "w_scope_c"]) {
+				runtime.createSession({ id, role: "worker", parentSessionId: sec.id });
+				const sub = runtime.submit(id, `work ${id}`);
+				await runtime.waitForSessionIdle(id);
+				if (id === "w_scope_a") rAId = sub.runId;
+			}
+			wARef = runtime.getRunOutputRef("w_scope_a", rAId)!.ref;
+
+			// 1. A/B/C each fail once -> completed without false no_progress stop.
+			scenario = "abc";
+			step = 0;
+			const rAbc = runtime.submit(sec.id, "check abc");
+			await runtime.waitForSessionIdle(sec.id);
+			const abcRun = runtime.getRun(sec.id, rAbc.runId)!;
+			expect(abcRun.status).toBe("completed");
+			expect(abcRun.errorSummary).toBeUndefined();
+
+			// 2. A fails, then reading unrelated B overview -> A's gap remains open and deliverable=false.
+			scenario = "b_overview_no_clear";
+			step = 0;
+			const rB = runtime.submit(sec.id, "bad a then read b");
+			await runtime.waitForSessionIdle(sec.id);
+			const bRun = runtime.getRun(sec.id, rB.runId)!;
+			expect(bRun.outcome).toBe("partial");
+			expect(bRun.executionFacts?.deliverable).toBe(false);
+			expect(bRun.executionFacts?.unresolvedFailedTools.length).toBeGreaterThan(0);
+			expect(bRun.executionFacts?.openGaps.length).toBeGreaterThan(0);
+
+			// 3. A fails, then reading A's valid outputRef -> gap clears cleanly and deliverable=true.
+			scenario = "a_valid_ref_clears";
+			step = 0;
+			const rOk = runtime.submit(sec.id, "bad a then read valid a");
+			await runtime.waitForSessionIdle(sec.id);
+			const okRun = runtime.getRun(sec.id, rOk.runId)!;
+			expect(okRun.outcome).toBe("ready_for_review");
+			expect(okRun.executionFacts?.deliverable).toBe(true);
+			expect(okRun.executionFacts?.unresolvedFailedTools).toEqual([]);
 		} finally {
 			await runtime.close();
 		}

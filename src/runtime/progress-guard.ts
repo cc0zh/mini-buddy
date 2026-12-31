@@ -48,6 +48,38 @@ function isMetaTool(toolName: string): boolean {
 }
 
 export type RecoveryKeyResolver = (toolName: string, args: unknown) => string | undefined;
+export interface RefLookupScope {
+	container: string;
+	runId?: string;
+}
+export type RefLookupScopeResolver = (toolName: string, args: unknown, details?: unknown) => RefLookupScope | undefined;
+
+interface TrackedRefError {
+	targetKey: string;
+	toolName: string;
+	container: string;
+	runId?: string;
+	suggestedRefs: Set<string>;
+	streakKey: string;
+}
+
+function extractSuggestedRefs(details: unknown): Set<string> {
+	const out = new Set<string>();
+	if (!details || typeof details !== "object") return out;
+	const arr = (details as { availableRefs?: unknown }).availableRefs;
+	if (!Array.isArray(arr)) return out;
+	for (const item of arr) {
+		if (item && typeof item === "object" && typeof (item as { ref?: unknown }).ref === "string") {
+			const ref = (item as { ref: string }).ref.trim();
+			if (ref.length > 0) out.add(ref);
+		}
+	}
+	return out;
+}
+
+function makeRefStreakKey(toolName: string, scope: RefLookupScope): string {
+	return scope.runId ? `${toolName}\0${scope.container}\0run:${scope.runId}` : `${toolName}\0${scope.container}\0any`;
+}
 
 /**
  * Derive a deterministic operation identity for gap tracking & resolution:
@@ -191,6 +223,7 @@ interface CallHistoryStats {
 export class RunProgressGuard {
 	private readonly policy: ResolvedProgressPolicy;
 	private readonly resolveRecoveryKey?: RecoveryKeyResolver;
+	private readonly resolveRefScope?: RefLookupScopeResolver;
 	private readonly formatText?: (raw: string, maxChars: number) => string;
 	private readonly callStats = new Map<string, CallHistoryStats>();
 	/** Map from stable operation identity (or tool-declared recovery key) -> redacted label. */
@@ -198,7 +231,7 @@ export class RunProgressGuard {
 	private readonly unresolvedTruncatedTargets = new Map<string, string>();
 	private readonly unknownToolIds = new Set<string>();
 	private readonly refLookupErrorStreaks = new Map<string, number>();
-	private readonly refErrorTargetKeys = new Map<string, Set<string>>();
+	private readonly trackedRefErrors = new Map<string, TrackedRefError>();
 
 	private completedToolCount = 0;
 	private failedToolCount = 0;
@@ -220,10 +253,15 @@ export class RunProgressGuard {
 
 	constructor(
 		policy?: ProgressPolicy,
-		opts?: { resolveRecoveryKey?: RecoveryKeyResolver; formatText?: (raw: string, maxChars: number) => string },
+		opts?: {
+			resolveRecoveryKey?: RecoveryKeyResolver;
+			resolveRefScope?: RefLookupScopeResolver;
+			formatText?: (raw: string, maxChars: number) => string;
+		},
 	) {
 		this.policy = resolveProgressPolicy(policy);
 		this.resolveRecoveryKey = opts?.resolveRecoveryKey;
+		this.resolveRefScope = opts?.resolveRefScope;
 		this.formatText = opts?.formatText;
 	}
 
@@ -429,14 +467,36 @@ export class RunProgressGuard {
 				this.completedToolCount++;
 				this.activeErrorTargets.delete(target.key);
 				this.unresolvedTruncatedTargets.delete(target.key);
-				// A successful call on the same tool resolves prior invalid-ref guessing streaks and stale ref errors.
-				this.refLookupErrorStreaks.delete(toolName);
-				const priorRefKeys = this.refErrorTargetKeys.get(toolName);
-				if (priorRefKeys) {
-					for (const k of priorRefKeys) {
-						this.activeErrorTargets.delete(k);
+				// Resolve a prior invalid-ref gap ONLY on a real valid ref recall covering that exact
+				// tool/container/run (never from an unrelated overview, other Worker, other Run, or unrelated doc).
+				const det =
+					tr.details && typeof tr.details === "object" ? (tr.details as Record<string, unknown>) : undefined;
+				const isOverview = det?.mode === "overview";
+				const recalledRef = typeof det?.ref === "string" && det.ref.trim().length > 0 ? det.ref.trim() : undefined;
+				const recalledRunId =
+					typeof det?.runId === "string" && det.runId.trim().length > 0 ? det.runId.trim() : undefined;
+				if (recalledRef && !isOverview) {
+					const successScope = this.resolveRefScope?.(toolName, args, tr.details);
+					if (successScope) {
+						for (const [errKey, entry] of this.trackedRefErrors) {
+							if (entry.toolName !== toolName) continue;
+							if (entry.container !== successScope.container) continue;
+							if (entry.runId !== undefined && recalledRunId !== entry.runId) continue;
+							const covered =
+								(entry.suggestedRefs.size > 0 && entry.suggestedRefs.has(recalledRef)) ||
+								(entry.runId !== undefined && recalledRunId === entry.runId);
+							if (!covered) continue;
+							this.activeErrorTargets.delete(entry.targetKey);
+							this.trackedRefErrors.delete(errKey);
+							this.refLookupErrorStreaks.delete(entry.streakKey);
+						}
+						this.refLookupErrorStreaks.delete(makeRefStreakKey(toolName, successScope));
+						if (recalledRunId) {
+							this.refLookupErrorStreaks.delete(
+								makeRefStreakKey(toolName, { container: successScope.container, runId: recalledRunId }),
+							);
+						}
 					}
-					this.refErrorTargetKeys.delete(toolName);
 				}
 			}
 			// A successful non-safe mutation (write/patch/side-effect) changes world state,
@@ -449,26 +509,41 @@ export class RunProgressGuard {
 			this.activeErrorTargets.set(target.key, target.label);
 		}
 
-		// Detect repeated invalid/missing reference lookups on the same tool even when guessed args differ.
+		// Detect repeated invalid/missing reference lookups scoped to the same tool + target container/run.
 		if (!meta && isErr && code && REF_LOOKUP_ERROR_CODES.has(code)) {
-			const nextCount = (this.refLookupErrorStreaks.get(toolName) ?? 0) + 1;
-			this.refLookupErrorStreaks.set(toolName, nextCount);
-			const trackedKeys = this.refErrorTargetKeys.get(toolName) ?? new Set<string>();
-			trackedKeys.add(target.key);
-			this.refErrorTargetKeys.set(toolName, trackedKeys);
-			if (!opts?.silent && nextCount >= this.policy.maxRepeatedErrors) {
-				this.progressInterventions++;
-				this.forceStopNoProgress = true;
-				const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors with varying arguments. Stop guessing references; stopping to avoid wasted turns.`;
-				this.addFeedback(msg);
-				return { kind: "warning", message: msg };
-			}
-			const warnThreshold = Math.max(2, this.policy.maxRepeatedErrors - 1);
-			if (!opts?.silent && nextCount === warnThreshold) {
-				this.progressInterventions++;
-				const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors. Stop guessing msg: IDs; use availableRefs from the error response or call without resultRef to list valid entries.`;
-				this.addFeedback(msg);
-				return { kind: "warning", message: msg };
+			const scope = this.resolveRefScope?.(toolName, args, tr.details);
+			if (scope) {
+				const streakKey = makeRefStreakKey(toolName, scope);
+				const nextCount = (this.refLookupErrorStreaks.get(streakKey) ?? 0) + 1;
+				this.refLookupErrorStreaks.set(streakKey, nextCount);
+				const suggestedRefs = extractSuggestedRefs(tr.details);
+				const existing = this.trackedRefErrors.get(target.key);
+				if (existing) {
+					for (const r of suggestedRefs) existing.suggestedRefs.add(r);
+				} else {
+					this.trackedRefErrors.set(target.key, {
+						targetKey: target.key,
+						toolName,
+						container: scope.container,
+						...(scope.runId ? { runId: scope.runId } : {}),
+						suggestedRefs,
+						streakKey,
+					});
+				}
+				if (!opts?.silent && nextCount >= this.policy.maxRepeatedErrors) {
+					this.progressInterventions++;
+					this.forceStopNoProgress = true;
+					const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors on the same target (${scope.container}${scope.runId ? `/${scope.runId}` : ""}). Stopping to avoid wasted turns.`;
+					this.addFeedback(msg);
+					return { kind: "warning", message: msg };
+				}
+				const warnThreshold = Math.max(2, this.policy.maxRepeatedErrors - 1);
+				if (!opts?.silent && nextCount === warnThreshold) {
+					this.progressInterventions++;
+					const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors on the same target. Stop guessing msg: IDs; use availableRefs from the error response.`;
+					this.addFeedback(msg);
+					return { kind: "warning", message: msg };
+				}
 			}
 		}
 

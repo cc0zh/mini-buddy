@@ -354,6 +354,7 @@ export function createHistoryReadTool(options: {
 
 	return {
 		replay: "safe",
+		getRefLookupScope: () => ({ container: "self" }),
 		tool: {
 			name: HISTORY_READ_TOOL_NAME,
 			label: "Read Own History Result",

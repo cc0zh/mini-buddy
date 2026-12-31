@@ -639,7 +639,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		runId: opt(str({ minLength: 1 })),
 		includeAllRuns: opt(
 			union([lit(true), lit(false)], {
-				description: "默认仅展开最新或指定 runId，旧 Run 摘要入 otherRuns；设 true 展开全部",
+				description: "展开全部历史 Run",
 			}),
 		),
 		includeMessages: opt(union([lit(true), lit(false)])),
@@ -647,10 +647,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		mode: opt(union([lit("page"), lit("outline")])),
 		offset: opt(int({ minimum: 0 })),
 		maxChars: opt(int({ minimum: 1, maximum: 12_000 })),
-		knownVersion: opt(
-			str({ minLength: 1, maxLength: 64, description: "上次回读的 contentVersion，未变时低成本返回 unchanged" }),
-		),
-		forceReread: opt(union([lit(true), lit(false)], { description: "设 true 强制回读原文，跳过未变复用" })),
+		knownVersion: opt(str({ minLength: 1, maxLength: 64, description: "上次 contentVersion" })),
+		forceReread: opt(union([lit(true), lit(false)], { description: "强制重读原文" })),
 	});
 
 	const defaultResponseBudget = Math.max(
@@ -660,11 +658,23 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 
 	const sessionReadSpec: RuntimeToolSpec = {
 		replay: "safe",
+		getRefLookupScope: (args, details) => {
+			const argObj = args && typeof args === "object" ? (args as Record<string, unknown>) : undefined;
+			const detObj = details && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+			const sid =
+				typeof detObj?.sessionId === "string" && detObj.sessionId.trim()
+					? detObj.sessionId.trim()
+					: typeof argObj?.sessionId === "string" && argObj.sessionId.trim()
+						? argObj.sessionId.trim()
+						: undefined;
+			if (!sid) return undefined;
+			const runId = typeof argObj?.runId === "string" && argObj.runId.trim() ? argObj.runId.trim() : undefined;
+			return runId ? { container: `session:${sid}`, runId } : { container: `session:${sid}` };
+		},
 		tool: {
 			name: "session_read",
 			label: "Read Owned Worker",
-			description:
-				'查 Worker 状态、回执、lineage/reviewCoverage（默认仅展开最新/指定 runId，旧 Run 见 otherRuns）；传 resultRef="msg:<id>" 分页/outline 回读（未知 ref 会返回本 Worker 的 availableRefs；传 knownVersion 可低成本确认未变，forceReread=true 强制重读原文）。',
+			description: '查 Worker 状态、回执、lineage/reviewCoverage；传 resultRef="msg:<id>" 分页/outline 回读。',
 			parameters: sessionReadParams,
 			execute: async (_toolCallId, params) => {
 				let worker: SessionRecord;

@@ -39,7 +39,7 @@
   - 预留只读工具名（如 `file_grep`、`file_glob`、`grep`、`glob`、`pdf_read`、`image_read`），后续集成其他分支的只读检索/读取工具时，只要在 Worker 绑定中标记 `replay: "safe"` 且无审批要求即可无配置共享。
 - **不绕过预算、校验与审计**：
   - 每个桥接子调用均经过 `verifyPermission` 实时重检、Pi `runToolCall` 完整参数 schema 校验，并通过 Runtime 的 `nestedCall` 钩子：
-    - 真实扣减当前 Run 的 `maxToolCalls` 预算（不可用 `run_code` 绕过上限）；
+    - **默认共享计费**：未显式传入 `maxNestedToolCalls` 时，外层 `run_code` 与桥接子调用共同扣减 Run 的 `maxToolCalls`（默认 `24`，例如 `1` 外 + `13` 内计 `14`，合计第 `25` 次在执行前阻断）。**显式分层配额**：仅通过 `openSecretaryHost` / `createWorkerBindingFactory` 或 Run 级参数显式传入正整数 `maxNestedToolCalls` 时才独立计入子调用池并持久化到 SQLite `runs.max_nested_tool_calls`（恢复仍依持久值，旧共享 Run `NULL` 不受新配置影响）。**桌面与评测路径**：桌面端仅开启 `codeExecutionEnabled` 仍共享旧池（授权工具不自动扩大预算）；评测主 A/B 保持共享池，独立 C 组对照才显式传 `maxNestedToolCalls`。
     - 以 `<parentToolCallId>:sub:<seq>` 写入 SQLite `tool_executions`（`result_message_id = NULL`），保留完整审计且不向 LLM `messages` 注入孤立 `toolResult` 或大段中间全文；
     - 重启恢复时对未完成的 `:sub:` 只读 `safe` 记录自动收敛为 `error`，不会误锁恢复流程。
 - **默认资源限制**：

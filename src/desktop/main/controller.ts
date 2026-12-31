@@ -2,12 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
-import {
-	buildHostModelBundle,
-	DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS,
-	openSecretaryHost,
-	type SecretaryHostHandle,
-} from "../../host/secretary-host.ts";
+import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
 import {
 	type HostResolver,
@@ -170,9 +165,6 @@ export class DesktopController {
 				isShellEnabled: () => !this.disposed && this.config.shellEnabled === true,
 				enableRunCode: this.config.codeExecutionEnabled === true,
 				isRunCodeEnabled: () => !this.disposed && this.config.codeExecutionEnabled === true,
-				...(this.config.codeExecutionEnabled === true
-					? { maxNestedToolCalls: DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS }
-					: {}),
 				enableWeb: webEnabled,
 				isWebEnabled: () => !this.disposed && this.webEnabledLive,
 				allowDomains: this.config.webAllowedDomains ?? [],

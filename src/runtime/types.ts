@@ -499,6 +499,12 @@ export interface RuntimeToolSpec {
 	 * so distinct slices/pages/ranges on the same resource never erase each other's gaps.
 	 */
 	getRecoveryKey?: (args: unknown) => string | undefined;
+	/**
+	 * Optional domain-owned scope resolver for structured reference-lookup errors
+	 * (`INVALID_REF` / `NOT_FOUND_OR_DENIED`) so guessing counts and gap resolution stay
+	 * isolated to the exact target container and run.
+	 */
+	getRefLookupScope?: (args: unknown, details?: unknown) => { container: string; runId?: string } | undefined;
 }
 
 export type ToolBindingEntry = AgentTool<any> | RuntimeToolSpec;

@@ -927,16 +927,28 @@ export class Runtime {
 
 	private createProgressGuard(binding: ResolvedBinding): RunProgressGuard {
 		const recoveryKeyByToolName = new Map<string, (args: unknown) => string | undefined>();
+		const refScopeByToolName = new Map<
+			string,
+			(args: unknown, details?: unknown) => { container: string; runId?: string } | undefined
+		>();
 		for (const spec of binding.tools) {
 			if (spec.getRecoveryKey) {
 				recoveryKeyByToolName.set(spec.tool.name, spec.getRecoveryKey);
 			}
+			if (spec.getRefLookupScope) {
+				refScopeByToolName.set(spec.tool.name, spec.getRefLookupScope);
+			}
+		}
+		// `history_read` is attached dynamically in buildWrappedTools (not always present in binding.tools).
+		if (!refScopeByToolName.has(HISTORY_READ_TOOL_NAME)) {
+			refScopeByToolName.set(HISTORY_READ_TOOL_NAME, () => ({ container: "self" }));
 		}
 		return new RunProgressGuard(binding.progressPolicy, {
 			resolveRecoveryKey:
 				recoveryKeyByToolName.size > 0
 					? (toolName, args) => recoveryKeyByToolName.get(toolName)?.(args)
 					: undefined,
+			resolveRefScope: (toolName, args, details) => refScopeByToolName.get(toolName)?.(args, details),
 			formatText: (raw, maxChars) => this.redactor.text(raw, maxChars),
 		});
 	}
