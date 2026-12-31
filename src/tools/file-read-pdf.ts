@@ -2,7 +2,12 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentToolResult } from "../engine/index.ts";
-import { DEFAULT_MAX_FILE_BYTES, type ResolvedAuthorizedTarget, sha256BufferHex } from "./path-security.ts";
+import {
+	DEFAULT_MAX_FILE_BYTES,
+	fitCodePointsToUtf8Bytes,
+	type ResolvedAuthorizedTarget,
+	sha256BufferHex,
+} from "./path-security.ts";
 
 export const MAX_PDF_PAGES_PER_READ = 20;
 export const DEFAULT_PDF_INITIAL_PAGES = 10;
@@ -18,6 +23,8 @@ export interface PdfPageRange {
 export interface ReadPdfOptions {
 	target: ResolvedAuthorizedTarget;
 	pages?: string;
+	/** 0-based Unicode code-point offset inside the first requested page (for resuming truncated pages). */
+	pageOffset?: number;
 	maxFileBytes?: number;
 	maxOutputBytes?: number;
 	signal?: AbortSignal;
@@ -31,8 +38,16 @@ export interface PdfReadDetails {
 	totalPages?: number;
 	pagesRequested?: string;
 	pagesRead?: number[];
+	/** Pages that were only partially returned due to `maxOutputBytes`. */
+	partialPages?: number[];
 	unreadRanges?: string[];
 	nextPages?: string;
+	/** 0-based code-point offset where the first returned page started. */
+	pageOffset?: number;
+	/** Next 0-based code-point offset to continue reading `partialPages[0]` (always strictly > pageOffset). */
+	nextPageOffset?: number;
+	/** Total Unicode code points of the partially returned page. */
+	pageTotalChars?: number;
 	bytesReturned?: number;
 	truncated?: boolean;
 	truncationReason?: "max_bytes" | "page_window";
@@ -101,23 +116,18 @@ function formatPageNumbersAsRanges(pages: readonly number[]): string[] {
 	return ranges;
 }
 
-function computeUnreadRanges(totalPages: number, readPages: readonly number[]): string[] {
-	const readSet = new Set(readPages);
+function computeUnreadRanges(totalPages: number, completedPages: readonly number[]): string[] {
+	const completedSet = new Set(completedPages);
 	const unread: number[] = [];
 	for (let p = 1; p <= totalPages; p++) {
-		if (!readSet.has(p)) unread.push(p);
+		if (!completedSet.has(p)) unread.push(p);
 	}
 	return formatPageNumbersAsRanges(unread);
 }
 
-function truncateUtf8(text: string, maxBytes: number): { value: string; bytes: number } {
-	if (maxBytes <= 0) return { value: "", bytes: 0 };
-	const buf = Buffer.from(text, "utf8");
-	if (buf.byteLength <= maxBytes) return { value: text, bytes: buf.byteLength };
-	let end = maxBytes;
-	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
-	const slice = buf.subarray(0, end);
-	return { value: slice.toString("utf8"), bytes: slice.byteLength };
+function formatNextPageRange(startPage: number, totalPages: number): string {
+	const endPage = Math.min(totalPages, startPage + DEFAULT_PDF_INITIAL_PAGES - 1);
+	return startPage === endPage ? `${startPage}` : `${startPage}-${endPage}`;
 }
 
 function pdfError(code: string, message: string): AgentToolResult<PdfReadDetails> {
@@ -141,6 +151,13 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 	if (opts.pages !== undefined) {
 		const err = validatePdfPagesParam(opts.pages);
 		if (err) return pdfError("INVALID_RANGE", err);
+	}
+	const startPageOffset = opts.pageOffset ?? 0;
+	if (!Number.isSafeInteger(startPageOffset) || startPageOffset < 0) {
+		return pdfError(
+			"INVALID_RANGE",
+			`Invalid pageOffset "${String(opts.pageOffset)}". Expected a non-negative integer.`,
+		);
 	}
 
 	const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
@@ -231,53 +248,113 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 		const extracted = await extractText(pdfDoc, { pages: targetPages, mergePages: false });
 		const pageTexts = Array.isArray(extracted.text) ? extracted.text : [String(extracted.text ?? "")];
 
+		// Validate explicit pageOffset against the first requested page before slicing.
+		const firstPageBody = (pageTexts[0] ?? "").replace(/\r\n/g, "\n").trim();
+		const firstPagePoints = Array.from(firstPageBody);
+		if (startPageOffset > 0 && startPageOffset >= firstPagePoints.length) {
+			return pdfError(
+				"RANGE_OUT_OF_BOUNDS",
+				firstPagePoints.length === 0
+					? `Requested pageOffset (${startPageOffset}) is invalid because page ${firstPage} has no extractable text.`
+					: `Requested pageOffset (${startPageOffset}) exceeds page ${firstPage} length (${firstPagePoints.length} code points).`,
+			);
+		}
+
 		const sections: string[] = [];
 		const pagesRead: number[] = [];
+		const completedPages: number[] = [];
+		const partialPages: number[] = [];
 		let outputBytes = 0;
 		let bytesTruncated = false;
 		let hasAnyText = false;
 		let resumePage: number | undefined;
+		let nextPageOffset: number | undefined;
+		let partialTotalChars: number | undefined;
 
 		for (let i = 0; i < targetPages.length; i++) {
 			const pageNo = targetPages[i];
-			const body = (pageTexts[i] ?? "").replace(/\r\n/g, "\n").trim();
-			if (body.length > 0) hasAnyText = true;
-			const section =
-				body.length > 0
-					? `--- Page ${pageNo}/${totalPages} ---\n${body}`
-					: `--- Page ${pageNo}/${totalPages} ---\n(no extractable text on this page)`;
+			const fullBody = (pageTexts[i] ?? "").replace(/\r\n/g, "\n").trim();
+			const bodyPoints = i === 0 ? firstPagePoints : Array.from(fullBody);
+			if (fullBody.length > 0) hasAnyText = true;
+
+			const curOffset = i === 0 ? startPageOffset : 0;
+			const isEmptyPage = bodyPoints.length === 0;
+			const remainingBody = isEmptyPage
+				? "(no extractable text on this page)"
+				: curOffset === 0
+					? fullBody
+					: bodyPoints.slice(curOffset).join("");
+
+			const pageLabel =
+				!isEmptyPage && curOffset > 0
+					? `--- Page ${pageNo}/${totalPages} (offset=${curOffset}/${bodyPoints.length}) ---\n`
+					: `--- Page ${pageNo}/${totalPages} ---\n`;
+			const fullSection = `${pageLabel}${remainingBody}`;
 			const sepBytes = sections.length > 0 ? 2 : 0;
-			const secBytes = Buffer.byteLength(section, "utf8");
-			if (outputBytes + sepBytes + secBytes > maxOutputBytes) {
-				if (sections.length === 0) {
-					const cut = truncateUtf8(section, maxOutputBytes);
-					sections.push(cut.value);
-					outputBytes = cut.bytes;
-					pagesRead.push(pageNo);
-					resumePage = pageNo < totalPages ? pageNo + 1 : undefined;
-				} else {
-					resumePage = pageNo;
-				}
-				bytesTruncated = true;
+			const fullSectionBytes = Buffer.byteLength(fullSection, "utf8");
+
+			if (outputBytes + sepBytes + fullSectionBytes <= maxOutputBytes) {
+				sections.push(fullSection);
+				outputBytes += sepBytes + fullSectionBytes;
+				pagesRead.push(pageNo);
+				completedPages.push(pageNo);
+				continue;
+			}
+
+			// Current page does not fit in the remaining budget.
+			bytesTruncated = true;
+			if (sections.length > 0) {
+				// Stop cleanly at page boundary so caller resumes the next page at offset 0.
+				resumePage = pageNo;
 				break;
 			}
-			sections.push(section);
-			outputBytes += sepBytes + secBytes;
+
+			// First page itself exceeds maxOutputBytes: emit a lossless code-point prefix.
+			const labelBytes = Buffer.byteLength(pageLabel, "utf8");
+			const bodyBudget = maxOutputBytes - labelBytes;
+			if (isEmptyPage) {
+				return pdfError(
+					"OUTPUT_BUDGET_TOO_SMALL",
+					`maxOutputBytes (${maxOutputBytes}) is too small to fit the header for page ${pageNo}.`,
+				);
+			}
+			const fit = fitCodePointsToUtf8Bytes(remainingBody, bodyBudget);
+			if (fit.consumedCodePoints === 0) {
+				return pdfError(
+					"OUTPUT_BUDGET_TOO_SMALL",
+					`maxOutputBytes (${maxOutputBytes}) is too small to advance past page ${pageNo} offset ${curOffset} (no progress possible).`,
+				);
+			}
+			const partialSection = `${pageLabel}${fit.value}`;
+			sections.push(partialSection);
+			outputBytes = Buffer.byteLength(partialSection, "utf8");
 			pagesRead.push(pageNo);
+			partialPages.push(pageNo);
+			resumePage = pageNo;
+			nextPageOffset = curOffset + fit.consumedCodePoints;
+			partialTotalChars = bodyPoints.length;
+			break;
 		}
 
-		const unreadRanges = computeUnreadRanges(totalPages, pagesRead);
+		// Never treat a partially returned page as completed!
+		const unreadRanges = computeUnreadRanges(totalPages, completedPages);
 		const truncated = bytesTruncated || windowTruncated;
 		const truncationReason = bytesTruncated ? "max_bytes" : windowTruncated ? "page_window" : undefined;
+
 		let nextPages: string | undefined;
-		if (resumePage !== undefined && resumePage <= totalPages) {
-			nextPages = `${resumePage}-${Math.min(totalPages, resumePage + DEFAULT_PDF_INITIAL_PAGES - 1)}`;
+		if (resumePage !== undefined && nextPageOffset !== undefined) {
+			// Stay on the partial page (keeping remaining requested window intact) and pass nextPageOffset.
+			nextPages = resumePage === lastPage ? `${resumePage}` : `${resumePage}-${lastPage}`;
+		} else if (resumePage !== undefined && resumePage <= totalPages) {
+			nextPages = formatNextPageRange(resumePage, totalPages);
 		} else if (lastPage < totalPages) {
-			const npStart = lastPage + 1;
-			nextPages = `${npStart}-${Math.min(totalPages, npStart + DEFAULT_PDF_INITIAL_PAGES - 1)}`;
+			nextPages = formatNextPageRange(lastPage + 1, totalPages);
 		}
 
-		const readSpan = formatPageNumbersAsRanges(pagesRead).join(",");
+		const readSpan =
+			partialPages.length === 1 && nextPageOffset !== undefined && partialTotalChars !== undefined
+				? `${partialPages[0]}(partial ${startPageOffset}..${nextPageOffset}/${partialTotalChars})`
+				: formatPageNumbersAsRanges(pagesRead).join(",");
 		const headerParts = [
 			`[file_read] kind=pdf path=${opts.target.displayPath}`,
 			`pages=${readSpan || "none"}`,
@@ -286,6 +363,7 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 			...(truncationReason ? [`reason=${truncationReason}`] : []),
 			...(unreadRanges.length > 0 ? [`unreadPages=${unreadRanges.join(",")}`] : []),
 			...(nextPages ? [`nextPages=${nextPages}`] : []),
+			...(nextPageOffset !== undefined ? [`nextPageOffset=${nextPageOffset}`] : []),
 			...(!hasAnyText ? ["noTextDetected=true"] : []),
 			...(version ? [`version=${version}`] : []),
 		];
@@ -299,7 +377,13 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 		if (sections.length > 0) {
 			parts.push(sections.join("\n\n"));
 		}
-		if (unreadRanges.length > 0 && nextPages) {
+		if (partialPages.length === 1 && nextPageOffset !== undefined && partialTotalChars !== undefined && nextPages) {
+			const laterUnread = computeUnreadRanges(totalPages, [...completedPages, partialPages[0]]);
+			const laterNote = laterUnread.length > 0 ? `；后续未读页: ${laterUnread.join(", ")}` : "";
+			parts.push(
+				`\n…[第 ${partialPages[0]} 页未读完（已读字符 ${startPageOffset}..${nextPageOffset}/${partialTotalChars}）；继续当前页请调用 file_read(path=${JSON.stringify(opts.target.displayPath)}, pages=${JSON.stringify(nextPages)}, pageOffset=${nextPageOffset})${laterNote}]`,
+			);
+		} else if (unreadRanges.length > 0 && nextPages) {
 			parts.push(
 				`\n…[仍有未读页: ${unreadRanges.join(", ")}；可继续调用 file_read(path=${JSON.stringify(opts.target.displayPath)}, pages=${JSON.stringify(nextPages)})]`,
 			);
@@ -312,10 +396,14 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 				kind: "pdf",
 				path: opts.target.displayPath,
 				totalPages,
-				pagesRequested: opts.pages ?? `1-${Math.min(totalPages, DEFAULT_PDF_INITIAL_PAGES)}`,
+				pagesRequested: opts.pages ?? formatNextPageRange(1, totalPages),
 				pagesRead,
+				...(partialPages.length > 0 ? { partialPages } : {}),
 				unreadRanges,
 				...(nextPages ? { nextPages } : {}),
+				...(startPageOffset > 0 ? { pageOffset: startPageOffset } : {}),
+				...(nextPageOffset !== undefined ? { nextPageOffset } : {}),
+				...(partialTotalChars !== undefined ? { pageTotalChars: partialTotalChars } : {}),
 				bytesReturned: outputBytes,
 				truncated,
 				...(truncationReason ? { truncationReason } : {}),

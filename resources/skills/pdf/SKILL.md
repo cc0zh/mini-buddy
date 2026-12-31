@@ -21,9 +21,10 @@ description: 定位、分页读取、核查和生成 PDF 文档，覆盖长文�
 ## 2. 内置读取规范（`file_read`）
 
 1. **先读小窗口**：未传 `pages` 时默认读取 `1-10` 页并标明 `totalPages`、`unreadPages` 与 `nextPages`。
-2. **显式记录覆盖范围**：汇报结论时必须标明「已读取页码」与「未读取页码」，禁止假定未读页没有例外或补充条款。
-3. **语法与边界**：`pages` 支持单页 `"3"`、区间 `"1-5"`、开放区间 `"5-"`；单次超过 20 页会被拒绝。
-4. **错误与降级**：
+2. **单页超限续读**：若单页文本超过字节预算，工具会返回 `partialPages`、`nextPages` 与 `nextPageOffset`（0-based Unicode 码点偏移）；必须传回 `pages` 与 `pageOffset=nextPageOffset` 继续读完当前页，不要跳过当前页下半部分。
+3. **显式记录覆盖范围**：汇报结论时必须标明「已读取页码」与「未读取页码/未读偏移」，禁止假定未读页没有例外或补充条款。
+4. **语法与边界**：`pages` 支持单页 `"3"`、区间 `"1-5"`、开放区间 `"5-"`；单次超过 20 页会被拒绝。
+5. **错误与降级**：
    - `INVALID_PDF`：文件为空、损坏或缺少 `%PDF-` 文件头。
    - `PDF_ENCRYPTED`：已加密或需密码，无法直接读取。
    - `FILE_TOO_LARGE`：超过文件大小上限（默认 20 MB）。
@@ -34,7 +35,7 @@ description: 定位、分页读取、核查和生成 PDF 文档，覆盖长文�
 **前置检查（禁止自动安装软件）**：
 ```powershell
 foreach ($cmd in @("python", "python3", "pdfinfo", "pdftotext", "pdftoppm", "soffice")) {
-  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "$cmd: OK" } else { "$cmd: MISSING" }
+  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "${cmd}: OK" } else { "${cmd}: MISSING" }
 }
 ```
 若缺失所需工具，停止脚本步骤并明确告知用户「缺少 `<工具名>`，当前仅能完成内置正文抽取或给出方案」。

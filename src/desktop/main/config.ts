@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
-import type { WebSearchProviderKind } from "../../tools/index.ts";
+import { isBlockedWebHostname, type WebSearchProviderKind } from "../../tools/index.ts";
 import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../shared/contracts.ts";
 
 const CONFIG_FILENAME = "desktop-config.json";
@@ -40,13 +40,8 @@ export function validateWebDomainEntry(domain: string): string | undefined {
 	if (domain.includes("*") || domain.includes(":")) {
 		return `域名不支持通配符或端口（子域名会自动匹配）：${domain}`;
 	}
-	if (
-		domain === "localhost" ||
-		domain.endsWith(".localhost") ||
-		domain.endsWith(".local") ||
-		domain.endsWith(".internal")
-	) {
-		return `不允许将本机/内网域名加入联网白名单：${domain}`;
+	if (isBlockedWebHostname(domain)) {
+		return `不允许将本机、内网或保留地址/域名加入联网白名单：${domain}`;
 	}
 	return undefined;
 }

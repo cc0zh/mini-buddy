@@ -20,7 +20,7 @@
 ## 3. 统一扩展 `file_read`（文本 / PDF / 图片）
 
 - **文本**：完全保留原有 `startLine`/`endLine`、截断语义与 SHA-256 `version`（供 `file_patch` 校验）。
-- **PDF（`.pdf`）**：内置纯 JS `unpdf`（懒加载）按页抽取正文，支持 `pages` 参数（如 `"3"`、`"1-5"`、`"5-"`，单次最多 20 页 / 24 KB）；默认读 `1-10` 页并明确返回 `totalPages`、`unreadRanges` 与 `nextPages`。扫描件/无文本页返回 `noTextDetected=true` 与明确说明（未内置 OCR）。损坏、加密或超限（默认 20 MB）明确报错。
+- **PDF（`.pdf`）**：内置纯 JS `unpdf`（懒加载）按页抽取正文，支持 `pages`（如 `"3"`、`"1-5"`、`"5-"`，单次最多 20 页 / 24 KB）与单页超限续读 `pageOffset`（0-based Unicode 码点偏移）；默认读 `1-10` 页并明确返回 `totalPages`、`partialPages`、`unreadRanges`、`nextPages` 与 `nextPageOffset`。扫描件/无文本页返回 `noTextDetected=true` 与明确说明（未内置 OCR）。损坏、加密、超限（默认 20 MB）或预算过小无法推进时明确报错。
 - **图片（`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`）**：按魔数识别真实格式并解析宽高（上限 5 MB、单边 8192 px、总像素 2500 万）。
   - 仅当模型声明支持视觉（桌面版「设置 → 模型与连接 → 模型支持图片输入」或 CLI `--supports-vision`，默认关闭）时，以真实 Pi `image` 内容块传递，**不把 base64 塞进文本提示**。
   - 纯文本模型自动安全降级为元数据与提示，不发送图片像素或 base64。

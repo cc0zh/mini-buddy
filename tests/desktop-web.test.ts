@@ -47,8 +47,14 @@ describe("desktop web config validation", () => {
 
 		expect(validateWebConfig({ webAllowedDomains: ["https://example.com"] })).toContain("纯域名");
 		expect(validateWebConfig({ webAllowedDomains: ["*.example.com"] })).toContain("通配符");
-		expect(validateWebConfig({ webAllowedDomains: ["localhost"] })).toContain("本机/内网");
+		expect(validateWebConfig({ webAllowedDomains: ["localhost"] })).toContain("本机");
+		expect(validateWebConfig({ webAllowedDomains: ["127.0.0.1"] })).toContain("内网");
+		expect(validateWebConfig({ webAllowedDomains: ["10.0.0.1"] })).toContain("内网");
+		expect(validateWebConfig({ webAllowedDomains: ["192.168.1.5"] })).toContain("内网");
+		expect(validateWebConfig({ webAllowedDomains: ["169.254.169.254"] })).toContain("内网");
+		expect(validateWebConfig({ webAllowedDomains: ["router.home.arpa"] })).toContain("保留");
 		expect(validateWebConfig({ webAllowedDomains: ["docs.example.com"] })).toBeUndefined();
+		expect(validateWebConfig({ webAllowedDomains: ["93.184.216.34"] })).toBeUndefined();
 
 		expect(validateWebConfig({ webSearchApiKeyEnv: "tvly-abc123-secret-key" })).toContain("环境变量名");
 		expect(validateWebConfig({ webSearchApiKeyEnv: "MY_SEARCH_KEY" })).toBeUndefined();

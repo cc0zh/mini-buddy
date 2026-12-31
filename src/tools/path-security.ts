@@ -60,6 +60,40 @@ export function sha256BufferHex(buffer: Buffer): string {
 	return createHash("sha256").update(buffer).digest("hex");
 }
 
+/**
+ * Truncate a string to at most `maxBytes` UTF-8 bytes without splitting multi-byte
+ * sequences or UTF-16 surrogate pairs. Returns exact consumed Unicode code points.
+ */
+export function fitCodePointsToUtf8Bytes(
+	text: string,
+	maxBytes: number,
+): { value: string; bytes: number; consumedCodePoints: number; totalCodePoints: number; cut: boolean } {
+	const points = Array.from(text);
+	const totalCodePoints = points.length;
+	if (maxBytes <= 0) {
+		return { value: "", bytes: 0, consumedCodePoints: 0, totalCodePoints, cut: totalCodePoints > 0 };
+	}
+	const fullBytes = Buffer.byteLength(text, "utf8");
+	if (fullBytes <= maxBytes) {
+		return { value: text, bytes: fullBytes, consumedCodePoints: totalCodePoints, totalCodePoints, cut: false };
+	}
+	let bytes = 0;
+	let consumed = 0;
+	for (let i = 0; i < totalCodePoints; i++) {
+		const chBytes = Buffer.byteLength(points[i]!, "utf8");
+		if (bytes + chBytes > maxBytes) break;
+		bytes += chBytes;
+		consumed++;
+	}
+	return {
+		value: consumed > 0 ? points.slice(0, consumed).join("") : "",
+		bytes,
+		consumedCodePoints: consumed,
+		totalCodePoints,
+		cut: consumed < totalCodePoints,
+	};
+}
+
 export function compareKey(p: string): string {
 	return process.platform === "win32" ? p.toLowerCase() : p;
 }

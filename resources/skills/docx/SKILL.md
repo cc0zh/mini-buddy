@@ -21,7 +21,7 @@ description: 处理 Word DOCX 文档：定位、结构与正文读取、安全�
 
 ```powershell
 foreach ($cmd in @("python", "python3", "pandoc", "soffice", "pdftoppm")) {
-  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "$cmd: OK" } else { "$cmd: MISSING" }
+  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "${cmd}: OK" } else { "${cmd}: MISSING" }
 }
 ```
 不得自动联网安装或提权安装软件。如缺失 `python-docx`、`pandoc` 或 LibreOffice，直接向用户说明缺失项及可替代的 Markdown 草稿交付方案。

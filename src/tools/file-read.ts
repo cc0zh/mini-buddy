@@ -104,8 +104,12 @@ export interface FileReadDetails {
 	totalPages?: number;
 	pagesRequested?: string;
 	pagesRead?: number[];
+	partialPages?: number[];
 	unreadRanges?: string[];
 	nextPages?: string;
+	pageOffset?: number;
+	nextPageOffset?: number;
+	pageTotalChars?: number;
 	noTextDetected?: boolean;
 	// Image fields
 	mimeType?: string;
@@ -140,6 +144,13 @@ const fileReadParameters = obj({
 			minLength: 1,
 			description:
 				"Optional 1-based page range for PDF files only, e.g. '1', '1-5', or '5-' (max 20 pages per call).",
+		}),
+	),
+	pageOffset: opt(
+		int({
+			minimum: 0,
+			description:
+				"Optional 0-based Unicode code-point offset inside the first requested PDF page (used to resume a truncated page via nextPageOffset).",
 		}),
 	),
 });
@@ -520,6 +531,7 @@ export function createFileReadTool(
 				const pdfRes = await readPdfFileAsToolResult({
 					target: auth.target,
 					pages: params.pages,
+					pageOffset: params.pageOffset,
 					maxFileBytes: maxPdfFileBytes,
 					maxOutputBytes: maxPdfOutputBytes,
 					signal,
