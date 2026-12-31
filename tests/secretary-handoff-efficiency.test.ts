@@ -882,15 +882,15 @@ describe("secretary handoff efficiency, safe coalescing, and recall boundaries",
 		expect(revokeNotice.reviewRequired).toBe(true);
 		expect(revokeNotice.reviewReasons).toContain("has_approvals");
 
-		// Implicit same-run recent duplicate recall (without passing knownVersion) returns compact unchanged!
+		// Re-reading without explicit knownVersion always returns full text (safe under context folding).
 		targetWorkerId = wOkWrite.id;
 		const fwExec = runtime.getToolExecutions(wOkWrite.id, rWrite.runId)[0]!;
 		targetRef = `msg:${fwExec.resultMessageId}`;
 		const rImplicit = coord.sendUserMessage(sec.id, "IMPLICIT_REREAD");
 		await runtime.waitForRun(sec.id, rImplicit.runId);
-		expect(recallP2?.unchanged).toBe(true);
-		expect(recallP2?.returnedChars).toBe(0);
-		expect(recallP2Len).toBeLessThan(recallP1Len);
+		expect(recallP2?.unchanged).toBeUndefined();
+		expect(recallP2?.returnedChars).toBeGreaterThan(0);
+		expect(recallP2Len).toBe(recallP1Len);
 	});
 
 	it("reduces outbound Secretary requests and read bytes under identical offline barrier input (same-origin 3-worker burst)", async () => {

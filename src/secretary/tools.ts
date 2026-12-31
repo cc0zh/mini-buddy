@@ -45,7 +45,6 @@ const MIN_MAX_RESPONSE_CHARS = 2_000;
 const HARD_MAX_RESPONSE_CHARS = 32_000;
 const MAX_AVAILABLE_REFS = 12;
 const MAX_OTHER_RUNS = 12;
-const IMPLICIT_UNCHANGED_LOOKBACK_TURNS = 2;
 
 /** Canonical short content version shared between terminal notices and session_read. */
 export function computeOutputVersion(
@@ -667,7 +666,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				'查 Worker 状态、回执、lineage/reviewCoverage（默认仅展开最新/指定 runId，旧 Run 见 otherRuns）；传 resultRef="msg:<id>" 分页/outline 回读（未知 ref 会返回本 Worker 的 availableRefs；传 knownVersion 可低成本确认未变，forceReread=true 强制重读原文）。',
 			parameters: sessionReadParams,
 			execute: async (_toolCallId, params) => {
-				const execCtx = getToolExecutionContext();
 				let worker: SessionRecord;
 				try {
 					worker = assertOwnedWorker(runtime, secretarySessionId, params.sessionId);
@@ -785,51 +783,17 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 						const versionChanged =
 							params.knownVersion !== undefined ? params.knownVersion !== contentVersion : undefined;
 
-						// Safe low-cost unchanged reuse (never when forceReread=true).
-						let unchangedMatchReason: "known_version_match" | "same_run_recent_read" | undefined;
-						let previousReadToolCallId: string | undefined;
-						if (!params.forceReread && v.mode === "page") {
-							if (params.knownVersion !== undefined && params.knownVersion === contentVersion) {
-								unchangedMatchReason = "known_version_match";
-							} else if (execCtx?.runId) {
-								const secHistory = runtime.getHistory(secretarySessionId);
-								let assistantTurnsBack = 0;
-								for (let i = secHistory.length - 1; i >= 0; i--) {
-									const row = secHistory[i]!;
-									if (row.runId !== execCtx.runId) break;
-									if (row.role === "assistant") {
-										assistantTurnsBack++;
-										if (assistantTurnsBack > IMPLICIT_UNCHANGED_LOOKBACK_TURNS) break;
-										continue;
-									}
-									if (row.role !== "toolResult") continue;
-									const tr = row.message as ToolResultMessage;
-									if (tr.toolName !== "session_read" || tr.isError) continue;
-									const d =
-										typeof tr.details === "object" && tr.details !== null
-											? (tr.details as Record<string, unknown>)
-											: undefined;
-									if (!d || d.ok !== true || d.mode !== "recall" || d.unchanged === true) continue;
-									if (
-										d.sessionId === worker.id &&
-										d.ref === v.ref &&
-										d.recallMode === "page" &&
-										d.offset === v.offset &&
-										d.requestedMaxChars === curMaxChars &&
-										d.contentVersion === contentVersion &&
-										d.freshness === freshness
-									) {
-										unchangedMatchReason = "same_run_recent_read";
-										previousReadToolCallId = tr.toolCallId;
-										break;
-									}
-								}
-							}
-						}
+						// Only omit page text when caller explicitly supplies matching knownVersion
+						// (prevents blind unchanged stubs after context folding hides an earlier read).
+						const isExplicitUnchanged =
+							!params.forceReread &&
+							v.mode === "page" &&
+							params.knownVersion !== undefined &&
+							params.knownVersion === contentVersion;
 
 						const priorCoverage = runtime.getReviewCoverage(secretarySessionId, worker.id, v.ref, v.totalChars);
 						const nextCoverage = (() => {
-							if (unchangedMatchReason || v.mode !== "page" || v.returnedChars <= 0) return priorCoverage;
+							if (isExplicitUnchanged || v.mode !== "page" || v.returnedChars <= 0) return priorCoverage;
 							const merged: Array<[number, number]> = [
 								...priorCoverage.viewedRanges,
 								[v.offset, Math.min(v.totalChars, v.offset + v.returnedChars)] as [number, number],
@@ -868,7 +832,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 						};
 						const nextHint = buildNextHint();
 
-						if (unchangedMatchReason) {
+						if (isExplicitUnchanged) {
 							return jsonResult({
 								ok: true,
 								mode: "recall",
@@ -886,8 +850,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 								cachedRange: [v.offset, Math.min(v.totalChars, v.offset + v.returnedChars)] as [number, number],
 								fullyRead: nextCoverage.fullyRead,
 								...(nextUnreadOffset !== undefined ? { nextUnreadOffset } : {}),
-								...(previousReadToolCallId ? { prevCallId: previousReadToolCallId } : {}),
-								note: "未变；需原文传 forceReread=true",
+								note: "版本未变；若上下文已折叠请传 forceReread=true",
 							});
 						}
 
