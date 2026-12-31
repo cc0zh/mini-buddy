@@ -38,6 +38,8 @@ export interface PdfReadDetails {
 	kind: "pdf";
 	code?: string;
 	path?: string;
+	/** Exact UTF-16 code-unit offset where PDF body starts in `content[0].text`. */
+	bodyStartOffset?: number;
 	totalPages?: number;
 	pagesRequested?: string;
 	pagesRead?: number[];
@@ -447,12 +449,17 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 			);
 		}
 
+		const headerText = parts[0]!;
+		const text = parts.join("\n");
+		const bodyStartOffset = parts.length > 1 ? headerText.length + 1 : text.length;
+
 		return {
-			content: [{ type: "text", text: parts.join("\n") }],
+			content: [{ type: "text", text }],
 			details: {
 				ok: true,
 				kind: "pdf",
 				path: opts.target.displayPath,
+				bodyStartOffset,
 				totalPages,
 				pagesRequested: opts.pages ?? formatNextPageRange(1, totalPages),
 				pagesRead,

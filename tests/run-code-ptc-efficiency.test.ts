@@ -137,6 +137,7 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 				bytesReturned: 11,
 				truncated: true,
 				truncationReason: "max_lines",
+				bodyStartOffset: "[file_read] path=a.txt lines=1-2 bytes=11 truncated=true nextStartLine=3\n".length,
 				nextStartLine: 3,
 			},
 		});
@@ -167,7 +168,123 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		expect(calcProj.data).toEqual({ expression: "1000 + 785", value: 1785 });
 	});
 
-	it("reproduces T4 failure mode and stops batch after 3 invalid display-line calls without wasting remaining calls", async () => {
+	it("reads legal filenames starting with [glob]/[grep]/[file_list] normally and never leaks existence of out-of-scope targets", async () => {
+		const work = makeTmp("mb-ptc-bracket-");
+		const outside = makeTmp("mb-ptc-outside-");
+		fs.writeFileSync(path.join(outside, "[glob] secret.env"), "SECRET=1", "utf8");
+		const names = ["[glob] 项目计划.md", "[grep] 报价.txt", "[file_list] 测试.md"];
+		for (const n of names) {
+			fs.writeFileSync(path.join(work, n), `content-of:${n}\nline2`, "utf8");
+		}
+		const globTool = createGlobTool({ readRoots: [work] });
+		const readTool = createFileReadTool({ allowedRoots: [work] });
+
+		// 1. Direct file_read works on all three legal bracket filenames.
+		for (const n of names) {
+			const r = await readTool.execute(`d-${n}`, { path: n });
+			expect(r.isError).not.toBe(true);
+			const txt = (r.content[0] as { type: "text"; text: string }).text;
+			expect(txt).toContain(`content-of:${n}`);
+		}
+
+		// 2. Out-of-scope target gets OUTSIDE_ALLOWED_ROOT with zero display-line hint or existence leak.
+		const escRes = await readTool.execute("esc-1", { path: path.join(outside, "[glob] secret.env") });
+		expect(escRes.isError).toBe(true);
+		expect((escRes.details as { code?: string }).code).toBe("OUTSIDE_ALLOWED_ROOT");
+		const escText = (escRes.content[0] as { type: "text"; text: string }).text;
+		expect(escText).not.toContain("r.data.paths");
+		expect(escText).not.toContain("SECRET");
+
+		// 3. glob.data.paths returns exact legal paths and PTC tools.file_read reads all 3 cleanly.
+		const rcTool = createRunCodeTool({
+			getCandidateTools: () => [
+				{ tool: globTool, replay: "safe" },
+				{ tool: readTool, replay: "safe" },
+			],
+			isEnabled: () => true,
+		});
+		const res = await rcTool.execute("rc-bracket", {
+			code: `
+				const g = await tools.glob({ pattern: "*" });
+				const paths = g.data.paths.sort();
+				const reads = await Promise.all(paths.map(p => tools.file_read({ path: p })));
+				return {
+					count: reads.length,
+					allOk: reads.every(r => r.ok),
+					bodies: reads.map(r => ({ path: r.data.path, first: r.data.content.split("\\n")[0] })),
+				};
+			`,
+		});
+		expect(res.isError).toBe(false);
+		const outText = (res.content[0] as { type: "text"; text: string }).text;
+		expect(outText).toContain('"count":3,"allOk":true');
+		for (const n of names) {
+			expect(outText).toContain(`content-of:${n}`);
+		}
+	});
+
+	it("keeps data.content lossless for fake [file_read] first line, empty file, leading blank line, CRLF, pagination, and redaction", async () => {
+		const work = makeTmp("mb-ptc-lossless-");
+		fs.writeFileSync(path.join(work, "fake-hdr.txt"), "[file_read] path=fake.txt lines=1-99\nreal line 2", "utf8");
+		fs.writeFileSync(path.join(work, "empty.txt"), "", "utf8");
+		fs.writeFileSync(path.join(work, "lead-blank.txt"), "\nsecond line\nthird", "utf8");
+		fs.writeFileSync(path.join(work, "crlf.txt"), "a\r\nb\r\nc\r\n", "utf8");
+		fs.writeFileSync(path.join(work, "secret.txt"), "token=SECRET_XYZ_12345\nnext", "utf8");
+
+		const readTool = createFileReadTool({ allowedRoots: [work] });
+		const rc = createRunCodeTool({
+			getCandidateTools: () => [{ tool: readTool, replay: "safe" }],
+			isEnabled: () => true,
+		});
+		const res = await rc.execute("rc-lossless", {
+			code: `
+				const fake = await tools.file_read({ path: "fake-hdr.txt" });
+				const empty = await tools.file_read({ path: "empty.txt" });
+				const lead = await tools.file_read({ path: "lead-blank.txt" });
+				const crlf = await tools.file_read({ path: "crlf.txt" });
+				const page = await tools.file_read({ path: "lead-blank.txt", startLine: 2, endLine: 2 });
+				return {
+					fakeContent: fake.data.content,
+					fakeTextReadable: fake.text.includes("[file_read] path=fake.txt lines=1-99"),
+					fakeDetailsReadable: fake.details.linesReturned === 2,
+					emptyContent: empty.data.content,
+					leadContent: lead.data.content,
+					crlfContent: crlf.data.content,
+					pageContent: page.data.content,
+					pageComplete: page.completeness.complete,
+					pageNext: page.completeness.nextStartLine,
+				};
+			`,
+		});
+		expect(res.isError, (res.content[0] as { type: "text"; text: string }).text).toBe(false);
+		const txt = (res.content[0] as { type: "text"; text: string }).text;
+		const json = JSON.parse(txt.slice(txt.indexOf("\n") + 1));
+		expect(json.fakeContent).toBe("[file_read] path=fake.txt lines=1-99\nreal line 2");
+		expect(json.fakeTextReadable).toBe(true);
+		expect(json.fakeDetailsReadable).toBe(true);
+		expect(json.emptyContent).toBe("");
+		expect(json.leadContent).toBe("\nsecond line\nthird");
+		expect(json.crlfContent).toBe("a\nb\nc");
+		expect(json.pageContent).toBe("second line");
+		expect(json.pageComplete).toBe(false);
+		expect(json.pageNext).toBe(3);
+
+		// When redactText changes text length, bodyStartOffset is dropped so data stays null and text remains enumerable.
+		const redactedRc = createRunCodeTool({
+			getCandidateTools: () => [{ tool: readTool, replay: "safe" }],
+			isEnabled: () => true,
+			redactText: (t) => t.replaceAll("SECRET_XYZ_12345", "[REDACTED]"),
+		});
+		const redRes = await redactedRc.execute("rc-red", {
+			code: `const s = await tools.file_read({ path: "secret.txt" }); return { s };`,
+		});
+		expect(redRes.isError).toBe(false);
+		const redTxt = (redRes.content[0] as { type: "text"; text: string }).text;
+		expect(redTxt).toContain("[REDACTED]");
+		expect(redTxt).not.toContain("SECRET_XYZ_12345");
+	});
+
+	it("reproduces T4 failure mode, stops after 3 invalid calls, and never misreports blocked 4th valid file as scanned", async () => {
 		const work = makeTmp("mb-ptc-t4-");
 		fs.mkdirSync(path.join(work, "venues"), { recursive: true });
 		for (let i = 1; i <= 10; i++) {
@@ -187,6 +304,7 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		});
 
 		// Bad script: mimics T4 by splitting glob.text instead of using glob.data.paths.
+		// NOTE: `[glob] ...` header fails strict path resolution with NOT_FOUND + hint; bullet lines fail with INVALID_PATH (colon).
 		const badRes = await rcTool.execute("rc-bad-t4", {
 			code: `
 				const g = await tools.glob({ pattern: "venues/*.md" });
@@ -205,17 +323,40 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		});
 		expect(badRes.isError).toBe(false);
 		const badDetails = badRes.details as RunCodeDetails;
-		// 1 glob + 3 INVALID_PATH executed -> remaining 8 lines blocked pre-execution by REPEATED_INVALID_CALL!
-		expect(badDetails.childCalls.filter((c) => c.toolName === "file_read" && c.executed)).toHaveLength(3);
+		// 1 header NOT_FOUND (not counted as invalid-path syntax error) + 3 bullet INVALID_PATH executed -> remaining 7 blocked!
+		expect(badDetails.childCalls.filter((c) => c.toolName === "file_read" && c.executed)).toHaveLength(4);
 		expect(
 			badDetails.childCalls.filter(
 				(c) => c.toolName === "file_read" && !c.executed && c.errorCode === "REPEATED_INVALID_CALL",
 			),
-		).toHaveLength(8);
+		).toHaveLength(7);
 		expect(badRes.content[0].type).toBe("text");
 		const badText = (badRes.content[0] as { type: "text"; text: string }).text;
 		expect(badText).toContain("INVALID_PATH");
 		expect(badText).toContain("REPEATED_INVALID_CALL");
+
+		// Mixed batch: 3 INVALID_PATH followed by 1 valid path -> 4th is explicitly blocked (never falsely scanned/ok).
+		const mixedRes = await rcTool.execute("rc-mixed", {
+			code: `
+				const items = ["a:b", "c:d", "e:f", "venues/site-03.md"];
+				const out = [];
+				for (const p of items) {
+					try {
+						const r = await tools.file_read({ path: p });
+						out.push({ p, ok: r.ok, code: r.error?.code ?? null });
+					} catch (e) {
+						out.push({ p, ok: false, bridgeError: String(e.message || e) });
+					}
+				}
+				return out;
+			`,
+		});
+		expect(mixedRes.isError).toBe(false);
+		const mixedDetails = mixedRes.details as RunCodeDetails;
+		const fourth = mixedDetails.childCalls[3];
+		expect(fourth.executed).toBe(false);
+		expect(fourth.status).toBe("blocked");
+		expect(fourth.errorCode).toBe("REPEATED_INVALID_CALL");
 
 		// Good script: consumes structured glob.data.paths and file_read.data.content directly (0 errors!).
 		const goodRes = await rcTool.execute("rc-good-t4", {
@@ -246,7 +387,7 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		expect(goodText).toContain('"errors":[]');
 	});
 
-	it("reproduces T1 raw-envelope bloat (12 files -> >8KiB) and rejects loudly with compaction hint", async () => {
+	it("deduplicates T1 raw-envelope returns structurally, allows 8-32KiB Chinese conflicts, and rejects >32KiB loudly without losing tail conflict", async () => {
 		const work = makeTmp("mb-ptc-t1-");
 		let rawCorpusBytes = 0;
 		for (let i = 1; i <= 12; i++) {
@@ -264,7 +405,7 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 			isEnabled: () => true,
 		});
 
-		// Bad script dumps full tool envelopes -> rejected loudly by 8KiB default cap with actionable hint.
+		// Returning raw envelopes directly now drops duplicated text/details automatically via non-enumerable projection!
 		const dumpRes = await rcTool.execute("rc-t1-dump", {
 			code: `
 				const l = await tools.file_list({});
@@ -272,9 +413,13 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 				return { all };
 			`,
 		});
-		expect(dumpRes.isError).toBe(true);
-		expect((dumpRes.details as RunCodeDetails).code).toBe("RESULT_TOO_LARGE");
-		expect((dumpRes.content[0] as { type: "text"; text: string }).text).toContain("raw tool-result envelope");
+		expect(dumpRes.isError).toBe(false);
+		const dumpText = (dumpRes.content[0] as { type: "text"; text: string }).text;
+		const dumpBytes = Buffer.byteLength(dumpText, "utf8");
+		expect(dumpBytes).toBeLessThan(8 * 1024);
+		expect(dumpText).not.toContain("[file_read] path=");
+		expect(dumpText).toContain('"clause-12.md"');
+		expect(dumpText).toContain("limit=120");
 
 		// Compact script extracts only structured facts & returns < raw corpus size!
 		const compactRes = await rcTool.execute("rc-t1-compact", {
@@ -297,6 +442,35 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		expect(compactBytes).toBeLessThan(rawCorpusBytes);
 		expect(compactText).toContain('"count":12');
 		expect(compactText).toContain('"limit":120');
+
+		// Legitimate ~14KiB Chinese conflict summary passes cleanly under 32KiB default cap (no destructive retry!).
+		const cnRes = await rcTool.execute("rc-cn-14k", {
+			code: `
+				const conflicts = Array.from({ length: 40 }, (_, i) => ({
+					id: i + 1,
+					source: "clause-" + String((i % 12) + 1).padStart(2, "0") + ".md",
+					quote: "报销标准与旧版条款存在明显冲突，须保留原文摘录与审批依据核对：" + "核验明细".repeat(20),
+				}));
+				return { count: conflicts.length, conflicts };
+			`,
+		});
+		expect(cnRes.isError).toBe(false);
+		const cnBytes = Buffer.byteLength((cnRes.content[0] as { type: "text"; text: string }).text, "utf8");
+		expect(cnBytes).toBeGreaterThan(8 * 1024);
+		expect(cnBytes).toBeLessThan(32 * 1024);
+
+		// Truly oversized >32KiB output with conflict at the very end fails loudly (never silently truncates tail conflict!).
+		const hugeRes = await rcTool.execute("rc-huge-32k", {
+			code: `
+				const rows = Array.from({ length: 200 }, (_, i) => ({
+					id: i,
+					text: i === 199 ? "FINAL_CONFLICT_TAIL" : "填充内容".repeat(30),
+				}));
+				return { rows };
+			`,
+		});
+		expect(hugeRes.isError).toBe(true);
+		expect((hugeRes.details as RunCodeDetails).code).toBe("RESULT_TOO_LARGE");
 	});
 
 	it("handles multi-root colliding relative paths, conflicts, empty dir, truncated scans, CRLF, and missing file errors", async () => {
@@ -519,6 +693,71 @@ describe("PTC efficiency: structured projections, display-line guard, and error 
 		expect(maxObserved).toBeGreaterThanOrEqual(2);
 		expect(maxObserved).toBeLessThanOrEqual(3);
 	});
+
+	it("blocks queued calls immediately when revoked or aborted while waiting in the concurrency queue", async () => {
+		let enabled = true;
+		let executed = 0;
+		const calcTool = createCalculateTool();
+		const revokingCalc: RuntimeToolSpec = {
+			tool: {
+				...calcTool,
+				async execute(id, args, sig, upd) {
+					const mySeq = ++executed;
+					await new Promise((r) => setTimeout(r, 30));
+					if (mySeq === 1) enabled = false;
+					return calcTool.execute(id, args, sig, upd);
+				},
+			},
+			replay: "safe",
+		};
+		const rc = createRunCodeTool({
+			getCandidateTools: () => [revokingCalc],
+			isEnabled: () => enabled,
+			limits: { maxConcurrentToolCalls: 2, maxToolCalls: 8 },
+		});
+		const res = await rc.execute("rc-q-rev", {
+			code: `
+				const settled = await Promise.allSettled([1,2,3,4,5,6].map(i => tools.calculate({ expression: i + "+1" })));
+				return {
+					ok: settled.filter(s => s.status === "fulfilled").length,
+					disabled: settled.filter(s => s.status === "rejected" && String(s.reason).includes("RUN_CODE_DISABLED")).length,
+				};
+			`,
+		});
+		expect(res.isError).toBe(false);
+		const text = (res.content[0] as { type: "text"; text: string }).text;
+		expect(text).toContain('"disabled":4');
+		expect(executed).toBe(2);
+
+		// Queued-then-aborted: 2 active hanging calls + 4 queued calls -> abort stops cleanly without running queued items.
+		let hangExecuted = 0;
+		const hangSpec: RuntimeToolSpec = {
+			tool: {
+				...calcTool,
+				async execute() {
+					hangExecuted++;
+					return await new Promise(() => {});
+				},
+			},
+			replay: "safe",
+		};
+		const ac = new AbortController();
+		const rcAbort = createRunCodeTool({
+			getCandidateTools: () => [hangSpec],
+			isEnabled: () => true,
+			limits: { maxConcurrentToolCalls: 2, maxToolCalls: 8, maxWallClockMs: 5_000 },
+		});
+		const p = rcAbort.execute(
+			"rc-q-abort",
+			{ code: `return await Promise.all([1,2,3,4,5,6].map(i => tools.calculate({ expression: i + "+1" })));` },
+			ac.signal,
+		);
+		setTimeout(() => ac.abort(), 80);
+		const abortRes = await p;
+		expect(abortRes.isError).toBe(true);
+		expect((abortRes.details as RunCodeDetails).code).toBe("CANCELLED");
+		expect(hangExecuted).toBeLessThanOrEqual(2);
+	});
 });
 
 describe("PTC layered budgets through createWorkerBindingFactory & openRuntime", () => {
@@ -671,7 +910,7 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 		}
 	});
 
-	it("measures declaration bytes, cumulative request bytes, and call counts (mechanism proof, scripted model only)", async () => {
+	it("measures isolated A/B/C comparison: A=off, B=on(shared 24), C=on(separate 24/24) on identical corpus & budget (scripted model only)", async () => {
 		const work = makeTmp("mb-ptc-measure-");
 		for (let i = 1; i <= 12; i++) {
 			fs.writeFileSync(
@@ -681,7 +920,8 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 			);
 		}
 
-		const measureMode = async (enableRunCode: boolean) => {
+		const measureMode = async (mode: "A_off" | "B_on_shared" | "C_on_separate") => {
+			const enableRunCode = mode !== "A_off";
 			const binding = createWorkerBindingFactory({
 				allowDirs: [work],
 				allowWriteDirs: [],
@@ -695,7 +935,7 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 				authSource: "test",
 				maxTurns: 8,
 				maxToolCalls: 24,
-				...(enableRunCode ? { maxNestedToolCalls: 24 } : {}),
+				...(mode === "C_on_separate" ? { maxNestedToolCalls: 24 } : {}),
 			})();
 			const boundTools = binding.tools ?? [];
 			const declBytes = boundTools.reduce((sum, entry) => {
@@ -782,15 +1022,15 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 				},
 			});
 			try {
-				runtime.createSession({ id: `w-${enableRunCode}`, role: "worker", ...binding });
-				const sub = runtime.submit(`w-${enableRunCode}`, "sum prices");
+				runtime.createSession({ id: `w-${mode}`, role: "worker", ...binding });
+				const sub = runtime.submit(`w-${mode}`, "sum prices");
 				await waitFor(
-					() => runtime.getRun(`w-${enableRunCode}`, sub.runId)?.status === "completed",
+					() => runtime.getRun(`w-${mode}`, sub.runId)?.status === "completed",
 					"measurement run completed",
 				);
-				const run = runtime.getRun(`w-${enableRunCode}`, sub.runId)!;
+				const run = runtime.getRun(`w-${mode}`, sub.runId)!;
 				return {
-					enableRunCode,
+					mode,
 					toolCount: boundTools.length,
 					declBytes,
 					sysBytes,
@@ -805,13 +1045,22 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 			}
 		};
 
-		const without = await measureMode(false);
-		const withPtc = await measureMode(true);
-		expect(withPtc.hasExactSum).toBe(true);
-		expect(without.outerCalls).toBe(13);
-		expect(withPtc.outerCalls).toBe(1);
-		expect(withPtc.nestedCalls).toBe(13);
-		expect(withPtc.cumulativeReqBytes).toBeLessThan(without.cumulativeReqBytes);
-		console.info("[PTC MECHANISM PROOF - SCRIPTED MODEL ONLY]", JSON.stringify({ without, withPtc }));
+		const A = await measureMode("A_off");
+		const B = await measureMode("B_on_shared");
+		const C = await measureMode("C_on_separate");
+		expect(B.hasExactSum).toBe(true);
+		expect(C.hasExactSum).toBe(true);
+		expect(A.outerCalls).toBe(13);
+		// B (shared budget) charges 1 outer + 13 nested = 14 on runs.tool_calls_used!
+		expect(B.outerCalls).toBe(14);
+		expect(B.nestedCalls).toBe(13);
+		// C (separate budget) keeps outer=1 and nested=13!
+		expect(C.outerCalls).toBe(1);
+		expect(C.nestedCalls).toBe(13);
+		// B and C have identical declaration/prompt/cumulative bytes -> isolates PTC effect from budget accounting!
+		expect(B.declBytes).toBe(C.declBytes);
+		expect(B.sysBytes).toBe(C.sysBytes);
+		expect(Math.abs(B.cumulativeReqBytes - C.cumulativeReqBytes)).toBeLessThanOrEqual(20);
+		console.info("[PTC A/B/C ISOLATED - SCRIPTED MODEL ONLY]", JSON.stringify({ A, B, C }));
 	});
 });

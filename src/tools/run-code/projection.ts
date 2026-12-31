@@ -31,11 +31,12 @@ export interface RunCodeProjectedResult extends RunCodeRawResultEnvelope {
 	data: Record<string, unknown> | null;
 	completeness?: RunCodeCompleteness;
 	error?: RunCodeStructuredError;
+	/** Internal worker signal: true when `data` is lossless so `text`/`details` may be non-enumerable in QuickJS. */
+	dedupeTextDetails?: boolean;
 }
 
 const LISTING_HEADER_RE = /^\[(?:glob|file_list|grep)\]\s/;
 const LISTING_BULLET_RE = /^-\s+\[(?:read-only|read-write)\|[^\]]*\]\s+/;
-const FILE_READ_HEADER_RE = /^\[file_read\]\s[^\n]*(?:\n|$)/;
 
 /**
  * Detect when a caller accidentally feeds a formatted display header or bullet line
@@ -48,12 +49,6 @@ export function looksLikeListingDisplayLine(rawPath: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stripHeaderLine(text: string, headerRe: RegExp): string {
-	const match = headerRe.exec(text);
-	if (!match) return text;
-	return text.slice(match[0].length);
 }
 
 function readPathOf(entry: Record<string, unknown>): string | undefined {
@@ -144,7 +139,7 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 		return base;
 	}
 
-	if (toolName === "file_list") {
+	if (toolName === "file_list" && Array.isArray(details.entries)) {
 		const { entries, paths, dirs } = projectEntryList(details.entries);
 		const truncated = details.truncated === true;
 		base.data = {
@@ -159,10 +154,11 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 			truncated,
 			...(truncated ? { reason: "max_entries" } : {}),
 		};
+		base.dedupeTextDetails = true;
 		return base;
 	}
 
-	if (toolName === "glob") {
+	if (toolName === "glob" && Array.isArray(details.entries)) {
 		const { entries, paths, dirs } = projectEntryList(details.entries);
 		const completeness = buildSearchCompleteness(details);
 		base.data = {
@@ -175,12 +171,13 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 			...(completeness.reason ? { truncationReason: completeness.reason } : {}),
 		};
 		base.completeness = completeness;
+		base.dedupeTextDetails = true;
 		return base;
 	}
 
-	if (toolName === "grep") {
+	if (toolName === "grep" && Array.isArray(details.results)) {
 		const completeness = buildSearchCompleteness(details);
-		const rawFiles = Array.isArray(details.results) ? details.results : [];
+		const rawFiles = details.results;
 		const files: Array<Record<string, unknown>> = [];
 		const paths: string[] = [];
 		for (const item of rawFiles) {
@@ -208,6 +205,7 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 			files,
 		};
 		base.completeness = completeness;
+		base.dedupeTextDetails = true;
 		return base;
 	}
 
@@ -227,13 +225,20 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 				...(details.mimeMismatch === true ? { mimeMismatch: true } : {}),
 			};
 			base.completeness = { complete: true, truncated: false };
+			base.dedupeTextDetails = true;
 			return base;
 		}
+		const rawOffset = toOptionalNumber(details.bodyStartOffset);
+		const validOffset =
+			rawOffset !== undefined && Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= raw.text.length;
+		if (!validOffset) {
+			return base;
+		}
+		const content = raw.text.slice(rawOffset);
 		if (kind === "pdf") {
 			const nextPages = typeof details.nextPages === "string" ? details.nextPages : undefined;
 			const nextPageOffset = toOptionalNumber(details.nextPageOffset);
 			const truncated = details.truncated === true || nextPages !== undefined || nextPageOffset !== undefined;
-			const content = stripHeaderLine(raw.text, FILE_READ_HEADER_RE);
 			base.data = {
 				kind: "pdf",
 				path: typeof details.path === "string" ? details.path : undefined,
@@ -258,11 +263,11 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 				...(nextPages !== undefined ? { hasMore: true, nextPages } : {}),
 				...(nextPageOffset !== undefined ? { hasMore: true, nextPageOffset } : {}),
 			};
+			base.dedupeTextDetails = true;
 			return base;
 		}
 		const truncated = details.truncated === true;
 		const nextStartLine = toOptionalNumber(details.nextStartLine);
-		const content = stripHeaderLine(raw.text, FILE_READ_HEADER_RE);
 		base.data = {
 			kind: "text",
 			path: typeof details.path === "string" ? details.path : undefined,
@@ -285,14 +290,16 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 			...(typeof details.truncationReason === "string" ? { reason: details.truncationReason } : {}),
 			...(nextStartLine !== undefined ? { hasMore: true, nextStartLine } : {}),
 		};
+		base.dedupeTextDetails = true;
 		return base;
 	}
 
-	if (toolName === "calculate") {
+	if (toolName === "calculate" && typeof details.value === "number" && Number.isFinite(details.value)) {
 		base.data = {
 			expression: typeof details.expression === "string" ? details.expression : undefined,
-			value: toOptionalNumber(details.value) ?? null,
+			value: details.value,
 		};
+		base.dedupeTextDetails = true;
 		return base;
 	}
 

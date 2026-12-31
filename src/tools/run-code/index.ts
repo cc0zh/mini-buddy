@@ -124,11 +124,11 @@ function buildRunCodeDescription(allowedNames: readonly string[], limits: RunCod
 			? `Callable read-only tools via \`await tools.<name>(args)\`: ${allowedNames.join(", ")}.`
 			: "No read-only tools are currently callable inside this sandbox.";
 	return [
-		"Run isolated JS (QuickJS WASM) to batch, filter, dedup, compute, and extract conflict evidence from granted read-only tools in one turn. For 1-2 simple reads, call direct tools instead.",
+		"Isolated QuickJS WASM for batch filter/dedup/compute/conflict extraction over granted read-only tools. Use direct tools for 1-2 reads.",
 		"No FS, env, Node, or raw network. Shell/write/patch/approval/memory/schedule/delegation/nested run_code forbidden.",
 		toolsText,
-		"Each call resolves to `{ ok, isError, text, details, data, completeness?, error? }`: use `data.paths`/`data.entries[i].readPath` (never parse `text` lines), `data.content` (header-free text/PDF), `data.value` (`calculate`), check `completeness` (`complete`/`truncated`/`reason`/`nextStartLine`/`nextPages`/`nextPageOffset`), and check `ok`/`error.code`.",
-		"Return compact extracted facts, conflicts, counts, and source `readPath` via `return ...;` (never return raw tool envelopes).",
+		"Returns `{ ok, isError, data, completeness?, error? }` (plus non-enumerable `text`/`details` for built-in read/search/calc tools): read `data.paths`/`readPath`, `data.content`, `data.value`, check `completeness` & `ok`/`error.code`.",
+		"Return compact facts, conflicts, and source `readPath` via `return ...;`.",
 		`Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxConcurrent=${limits.maxConcurrentToolCalls}, maxConcurrentSandboxes=${limits.maxConcurrentExecutions}, maxBridgeMsg=${Math.round(limits.maxBridgeMessageBytes / 1024)}KiB, maxTotalBridge=${Math.round(limits.maxTotalBridgeBytes / 1024)}KiB, maxConsole=${Math.round(limits.maxConsoleBytes / 1024)}KiB, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
 	].join(" ");
 }
@@ -458,11 +458,22 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 						const rawText = extractTextFromContent(callOutcome.result.content);
 						const text = opts.redactText ? opts.redactText(rawText, limits.maxBridgeMessageBytes) : rawText;
 						const isError = callOutcome.isError;
+						let detailsForBridge: unknown = callOutcome.result.details ?? null;
+						if (
+							rawText !== text &&
+							detailsForBridge &&
+							typeof detailsForBridge === "object" &&
+							"bodyStartOffset" in detailsForBridge
+						) {
+							const clone = { ...(detailsForBridge as Record<string, unknown>) };
+							delete clone.bodyStartOffset;
+							detailsForBridge = clone;
+						}
 						const payload = JSON.stringify({
 							ok: !isError,
 							isError,
 							text,
-							details: callOutcome.result.details ?? null,
+							details: detailsForBridge,
 						});
 						const responseBytes = Buffer.byteLength(payload, "utf8");
 						const errorCode =

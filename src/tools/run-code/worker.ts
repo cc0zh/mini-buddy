@@ -228,6 +228,15 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 		let outerDoneResolver: (() => void) | undefined;
 		let toolCallCount = 0;
 
+		const hideDuplicatesRes = ctx.evalCode(
+			'(o) => { if (!o || typeof o !== "object") return o; Object.defineProperty(o, "text", { value: o.text, enumerable: false, writable: false, configurable: false }); Object.defineProperty(o, "details", { value: o.details, enumerable: false, writable: false, configurable: false }); return o; }',
+			"host-dedupe.js",
+		);
+		const hideDuplicatesFn = "value" in hideDuplicatesRes ? hideDuplicatesRes.value : undefined;
+		if ("error" in hideDuplicatesRes) {
+			safeDispose(hideDuplicatesRes.error);
+		}
+
 		const settleReply = (reply: Extract<WorkerInboundMessage, { type: "tool_result" }>) => {
 			const deferred = pending.get(reply.requestId);
 			if (!deferred) return;
@@ -236,9 +245,13 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			pendingToolNames.delete(reply.requestId);
 			if (reply.ok && reply.resultJson !== undefined) {
 				let payloadJson = reply.resultJson;
+				let dedupeTextDetails = false;
 				try {
 					const parsed = JSON.parse(reply.resultJson) as RunCodeRawResultEnvelope;
-					payloadJson = JSON.stringify(projectToolResult(toolName, parsed));
+					const projected = projectToolResult(toolName, parsed);
+					dedupeTextDetails = projected.dedupeTextDetails === true;
+					delete projected.dedupeTextDetails;
+					payloadJson = JSON.stringify(projected);
 				} catch {
 					// Keep raw JSON if projection fails unexpectedly.
 				}
@@ -249,6 +262,11 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 					safeDispose(parseRes.value);
 					safeDispose(jsonStr);
 					if ("value" in callRes) {
+						if (dedupeTextDetails && hideDuplicatesFn) {
+							const applied = ctx.callFunction(hideDuplicatesFn, ctx.undefined, callRes.value);
+							if ("value" in applied) safeDispose(applied.value);
+							else safeDispose(applied.error);
+						}
 						deferred.resolve(callRes.value);
 						safeDispose(callRes.value);
 					} else {
@@ -507,6 +525,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			safeDispose(evalRes.value);
 			safeDispose(resolveFnHandle);
 			safeDispose(rejectFnHandle);
+			safeDispose(hideDuplicatesFn);
 			ctx.dispose();
 			runtime.dispose();
 			post({
@@ -523,6 +542,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 			safeDispose(evalRes.error);
 			safeDispose(resolveFnHandle);
 			safeDispose(rejectFnHandle);
+			safeDispose(hideDuplicatesFn);
 			ctx.dispose();
 			runtime.dispose();
 			post({
@@ -573,6 +593,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 		pending.clear();
 		pendingToolNames.clear();
 
+		safeDispose(hideDuplicatesFn);
 		try {
 			ctx.dispose();
 		} catch {

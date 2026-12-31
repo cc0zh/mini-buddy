@@ -89,7 +89,7 @@ export const DEFAULT_RUN_CODE_LIMITS: Readonly<RunCodeLimits> = Object.freeze({
 	maxBridgeMessageBytes: 512 * 1024,
 	maxTotalBridgeBytes: 2 * 1024 * 1024,
 	maxConsoleBytes: 16 * 1024,
-	maxResultBytes: 8 * 1024,
+	maxResultBytes: 32 * 1024,
 	maxConsecutiveInvalidCalls: 3,
 });
 
