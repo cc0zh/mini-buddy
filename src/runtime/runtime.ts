@@ -123,6 +123,7 @@ interface ResolvedBinding {
 		| ((message: AgentMessage, purpose?: "view" | "compaction", sourceInfo?: MessageSourceInfo) => AgentMessage)
 		| false;
 	includeHistoryRun?: ((candidateRun: RunRecord, activeRun: RunRecord) => boolean) | false;
+	shouldEndAfterToolBatch?: Exclude<SessionExecutionBinding["shouldEndAfterToolBatch"], false>;
 }
 
 interface PendingSteer {
@@ -1051,6 +1052,7 @@ export class Runtime {
 			getContextViewMessages: options.getContextViewMessages,
 			projectMessageForView: options.projectMessageForView,
 			includeHistoryRun: options.includeHistoryRun,
+			shouldEndAfterToolBatch: options.shouldEndAfterToolBatch || undefined,
 		});
 		this.notifyListeners(event);
 		return session;
@@ -1080,6 +1082,12 @@ export class Runtime {
 				binding.projectMessageForView !== undefined ? binding.projectMessageForView : prev.projectMessageForView,
 			includeHistoryRun:
 				binding.includeHistoryRun !== undefined ? binding.includeHistoryRun : prev.includeHistoryRun,
+			shouldEndAfterToolBatch:
+				binding.shouldEndAfterToolBatch === false
+					? undefined
+					: binding.shouldEndAfterToolBatch !== undefined
+						? binding.shouldEndAfterToolBatch
+						: prev.shouldEndAfterToolBatch,
 		});
 	}
 
@@ -1431,9 +1439,19 @@ export class Runtime {
 		return this.store.listToolExecutions(sessionId, runId);
 	}
 
+	getToolExecution(runId: string, toolCallId: string): ToolExecutionRecord | undefined {
+		this.assertOpen();
+		return this.store.getToolExecution(runId, toolCallId);
+	}
+
 	listEvents(sessionId: string, runId?: string): RuntimeEvent[] {
 		this.assertOpen();
 		return this.store.listEvents(sessionId, runId);
+	}
+
+	getEventById(eventId: number): RuntimeEvent | undefined {
+		this.assertOpen();
+		return this.store.getEventById(eventId);
 	}
 
 	async waitForRun(sessionId: string, runId: string): Promise<RunRecord | undefined> {
@@ -3554,6 +3572,58 @@ export class Runtime {
 			) {
 				this.emit(ctx.sessionId, "progress.warning", { reason: "empty_post_tool_retry" }, ctx.runId);
 				return { action: "continue" };
+			}
+			if (
+				turn.toolResults.length > 0 &&
+				!ctx.cancelled &&
+				!ctx.closing &&
+				!this.closing &&
+				turn.message.stopReason !== "length" &&
+				binding.shouldEndAfterToolBatch
+			) {
+				const decision = binding.shouldEndAfterToolBatch({
+					sessionId: ctx.sessionId,
+					runId: ctx.runId,
+					inputKind: ctx.inputKind,
+					assistantText: extractAssistantText(turn.message),
+					toolCalls: turnCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })),
+					toolResults: turn.toolResults.map((r) => ({
+						toolCallId: r.toolCallId,
+						toolName: r.toolName,
+						isError: Boolean(r.isError),
+						details: r.details,
+					})),
+					hasQueuedMessages: agent.hasQueuedMessages(),
+				});
+				if (decision !== false && decision.end) {
+					const prevText = (ctx.lastAssistantText ?? "").trim();
+					if (!prevText && decision.finalText.trim()) {
+						ctx.lastAssistantText = decision.finalText;
+						this.store.appendMessage(
+							ctx.sessionId,
+							{
+								role: "assistant",
+								content: [{ type: "text", text: decision.finalText }],
+								api: turn.message.api,
+								provider: turn.message.provider,
+								model: turn.message.model,
+								usage: {
+									input: 0,
+									output: 0,
+									cacheRead: 0,
+									cacheWrite: 0,
+									totalTokens: 0,
+									cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+								},
+								stopReason: "stop",
+								timestamp: this.now(),
+							},
+							ctx.runId,
+							ctx.authSource,
+						);
+					}
+					return { action: "end" };
+				}
 			}
 			return res === undefined ? undefined : res;
 		};

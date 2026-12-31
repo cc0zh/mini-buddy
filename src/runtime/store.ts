@@ -1931,6 +1931,13 @@ export class RuntimeStore {
 		return rows.map(mapEvent);
 	}
 
+	getEventById(eventId: number): RuntimeEvent | undefined {
+		const row = this.db.prepare("SELECT * FROM events WHERE id = ? LIMIT 1").get(eventId) as
+			| Record<string, any>
+			| undefined;
+		return row ? mapEvent(row) : undefined;
+	}
+
 	getRunPlan(sessionId: string, runId: string): ExecutionPlan | undefined {
 		const row = this.db
 			.prepare("SELECT * FROM run_plans WHERE session_id = ? AND run_id = ? LIMIT 1")

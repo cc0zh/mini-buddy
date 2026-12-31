@@ -1,6 +1,7 @@
 export {
 	DEFAULT_MAX_AUTO_ROUNDS,
 	type DeliveryAttemptSummary,
+	type DirectApprovalEvent,
 	deletePersonalMemory,
 	SecretaryCoordinator,
 	type SecretaryCoordinatorOptions,

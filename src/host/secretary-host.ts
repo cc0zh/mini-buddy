@@ -20,7 +20,7 @@ import {
 	type SubagentHostBridge,
 } from "../runtime/index.ts";
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
-import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
 import {
 	createCalculateTool,
 	createFileListTool,
@@ -337,6 +337,8 @@ export interface OpenSecretaryHostOptions {
 	onDelivery?: (summary: {
 		suppressedLimit: Array<{ maxAutoRounds: number; childSessionId: string; childRunId: string }>;
 	}) => void;
+	/** Optional host-side direct approval consumer (return true to skip redundant Secretary wake-up). */
+	onDirectApproval?: (event: DirectApprovalEvent) => boolean;
 }
 
 export interface SecretaryHostHandle {
@@ -537,6 +539,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		scheduler,
 		maxAutoRounds,
 		onDelivery: (summary) => opts.onDelivery?.(summary),
+		...(opts.onDirectApproval ? { onDirectApproval: opts.onDirectApproval } : {}),
 	});
 
 	const secretary = coordinator.ensureSecretarySession({ id: opts.sessionId });

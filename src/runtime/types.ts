@@ -544,6 +544,22 @@ export interface SessionExecutionBinding {
 	 * Raw SQLite messages stay intact; filtering at run granularity preserves tool call/result pairing.
 	 */
 	includeHistoryRun?: ((candidateRun: RunRecord, activeRun: RunRecord) => boolean) | false;
+	/**
+	 * Optional host hook invoked after all tool results of a turn are persisted.
+	 * Return `{ end: true, finalText }` to end the run immediately without an extra LLM turn
+	 * (e.g. pure async dispatch where every call explicitly opted in via `endTurn: true` and succeeded).
+	 */
+	shouldEndAfterToolBatch?:
+		| ((info: {
+				sessionId: string;
+				runId: string;
+				inputKind: RunInputKind;
+				assistantText: string;
+				toolCalls: readonly { id: string; name: string; arguments: unknown }[];
+				toolResults: readonly { toolCallId: string; toolName: string; isError: boolean; details: unknown }[];
+				hasQueuedMessages: boolean;
+		  }) => { end: true; finalText: string } | false)
+		| false;
 }
 
 export interface CreateSessionOptions extends SessionExecutionBinding {

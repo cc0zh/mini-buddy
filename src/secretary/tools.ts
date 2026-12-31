@@ -469,6 +469,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		acceptance: opt(str({ description: "验收标准" })),
 		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "前置依赖（等待并注入摘录）" })),
 		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "明确替代的旧运行" })),
+		endTurn: opt(union([lit(true), lit(false)], { description: "纯派工且无需续答时设 true" })),
 	});
 
 	const sessionCreateSpec: RuntimeToolSpec = {
@@ -1396,6 +1397,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		expectedOutput: opt(str({ maxLength: 1_024 })),
 		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "仅 next_run：前置依赖" })),
 		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "仅 next_run：替代旧运行" })),
+		endTurn: opt(union([lit(true), lit(false)], { description: "纯派工且无需续答时设 true" })),
 	});
 
 	const sessionSendSpec: RuntimeToolSpec = {
@@ -1465,26 +1467,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					);
 				}
 
-				const pending = runtime.getPendingRequests(params.sessionId, false);
-				if (pending.length > 0) {
-					const first = pending[0];
-					return jsonResult(
-						{
-							ok: false,
-							status: "blocked_waiting",
-							sessionId: params.sessionId,
-							pendingKind: first.kind,
-							askId: first.id,
-							runId: first.runId,
-							error:
-								first.kind === "question"
-									? "Worker 正在等待提问答复，请先调用 session_answer 或停止旧 Run。"
-									: "Worker 正在等待敏感操作审批，普通消息或 session_answer 不能代替审批。",
-						},
-						true,
-					);
-				}
-
 				const depCheck = validateOwnedRunRefs(runtime, secretarySessionId, params.dependsOn, "dependsOn");
 				if (!depCheck.ok) return jsonResult(depCheck, true);
 				const supCheck = validateOwnedRunRefs(runtime, secretarySessionId, params.supersedes, "supersedes");
@@ -1499,6 +1481,55 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					execCtx.runId,
 				);
 				if (!reworkCheck.ok) return jsonResult(reworkCheck, true);
+
+				// Validate supersedes/dependsOn/rework depth BEFORE inspecting pending requests so
+				// invalid, cross-worker, or over-depth requests fail closed without revoking anything.
+				const supersededRunIds = new Set(
+					supCheck.refs.filter((r) => r.sessionId === params.sessionId).map((r) => r.runId),
+				);
+				const pending = runtime.getPendingRequests(params.sessionId, false);
+				const supersededPendingApprovalIds: string[] = [];
+				for (const req of pending) {
+					if (req.kind === "question" || !supersededRunIds.has(req.runId)) {
+						return jsonResult(
+							{
+								ok: false,
+								status: "blocked_waiting",
+								sessionId: params.sessionId,
+								pendingKind: req.kind,
+								askId: req.id,
+								runId: req.runId,
+								error:
+									req.kind === "question"
+										? "Worker 正在等待提问答复，请先调用 session_answer 或停止旧 Run。"
+										: "Worker 正在等待敏感操作审批，普通消息或 session_answer 不能代替审批；仅显式传 supersedes 替代该 Run 且未开始执行时才可撤销重派。",
+							},
+							true,
+						);
+					}
+					const existingExec = runtime.getToolExecution(req.runId, req.toolCallId);
+					if (
+						existingExec &&
+						(existingExec.status === "intent" ||
+							existingExec.status === "completed" ||
+							existingExec.status === "unknown")
+					) {
+						return jsonResult(
+							{
+								ok: false,
+								status: "blocked_irreversible",
+								code: "APPROVAL_EXECUTION_STARTED",
+								sessionId: params.sessionId,
+								runId: req.runId,
+								askId: req.id,
+								execStatus: existingExec.status,
+								error: `旧审批关联的操作已处于 ${existingExec.status} 状态，不能撤销或假装回滚。`,
+							},
+							true,
+						);
+					}
+					supersededPendingApprovalIds.push(req.id);
+				}
 
 				const activeRun = runtime
 					.listRuns(params.sessionId)
@@ -1526,6 +1557,9 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					inputKind: "user",
 				});
 				const queuedBehindActive = Boolean(activeRun && submitted.status === "queued");
+				if (supersededPendingApprovalIds.length > 0 && submitted.status === "queued") {
+					runtime.getPendingRequests(params.sessionId, true);
+				}
 				const waitingForDeps = readyCheck.waitingOn.length > 0;
 				return jsonResult({
 					ok: true,
@@ -1538,6 +1572,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					...(activeRun ? { activeRunId: activeRun.id } : {}),
 					...(waitingForDeps ? { waitingForDeps: true, dependsOn: depCheck.refs } : {}),
 					...(supCheck.refs.length > 0 ? { supersedes: supCheck.refs, reworkDepth: reworkCheck.reworkDepth } : {}),
+					...(supersededPendingApprovalIds.length > 0 ? { supersededPendingApprovalIds } : {}),
 					sessionId: submitted.sessionId,
 					runId: submitted.runId,
 					status: submitted.status,

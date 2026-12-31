@@ -95,6 +95,28 @@ export interface DeliveryAttemptSummary {
 		consecutiveNoticeRuns: number;
 		maxAutoRounds: number;
 	}>;
+	directApprovals?: Array<{
+		parentSessionId: string;
+		childSessionId: string;
+		childRunId: string;
+		eventId: number;
+		askId: string;
+		toolName: string;
+	}>;
+}
+
+export interface DirectApprovalEvent {
+	parentSessionId: string;
+	childSessionId: string;
+	childRunId: string;
+	eventId: number;
+	askId: string;
+	toolName: string;
+	toolCallId: string;
+	prompt: string;
+	argsSummary?: unknown;
+	resourceVersion?: string;
+	expiresAt?: number;
 }
 
 export interface SecretaryMemoryOptions extends MemoryViewBudget {
@@ -113,6 +135,12 @@ export interface SecretaryCoordinatorOptions {
 	maxReworkDepth?: number;
 	maxPreviewChars?: number;
 	onDelivery?: (summary: DeliveryAttemptSummary) => void;
+	/**
+	 * Optional host-side direct approval consumer. Return `true` to handle the live `waiting_approval`
+	 * request without waking the Secretary model; return `false` (or omit) to fall back to the
+	 * conservative Secretary wake-up notice so no approval can ever be silently dropped.
+	 */
+	onDirectApproval?: (event: DirectApprovalEvent) => boolean;
 }
 
 interface ToolReceiptSummary {
@@ -195,6 +223,7 @@ export class SecretaryCoordinator {
 	private readonly maxReworkDepth?: number;
 	private readonly maxPreviewChars?: number;
 	private readonly onDelivery?: (summary: DeliveryAttemptSummary) => void;
+	private readonly onDirectApproval?: (event: DirectApprovalEvent) => boolean;
 	private unsubscribe?: () => void;
 	private delivering = false;
 	private rescanRequested = false;
@@ -215,6 +244,7 @@ export class SecretaryCoordinator {
 		this.maxReworkDepth = options.maxReworkDepth;
 		this.maxPreviewChars = options.maxPreviewChars;
 		this.onDelivery = options.onDelivery;
+		this.onDirectApproval = options.onDirectApproval;
 	}
 
 	private resolveMemoryWriteAuthority(
@@ -476,6 +506,40 @@ export class SecretaryCoordinator {
 			}
 			return next;
 		};
+		const shouldEndAfterToolBatch: SessionExecutionBinding["shouldEndAfterToolBatch"] = (info) => {
+			if (
+				info.hasQueuedMessages ||
+				info.toolCalls.length === 0 ||
+				info.toolResults.length !== info.toolCalls.length
+			) {
+				return false;
+			}
+			const dispatched: string[] = [];
+			for (const tc of info.toolCalls) {
+				if (tc.name !== "session_create" && tc.name !== "session_send") return false;
+				const args =
+					tc.arguments && typeof tc.arguments === "object" ? (tc.arguments as Record<string, unknown>) : undefined;
+				if (args?.endTurn !== true) return false;
+				const tr = info.toolResults.find((r) => r.toolCallId === tc.id);
+				if (!tr || tr.isError) return false;
+				const det =
+					tr.details && typeof tr.details === "object" ? (tr.details as Record<string, unknown>) : undefined;
+				if (det?.ok !== true) return false;
+				const st = typeof det.status === "string" ? det.status : "";
+				if (st !== "queued" && st !== "running" && st !== "accepted") return false;
+				const sid = typeof det.sessionId === "string" ? det.sessionId : "worker";
+				const rid = typeof det.runId === "string" ? det.runId : "";
+				dispatched.push(rid ? `${sid}:${rid}` : sid);
+			}
+			const trimmed = info.assistantText.trim();
+			return {
+				end: true,
+				finalText:
+					trimmed.length > 0
+						? trimmed
+						: `已受理并交办后台执行（${dispatched.join("、")}），完成后汇报；当前尚未交付。`,
+			};
+		};
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
@@ -483,6 +547,7 @@ export class SecretaryCoordinator {
 			getContextViewMessages: viewProvider,
 			projectMessageForView: viewProjector,
 			includeHistoryRun: historyRunFilter,
+			shouldEndAfterToolBatch,
 		});
 
 		// Rebind owned workers strictly with current authorized execution tools (zero session_*, zero memory_*).
@@ -658,6 +723,24 @@ export class SecretaryCoordinator {
 				run.inputKind === "notice" &&
 				run.sourceEventId !== undefined
 			) {
+				// Prefer authoritative event metadata over re-parsing formatted notice text for single-event notices.
+				const srcEvent = this.runtime.getEventById(run.sourceEventId);
+				if (
+					srcEvent &&
+					(srcEvent.type === "run.waiting_input" || srcEvent.type === "run.waiting_approval") &&
+					!run.promptText.startsWith(`${CHILD_BATCH_HEADER}\n`)
+				) {
+					const askId = typeof srcEvent.payload.askId === "string" ? srcEvent.payload.askId : undefined;
+					if (askId && srcEvent.runId) {
+						const childRun = this.runtime.getRun(srcEvent.sessionId, srcEvent.runId);
+						const req = this.runtime.getPendingRequests(srcEvent.sessionId, true).find((p) => p.id === askId);
+						const expectedStatus = srcEvent.type === "run.waiting_input" ? "waiting_input" : "waiting_approval";
+						if (!req || req.status !== "pending" || !childRun || childRun.status !== expectedStatus) {
+							if (this.runtime.stopRun(parentId, run.id).cancelled) pruned++;
+						}
+						continue;
+					}
+				}
 				const jsonLine = run.promptText.split("\n").find((l) => l.startsWith("{"));
 				if (!jsonLine) continue;
 				let parsed: Record<string, unknown>;
@@ -1351,6 +1434,33 @@ export class SecretaryCoordinator {
 									reason: req ? `request_${req.status}` : "request_missing",
 								});
 								continue;
+							}
+							if (ev.type === "run.waiting_approval" && this.onDirectApproval) {
+								const handled = this.onDirectApproval({
+									parentSessionId: parentId,
+									childSessionId: child.id,
+									childRunId: childRun.id,
+									eventId: ev.id,
+									askId: req.id,
+									toolName: req.toolName,
+									toolCallId: req.toolCallId,
+									prompt: req.prompt,
+									...(req.argsSummary !== undefined ? { argsSummary: req.argsSummary } : {}),
+									...(req.resourceVersion !== undefined ? { resourceVersion: req.resourceVersion } : {}),
+									...(req.expiresAt !== undefined ? { expiresAt: req.expiresAt } : {}),
+								});
+								if (handled) {
+									if (!summary.directApprovals) summary.directApprovals = [];
+									summary.directApprovals.push({
+										parentSessionId: parentId,
+										childSessionId: child.id,
+										childRunId: childRun.id,
+										eventId: ev.id,
+										askId: req.id,
+										toolName: req.toolName,
+									});
+									continue;
+								}
 							}
 							payload.askId = req.id;
 							payload.pendingKind = req.kind;
