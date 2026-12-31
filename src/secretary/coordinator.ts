@@ -51,6 +51,8 @@ export const MAX_COALESCED_BATCH_CHARS = 10_000;
 const CHILD_SINGLE_HEADER = "[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]";
 const CHILD_BATCH_HEADER = "[SYSTEM_EVENT · CHILD_SESSION_BATCH_UPDATE · NOT_USER_INSTRUCTION]";
 const MAX_TOOL_RECEIPTS = 6;
+const MAX_APPROVAL_OUTCOMES = 6;
+const RECALL_PAGE_CHARS = 4_000;
 
 const DELIVERY_EVENT_TYPES: readonly RuntimeEventType[] = [
 	"run.completed",
@@ -119,9 +121,21 @@ interface ToolReceiptSummary {
 	ref?: string;
 	chars?: number;
 	trust?: "untrusted_external_web" | "tool_output";
+	approvalId?: string;
 	code?: string;
 	path?: string;
 	version?: string;
+}
+
+interface NoticeApprovalOutcome {
+	askId: string;
+	status: string;
+	outcomeStatus: string;
+	toolName: string;
+	toolCallId: string;
+	ref?: string;
+	resultCode?: string;
+	decisionNote?: string;
 }
 
 function formatSystemNotice(payload: Record<string, unknown>): string {
@@ -918,6 +932,10 @@ export class SecretaryCoordinator {
 						const childArtifacts = !isWaitingEvent
 							? this.runtime.getDeliveredArtifacts(child.id, childRun.id)
 							: [];
+						const artifactCallIds = new Set(childArtifacts.map((a) => a.toolCallId));
+						const artifactRefs = new Set(
+							childArtifacts.map((a) => a.resultRef).filter((x): x is string => Boolean(x)),
+						);
 						const previewBudget = this.maxPreviewChars ?? 1_200;
 						const blockedDependents =
 							!isWaitingEvent && childRunLineage && childRunLineage.dependents.length > 0
@@ -1000,17 +1018,21 @@ export class SecretaryCoordinator {
 							const code = typeof detailsObj?.code === "string" ? detailsObj.code : undefined;
 							const receiptPath = typeof meta?.fields?.path === "string" ? meta.fields.path : undefined;
 							const receiptVersion = typeof meta?.fields?.version === "string" ? meta.fields.version : undefined;
+							const refStr =
+								t.resultMessageId !== undefined ? formatToolResultRef(t.resultMessageId) : undefined;
+							const dupArtifact = refStr !== undefined && artifactRefs.has(refStr);
 							receiptCandidates.push({
 								risky,
 								receipt: {
 									toolName: t.toolName,
 									status: outcomeStatus,
-									...(t.resultMessageId !== undefined ? { ref: formatToolResultRef(t.resultMessageId) } : {}),
+									...(refStr ? { ref: refStr } : {}),
 									...(tr ? { chars: Array.from(rawTxt).length } : {}),
 									...(meta?.contentTrust ? { trust: meta.contentTrust } : {}),
+									...(t.approvalId ? { approvalId: t.approvalId } : {}),
 									...(code ? { code } : {}),
-									...(receiptPath ? { path: receiptPath } : {}),
-									...(receiptVersion ? { version: receiptVersion } : {}),
+									...(receiptPath && !dupArtifact ? { path: receiptPath } : {}),
+									...(receiptVersion && !dupArtifact ? { version: receiptVersion } : {}),
 								},
 							});
 						}
@@ -1033,6 +1055,94 @@ export class SecretaryCoordinator {
 						const hasNoToolReceipts = !isWaitingEvent && childExecs.length === 0;
 						const childSteers = !isWaitingEvent ? this.runtime.listInputs(child.id, childRun.id) : [];
 						const hasSideEffects = (childRunLineage?.sideEffects.length ?? 0) > 0;
+						const nonArtifactSideEffects = childRunLineage
+							? childRunLineage.sideEffects.filter(
+									(s) => !(s.status === "completed" && artifactCallIds.has(s.toolCallId)),
+								)
+							: [];
+						const approvalOutcomeCandidates: Array<{ risky: boolean; item: NoticeApprovalOutcome }> = [];
+						if (!isWaitingEvent) {
+							for (const p of runRequests) {
+								if (p.kind !== "approval" || p.status === "pending") continue;
+								const linkedExec =
+									childExecs.find((t) => t.approvalId === p.id) ??
+									childExecs.find(
+										(t) => t.toolCallId === p.toolCallId && (!t.approvalId || t.approvalId === p.id),
+									);
+								const msgRow =
+									p.resultMessageId !== undefined ? childMsgById.get(p.resultMessageId) : undefined;
+								const tr =
+									msgRow && msgRow.role === "toolResult" ? (msgRow.message as ToolResultMessage) : undefined;
+								const detailsObj =
+									tr && typeof tr.details === "object" && tr.details !== null
+										? (tr.details as Record<string, unknown>)
+										: undefined;
+								const resultCode = typeof detailsObj?.code === "string" ? detailsObj.code : undefined;
+								const outcomeStatus =
+									p.status === "denied"
+										? "denied"
+										: p.status === "revoked"
+											? "revoked"
+											: p.status === "expired"
+												? "expired"
+												: p.status === "cancelled"
+													? "cancelled"
+													: linkedExec
+														? linkedExec.status === "completed"
+															? "succeeded"
+															: linkedExec.status === "error"
+																? "failed"
+																: linkedExec.status === "blocked"
+																	? "blocked_before_execution"
+																	: linkedExec.status === "denied"
+																		? "denied"
+																		: linkedExec.status === "unknown"
+																			? "unknown"
+																			: "in_flight"
+														: p.status === "approved" && p.resultMessageId !== undefined
+															? tr?.isError
+																? "blocked_before_execution"
+																: "unknown"
+															: p.status;
+								const ref =
+									p.resultMessageId !== undefined
+										? formatToolResultRef(p.resultMessageId)
+										: linkedExec?.resultMessageId !== undefined
+											? formatToolResultRef(linkedExec.resultMessageId)
+											: undefined;
+								const decisionNote = p.decisionNote?.trim() ? p.decisionNote.trim().slice(0, 120) : undefined;
+								approvalOutcomeCandidates.push({
+									risky: outcomeStatus !== "succeeded",
+									item: {
+										askId: p.id,
+										status: p.status,
+										outcomeStatus,
+										toolName: p.toolName,
+										toolCallId: p.toolCallId,
+										...(ref ? { ref } : {}),
+										...(resultCode ? { resultCode } : {}),
+										...(decisionNote ? { decisionNote } : {}),
+									},
+								});
+							}
+						}
+						const approvalOutcomes = [
+							...approvalOutcomeCandidates.filter((c) => c.risky),
+							...approvalOutcomeCandidates.filter((c) => !c.risky),
+						]
+							.slice(0, MAX_APPROVAL_OUTCOMES)
+							.map((c) => c.item);
+						const omittedApprovalOutcomes = Math.max(
+							0,
+							approvalOutcomeCandidates.length - approvalOutcomes.length,
+						);
+						// Avoid duplicating approvalId in toolReceipts when approvalOutcomes already carries that askId.
+						const surfacedApprovalIds = new Set(approvalOutcomes.map((a) => a.askId));
+						for (const c of receiptCandidates) {
+							if (c.receipt.approvalId && surfacedApprovalIds.has(c.receipt.approvalId)) {
+								c.receipt.approvalId = undefined;
+							}
+						}
 						const hasUnknownSideEffect = Boolean(
 							childRunLineage?.sideEffects.some((s) => s.status === "unknown"),
 						);
@@ -1170,13 +1280,17 @@ export class SecretaryCoordinator {
 											? { staleReasons: childRunLineage.staleReasons }
 											: {}),
 										...(childRunLineage.reworkDepth > 0 ? { reworkDepth: childRunLineage.reworkDepth } : {}),
-										...(childRunLineage.sideEffects.length > 0
-											? { sideEffects: childRunLineage.sideEffects }
-											: {}),
+										...(nonArtifactSideEffects.length > 0 ? { sideEffects: nonArtifactSideEffects } : {}),
 									}
 								: {}),
 							...(blockedDependents.length > 0 ? { blockedDependents } : {}),
-							...(childArtifacts.length > 0 ? { deliveredArtifacts: childArtifacts } : {}),
+							...(childArtifacts.length > 0
+								? {
+										deliveredArtifacts: childArtifacts.map(({ runId: _dropRunId, ...rest }) => rest),
+									}
+								: {}),
+							...(approvalOutcomes.length > 0 ? { approvalOutcomes } : {}),
+							...(omittedApprovalOutcomes > 0 ? { omittedApprovalOutcomes } : {}),
 							...(toolReceipts.length > 0 ? { toolReceipts } : {}),
 							...(omittedToolReceipts > 0 ? { omittedToolReceipts } : {}),
 							...(childSteers.length > 0
@@ -1196,9 +1310,21 @@ export class SecretaryCoordinator {
 										resultTrust: "worker_output_untrusted",
 									}
 								: {}),
-							...(!isWaitingEvent && resultRequiresRecall && childOutRef
+							...(!isWaitingEvent && !directReviewAllowed && childOutRef && resultChars > 0
 								? {
-										recallHint: `session_read(sessionId=${JSON.stringify(child.id)}, resultRef=${JSON.stringify(childOutRef.ref)}, mode="outline"|"page")`,
+										recallHint:
+											resultChars <= RECALL_PAGE_CHARS
+												? `session_read(sessionId=${JSON.stringify(child.id)}, resultRef=${JSON.stringify(childOutRef.ref)}, mode="page", offset=0, maxChars=${RECALL_PAGE_CHARS})`
+												: `session_read(sessionId=${JSON.stringify(child.id)}, resultRef=${JSON.stringify(childOutRef.ref)}, mode="outline")`,
+										...(resultChars > RECALL_PAGE_CHARS
+											? {
+													recallPagePlan: {
+														pageSize: RECALL_PAGE_CHARS,
+														pages: Math.ceil(resultChars / RECALL_PAGE_CHARS),
+														tailOffset: Math.max(0, resultChars - RECALL_PAGE_CHARS),
+													},
+												}
+											: {}),
 									}
 								: {}),
 							// Never stamp live pending asks/approvals as superseded; only note a queued follow-up factually.
