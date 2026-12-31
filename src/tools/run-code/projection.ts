@@ -42,7 +42,8 @@ const LISTING_BULLET_RE = /^-\s+\[(?:read-only|read-write)\|[^\]]*\]\s+/;
  * Detect when a caller accidentally feeds a formatted display header or bullet line
  * from `glob` / `file_list` / `grep` back into `file_read` as a path.
  */
-export function looksLikeListingDisplayLine(rawPath: string): boolean {
+export function looksLikeListingDisplayLine(rawPath: unknown): boolean {
+	if (typeof rawPath !== "string") return false;
 	const trimmed = rawPath.trimStart();
 	return LISTING_HEADER_RE.test(trimmed) || LISTING_BULLET_RE.test(trimmed);
 }

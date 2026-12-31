@@ -29,6 +29,8 @@ export interface ModelCallRecord {
 	ok: boolean;
 	error?: string;
 	faultKind?: "http_error" | "aborted" | "timeout" | "privacy_blocked" | "budget_exceeded" | "network_or_other";
+	/** True only once the call crosses the real `baseFetch` send boundary; false for pre-send rejections. */
+	sent?: boolean;
 	durationMs: number;
 	/** Monotonic per-trial SQLite event id observed at request initiation (same axis as tool.completed event ids). */
 	initiatedEventId?: number;
@@ -382,6 +384,7 @@ export class MeteredFetch {
 					ok: false,
 					error: `AbortError: ${rejectReason}`,
 					faultKind: "aborted",
+					sent: false,
 					durationMs: Date.now() - startMs,
 					...(initiatedEventId !== undefined ? { initiatedEventId } : {}),
 					inputTokens: 0,
@@ -437,6 +440,7 @@ export class MeteredFetch {
 							ok: false,
 							error: `Error: ${blockedMsg}`,
 							faultKind: "privacy_blocked",
+							sent: false,
 							durationMs: Date.now() - startMs,
 							...(initiatedEventId !== undefined ? { initiatedEventId } : {}),
 							inputTokens: 0,
@@ -524,6 +528,8 @@ export class MeteredFetch {
 
 			try {
 				this.budget?.consume();
+				// Mark the real send boundary right before invoking baseFetch so pre-send errors stay unsent.
+				record.sent = true;
 				const response = await this.baseFetch(input, init);
 				record.status = response.status;
 				record.ok = response.ok;
@@ -555,6 +561,7 @@ export class MeteredFetch {
 				return response;
 			} catch (err) {
 				record.durationMs = Date.now() - startMs;
+				if (record.sent === undefined) record.sent = false;
 				record.error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 				const errText = record.error;
 				if (err instanceof RequestBudgetExceededError) record.faultKind = "budget_exceeded";

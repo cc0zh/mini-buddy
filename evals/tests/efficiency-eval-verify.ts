@@ -1035,6 +1035,65 @@ async function main(): Promise<void> {
 			assert.equal(rj.commitSource, "git");
 		});
 
+		await test("send_boundary_distinguishes_presend_rejects_from_sent_abort", async () => {
+			let blocked = false;
+			const budget = createRequestBudget(2);
+			const mf = new MeteredFetch({
+				role: "worker",
+				budget,
+				forbiddenSubstrings: ["FORBIDDEN_MARKER"],
+				shouldReject: () => (blocked ? "trial timed out" : undefined),
+				baseFetch: async (input) => {
+					const u = String(input);
+					if (u.endsWith("/sent-abort")) {
+						const err = new Error("socket aborted mid-stream");
+						err.name = "AbortError";
+						throw err;
+					}
+					return new Response(
+						JSON.stringify({
+							model: "m",
+							choices: [{ message: { role: "assistant", content: "ok" } }],
+							usage: { prompt_tokens: 50, completion_tokens: 5 },
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				},
+			});
+			const f = mf.asFetch();
+			// 1. Actually sent OK
+			await f("http://127.0.0.1:1/ok", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) });
+			// 2. Actually sent, then aborted mid-flight (usage unknown, MUST count as sent)
+			await assert.rejects(() => f("http://127.0.0.1:1/sent-abort", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) }));
+			// 3. Pre-send reject via privacy guard (unsent)
+			await assert.rejects(() => f("http://127.0.0.1:1/priv", { method: "POST", body: JSON.stringify({ model: "m", x: "FORBIDDEN_MARKER" }) }));
+			// 4. Pre-send reject via budget cap (unsent)
+			await assert.rejects(() => f("http://127.0.0.1:1/over", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) }));
+			// 5. Pre-send reject via shouldReject (unsent AbortError, requestBytes=0)
+			blocked = true;
+			await assert.rejects(() => f("http://127.0.0.1:1/stopped", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) }));
+
+			assert.equal(mf.calls[0].sent, true);
+			assert.equal(mf.calls[1].sent, true);
+			assert.equal(mf.calls[1].faultKind, "aborted");
+			assert.equal(mf.calls[2].sent, false);
+			assert.equal(mf.calls[2].faultKind, "privacy_blocked");
+			assert.equal(mf.calls[3].sent, false);
+			assert.equal(mf.calls[3].faultKind, "budget_exceeded");
+			assert.equal(mf.calls[4].sent, false);
+			assert.equal(mf.calls[4].faultKind, "aborted");
+			assert.equal(mf.calls[4].requestBytes, 0);
+
+			const tel = buildTrialTelemetry({ modelCalls: mf.calls, sessions: [], tools: [], events: [], roleToolExposure: {} });
+			assert.equal(tel.usageTotals.requests, 5);
+			assert.equal(tel.usageTotals.sentRequests, 2);
+			assert.equal(tel.usageTotals.unsentRequests, 3);
+			assert.equal(tel.usageTotals.faults.aborted, 2);
+			assert.equal(tel.usageTotals.faults.privacyBlocked, 1);
+			assert.equal(tel.usageTotals.faults.budgetExceeded, 1);
+			assert.equal(tel.usageTotals.usageUnknownRequests, 4);
+		});
+
 		const failed = results.filter((r) => !r.passed);
 		console.log(`\nEfficiency eval verify summary: ${results.length - failed.length}/${results.length}`);
 		if (failed.length > 0) process.exit(1);

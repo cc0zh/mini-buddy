@@ -18,7 +18,17 @@ import type { RuntimeToolSpec, StoredMessageRecord } from "./types.ts";
 export const HISTORY_READ_TOOL_NAME = "history_read";
 export const DEFAULT_HISTORY_READ_MAX_CHARS = 4_000;
 export const MAX_HISTORY_READ_MAX_CHARS = 12_000;
+export const DEFAULT_RECALL_AVAILABLE_REFS_LIMIT = 12;
 export const DEFAULT_OUTLINE_MAX_ANCHORS = 16;
+
+export interface RecallAvailableRefSummary {
+	ref: string;
+	runId?: string;
+	role?: string;
+	toolName: string;
+	isError?: boolean;
+	chars: number;
+}
 
 export type ToolResultRecallMode = "page" | "outline";
 
@@ -301,10 +311,23 @@ function formatHistoryReadText(view: ToolResultRecallView): string {
 	return lines.join("\n");
 }
 
-function recallError(code: "INVALID_REF" | "NOT_FOUND_OR_DENIED", message: string): AgentToolResult<any> {
+function recallError(
+	code: "INVALID_REF" | "NOT_FOUND_OR_DENIED",
+	message: string,
+	availableRefs?: readonly RecallAvailableRefSummary[],
+): AgentToolResult<any> {
+	const refs = availableRefs ?? [];
+	const firstRef = refs[0]?.ref;
+	const hint = firstRef
+		? `\n勿猜测 msg: 编号；请从 availableRefs 选用有效引用，如 history_read(ref=${JSON.stringify(firstRef)}, mode="page")。\navailableRefs: ${JSON.stringify(refs)}`
+		: "";
 	return {
-		content: [{ type: "text", text: `Error (${code}): ${message}` }],
-		details: { ok: false, code },
+		content: [{ type: "text", text: `Error (${code}): ${message}${hint}` }],
+		details: {
+			ok: false,
+			code,
+			...(refs.length > 0 ? { availableRefs: refs } : {}),
+		},
 		isError: true,
 	};
 }
@@ -320,6 +343,7 @@ export function createHistoryReadTool(options: {
 		query: ToolResultRecallQuery,
 		paging: ToolResultRecallPaging,
 	) => ToolResultRecallResponse;
+	listAvailableRefs?: (limit: number) => RecallAvailableRefSummary[];
 }): RuntimeToolSpec {
 	const parameters = obj({
 		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"' }),
@@ -342,7 +366,8 @@ export function createHistoryReadTool(options: {
 					{ mode: params.mode, offset: params.offset, maxChars: params.maxChars },
 				);
 				if (!res.ok) {
-					return recallError(res.code, res.error);
+					const availableRefs = options.listAvailableRefs?.(DEFAULT_RECALL_AVAILABLE_REFS_LIMIT);
+					return recallError(res.code, res.error, availableRefs);
 				}
 				const v = res.view;
 				return {

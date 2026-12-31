@@ -40,6 +40,8 @@ const BLOCKED_RESULT_CODES = new Set([
 	"RECONCILED_NOT_APPLIED",
 ]);
 const UNKNOWN_RESULT_CODES = new Set(["UNKNOWN_EFFECT", "INTERRUPTED_NO_INTENT"]);
+/** Structured reference-lookup error codes tracked per tool so varying guessed refs still trip progress protection. */
+const REF_LOOKUP_ERROR_CODES = new Set(["INVALID_REF", "NOT_FOUND_OR_DENIED"]);
 
 function isMetaTool(toolName: string): boolean {
 	return toolName === PLAN_UPDATE_TOOL_NAME || toolName === ASK_USER_TOOL_NAME;
@@ -195,6 +197,8 @@ export class RunProgressGuard {
 	private readonly activeErrorTargets = new Map<string, string>();
 	private readonly unresolvedTruncatedTargets = new Map<string, string>();
 	private readonly unknownToolIds = new Set<string>();
+	private readonly refLookupErrorStreaks = new Map<string, number>();
+	private readonly refErrorTargetKeys = new Map<string, Set<string>>();
 
 	private completedToolCount = 0;
 	private failedToolCount = 0;
@@ -281,6 +285,7 @@ export class RunProgressGuard {
 
 	private resetRepeatStreaks(): void {
 		this.callStats.clear();
+		this.refLookupErrorStreaks.clear();
 		this.consecutiveBlockedByGuard = 0;
 		this.recentTurnBatchKeys = [];
 		this.activeAbabEpisode = undefined;
@@ -424,6 +429,15 @@ export class RunProgressGuard {
 				this.completedToolCount++;
 				this.activeErrorTargets.delete(target.key);
 				this.unresolvedTruncatedTargets.delete(target.key);
+				// A successful call on the same tool resolves prior invalid-ref guessing streaks and stale ref errors.
+				this.refLookupErrorStreaks.delete(toolName);
+				const priorRefKeys = this.refErrorTargetKeys.get(toolName);
+				if (priorRefKeys) {
+					for (const k of priorRefKeys) {
+						this.activeErrorTargets.delete(k);
+					}
+					this.refErrorTargetKeys.delete(toolName);
+				}
 			}
 			// A successful non-safe mutation (write/patch/side-effect) changes world state,
 			// so prior read repeat counts are legitimately invalidated.
@@ -433,6 +447,29 @@ export class RunProgressGuard {
 		} else if (!meta) {
 			this.failedToolCount++;
 			this.activeErrorTargets.set(target.key, target.label);
+		}
+
+		// Detect repeated invalid/missing reference lookups on the same tool even when guessed args differ.
+		if (!meta && isErr && code && REF_LOOKUP_ERROR_CODES.has(code)) {
+			const nextCount = (this.refLookupErrorStreaks.get(toolName) ?? 0) + 1;
+			this.refLookupErrorStreaks.set(toolName, nextCount);
+			const trackedKeys = this.refErrorTargetKeys.get(toolName) ?? new Set<string>();
+			trackedKeys.add(target.key);
+			this.refErrorTargetKeys.set(toolName, trackedKeys);
+			if (!opts?.silent && nextCount >= this.policy.maxRepeatedErrors) {
+				this.progressInterventions++;
+				this.forceStopNoProgress = true;
+				const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors with varying arguments. Stop guessing references; stopping to avoid wasted turns.`;
+				this.addFeedback(msg);
+				return { kind: "warning", message: msg };
+			}
+			const warnThreshold = Math.max(2, this.policy.maxRepeatedErrors - 1);
+			if (!opts?.silent && nextCount === warnThreshold) {
+				this.progressInterventions++;
+				const msg = `Tool "${toolName}" hit ${nextCount} consecutive ${code} lookup errors. Stop guessing msg: IDs; use availableRefs from the error response or call without resultRef to list valid entries.`;
+				this.addFeedback(msg);
+				return { kind: "warning", message: msg };
+			}
 		}
 
 		// Track structural repeat detection only when we have args (plan_update included to stop plan-spam loops).

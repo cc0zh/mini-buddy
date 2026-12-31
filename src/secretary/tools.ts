@@ -11,6 +11,7 @@ import type { AgentToolResult } from "../engine/index.ts";
 import {
 	ASK_USER_TOOL_NAME,
 	createAuthorizedRecallReader,
+	DEFAULT_RECALL_AVAILABLE_REFS_LIMIT,
 	getToolExecutionContext,
 	type RunLineageInfo,
 	type RunRef,
@@ -43,7 +44,7 @@ const DEFAULT_MAX_PREVIEW_CHARS = 1_200;
 const DEFAULT_MAX_RESPONSE_CHARS = 16_000;
 const MIN_MAX_RESPONSE_CHARS = 2_000;
 const HARD_MAX_RESPONSE_CHARS = 32_000;
-const MAX_AVAILABLE_REFS = 12;
+const MAX_AVAILABLE_REFS = DEFAULT_RECALL_AVAILABLE_REFS_LIMIT;
 const MAX_OTHER_RUNS = 12;
 
 /** Canonical short content version shared between terminal notices and session_read. */
@@ -724,8 +725,16 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 							paging: { mode: recallMode, offset, maxChars: curMaxChars },
 						});
 						if (!recall.ok) {
-							const availableRefs = collectAvailableRefs(params.runId);
+							let availableRefs = collectAvailableRefs(params.runId);
+							let fellBackToAllRuns = false;
+							if (availableRefs.length === 0 && params.runId !== undefined) {
+								availableRefs = collectAvailableRefs(undefined);
+								fellBackToAllRuns = availableRefs.length > 0;
+							}
 							const firstRef = availableRefs[0]?.ref;
+							const scopeNote = fellBackToAllRuns
+								? `runId="${params.runId}" 下无可用引用；以下为该 Worker 其他 Run 的有效引用。`
+								: "";
 							return jsonResult(
 								{
 									ok: false,
@@ -734,7 +743,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 									error: recall.error,
 									availableRefs,
 									hint: firstRef
-										? `勿猜测 msg: 编号；请从 availableRefs 选用本 Worker 有效引用，如 session_read(sessionId=${JSON.stringify(worker.id)}, resultRef=${JSON.stringify(firstRef)}, mode="page")。`
+										? `${scopeNote}勿猜测 msg: 编号；请从 availableRefs 选用本 Worker 有效引用，如 session_read(sessionId=${JSON.stringify(worker.id)}, resultRef=${JSON.stringify(firstRef)}, mode="page")。`
 										: `本 Worker 暂无可回读引用；请先调用 session_read(sessionId=${JSON.stringify(worker.id)}) 检查运行状态。`,
 								},
 								true,

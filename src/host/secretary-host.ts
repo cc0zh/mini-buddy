@@ -54,6 +54,14 @@ import {
 } from "../tools/index.ts";
 
 export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
+/**
+ * Explicit finite per-run nested `run_code` read-only call budget applied when a desktop user
+ * explicitly enables PTC (`codeExecutionEnabled === true`).
+ * Note: `createWorkerBindingFactory` and `openSecretaryHost` keep `maxNestedToolCalls` unset
+ * (`undefined`) by default so legacy callers and single-variable A/B evaluations retain the
+ * strict shared `maxToolCalls` pool.
+ */
+export const DEFAULT_DESKTOP_PTC_MAX_NESTED_TOOL_CALLS = DEFAULT_RUN_CODE_LIMITS.maxToolCalls;
 
 export function resolveChildConcurrencyCap(maxConcurrentRuns: number): number | undefined {
 	return maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined;

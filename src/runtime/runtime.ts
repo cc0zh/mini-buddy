@@ -3,6 +3,8 @@ import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMes
 import {
 	type ContextStrategy,
 	createReadOnlyFoldStrategy,
+	extractMessageText,
+	extractToolResultText,
 	formatToolResultRef,
 	type MessageSourceInfo,
 	type MessageSourceKind,
@@ -23,8 +25,10 @@ import { createPlanUpdateTool, formatExecutionPlanView, PLAN_UPDATE_TOOL_NAME } 
 import {
 	buildToolResultRecallView,
 	createHistoryReadTool,
+	DEFAULT_RECALL_AVAILABLE_REFS_LIMIT,
 	HISTORY_READ_TOOL_NAME,
 	normalizeRecallQuery,
+	type RecallAvailableRefSummary,
 	type ToolResultRecallPaging,
 	type ToolResultRecallQuery,
 	type ToolResultRecallResponse,
@@ -1348,6 +1352,30 @@ export class Runtime {
 		};
 	}
 
+	private listSessionRecallRefs(
+		sessionId: string,
+		limit = DEFAULT_RECALL_AVAILABLE_REFS_LIMIT,
+	): RecallAvailableRefSummary[] {
+		const history = this.store.listMessages(sessionId);
+		const refs: RecallAvailableRefSummary[] = [];
+		for (let i = history.length - 1; i >= 0 && refs.length < limit; i--) {
+			const row = history[i]!;
+			if (row.role === "system" || row.role === "user") continue;
+			const m = row.message as { role: string; toolName?: string; isError?: boolean; content?: unknown };
+			const txt = row.role === "toolResult" ? extractToolResultText(m as ToolResultMessage) : extractMessageText(m);
+			if (txt.length === 0) continue;
+			refs.push({
+				ref: formatToolResultRef(row.id),
+				...(row.runId ? { runId: row.runId } : {}),
+				role: row.role,
+				toolName: row.role === "toolResult" ? (m.toolName ?? "unknown") : row.role,
+				...(row.role === "toolResult" ? { isError: Boolean(m.isError) } : {}),
+				chars: Array.from(txt).length,
+			});
+		}
+		return refs;
+	}
+
 	getRun(sessionId: string, runId: string): RunRecord | undefined {
 		this.assertOpen();
 		return this.store.getRun(sessionId, runId);
@@ -2620,6 +2648,7 @@ export class Runtime {
 				createHistoryReadTool({
 					sessionId: ctx.sessionId,
 					readToolResult: (sid, query, paging) => this.readStoredToolResult(sid, query, paging),
+					listAvailableRefs: (limit) => this.listSessionRecallRefs(ctx.sessionId, limit),
 				}),
 			);
 		}

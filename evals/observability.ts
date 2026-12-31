@@ -308,7 +308,7 @@ export interface RunCodeInnerAudit {
 
 export interface PhaseTokenTotals {
 	requests: number;
-	/** Requests actually dispatched over transport (excludes pre-send `privacy_blocked` and `budget_exceeded`). */
+	/** Requests actually dispatched over transport (excludes pre-send rejections such as `shouldReject`, `privacy_blocked`, and `budget_exceeded`). */
 	sentRequests: number;
 	/** Attempts rejected locally before any outbound HTTP request was sent. */
 	unsentRequests: number;
@@ -370,7 +370,9 @@ export function accumulatePhaseTokens(calls: readonly ModelCallRecord[]): PhaseT
 	let uncachedSum = 0;
 	for (const c of calls) {
 		out.requests++;
-		const unsent = c.faultKind === "privacy_blocked" || c.faultKind === "budget_exceeded";
+		const unsent =
+			c.sent === false ||
+			(c.sent === undefined && (c.faultKind === "privacy_blocked" || c.faultKind === "budget_exceeded"));
 		if (unsent) out.unsentRequests++;
 		else out.sentRequests++;
 		if (!c.ok) {
