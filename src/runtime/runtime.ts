@@ -1377,9 +1377,27 @@ export class Runtime {
 		}
 		this.expireDueRequests();
 
-		if (options.sourceEventId !== undefined) {
-			const existingByEvent = this.store.getRunBySourceEvent(sessionId, options.sourceEventId);
-			if (existingByEvent) {
+		const normalizedAdditionalEventIds = Array.from(
+			new Set(
+				(options.additionalSourceEventIds ?? []).filter(
+					(id) => Number.isSafeInteger(id) && id > 0 && id !== options.sourceEventId,
+				),
+			),
+		);
+		const allSourceEventIds = [
+			...(options.sourceEventId !== undefined ? [options.sourceEventId] : []),
+			...normalizedAdditionalEventIds,
+		];
+		if (allSourceEventIds.length > 0) {
+			const matchedRuns = new Map<string, RunRecord>();
+			let missingCount = 0;
+			for (const eid of allSourceEventIds) {
+				const existing = this.store.getRunBySourceEvent(sessionId, eid);
+				if (existing) matchedRuns.set(existing.id, existing);
+				else missingCount++;
+			}
+			if (matchedRuns.size === 1 && missingCount === 0) {
+				const existingByEvent = Array.from(matchedRuns.values())[0]!;
 				return {
 					sessionId,
 					runId: existingByEvent.id,
@@ -1387,6 +1405,11 @@ export class Runtime {
 					epoch: existingByEvent.epoch,
 					reused: true,
 				};
+			}
+			if (matchedRuns.size > 0) {
+				throw new Error(
+					`Conflicting sourceEventIds for session "${sessionId}": some event IDs are already bound to existing run(s) (${Array.from(matchedRuns.keys()).join(", ")}).`,
+				);
 			}
 		}
 
@@ -1444,6 +1467,7 @@ export class Runtime {
 				maxTurns,
 				maxToolCalls,
 				sourceEventId: options.sourceEventId,
+				additionalSourceEventIds: normalizedAdditionalEventIds,
 				originMessageId: options.originMessageId,
 				originRunId: options.originRunId,
 				triggerChainId: options.triggerChainId,
@@ -1461,6 +1485,9 @@ export class Runtime {
 					epoch: run.epoch,
 					inputKind: run.inputKind,
 					...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+					...(normalizedAdditionalEventIds.length > 0
+						? { additionalSourceEventIds: normalizedAdditionalEventIds }
+						: {}),
 					...(dependsOn.length > 0 ? { dependsOnRunIds: dependsOn.map((d) => d.runId) } : {}),
 					...(supersedes.length > 0 ? { supersedesRunIds: supersedes.map((s) => s.runId) } : {}),
 					...(depsPending ? { waitingForDeps: true } : {}),
@@ -1481,6 +1508,7 @@ export class Runtime {
 			maxTurns,
 			maxToolCalls,
 			sourceEventId: options.sourceEventId,
+			additionalSourceEventIds: normalizedAdditionalEventIds,
 			originMessageId: options.originMessageId,
 			originRunId: options.originRunId,
 			triggerChainId: options.triggerChainId,
@@ -1499,6 +1527,9 @@ export class Runtime {
 				kind: "prompt",
 				inputKind: run.inputKind,
 				...(run.sourceEventId !== undefined ? { sourceEventId: run.sourceEventId } : {}),
+				...(normalizedAdditionalEventIds.length > 0
+					? { additionalSourceEventIds: normalizedAdditionalEventIds }
+					: {}),
 				...(dependsOn.length > 0 ? { dependsOnRunIds: dependsOn.map((d) => d.runId) } : {}),
 				...(supersedes.length > 0 ? { supersedesRunIds: supersedes.map((s) => s.runId) } : {}),
 			},

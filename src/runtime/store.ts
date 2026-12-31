@@ -239,6 +239,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_session_source_event
 CREATE INDEX IF NOT EXISTS idx_runs_session_input_kind ON runs(session_id, input_kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_session_chain ON runs(session_id, trigger_chain_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_id_type ON events(id, type);
+CREATE TABLE IF NOT EXISTS run_source_events (
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	event_id INTEGER NOT NULL,
+	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	PRIMARY KEY (session_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_source_events_run ON run_source_events(run_id);
 `;
 
 function mapSession(row: Record<string, any>): SessionRecord {
@@ -706,6 +713,7 @@ export class RuntimeStore {
 		maxTurns: number;
 		maxToolCalls: number;
 		sourceEventId?: number;
+		additionalSourceEventIds?: readonly number[];
 		originMessageId?: number;
 		originRunId?: string;
 		triggerChainId?: string;
@@ -756,6 +764,19 @@ export class RuntimeStore {
 					input.status === "running" ? now : null,
 					now,
 				);
+			const sourceEventIds = new Set<number>();
+			if (input.sourceEventId !== undefined) sourceEventIds.add(input.sourceEventId);
+			for (const eid of input.additionalSourceEventIds ?? []) {
+				sourceEventIds.add(eid);
+			}
+			if (sourceEventIds.size > 0) {
+				const insertSourceEvent = this.db.prepare(
+					"INSERT INTO run_source_events (session_id, event_id, run_id) VALUES (?, ?, ?)",
+				);
+				for (const eid of sourceEventIds) {
+					insertSourceEvent.run(input.sessionId, eid, input.id);
+				}
+			}
 			const hasEdges = (input.dependsOn?.length ?? 0) > 0 || (input.supersedes?.length ?? 0) > 0;
 			if (hasEdges) {
 				const existingEdges = this.listAllRunEdges();
@@ -815,7 +836,15 @@ export class RuntimeStore {
 		const row = this.db
 			.prepare("SELECT * FROM runs WHERE session_id = ? AND source_event_id = ? LIMIT 1")
 			.get(sessionId, sourceEventId) as Record<string, any> | undefined;
-		return row ? mapRun(row) : undefined;
+		if (row) return mapRun(row);
+		const joined = this.db
+			.prepare(
+				`SELECT r.* FROM run_source_events rse
+				 INNER JOIN runs r ON r.id = rse.run_id AND r.session_id = rse.session_id
+				 WHERE rse.session_id = ? AND rse.event_id = ? LIMIT 1`,
+			)
+			.get(sessionId, sourceEventId) as Record<string, any> | undefined;
+		return joined ? mapRun(joined) : undefined;
 	}
 
 	getLatestRunForSession(sessionId: string): RunRecord | undefined {
@@ -1966,6 +1995,9 @@ export class RuntimeStore {
 		}
 		clauses.push(
 			"NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.parent_session_id AND r.source_event_id = e.id)",
+		);
+		clauses.push(
+			"NOT EXISTS (SELECT 1 FROM run_source_events rse WHERE rse.session_id = s.parent_session_id AND rse.event_id = e.id)",
 		);
 		const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 100)));
 		params.push(limit);

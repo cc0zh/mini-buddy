@@ -526,6 +526,8 @@ export interface SubmitRunOptions {
 	runId?: string;
 	limits?: AgentExecutionLimits;
 	sourceEventId?: number;
+	/** Additional child event IDs atomically acknowledged by this same notice run (coalesced delivery). */
+	additionalSourceEventIds?: readonly number[];
 	originMessageId?: number;
 	originRunId?: string;
 	/**
