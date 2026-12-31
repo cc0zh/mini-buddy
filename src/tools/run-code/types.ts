@@ -39,6 +39,7 @@ export const RUN_CODE_DENIED_TOOLS: ReadonlySet<string> = new Set([
 	"file_edit",
 	"run_code",
 	"codemode",
+	"subagent",
 	"ask_user",
 	"plan_update",
 	"history_read",

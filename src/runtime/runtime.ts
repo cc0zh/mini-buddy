@@ -14,6 +14,7 @@ import {
 	type AgentExecutionLimits,
 	type AgentLimitReached,
 	createConversationAgent,
+	createModelRegistry,
 	DEFAULT_MAX_TOOL_CALLS,
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
@@ -90,6 +91,7 @@ import type {
 	SteerRunResult,
 	StopRunResult,
 	StoredMessageRecord,
+	SubagentHostBridge,
 	SubmitRunOptions,
 	SubmitRunResult,
 	ToolBindingEntry,
@@ -538,6 +540,210 @@ export class Runtime {
 		const event = this.store.appendEvent(sessionId, type, payload, runId);
 		this.notifyListeners(event);
 		return event;
+	}
+
+	/**
+	 * Host-enforced bridge allowing strictly `role="worker"` runs to execute bounded,
+	 * one-level read-only `role="subagent"` sessions persisted in this Runtime's SQLite store
+	 * without occupying `maxConcurrentRuns` / `maxChildConcurrentRuns` queue slots.
+	 */
+	createSubagentBridge(): SubagentHostBridge {
+		return {
+			beginSubagentRun: (input) => {
+				if (this.closed || this.closing || this.readOnly) {
+					return { ok: false, code: "RUNTIME_UNAVAILABLE", reason: "Runtime is closing or read-only." };
+				}
+				const parentSession = this.store.getSession(input.parentSessionId);
+				if (!parentSession || parentSession.role !== "worker" || parentSession.parentSessionId === undefined) {
+					return {
+						ok: false,
+						code: "SUBAGENT_NESTING_FORBIDDEN",
+						reason: "Only Worker sessions delegated by a secretary may spawn internal subagents (max depth = 1).",
+					};
+				}
+				const parentRun = this.store.getRun(input.parentSessionId, input.parentRunId);
+				if (!parentRun || parentRun.status !== "running" || parentRun.cancelRequested) {
+					return {
+						ok: false,
+						code: "PARENT_RUN_INACTIVE",
+						reason: "Parent Worker run is no longer active.",
+					};
+				}
+				const parentLineage = this.getRunLineage(input.parentSessionId, input.parentRunId);
+				if (parentLineage?.freshness === "superseded") {
+					return {
+						ok: false,
+						code: "PARENT_RUN_SUPERSEDED",
+						reason: "Parent Worker run has been superseded and cannot spawn new subagents.",
+					};
+				}
+				const liveParent = this.activeByRun.get(input.parentRunId);
+				if (!liveParent || liveParent.cancelled || liveParent.closing || liveParent.epoch !== parentRun.epoch) {
+					return {
+						ok: false,
+						code: "PARENT_RUN_INACTIVE",
+						reason: "Parent Worker run is cancelling or inactive.",
+					};
+				}
+				// Enforce per-parent-run spawn cap from durable SQLite facts (survives rebuilds).
+				const existingSubagents = this.store.listSessions({
+					parentSessionId: input.parentSessionId,
+					role: "subagent",
+				});
+				let spawnedCount = 0;
+				for (const s of existingSubagents) {
+					if (s.originRunId === input.parentRunId) {
+						spawnedCount++;
+					}
+				}
+				if (spawnedCount >= input.maxSubagentsPerParentRun) {
+					return {
+						ok: false,
+						code: "SUBAGENT_RUN_QUOTA_EXCEEDED",
+						reason: `Worker run already spawned ${spawnedCount}/${input.maxSubagentsPerParentRun} subagents.`,
+					};
+				}
+
+				const parentEpoch = parentRun.epoch;
+				const binding = this.getBinding(input.parentSessionId);
+				const subagentSessionId = `sub_${randomUUID().slice(0, 12)}`;
+				const subagentRunId = `srun_${randomUUID().slice(0, 12)}`;
+				const safeTitle = this.redactor.text(input.title, 120);
+
+				this.store.createSession({
+					id: subagentSessionId,
+					title: safeTitle,
+					role: "subagent",
+					parentSessionId: input.parentSessionId,
+					originRunId: input.parentRunId,
+					modelProvider: binding.model.provider,
+					modelId: binding.model.id,
+					modelApi: binding.model.api,
+					modelBaseUrl: binding.model.baseUrl || undefined,
+				});
+				const createdRun = this.store.createRun({
+					id: subagentRunId,
+					sessionId: subagentSessionId,
+					status: "running",
+					promptText: input.promptText,
+					maxTurns: input.maxTurns,
+					maxToolCalls: input.maxToolCalls,
+					originRunId: input.parentRunId,
+					inputKind: "notice",
+				});
+				this.emit(
+					subagentSessionId,
+					"run.started",
+					{
+						runId: subagentRunId,
+						epoch: createdRun.epoch,
+						kind: "subagent",
+						role: input.role,
+						parentSessionId: input.parentSessionId,
+						parentRunId: input.parentRunId,
+					},
+					subagentRunId,
+				);
+
+				let finished = false;
+				const isParentActive = (): boolean => {
+					if (this.closed || this.closing) return false;
+					const cur = this.store.getRun(input.parentSessionId, input.parentRunId);
+					if (!cur || cur.status !== "running" || cur.cancelRequested || cur.epoch !== parentEpoch) {
+						return false;
+					}
+					const live = this.activeByRun.get(input.parentRunId);
+					if (!live || live.cancelled || live.closing || live.epoch !== parentEpoch) return false;
+					const lin = this.getRunLineage(input.parentSessionId, input.parentRunId);
+					return lin?.freshness !== "superseded";
+				};
+				const getParentSteerCount = (): number => {
+					return this.store
+						.listInputs(input.parentSessionId, input.parentRunId)
+						.filter((inp) => inp.kind === "steer" && inp.status !== "discarded").length;
+				};
+
+				return {
+					ok: true,
+					handle: {
+						subagentSessionId,
+						subagentRunId,
+						runEpoch: createdRun.epoch,
+						models: this.models ?? createModelRegistry({ env: {} }),
+						model: binding.model,
+						authSource: binding.authSource,
+						streamFn: binding.streamFn,
+						fetch: binding.fetch,
+						isParentActive,
+						getParentSteerCount,
+						isClosing: () => this.closing || this.closed,
+						incrementCounter: (field) => {
+							if (this.closed) return;
+							this.store.incrementRunBudget(subagentSessionId, subagentRunId, createdRun.epoch, field);
+						},
+						appendMessage: (message) => {
+							if (this.closed) return;
+							this.store.appendMessage(subagentSessionId, message, subagentRunId, binding.authSource);
+						},
+						recordToolAudit: (entry) => {
+							if (this.closed) return;
+							const argsHash = sha256Hex(canonicalJson(entry.args));
+							this.store.upsertNestedToolAudit({
+								id: `tex_${randomUUID()}`,
+								sessionId: subagentSessionId,
+								runId: subagentRunId,
+								toolCallId: entry.toolCallId,
+								toolName: entry.toolName,
+								argsHash,
+								argsSummary: entry.args,
+								replayPolicy: entry.replayPolicy,
+								status: entry.status,
+								isError: entry.isError,
+								durationMs: entry.durationMs,
+								errorSummary: entry.errorSummary,
+							});
+						},
+						finish: (fin) => {
+							if (finished || this.closed) return;
+							finished = true;
+							const moved = this.store.transitionRunStatus(
+								subagentSessionId,
+								subagentRunId,
+								["running"],
+								fin.status,
+								{
+									expectedEpoch: createdRun.epoch,
+									resultText: fin.resultText,
+									errorSummary: fin.errorSummary,
+									outcome: fin.outcome,
+									executionFacts: fin.executionFacts,
+									setFinishedAt: true,
+								},
+							);
+							if (!moved) return;
+							const evType: RuntimeEventType =
+								fin.status === "completed"
+									? "run.completed"
+									: fin.status === "cancelled"
+										? "run.cancelled"
+										: "run.failed";
+							this.emit(
+								subagentSessionId,
+								evType,
+								{
+									runId: subagentRunId,
+									role: input.role,
+									outcome: fin.outcome,
+									stopCause: fin.stopCause,
+									...(fin.errorSummary ? { errorSummary: this.redactor.text(fin.errorSummary, 400) } : {}),
+								},
+								subagentRunId,
+							);
+						},
+					},
+				};
+			},
+		};
 	}
 
 	private notifyListeners(event: RuntimeEvent): void {

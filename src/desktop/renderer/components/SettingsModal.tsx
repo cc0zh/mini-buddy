@@ -409,7 +409,9 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 							<div className="cap-trust-note">
 								<ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 1 }} />
 								<span>
-									以下工具均为内置只读辅助能力，仅按你的授权开关运行，不会访问无关电脑环境或修改文件；任何新建或改写文件都会先请你确认。
+									各项能力仅按你的授权开关下放给
+									Worker，秘书始终不直接执行工具。内置扩展工具与整理方法为只读；联网访问仅限公开
+									HTTP(S)；文件新建/修改与本机 Shell（默认关闭，当前用户权限执行、非文件沙箱）均须你逐次审批。
 								</span>
 							</div>
 

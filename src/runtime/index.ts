@@ -83,6 +83,8 @@ export type {
 	SteerRunResult,
 	StopRunResult,
 	StoredMessageRecord,
+	SubagentHostBridge,
+	SubagentRunHandle,
 	SubmitRunOptions,
 	SubmitRunResult,
 	ToolBindingEntry,

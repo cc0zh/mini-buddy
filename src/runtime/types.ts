@@ -245,6 +245,53 @@ export interface ToolExecutionContext {
 	nestedCall?: NestedToolBridgeHooks;
 }
 
+export interface SubagentRunHandle {
+	subagentSessionId: string;
+	subagentRunId: string;
+	runEpoch: number;
+	models: Models;
+	model: Model<Api>;
+	authSource: string;
+	streamFn?: StreamFn;
+	fetch?: FetchFunction;
+	isParentActive: () => boolean;
+	getParentSteerCount: () => number;
+	isClosing: () => boolean;
+	incrementCounter: (field: "turns_used" | "tool_calls_used" | "provider_requests_used") => void;
+	appendMessage: (message: AgentMessage) => void;
+	recordToolAudit: (entry: {
+		toolCallId: string;
+		toolName: string;
+		args: unknown;
+		replayPolicy: ReplayPolicy;
+		status: ToolExecutionStatus;
+		isError: boolean;
+		durationMs?: number;
+		errorSummary?: string;
+	}) => void;
+	finish: (input: {
+		status: "completed" | "failed" | "cancelled";
+		outcome: RunOutcome;
+		stopCause: RunStopCause;
+		resultText?: string;
+		errorSummary?: string;
+		executionFacts?: RunExecutionFacts;
+	}) => void;
+}
+
+export interface SubagentHostBridge {
+	beginSubagentRun: (input: {
+		parentSessionId: string;
+		parentRunId: string;
+		role: string;
+		title: string;
+		promptText: string;
+		maxTurns: number;
+		maxToolCalls: number;
+		maxSubagentsPerParentRun: number;
+	}) => { ok: true; handle: SubagentRunHandle } | { ok: false; code: string; reason: string };
+}
+
 export interface SessionRecord {
 	id: string;
 	title?: string;

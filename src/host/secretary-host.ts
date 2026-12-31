@@ -16,6 +16,7 @@ import {
 	type Runtime,
 	type SessionExecutionBinding,
 	type SessionRecord,
+	type SubagentHostBridge,
 } from "../runtime/index.ts";
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, SecretaryCoordinator } from "../secretary/index.ts";
@@ -32,14 +33,18 @@ import {
 	createRunCodeToolSpec,
 	createShellToolSpec,
 	createSkillReadTool,
+	createSubagentToolSpec,
 	createWebFetchTool,
 	createWebSearchTool,
+	DEFAULT_SUBAGENT_LIMITS,
 	describeFileWriteApproval,
 	type HostResolver,
 	loadTrustedSkillCatalog,
+	resolveEligibleSubagentTools,
 	resolveShellExecutable,
 	resolveWebSearchProvider,
 	type SkillEntry,
+	SubagentSemaphore,
 	type WebFetchFn,
 	type WebSearchProvider,
 	type WebSearchProviderKind,
@@ -123,6 +128,11 @@ export interface WorkerBindingFactoryOptions {
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
 	isRunCodeEnabled?: () => boolean;
+	enableSubagent?: boolean;
+	isSubagentEnabled?: () => boolean;
+	subagentBridge?: SubagentHostBridge;
+	maxConcurrentSubagents?: number;
+	maxSubagentsPerParentRun?: number;
 	redactText?: (text: string, maxChars?: number) => string;
 	allowDomains: readonly string[];
 	searchProvider?: WebSearchProvider;
@@ -140,6 +150,10 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const shellEnabledFn = opts.isShellEnabled ?? (() => Boolean(opts.enableShell));
 	const runCodeEnabledFn = opts.isRunCodeEnabled ?? (() => Boolean(opts.enableRunCode));
+	const subagentEnabledFn = opts.isSubagentEnabled ?? (() => opts.enableSubagent !== false);
+	const sharedSubagentSemaphore = new SubagentSemaphore(
+		opts.maxConcurrentSubagents ?? DEFAULT_SUBAGENT_LIMITS.maxConcurrentSubagents,
+	);
 	return (): SessionExecutionBinding => {
 		const tools: ToolBindingEntry[] = [];
 		if (allReadRoots.length > 0) {
@@ -230,6 +244,28 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}),
 			);
 		}
+		if (opts.enableSubagent !== false && opts.subagentBridge) {
+			const eligibleReadOnly = resolveEligibleSubagentTools(getCandidateSpecs());
+			if (eligibleReadOnly.size > 0) {
+				tools.push(
+					createSubagentToolSpec({
+						getCandidateTools: getCandidateSpecs,
+						bridge: opts.subagentBridge,
+						isEnabled: subagentEnabledFn,
+						redactText: opts.redactText,
+						acquireSlot: () => sharedSubagentSemaphore.tryAcquire(),
+						limits: {
+							...(opts.maxConcurrentSubagents !== undefined
+								? { maxConcurrentSubagents: opts.maxConcurrentSubagents }
+								: {}),
+							...(opts.maxSubagentsPerParentRun !== undefined
+								? { maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun }
+								: {}),
+						},
+					}),
+				);
+			}
+		}
 		return {
 			tools,
 			model: opts.model,
@@ -255,6 +291,10 @@ export interface OpenSecretaryHostOptions {
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
 	isRunCodeEnabled?: () => boolean;
+	enableSubagent?: boolean;
+	isSubagentEnabled?: () => boolean;
+	maxConcurrentSubagents?: number;
+	maxSubagentsPerParentRun?: number;
 	allowDomains?: readonly string[];
 	searchProvider?: WebSearchProviderKind;
 	searchApiKeyEnv?: string;
@@ -302,6 +342,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	const enableWeb = opts.enableWeb ?? false;
 	const enableShell = opts.enableShell ?? false;
 	const enableRunCode = opts.enableRunCode ?? false;
+	const enableSubagent = opts.enableSubagent ?? true;
 	const disableMemory = opts.disableMemory ?? false;
 
 	const maxChildConcurrentRuns = resolveChildConcurrencyCap(maxConcurrentRuns);
@@ -327,6 +368,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		"calculate",
 		"shell",
 		"run_code",
+		"subagent",
 		"web_search",
 		"web_fetch",
 		"skill_read",
@@ -357,6 +399,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		isShellEnabled: opts.isShellEnabled,
 		enableRunCode,
 		isRunCodeEnabled: opts.isRunCodeEnabled,
+		enableSubagent,
+		isSubagentEnabled: opts.isSubagentEnabled,
+		subagentBridge: runtime.createSubagentBridge(),
+		maxConcurrentSubagents: opts.maxConcurrentSubagents,
+		maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 		allowDomains,
 		searchProvider,
@@ -403,6 +450,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		},
 	});
 
+	const hasExtraReadOnlyTools = mcpManager.getToolBindings().length > 0;
+	const hasSubagent =
+		enableSubagent &&
+		(allReadRoots.length > 0 || enableCalculate || enableWeb || skillCatalog.length > 0 || hasExtraReadOnlyTools);
+
 	const coordinator = new SecretaryCoordinator({
 		runtime,
 		capabilities: {
@@ -416,6 +468,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			hasShell: enableShell && allReadRoots.length > 0,
 			shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
 			hasRunCode: enableRunCode,
+			hasSubagent,
 			hasWebSearch: enableWeb && searchProvider !== undefined,
 			hasWebFetch: enableWeb,
 			searchProviderId: searchProvider?.id,
