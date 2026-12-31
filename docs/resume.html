@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mini-buddy | 本地个人 AI 秘书</title>
+<style>
+  :root {
+    --paper: #f8f6f0;
+    --ink-title: #191816;
+    --ink-body: #2b2925;
+    --ink-sep: #4e4a42;
+    --ink-dot: #6f6a60;
+    --font-serif: "Noto Serif SC", "Source Han Serif SC", "STSong", "Songti SC", "SimSun", Georgia, serif;
+    --font-sans: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "DengXian", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html,
+  body {
+    background-color: var(--paper);
+    color: var(--ink-body);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    line-break: strict;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body {
+    display: flex;
+    justify-content: center;
+  }
+
+  .sheet {
+    width: 100%;
+    max-width: 790px;
+    padding: 46px 44px 50px;
+    background-color: var(--paper);
+  }
+
+  .title {
+    font-family: var(--font-serif);
+    font-size: 30px;
+    font-weight: 400;
+    line-height: 1.32;
+    letter-spacing: -0.01em;
+    color: var(--ink-title);
+    margin-bottom: 16px;
+  }
+
+  .title .sep {
+    font-weight: 300;
+    color: var(--ink-sep);
+    margin: 0 0.26em;
+  }
+
+  .meta {
+    font-size: 14.5px;
+    line-height: 1.55;
+    color: var(--ink-title);
+    margin-bottom: 13px;
+  }
+
+  .meta .role {
+    font-weight: 700;
+    margin-right: 1em;
+  }
+
+  .meta .date {
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .stack {
+    font-size: 14.5px;
+    line-height: 1.72;
+    color: var(--ink-body);
+    margin-bottom: 22px;
+  }
+
+  .stack .label {
+    font-weight: 700;
+    color: var(--ink-title);
+    margin-right: 0.72em;
+  }
+
+  .summary {
+    font-size: 14.5px;
+    line-height: 1.82;
+    color: var(--ink-body);
+    text-align: left;
+    margin-bottom: 24px;
+    text-wrap: pretty;
+  }
+
+  .points {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 17px;
+  }
+
+  .points li {
+    position: relative;
+    padding-left: 1.28em;
+    font-size: 14.5px;
+    line-height: 1.8;
+    color: var(--ink-body);
+    text-align: left;
+    text-wrap: pretty;
+    break-inside: avoid;
+  }
+
+  .points li::before {
+    content: "";
+    position: absolute;
+    left: 0.16em;
+    top: 0.78em;
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    background-color: var(--ink-dot);
+  }
+
+  .lead {
+    font-weight: 700;
+    color: var(--ink-title);
+    margin-right: 0.55em;
+  }
+
+  strong {
+    font-weight: 700;
+    color: var(--ink-title);
+  }
+
+  .nw {
+    white-space: nowrap;
+  }
+
+  @media (max-width: 560px) {
+    .sheet {
+      padding: 28px 20px 36px;
+    }
+
+    .title {
+      font-size: 24px;
+      margin-bottom: 13px;
+    }
+
+    .meta,
+    .stack,
+    .summary,
+    .points li {
+      font-size: 14px;
+      line-height: 1.74;
+    }
+
+    .stack {
+      margin-bottom: 18px;
+    }
+
+    .summary {
+      margin-bottom: 20px;
+    }
+
+    .points {
+      gap: 14px;
+    }
+
+    .points li {
+      padding-left: 1.15em;
+    }
+
+    .points li::before {
+      left: 0.08em;
+      top: 0.75em;
+    }
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 0;
+    background: #f8f6f0;
+  }
+
+  @media print {
+    html,
+    body {
+      width: 210mm;
+      height: 297mm;
+      background-color: var(--paper);
+      display: block;
+    }
+
+    .sheet {
+      max-width: none;
+      width: 210mm;
+      min-height: 297mm;
+      padding: 20mm 17mm 18mm;
+      background-color: var(--paper);
+    }
+
+    .title {
+      font-size: 23pt;
+      line-height: 1.3;
+      margin-bottom: 5.5mm;
+    }
+
+    .meta {
+      font-size: 10.3pt;
+      line-height: 1.5;
+      margin-bottom: 4.5mm;
+    }
+
+    .stack {
+      font-size: 10.3pt;
+      line-height: 1.68;
+      margin-bottom: 7mm;
+    }
+
+    .summary {
+      font-size: 10.3pt;
+      line-height: 1.86;
+      margin-bottom: 7.8mm;
+    }
+
+    .points {
+      gap: 6mm;
+    }
+
+    .points li {
+      font-size: 10.3pt;
+      line-height: 1.84;
+      padding-left: 1.25em;
+    }
+
+    .points li::before {
+      top: 0.78em;
+      width: 1.35mm;
+      height: 1.35mm;
+    }
+  }
+</style>
+</head>
+<body>
+  <main class="sheet">
+    <h1 class="title"><span class="nw">mini-buddy</span><span class="sep">|</span>本地个人 AI 秘书</h1>
+    <p class="meta"><span class="role">个人设计与开发</span> <span class="date">2026.12</span></p>
+    <p class="stack"><span class="label">技术栈</span> <span class="nw">TypeScript</span>、<span class="nw">Node.js</span>、<span class="nw">Electron</span>、<span class="nw">React</span>、<span class="nw">SQLite</span>、<span class="nw">Pi Agent Core</span>、<span class="nw">MCP</span></p>
+    <p class="summary">面向单人本地使用的桌面 AI 秘书，支持外接 OpenAI 兼容模型处理整理材料、算账和修改文件等任务。用户在同一个对话里可以随时补充要求或叫停后台任务，保存文件前能看到变更差异并决定允许或拒绝。中断后重新打开时，结果不明的写操作不会自动重放，并支持跨对话记事和定时跟进。</p>
+    <ul class="points">
+      <li><strong class="lead">Agent 评测与优化</strong> 基于同一模型运行 <span class="nw">50 道</span>固定黑盒委托评测，综合实际文件、审批记录和用户交互判分，每题测试 <span class="nw">3 次</span>以检验稳定性。排查失败轨迹发现目录列表未标明空可写根，模型容易误判无写目录而放弃落盘。结合运行态与委派边界等修复，两轮优化后三次全过题数由 <strong class="nw">35/50</strong> 升至 <span class="nw"><strong class="nw">43/50</strong>（<strong class="nw">70%→86%</strong>）</span>。在另一组 <span class="nw">93 道</span>普通模拟业务任务的对照中，单轮通过数由 <strong class="nw">72/93</strong> 升至 <strong class="nw">81/93</strong>。</li>
+      <li><strong class="lead">可恢复 Runtime</strong> 复用 <span class="nw">Pi Agent Core</span> 执行循环，在外层基于单写者 <span class="nw">SQLite</span> 实现状态管理，并用文件锁避免多进程同时接管同一数据库。修改已有文件时会携带读取时的 <span class="nw">SHA-256</span> 版本号，获批执行前原子消费审批并复查版本和权限，防止覆盖外部改动。写入前先落调用意图、完成后再落回执，并标记为不可自动重放。重启后未结束运行转为中断状态，结果不明的写操作交由用户核实，不盲目重跑。</li>
+      <li><strong class="lead">多 Agent 协作与可靠性</strong> 拆分为秘书与执行者两类隔离会话。秘书协调对话、记忆和定时，不能直接读写文件。执行者仅持授权工具，无法再委派、读记忆或扩权。定位到并行工具同批挂起时，监听器提前推进轮次会丢弃兄弟回执，且阻断后的旧审批未被消费导致错配。改为挂起前先落盘同批回执、退出批次后再发等待事件并原子失效旧审批，使两轮各 <span class="nw">150 试次</span>中的未配对工具调用错误记录由 <strong class="nw">11 条</strong>降至 <strong class="nw">0 条</strong>。同时补齐执行者轮次触限通知，避免主对话停留在旧状态。</li>
+      <li><strong class="lead">上下文管理</strong> 保持数据库里的原始消息不可变，仅在发送给模型前按预算投影上下文。将较早且过大的只读工具输出折叠为引用摘要，并在当前委派、近期轮次与字节预算内保留少量文件原文，冷启动窄窗口下按保守估计兜底。模型需要核对细节时，只能按本会话消息编号分页回读原文。在两轮叠加改动的同一长文档子集（<span class="nw">4 题 × 3 次</span>）中，历史回读由 <strong class="nw">27 次</strong>降至 <strong class="nw">9 次</strong>，非缓存输入约降 <strong class="nw">21.2%</strong>，全量基本持平。</li>
+    </ul>
+  </main>
+</body>
+</html>
