@@ -18,6 +18,7 @@ export const PRESSURE_TRIGGER_RATIO = 0.85;
 export const LOW_WATER_RATIO = 0.65;
 
 const MESSAGE_FRAMING_TOKENS = 4;
+const IMAGE_BLOCK_EST_TOKENS = 1_200;
 
 // CJK Unified Ideographs + Extensions + Hiragana/Katakana + Hangul + fullwidth forms.
 const CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\uac00-\ud7af]/g;
@@ -81,6 +82,7 @@ export function estimateTextTokensConservative(text: string): number {
 
 export function estimateMessageTokensDetailed(msg: AgentMessage): ConservativeTokenDetail {
 	let text: string;
+	let imageCount = 0;
 	if (msg.role === "system") {
 		const toolsPart =
 			(msg.toolsAdded ? JSON.stringify(msg.toolsAdded) : "") +
@@ -89,6 +91,13 @@ export function estimateMessageTokensDetailed(msg: AgentMessage): ConservativeTo
 		text = toolsPart ? `${body}\n${toolsPart}` : body;
 	} else if (msg.role === "user" || msg.role === "toolResult") {
 		text = extractMessageText(msg);
+		if (Array.isArray(msg.content)) {
+			for (const b of msg.content) {
+				if (typeof b === "object" && b !== null && (b as { type?: unknown }).type === "image") {
+					imageCount++;
+				}
+			}
+		}
 	} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
 		const parts: string[] = [];
 		for (const block of msg.content) {
@@ -103,11 +112,12 @@ export function estimateMessageTokensDetailed(msg: AgentMessage): ConservativeTo
 		text = JSON.stringify(msg);
 	}
 	const d = estimateTextTokensDetailed(text);
+	const imageTok = imageCount * IMAGE_BLOCK_EST_TOKENS;
 	const piAiMsgTok = estimateMessageTokens(msg);
 	return {
 		...d,
-		piAiEstTokens: Math.max(d.piAiEstTokens, piAiMsgTok),
-		tokens: Math.max(d.tokens, piAiMsgTok) + MESSAGE_FRAMING_TOKENS,
+		piAiEstTokens: Math.max(d.piAiEstTokens, piAiMsgTok) + imageTok,
+		tokens: Math.max(d.tokens, piAiMsgTok) + imageTok + MESSAGE_FRAMING_TOKENS,
 	};
 }
 

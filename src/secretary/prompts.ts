@@ -1,5 +1,7 @@
 export interface RoleCapabilities {
 	hasFileList?: boolean;
+	hasGlob?: boolean;
+	hasGrep?: boolean;
 	hasFileRead: boolean;
 	hasFileWrite?: boolean;
 	hasFilePatch?: boolean;
@@ -24,6 +26,12 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	if (cap.hasFileList) {
 		tools.push("file_list（受限目录枚举，隐藏敏感文件，标注 read-only / read-write）");
 	}
+	if (cap.hasGlob) {
+		tools.push("glob（按通配符查找授权目录内嵌套文件/目录，隐藏敏感文件，防越权链接）");
+	}
+	if (cap.hasGrep) {
+		tools.push("grep（在授权目录文本中按字面量或安全正则搜索，返回文件/行号及可选上下文）");
+	}
 	if (cap.hasFileRead) {
 		const scope =
 			cap.allowedRootLabels && cap.allowedRootLabels.length > 0
@@ -34,7 +42,7 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 				? `；可写目录：${cap.writableRootLabels.join("、")}`
 				: "";
 		tools.push(
-			`file_read（只读 UTF-8 文本，${scope}${wScope}；相对路径直接相对授权根目录解析，勿在前面加目录显示名；返回内容版本 version）`,
+			`file_read（只读文本、PDF 按页抽取正文及常用图片；${scope}${wScope}；相对路径直接相对授权根目录解析，勿在前面加目录显示名；文本返回版本 version，PDF 支持 pages 参数，图片按模型视觉能力合规传递或安全降级）`,
 		);
 	}
 	if (cap.hasFileWrite) {

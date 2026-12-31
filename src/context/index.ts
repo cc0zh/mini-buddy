@@ -119,6 +119,8 @@ export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = [
 	"web_search",
 	"file_read",
 	"file_list",
+	"glob",
+	"grep",
 	"skill_read",
 	"session_read",
 	"session_list",

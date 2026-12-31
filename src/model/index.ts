@@ -43,6 +43,8 @@ export interface CustomOpenAIProviderConfig {
 	contextWindow?: number;
 	maxTokens?: number;
 	reasoning?: boolean;
+	/** Input modalities accepted by this custom model. Defaults to `["text"]`. */
+	input?: ("text" | "image")[];
 }
 
 export interface SelectModelOptions {
@@ -172,7 +174,7 @@ export function createCustomOpenAIProvider(config: CustomOpenAIProviderConfig): 
 		provider: config.id,
 		baseUrl,
 		reasoning: config.reasoning ?? false,
-		input: ["text"],
+		input: config.input && config.input.length > 0 ? [...config.input] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: config.contextWindow ?? 128_000,
 		maxTokens: config.maxTokens ?? 4096,

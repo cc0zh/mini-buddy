@@ -27,16 +27,20 @@ import {
 	createFilePatchVersionGetter,
 	createFileReadTool,
 	createFileWriteTool,
+	createGlobTool,
+	createGrepTool,
 	createRunCodeToolSpec,
 	createShellToolSpec,
 	createSkillReadTool,
 	createWebFetchTool,
 	createWebSearchTool,
 	describeFileWriteApproval,
+	type HostResolver,
 	loadTrustedSkillCatalog,
 	resolveShellExecutable,
 	resolveWebSearchProvider,
 	type SkillEntry,
+	type WebFetchFn,
 	type WebSearchProvider,
 	type WebSearchProviderKind,
 } from "../tools/index.ts";
@@ -65,6 +69,8 @@ export interface HostModelOptions {
 	api: SupportedCustomApi;
 	apiKeyEnv: string;
 	noApiKey: boolean;
+	/** Explicit opt-in for custom OpenAI-compatible models that support image input blocks. */
+	supportsVision?: boolean;
 	env?: Record<string, string | undefined>;
 }
 
@@ -96,6 +102,7 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 				modelId,
 				api: opts.api,
 				apiKeyEnv: keyEnv,
+				...(opts.supportsVision ? { input: ["text", "image"] } : {}),
 			}),
 		);
 		provider = "custom";
@@ -111,6 +118,7 @@ export interface WorkerBindingFactoryOptions {
 	allowWriteDirs: readonly string[];
 	enableCalculate: boolean;
 	enableWeb: boolean;
+	isWebEnabled?: () => boolean;
 	enableShell?: boolean;
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
@@ -118,6 +126,8 @@ export interface WorkerBindingFactoryOptions {
 	redactText?: (text: string, maxChars?: number) => string;
 	allowDomains: readonly string[];
 	searchProvider?: WebSearchProvider;
+	webFetchFn?: WebFetchFn;
+	webResolveHost?: HostResolver;
 	skillCatalog: readonly SkillEntry[];
 	extraTools?: readonly AgentTool<any, any>[] | (() => readonly AgentTool<any, any>[]);
 	model: Model<Api>;
@@ -134,7 +144,14 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 		const tools: ToolBindingEntry[] = [];
 		if (allReadRoots.length > 0) {
 			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
-			tools.push(createFileReadTool({ allowedRoots: allReadRoots }));
+			tools.push(createGlobTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
+			tools.push(createGrepTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
+			tools.push(
+				createFileReadTool({
+					allowedRoots: allReadRoots,
+					supportsImage: () => Array.isArray(opts.model.input) && opts.model.input.includes("image"),
+				}),
+			);
 		}
 		if (opts.allowWriteDirs.length > 0) {
 			tools.push({
@@ -155,13 +172,24 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools.push(createCalculateTool());
 		}
 		if (opts.enableWeb) {
-			tools.push(createWebFetchTool({ enabled: true, allowedDomains: opts.allowDomains }));
+			tools.push(
+				createWebFetchTool({
+					enabled: true,
+					isEnabled: opts.isWebEnabled,
+					allowedDomains: opts.allowDomains,
+					fetch: opts.webFetchFn,
+					resolveHost: opts.webResolveHost,
+				}),
+			);
 			if (opts.searchProvider) {
 				tools.push(
 					createWebSearchTool({
 						enabled: true,
+						isEnabled: opts.isWebEnabled,
 						allowedDomains: opts.allowDomains,
 						provider: opts.searchProvider,
+						fetch: opts.webFetchFn,
+						resolveHost: opts.webResolveHost,
 					}),
 				);
 			}
@@ -222,6 +250,7 @@ export interface OpenSecretaryHostOptions {
 	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
 	enableWeb?: boolean;
+	isWebEnabled?: () => boolean;
 	enableShell?: boolean;
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
@@ -229,6 +258,10 @@ export interface OpenSecretaryHostOptions {
 	allowDomains?: readonly string[];
 	searchProvider?: WebSearchProviderKind;
 	searchApiKeyEnv?: string;
+	/** Optional host-internal overrides (e.g. deterministic isolated tests; never exposed over IPC). */
+	webFetchFn?: WebFetchFn;
+	webResolveHost?: HostResolver;
+	webSearchProviderInstance?: WebSearchProvider;
 	disableMemory?: boolean;
 	maxConcurrentRuns?: number;
 	maxAutoRounds?: number;
@@ -286,6 +319,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
 	const reservedToolNames = [
 		"file_list",
+		"glob",
+		"grep",
 		"file_read",
 		"file_write",
 		"file_patch",
@@ -306,13 +341,18 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	});
 	await mcpManager.startAll();
 	const searchProvider = enableWeb
-		? resolveWebSearchProvider(opts.searchProvider ?? "auto", { apiKeyEnv: opts.searchApiKeyEnv })
+		? (opts.webSearchProviderInstance ??
+			resolveWebSearchProvider(opts.searchProvider ?? "auto", {
+				apiKeyEnv: opts.searchApiKeyEnv,
+				fetch: opts.webFetchFn,
+			}))
 		: undefined;
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs,
 		allowWriteDirs,
 		enableCalculate,
 		enableWeb,
+		isWebEnabled: opts.isWebEnabled,
 		enableShell,
 		isShellEnabled: opts.isShellEnabled,
 		enableRunCode,
@@ -320,6 +360,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 		allowDomains,
 		searchProvider,
+		webFetchFn: opts.webFetchFn,
+		webResolveHost: opts.webResolveHost,
 		skillCatalog,
 		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
 		model: opts.modelBundle.model,
@@ -365,6 +407,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		runtime,
 		capabilities: {
 			hasFileList: allReadRoots.length > 0,
+			hasGlob: allReadRoots.length > 0,
+			hasGrep: allReadRoots.length > 0,
 			hasFileRead: allReadRoots.length > 0,
 			hasFileWrite: allowWriteDirs.length > 0,
 			hasFilePatch: allowWriteDirs.length > 0,

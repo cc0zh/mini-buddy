@@ -47,6 +47,7 @@ export interface SecretaryCliOptions {
 	api: SupportedCustomApi;
 	apiKeyEnv: string;
 	noApiKey: boolean;
+	supportsVision: boolean;
 	maxConcurrentRuns: number;
 	maxAutoRounds: number;
 	maxTurns: number;
@@ -82,6 +83,7 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		api: "openai-responses",
 		apiKeyEnv: "OPENAI_API_KEY",
 		noApiKey: false,
+		supportsVision: false,
 		maxConcurrentRuns: DEFAULT_SECRETARY_MAX_CONCURRENT,
 		maxAutoRounds: DEFAULT_MAX_AUTO_ROUNDS,
 		maxTurns: 12,
@@ -261,6 +263,9 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 			case "--no-api-key":
 				opts.noApiKey = true;
 				break;
+			case "--supports-vision":
+				opts.supportsVision = true;
+				break;
 			case "--max-concurrent":
 				opts.maxConcurrentRuns = takePosInt(i++, arg);
 				break;
@@ -334,6 +339,7 @@ Options:
   --api <mode>             openai-responses (default) | openai-completions
   --api-key-env <name>     Env var name holding API key (default: OPENAI_API_KEY)
   --no-api-key             Use a non-secret placeholder for keyless local gateways (e.g. 127.0.0.1)
+  --supports-vision        Declare custom gateway model supports native image input blocks (default: false)
   --max-concurrent <n>     Total max concurrent runs across Secretary and Workers (default: 3).
                            When n > 1, Workers are capped at n - 1 so 1 slot stays reserved for the main Secretary chat.
                            When n = 1, Secretary and Workers run serially with queueing (no deadlock).
@@ -487,6 +493,7 @@ async function buildModel(opts: SecretaryCliOptions) {
 		api: opts.api,
 		apiKeyEnv: opts.apiKeyEnv,
 		noApiKey: opts.noApiKey,
+		supportsVision: opts.supportsVision,
 	});
 }
 
@@ -700,6 +707,8 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		runtime,
 		capabilities: {
 			hasFileList: allReadRoots.length > 0,
+			hasGlob: allReadRoots.length > 0,
+			hasGrep: allReadRoots.length > 0,
 			hasFileRead: allReadRoots.length > 0,
 			hasFileWrite: opts.allowWriteDirs.length > 0,
 			hasFilePatch: opts.allowWriteDirs.length > 0,
