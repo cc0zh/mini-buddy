@@ -129,6 +129,7 @@ interface ActiveRunContext {
 	sawInitialPromptUser: boolean;
 	turnsUsed: number;
 	toolCallsUsed: number;
+	providerRequestsUsed: number;
 	maxTurns: number;
 	maxToolCalls: number;
 	inFlightSteers: PendingSteer[];
@@ -505,6 +506,7 @@ export class Runtime {
 					stopCause: "error",
 					inputKind: run.inputKind,
 					finalText: run.resultText ?? "",
+					providerRequestsUsed: run.providerRequestsUsed,
 					plan: this.store.getRunPlan(req.sessionId, req.runId),
 					overrideOutcome: "blocked",
 				});
@@ -1603,6 +1605,7 @@ export class Runtime {
 				stopCause: "cancelled",
 				inputKind: run.inputKind,
 				finalText: "",
+				providerRequestsUsed: run.providerRequestsUsed,
 			});
 			const updated = this.store.transitionRunStatus(sessionId, runId, ["queued"], "cancelled", {
 				expectedEpoch: run.epoch,
@@ -1637,6 +1640,7 @@ export class Runtime {
 				stopCause: "cancelled",
 				inputKind: run.inputKind,
 				finalText: run.resultText ?? "",
+				providerRequestsUsed: run.providerRequestsUsed,
 				plan: this.store.getRunPlan(sessionId, runId),
 			});
 			const updated = this.store.transitionRunStatus(
@@ -2222,6 +2226,7 @@ export class Runtime {
 				stopCause: "max_turns",
 				inputKind: run.inputKind,
 				finalText: run.resultText ?? "",
+				providerRequestsUsed: run.providerRequestsUsed,
 				plan: this.store.getRunPlan(run.sessionId, run.id),
 			});
 			this.store.transitionRunStatus(run.sessionId, run.id, ["running"], "failed", {
@@ -2293,6 +2298,7 @@ export class Runtime {
 			sawInitialPromptUser: kind === "continue",
 			turnsUsed: run.turnsUsed,
 			toolCallsUsed: run.toolCallsUsed,
+			providerRequestsUsed: run.providerRequestsUsed,
 			maxTurns: run.maxTurns,
 			maxToolCalls: run.maxToolCalls,
 			inFlightSteers: [],
@@ -2311,12 +2317,31 @@ export class Runtime {
 				},
 			} as unknown as Models);
 
+		// Wrap the underlying stream transport BEFORE `attachContextHooks` so every actual physical
+		// provider call (normal main turn, summary compaction, overflow failure, and overflow retry)
+		// is counted and persisted transparently alongside logical `turnsUsed`.
+		const baseTransportStream: StreamFn =
+			binding.streamFn ??
+			((model, context, streamOptions) =>
+				models.streamSimple(
+					model,
+					context,
+					binding.fetch ? { ...streamOptions, fetch: binding.fetch } : streamOptions,
+				));
+		const countedStreamFn: StreamFn = (model, context, streamOptions) => {
+			if (!streamOptions?.signal?.aborted && !ctx.cancelled && this.isCurrentEpoch(ctx)) {
+				this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "provider_requests_used");
+				ctx.providerRequestsUsed++;
+			}
+			return baseTransportStream(model, context, streamOptions);
+		};
+
 		const agent = createConversationAgent({
 			models,
 			model: binding.model,
 			systemPrompt: history.length === 0 ? session.systemPrompt : undefined,
 			tools: wrappedTools,
-			streamFn: binding.streamFn,
+			streamFn: countedStreamFn,
 			fetch: binding.fetch,
 			// Single source of truth: Pi reads Runtime's authoritative counters (which include
 			// auxiliary compaction turns, approved executions, and crash recoveries).
@@ -2781,6 +2806,7 @@ export class Runtime {
 					stopCause,
 					inputKind: ctx.inputKind,
 					finalText,
+					providerRequestsUsed: ctx.providerRequestsUsed,
 					plan: latestPlan,
 				});
 
@@ -2875,6 +2901,7 @@ export class Runtime {
 							outcome: facts.outcome,
 							stopCause: facts.stopCause,
 							deliverable: facts.deliverable,
+							providerRequestsUsed: facts.providerRequestsUsed,
 							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
 						},
 						ctx.runId,
@@ -2923,6 +2950,7 @@ export class Runtime {
 							outcome: facts.outcome,
 							stopCause: facts.stopCause,
 							deliverable: facts.deliverable,
+							providerRequestsUsed: facts.providerRequestsUsed,
 							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
 						},
 						ctx.runId,
@@ -2952,6 +2980,7 @@ export class Runtime {
 							outcome: facts.outcome,
 							stopCause: facts.stopCause,
 							deliverable: facts.deliverable,
+							providerRequestsUsed: facts.providerRequestsUsed,
 							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
 						},
 						ctx.runId,
@@ -3095,6 +3124,7 @@ export class Runtime {
 								outcome: facts.outcome,
 								stopCause: facts.stopCause,
 								deliverable: facts.deliverable,
+								providerRequestsUsed: facts.providerRequestsUsed,
 								...(facts.truncatedTurnCount > 0 ? { truncatedTurnCount: facts.truncatedTurnCount } : {}),
 								...(facts.planRemainingSteps > 0 ? { planRemainingSteps: facts.planRemainingSteps } : {}),
 								...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),

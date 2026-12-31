@@ -121,13 +121,15 @@ export interface RunExecutionFacts {
 	planRemainingSteps: number;
 	openGaps: string[];
 	deliverable: boolean;
+	/** Actual physical provider/stream requests dispatched for this run (including auxiliary summary and overflow retries). */
+	providerRequestsUsed: number;
 	planRevision?: number;
 }
 
 export interface ProgressPolicy {
 	/** Identical failing calls allowed before blocking repeats (default: 2). */
 	maxRepeatedErrors?: number;
-	/** Identical unchanged successful calls allowed before blocking repeats (default: 2). */
+	/** Identical unchanged successful results observed before stopping cleanly (default: 3; never pre-blocks mutable reads). */
 	maxRepeatedNoNewInfo?: number;
 	/** Consecutive guard-blocked calls before terminating the run cleanly (default: 2). */
 	maxConsecutiveBlocked?: number;
@@ -183,6 +185,8 @@ export interface RunRecord {
 	executionFacts?: RunExecutionFacts;
 	turnsUsed: number;
 	toolCallsUsed: number;
+	/** Actual physical provider/stream requests dispatched for this run (distinct from logical `turnsUsed` when overflow retry is exempted). */
+	providerRequestsUsed: number;
 	maxTurns: number;
 	maxToolCalls: number;
 	limitKind?: "max_turns" | "max_tool_calls";

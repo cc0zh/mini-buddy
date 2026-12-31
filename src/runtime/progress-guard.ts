@@ -14,8 +14,8 @@ import type {
 	ToolExecutionRecord,
 } from "./types.ts";
 
-export const DEFAULT_MAX_REPEATED_ERRORS = 2; // Allow 2 real identical failures (warn on 2nd), block 3rd identical attempt
-export const DEFAULT_MAX_REPEATED_NO_NEW_INFO = 2; // Allow 2 identical successes (warn on 2nd), block 3rd identical attempt
+export const DEFAULT_MAX_REPEATED_ERRORS = 2; // Allow 2 identical failing attempts (warn on 2nd), block 3rd identical attempt
+export const DEFAULT_MAX_REPEATED_NO_NEW_INFO = 3; // Observe up to 3 identical unchanged results (warn on 2nd, stop after 3rd) — never pre-block a mutable read!
 export const DEFAULT_MAX_CONSECUTIVE_BLOCKED = 2; // Stop cleanly if model hammers blocked repeats without changing approach
 export const DEFAULT_MAX_TRUNCATED_TOOL_TURNS = 1; // Allow 1 bounded recovery turn after a truncated tool-call message
 
@@ -36,14 +36,46 @@ const BLOCKED_RESULT_CODES = new Set([
 	"PERMISSION_DENIED",
 	"TOOL_IDENTITY_MISMATCH",
 	"PROGRESS_LOOP_BLOCKED",
-	"PROGRESS_NO_NEW_INFO",
 	"LIMIT_REACHED",
 	"RECONCILED_NOT_APPLIED",
 ]);
 const UNKNOWN_RESULT_CODES = new Set(["UNKNOWN_EFFECT", "INTERRUPTED_NO_INTENT"]);
+const TARGET_ID_FIELDS = ["path", "file", "url", "id", "key", "sku", "sessionId", "target", "name"] as const;
 
 function isMetaTool(toolName: string): boolean {
 	return toolName === PLAN_UPDATE_TOOL_NAME || toolName === ASK_USER_TOOL_NAME;
+}
+
+/**
+ * Derive a deterministic per-target identity so succeeding on object B (e.g. `path="b.md"`)
+ * never erases an unresolved failure or truncation on object A (`path="a.md"`), while
+ * re-issuing a truncated write for the SAME `path="b.md"` with complete content resolves it.
+ */
+function describeCallTarget(toolName: string, args: unknown): { key: string; label: string } {
+	if (args === undefined || args === null) {
+		return { key: toolName, label: toolName };
+	}
+	if (typeof args === "object" && !Array.isArray(args)) {
+		const rec = args as Record<string, unknown>;
+		for (const field of TARGET_ID_FIELDS) {
+			const val = rec[field];
+			if (typeof val === "string" && val.trim().length > 0) {
+				const clipped = val.trim().slice(0, 64);
+				return {
+					key: `${toolName}:${field}=${clipped}`,
+					label: `${toolName}(${field}=${JSON.stringify(clipped)})`,
+				};
+			}
+			if (typeof val === "number" && Number.isFinite(val)) {
+				return { key: `${toolName}:${field}=${val}`, label: `${toolName}(${field}=${val})` };
+			}
+		}
+		if (Object.keys(rec).length === 0) {
+			return { key: toolName, label: toolName };
+		}
+	}
+	const hash = sha256Hex(canonicalJson(args));
+	return { key: `${toolName}:${hash}`, label: `${toolName}(#${hash.slice(0, 8)})` };
 }
 
 function extractResultText(msg: ToolResultMessage): string {
@@ -70,7 +102,7 @@ function normalizeErrorSignature(text: string, code: string | undefined): string
 
 export interface ProgressDecisionBlock {
 	block: true;
-	code: "PROGRESS_LOOP_BLOCKED" | "PROGRESS_NO_NEW_INFO";
+	code: "PROGRESS_LOOP_BLOCKED";
 	reason: string;
 }
 
@@ -114,8 +146,9 @@ interface CallHistoryStats {
 export class RunProgressGuard {
 	private readonly policy: ResolvedProgressPolicy;
 	private readonly callStats = new Map<string, CallHistoryStats>();
-	private readonly activeErrorTools = new Set<string>();
-	private readonly unresolvedTruncatedTools = new Set<string>();
+	/** Map from target key -> human-readable redacted label; prevents object B success from erasing object A gap. */
+	private readonly activeErrorTargets = new Map<string, string>();
+	private readonly unresolvedTruncatedTargets = new Map<string, string>();
 	private readonly unknownToolIds = new Set<string>();
 
 	private completedToolCount = 0;
@@ -168,7 +201,8 @@ export class RunProgressGuard {
 					this.consecutiveTruncatedTurns++;
 					for (const tc of calls) {
 						if (!isMetaTool(tc.name)) {
-							this.unresolvedTruncatedTools.add(tc.name);
+							const target = describeCallTarget(tc.name, tc.arguments);
+							this.unresolvedTruncatedTargets.set(target.key, target.label);
 						}
 					}
 				} else if (asst.stopReason !== "length") {
@@ -222,7 +256,11 @@ export class RunProgressGuard {
 		}
 	}
 
-	/** Check whether a proposed call should be blocked BEFORE execution to break a stuck loop. */
+	/**
+	 * Block ONLY repeated identical FAILING calls before execution.
+	 * Unchanged non-error reads are observed AFTER execution instead of pre-blocked so
+	 * mutable files or external states updated right after two identical reads are still visible.
+	 */
 	checkBeforeToolCall(toolName: string, args: unknown): ProgressDecisionBlock | undefined {
 		if (toolName === ASK_USER_TOOL_NAME) return undefined;
 		const argsHash = sha256Hex(canonicalJson(args));
@@ -242,17 +280,6 @@ export class RunProgressGuard {
 			return { block: true, code: "PROGRESS_LOOP_BLOCKED", reason };
 		}
 
-		if (stat.noNewInfoCount >= this.policy.maxRepeatedNoNewInfo) {
-			this.consecutiveBlockedByGuard++;
-			this.progressInterventions++;
-			const reason = `Repeated unchanged call blocked (${stat.noNewInfoCount} identical results for "${toolName}" with the same arguments and no intervening changes). Use the result already obtained, change arguments (e.g. pagination/query), switch strategy, or finish with current verified facts.`;
-			this.addFeedback(reason);
-			if (this.consecutiveBlockedByGuard >= this.policy.maxConsecutiveBlocked) {
-				this.forceStopNoProgress = true;
-			}
-			return { block: true, code: "PROGRESS_NO_NEW_INFO", reason };
-		}
-
 		return undefined;
 	}
 
@@ -265,7 +292,8 @@ export class RunProgressGuard {
 			this.progressInterventions++;
 			for (const tc of calls) {
 				if (!isMetaTool(tc.name)) {
-					this.unresolvedTruncatedTools.add(tc.name);
+					const target = describeCallTarget(tc.name, tc.arguments);
+					this.unresolvedTruncatedTargets.set(target.key, target.label);
 				}
 			}
 			if (this.consecutiveTruncatedTurns > this.policy.maxTruncatedToolTurns) {
@@ -309,22 +337,24 @@ export class RunProgressGuard {
 		}
 		if (code && BLOCKED_RESULT_CODES.has(code)) {
 			// Blocked by approval/permission/progress guard.
-			if (code !== "PROGRESS_LOOP_BLOCKED" && code !== "PROGRESS_NO_NEW_INFO") {
+			if (code !== "PROGRESS_LOOP_BLOCKED") {
 				this.blockedToolCount++;
 			}
-			if (!isMetaTool(toolName) && code !== "PROGRESS_LOOP_BLOCKED" && code !== "PROGRESS_NO_NEW_INFO") {
-				this.activeErrorTools.add(toolName);
+			if (!isMetaTool(toolName) && code !== "PROGRESS_LOOP_BLOCKED") {
+				const target = describeCallTarget(toolName, args);
+				this.activeErrorTargets.set(target.key, target.label);
 			}
 			return { kind: "none" };
 		}
 
 		const isErr = Boolean(tr.isError);
 		const meta = isMetaTool(toolName);
+		const target = describeCallTarget(toolName, args);
 		if (!isErr) {
 			if (!meta) {
 				this.completedToolCount++;
-				this.activeErrorTools.delete(toolName);
-				this.unresolvedTruncatedTools.delete(toolName);
+				this.activeErrorTargets.delete(target.key);
+				this.unresolvedTruncatedTargets.delete(target.key);
 			}
 			// A successful non-safe mutation (write/patch/side-effect) changes world state,
 			// so prior read repeat counts are legitimately invalidated.
@@ -333,7 +363,7 @@ export class RunProgressGuard {
 			}
 		} else if (!meta) {
 			this.failedToolCount++;
-			this.activeErrorTools.add(toolName);
+			this.activeErrorTargets.set(target.key, target.label);
 		}
 
 		// Track structural repeat detection only when we have args (plan_update included to stop plan-spam loops).
@@ -388,7 +418,14 @@ export class RunProgressGuard {
 
 		if (!opts?.silent && prev.noNewInfoCount >= this.policy.maxRepeatedNoNewInfo) {
 			this.progressInterventions++;
-			const msg = `Call "${toolName}" returned identical output ${prev.noNewInfoCount} times with the same arguments (no new information). Repeating it again will be blocked. Use the obtained facts, change arguments, or finalize.`;
+			this.forceStopNoProgress = true;
+			const msg = `Call "${toolName}" returned identical output ${prev.noNewInfoCount} times with the same arguments (no new information). Stopping to avoid wasted turns.`;
+			this.addFeedback(msg);
+			return { kind: "warning", message: msg };
+		}
+		if (!opts?.silent && prev.noNewInfoCount === this.policy.maxRepeatedNoNewInfo - 1 && prev.noNewInfoCount >= 2) {
+			this.progressInterventions++;
+			const msg = `Call "${toolName}" returned identical output ${prev.noNewInfoCount} times with the same arguments (no new information). If unchanged on the next check, execution will stop.`;
 			this.addFeedback(msg);
 			return { kind: "warning", message: msg };
 		}
@@ -534,20 +571,22 @@ export class RunProgressGuard {
 	}
 
 	getUnresolvedTruncatedTools(): string[] {
-		return Array.from(this.unresolvedTruncatedTools);
+		return Array.from(this.unresolvedTruncatedTargets.values());
 	}
 
 	buildFacts(params: {
 		stopCause: RunStopCause;
 		inputKind: RunInputKind;
 		finalText: string;
+		providerRequestsUsed: number;
 		plan?: ExecutionPlan;
 		overrideOutcome?: RunOutcome;
 	}): RunExecutionFacts {
 		const hasFinalText = params.finalText.trim().length > 0;
-		const unresolvedTruncatedTools = Array.from(this.unresolvedTruncatedTools);
-		const truncatedSet = new Set(unresolvedTruncatedTools);
-		const unresolvedFailedTools = Array.from(this.activeErrorTools).filter((t) => !truncatedSet.has(t));
+		const unresolvedTruncatedTools = Array.from(this.unresolvedTruncatedTargets.values());
+		const unresolvedFailedTools = Array.from(this.activeErrorTargets.entries())
+			.filter(([key]) => !this.unresolvedTruncatedTargets.has(key))
+			.map(([, label]) => label);
 		const unknownToolCount = this.unknownToolIds.size;
 		const planSummary = summarizePlanStatus(params.plan);
 		// Only actual completed non-meta tool executions prove observable work;
@@ -649,6 +688,7 @@ export class RunProgressGuard {
 			planRemainingSteps: planSummary.remainingSteps,
 			openGaps,
 			deliverable,
+			providerRequestsUsed: params.providerRequestsUsed,
 			...(params.plan ? { planRevision: params.plan.revision } : {}),
 		};
 	}

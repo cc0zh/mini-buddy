@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	facts_json TEXT,
 	turns_used INTEGER NOT NULL DEFAULT 0,
 	tool_calls_used INTEGER NOT NULL DEFAULT 0,
+	provider_requests_used INTEGER NOT NULL DEFAULT 0,
 	max_turns INTEGER NOT NULL,
 	max_tool_calls INTEGER NOT NULL,
 	limit_kind TEXT,
@@ -261,6 +262,7 @@ function mapRun(row: Record<string, any>): RunRecord {
 			: {}),
 		turnsUsed: row.turns_used as number,
 		toolCallsUsed: row.tool_calls_used as number,
+		providerRequestsUsed: (row.provider_requests_used as number | undefined) ?? 0,
 		maxTurns: row.max_turns as number,
 		maxToolCalls: row.max_tool_calls as number,
 		...(row.limit_kind !== null && row.limit_kind !== undefined
@@ -440,6 +442,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.ensureColumn(
 					"runs",
 					"input_kind",
@@ -452,10 +455,11 @@ export class RuntimeStore {
 				return;
 			}
 			if (version === 4 || version === 5) {
-				// Safe in-place upgrade from v4/v5 -> v6: adds optional outcome/facts_json and run_plans table.
+				// Safe in-place upgrade from v4/v5 -> v6: adds optional outcome/facts_json, provider_requests_used, and run_plans table.
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -466,6 +470,7 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
 				this.ensureColumn("runs", "outcome", "TEXT");
 				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				return;
 			}
@@ -834,7 +839,7 @@ export class RuntimeStore {
 		sessionId: string,
 		runId: string,
 		expectedEpoch: number,
-		field: "turns_used" | "tool_calls_used",
+		field: "turns_used" | "tool_calls_used" | "provider_requests_used",
 	): boolean {
 		const info = this.db
 			.prepare(
