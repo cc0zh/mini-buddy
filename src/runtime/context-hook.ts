@@ -26,7 +26,7 @@ import {
 } from "../context/index.ts";
 import type { Agent, AgentMessage, StreamFn } from "../engine/index.ts";
 import { SAFE_CONTEXT_OVERFLOW_ERRORS } from "../model/index.ts";
-import { extractTimeViewMinuteKey, TIME_CONTEXT_VIEW_PREFIX } from "../scheduler/scheduler.ts";
+import { TIME_CONTEXT_VIEW_PREFIX } from "../scheduler/scheduler.ts";
 import type { Redactor } from "./redact.ts";
 import type { RuntimeEventType } from "./types.ts";
 
@@ -312,7 +312,6 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastAnchorFp: AnchorFingerprint | undefined;
 	const priorFoldedIds = deps.priorFoldedIds ?? new Set<string>();
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
-	let latchedTimeView: { boundaryKey: string; minuteKey: string; msg: AgentMessage } | undefined;
 
 	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
 		if (!projectMessageForView) {
@@ -374,25 +373,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
-		const { prefixViews, timeViews: rawTimeViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		let timeViews = rawTimeViews;
-		if (rawTimeViews.length === 1) {
-			const bIdx = findLastTrustedBoundaryIndex(projected, finalSourceFn);
-			const bMsg = bIdx >= 0 ? projected[bIdx] : undefined;
-			const boundaryKey = bMsg ? (finalRefFn(bMsg)?.ref ?? `idx:${bIdx}`) : "none";
-			const rawText = extractMessageText(rawTimeViews[0]!);
-			const minuteKey = extractTimeViewMinuteKey(rawText);
-			if (
-				minuteKey !== undefined &&
-				latchedTimeView &&
-				latchedTimeView.boundaryKey === boundaryKey &&
-				latchedTimeView.minuteKey === minuteKey
-			) {
-				timeViews = [latchedTimeView.msg];
-			} else if (minuteKey !== undefined) {
-				latchedTimeView = { boundaryKey, minuteKey, msg: rawTimeViews[0]! };
-			}
-		}
+		const { prefixViews, timeViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
 		const viewMsgs = [...prefixViews, ...timeViews];
 		for (const vm of viewMsgs) {
 			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
