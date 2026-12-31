@@ -997,6 +997,7 @@ export async function runV2Rejudge(opts: {
 	baseUrl?: string;
 	apiKey?: string;
 	baseFetch?: FetchFunction;
+	explicitCommit?: string;
 }) {
 	if (opts.semanticVerdictsPath && (opts.rejudgeSemantic || opts.live || opts.baseFetch)) {
 		throw new Error("Refusing to combine offline --semantic-verdicts with --rejudge-semantic, --live, or remote judge fetch.");
@@ -1026,12 +1027,13 @@ export async function runV2Rejudge(opts: {
 			})
 		: undefined;
 
+	const commitMeta = resolveCommitMetadata({ explicitCommit: opts.explicitCommit });
 	return regradeFromTracesAsync({
 		tracesPath: opts.tracesPaths,
 		suitesRoot: path.join(import.meta.dirname, "suites"),
 		collectionPath: colPath,
 		outputDir: opts.outputDir,
-		commit: readCommitMeta().commit,
+		commit: opts.explicitCommit,
 		k: opts.k,
 		judge,
 		semanticVerdictsPath: opts.semanticVerdictsPath,
@@ -1040,7 +1042,7 @@ export async function runV2Rejudge(opts: {
 		writeV2Traces: true,
 		provenanceMeta: {
 			command: "rejudge",
-			...readCommitMeta(),
+			...commitMeta,
 			date: new Date().toISOString(),
 			collection: opts.collection,
 			sourceTraces: opts.tracesPaths.map((p) => path.basename(p)),
@@ -1126,6 +1128,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 				}
 				console.log(out);
 				process.exit(report.ok ? 0 : 1);
+				return;
 			}
 			case "calibrate": {
 				if (typeof args.output !== "string") throw new Error("Missing --output <empty-dir>");
@@ -1142,6 +1145,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 				});
 				console.log(JSON.stringify(res, null, 2));
 				process.exit(res.ok ? 0 : 1);
+				return;
 			}
 			case "verify-blind": {
 				if ((!blindInputPath && !blindPath) || typeof args.output !== "string") {
@@ -1195,6 +1199,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
 					modelId,
 					baseUrl,
 					apiKey,
+					explicitCommit: typeof args.commit === "string" ? args.commit : undefined,
 				});
 				console.log(JSON.stringify(res, null, 2));
 				return;

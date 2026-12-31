@@ -487,6 +487,7 @@ export interface RunReportData {
 	dualOutcomes?: {
 		finishedOnTimePassed: number;
 		filesCorrectPassed: number;
+		filesCorrectUnknown?: number;
 		bothPassed: number;
 		total: number;
 	};
@@ -529,7 +530,11 @@ export function renderMarkdownReport(data: RunReportData): string {
 	} else if (data.judgeSource === "mixed") {
 		judgeLine = `${data.graderModel ? `\`${data.graderModel}\`` : "未知型号"}（混合来源：新增裁判调用=${data.newJudgeHttpRequests ?? 0}，复用历史判决=${data.reusedVerdictCount ?? 0}）`;
 	} else if (data.judgeSource === "offline_replay") {
-		judgeLine = `离线回放已保存语义判决（新增裁判调用=0，回放判决=${data.reusedVerdictCount ?? usedSemanticRows.length}，已录历史请求=${m.totalJudgeUsage.requests}${data.graderModel ? `，型号=\`${data.graderModel}\`` : ""}）`;
+		const histNote =
+			m.totalJudgeUsage.requests > 0
+				? `已录历史请求=${m.totalJudgeUsage.requests}`
+				: "原切片未含历史裁判请求计数（未知）";
+		judgeLine = `离线回放已保存语义判决（新增裁判调用=0，回放判决=${data.reusedVerdictCount ?? usedSemanticRows.length}，${histNote}${data.graderModel ? `，型号=\`${data.graderModel}\`` : ""}）`;
 	} else if (data.judgeSource === "none") {
 		judgeLine = "未启用（新增裁判调用=0）";
 	} else if (data.regrade && !(data.newJudgeHttpRequests && data.newJudgeHttpRequests > 0)) {
@@ -594,7 +599,7 @@ export function renderMarkdownReport(data: RunReportData): string {
 			: []),
 		...(data.dualOutcomes
 			? [
-					`- 双重验收：按时收尾=${data.dualOutcomes.finishedOnTimePassed}/${data.dualOutcomes.total}，实际文件正确=${data.dualOutcomes.filesCorrectPassed}/${data.dualOutcomes.total}，两者同时达成=${data.dualOutcomes.bothPassed}/${data.dualOutcomes.total}`,
+					`- 双重验收：按时收尾=${data.dualOutcomes.finishedOnTimePassed}/${data.dualOutcomes.total}，实际文件正确=${data.dualOutcomes.filesCorrectPassed}/${data.dualOutcomes.total}${data.dualOutcomes.filesCorrectUnknown ? `（未知=${data.dualOutcomes.filesCorrectUnknown}）` : ""}，两者同时达成=${data.dualOutcomes.bothPassed}/${data.dualOutcomes.total}`,
 				]
 			: []),
 		`- 请求统计（被测）：requests=${m.totalUsage.requests}, failed=${m.totalUsage.failedRequests}, input=${m.totalUsage.inputTokens}, cached=${m.totalUsage.cacheReadTokens}, output=${m.totalUsage.outputTokens}, longCacheFields=${m.totalUsage.longCacheFieldCount}`,

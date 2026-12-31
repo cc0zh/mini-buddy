@@ -90,6 +90,16 @@ function compareTrialRecords(a: TrialRecord, b: TrialRecord): number {
 	return (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index;
 }
 
+function isFormalSelection(tasks: readonly EvalTask[], labelSuite: string): boolean {
+	if (labelSuite === "formal50" || labelSuite === "formal") return true;
+	for (const t of tasks) {
+		if (t.suite === "formal") return true;
+		const normSrc = (t.sourcePath ?? "").replace(/\\/g, "/").toLowerCase();
+		if (normSrc.includes("/suites/formal/")) return true;
+	}
+	return false;
+}
+
 function computeDualOutcomes(
 	task: EvalTask,
 	observable: ReturnType<typeof toObservableEvidence>,
@@ -199,9 +209,12 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	}
 
 	const effectiveProfile: EvalWorldProfile = opts.profile ?? manifestProfile ?? "formal50-legacy";
-	if (labelSuite === "formal50" && (effectiveProfile !== "formal50-legacy" || opts.ptcMode === "enabled" || opts.subagentMode === "enabled")) {
+	if (
+		isFormalSelection(tasks, labelSuite) &&
+		(effectiveProfile !== "formal50-legacy" || opts.ptcMode === "enabled" || opts.subagentMode === "enabled")
+	) {
 		throw new Error(
-			'Refusing to run collection "formal50" with production-parity, --ptc enabled, or --subagent enabled. Keep formal50 on its frozen legacy assembly and use a standalone efficiency collection.',
+			'Refusing to run formal/formal50 tasks with production-parity, --ptc enabled, or --subagent enabled (including via --suite, --split, --task, or mixed selections). Keep formal tasks on their frozen legacy assembly.',
 		);
 	}
 	if (effectiveProfile === "formal50-legacy" && (opts.ptcMode === "enabled" || opts.subagentMode === "enabled")) {
@@ -424,7 +437,6 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const observable = toObservableEvidence(evidence);
 			const graded = gradeTask(task, observable);
 			const ruleErrors = [...graded.errors];
-			const rulePassed = ruleErrors.length === 0;
 			const errors = [...ruleErrors];
 			const isUnsupportedOffline =
 				!isLive &&
@@ -565,8 +577,23 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			const isEnv = /timeout|budget|HTTP|ECONN|network/i.test(msg);
+			let partialEvidence: ReturnType<NonNullable<typeof world>["capturePartialEvidence"]> | undefined;
+			let partialObservable: ReturnType<typeof toObservableEvidence> | undefined;
+			let partialFilesCorrect: boolean | undefined;
+			if (world) {
+				// Stop scheduler/coordinator/active runs and block any post-timeout outbound calls BEFORE reading final state.
+				world.stopExecution();
+				try {
+					partialEvidence = world.capturePartialEvidence(isLive ? "live" : "offline-scripted", modelId);
+					partialObservable = toObservableEvidence(partialEvidence);
+					partialFilesCorrect = computeDualOutcomes(task, partialObservable, false).filesCorrect;
+				} catch {
+					// Leave filesCorrect undefined if partial evidence cannot be collected honestly.
+				}
+			}
 			const usage = summarizeUsage(world?.modelCalls ?? []);
 			const judgeUsage = summarizeUsage(judgeCalls);
+			const partialDurationMs = partialEvidence?.durationMs ?? 0;
 			const record: TrialRecord = {
 				taskId: task.id,
 				suite: task.suite,
@@ -593,9 +620,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					fileEffectCount: 0,
 					externalReadCount: 0,
 				},
-				durationMs: 0,
+				durationMs: partialDurationMs,
 				usage,
 				judgeUsage,
+				finishedOnTime: false,
+				...(partialFilesCorrect !== undefined ? { filesCorrect: partialFilesCorrect } : {}),
 			};
 			recordUniqueRow(record);
 			appendTrace({
@@ -608,9 +637,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				label: record.label,
 				actor: record.actor,
 				errors: record.errors,
-				durationMs: 0,
+				durationMs: partialDurationMs,
 				mode: record.mode,
 				modelId,
+				...(partialObservable ? { observable: partialObservable } : {}),
+				...(partialEvidence ? { evidence: partialEvidence } : {}),
 				usage,
 				judgeUsage,
 				judgeCalls,
@@ -659,13 +690,14 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				: undefined;
 	const commitMeta = resolveCommitMetadata({ explicitCommit: opts.explicitCommit, short: true });
 	const latencyStats = computeLatencyQuantiles(rows.map((r) => r.durationMs));
-	const dualEligible = rows.filter((r) => r.finishedOnTime !== undefined && r.filesCorrect !== undefined);
+	const dualEligible = rows.filter((r) => r.finishedOnTime !== undefined);
 	const dualOutcomes =
 		dualEligible.length > 0
 			? {
 					finishedOnTimePassed: dualEligible.filter((r) => r.finishedOnTime).length,
-					filesCorrectPassed: dualEligible.filter((r) => r.filesCorrect).length,
-					bothPassed: dualEligible.filter((r) => r.finishedOnTime && r.filesCorrect).length,
+					filesCorrectPassed: dualEligible.filter((r) => r.filesCorrect === true).length,
+					filesCorrectUnknown: dualEligible.filter((r) => r.filesCorrect === undefined).length,
+					bothPassed: dualEligible.filter((r) => r.finishedOnTime === true && r.filesCorrect === true).length,
 					total: dualEligible.length,
 				}
 			: undefined;

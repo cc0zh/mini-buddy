@@ -308,6 +308,10 @@ export interface RunCodeInnerAudit {
 
 export interface PhaseTokenTotals {
 	requests: number;
+	/** Requests actually dispatched over transport (excludes pre-send `privacy_blocked` and `budget_exceeded`). */
+	sentRequests: number;
+	/** Attempts rejected locally before any outbound HTTP request was sent. */
+	unsentRequests: number;
 	failedRequests: number;
 	knownInputTokens: number;
 	inputUnknownRequests: number;
@@ -319,12 +323,15 @@ export interface PhaseTokenTotals {
 	outputUnknownRequests: number;
 	knownUncachedInputTokens: number | null;
 	uncachedComputedRequests: number;
+	/** Requests reporting `cacheReadTokens > inputTokens`, excluded from `knownUncachedInputTokens`. */
+	cacheExceedsInputRequests: number;
 	usageUnknownRequests: number;
 	faults: {
 		httpError: number;
 		aborted: number;
 		timeout: number;
 		privacyBlocked: number;
+		budgetExceeded: number;
 		networkOrOther: number;
 	};
 }
@@ -332,6 +339,8 @@ export interface PhaseTokenTotals {
 export function zeroPhaseTokenTotals(): PhaseTokenTotals {
 	return {
 		requests: 0,
+		sentRequests: 0,
+		unsentRequests: 0,
 		failedRequests: 0,
 		knownInputTokens: 0,
 		inputUnknownRequests: 0,
@@ -343,12 +352,14 @@ export function zeroPhaseTokenTotals(): PhaseTokenTotals {
 		outputUnknownRequests: 0,
 		knownUncachedInputTokens: null,
 		uncachedComputedRequests: 0,
+		cacheExceedsInputRequests: 0,
 		usageUnknownRequests: 0,
 		faults: {
 			httpError: 0,
 			aborted: 0,
 			timeout: 0,
 			privacyBlocked: 0,
+			budgetExceeded: 0,
 			networkOrOther: 0,
 		},
 	};
@@ -359,12 +370,16 @@ export function accumulatePhaseTokens(calls: readonly ModelCallRecord[]): PhaseT
 	let uncachedSum = 0;
 	for (const c of calls) {
 		out.requests++;
+		const unsent = c.faultKind === "privacy_blocked" || c.faultKind === "budget_exceeded";
+		if (unsent) out.unsentRequests++;
+		else out.sentRequests++;
 		if (!c.ok) {
 			out.failedRequests++;
 			if (c.faultKind === "http_error") out.faults.httpError++;
 			else if (c.faultKind === "aborted") out.faults.aborted++;
 			else if (c.faultKind === "timeout") out.faults.timeout++;
 			else if (c.faultKind === "privacy_blocked") out.faults.privacyBlocked++;
+			else if (c.faultKind === "budget_exceeded") out.faults.budgetExceeded++;
 			else out.faults.networkOrOther++;
 		}
 		const inputKnown = c.inputKnown ?? c.usageKnown;
@@ -385,9 +400,13 @@ export function accumulatePhaseTokens(calls: readonly ModelCallRecord[]): PhaseT
 		if (outputKnown) out.knownOutputTokens += c.outputTokens;
 		else out.outputUnknownRequests++;
 
-		if (inputKnown && cacheReadKnown && c.inputTokens >= c.cacheReadTokens) {
-			uncachedSum += c.inputTokens - c.cacheReadTokens;
-			out.uncachedComputedRequests++;
+		if (inputKnown && cacheReadKnown) {
+			if (c.cacheReadTokens > c.inputTokens) {
+				out.cacheExceedsInputRequests++;
+			} else {
+				uncachedSum += c.inputTokens - c.cacheReadTokens;
+				out.uncachedComputedRequests++;
+			}
 		}
 	}
 	out.knownUncachedInputTokens = out.uncachedComputedRequests > 0 ? uncachedSum : null;
@@ -404,13 +423,17 @@ export interface ToolLifecycleCounts {
 	precheckLimitRejected: Record<string, number>;
 	/** Subset of `precheckRejected` stopped before execution by approval/permission/policy denial. */
 	precheckDeniedOrApproval: Record<string, number>;
+	/** Refusals/stops due to unknown prior side-effect state (`blocked_unknown` / `unknown`); neither success nor confirmed execution failure. */
+	priorSideEffectUnknown: Record<string, number>;
 	errored: Record<string, number>;
 	nested: Record<string, number>;
 }
 
 export interface TrialTelemetrySummary {
 	deliveryAnchorMs: number | null;
-	deliveryAnchorSource: "first_file_effect" | "explicit" | "none";
+	/** Monotonic per-trial SQLite event id of first succeeded file deliverable (preferred clock-skew-immune axis). */
+	deliveryAnchorEventId: number | null;
+	deliveryAnchorSource: "first_file_effect_event_id" | "first_file_effect" | "explicit" | "none";
 	/** Outbound HTTP request counts by observed role (`toolLifecycleByRole` is the single source for exposed/requested tools). */
 	outboundByRole: Record<
 		string,
@@ -479,28 +502,49 @@ export interface BuildTelemetryInput {
 		toolName: string;
 		status: string;
 		isError: boolean;
+		approvalId?: string;
 		errorSummary?: string;
 		isNestedSubCall?: boolean;
 		runCodeChildCalls?: RunCodeChildDetailLike[];
 	}>;
+	approvals?: ReadonlyArray<{
+		id: string;
+		sessionId: string;
+		runId: string;
+		role: string;
+		kind: string;
+		toolName: string;
+		toolCallId: string;
+		status: string;
+	}>;
 	events: ReadonlyArray<{
+		id?: number;
 		sessionId: string;
 		role: string;
 		type: string;
 		payload: Record<string, unknown>;
 	}>;
 	roleToolExposure: Record<string, string[]>;
+	deliveryAnchorEventId?: number | null;
 	deliveryAnchorMs?: number | null;
-	deliveryAnchorSource?: "first_file_effect" | "explicit" | "none";
+	deliveryAnchorSource?: TrialTelemetrySummary["deliveryAnchorSource"];
 }
 
 export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetrySummary {
+	const deliveryAnchorEventId =
+		typeof input.deliveryAnchorEventId === "number" && Number.isFinite(input.deliveryAnchorEventId)
+			? input.deliveryAnchorEventId
+			: null;
 	const deliveryAnchorMs =
 		typeof input.deliveryAnchorMs === "number" && Number.isFinite(input.deliveryAnchorMs)
 			? input.deliveryAnchorMs
 			: null;
 	const deliveryAnchorSource: TrialTelemetrySummary["deliveryAnchorSource"] =
-		deliveryAnchorMs === null ? "none" : (input.deliveryAnchorSource ?? "first_file_effect");
+		deliveryAnchorEventId !== null
+			? (input.deliveryAnchorSource ?? "first_file_effect_event_id")
+			: deliveryAnchorMs !== null
+				? (input.deliveryAnchorSource ?? "first_file_effect")
+				: "none";
 
 	const outboundByRole: TrialTelemetrySummary["outboundByRole"] = {};
 	const ensureOutbound = (role: string) => {
@@ -521,6 +565,7 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 				precheckRejected: {},
 				precheckLimitRejected: {},
 				precheckDeniedOrApproval: {},
+				priorSideEffectUnknown: {},
 				errored: {},
 				nested: {},
 			};
@@ -558,9 +603,16 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 		}
 		if (c.handoffObservation) handoffCalls.push(c.handoffObservation);
 
-		if (deliveryAnchorMs === null) unanchoredCalls.push(c);
-		else if (c.timestampMs < deliveryAnchorMs) beforeCalls.push(c);
-		else afterCalls.push(c);
+		// Prefer monotonic per-trial event-id axis (immune to virtual-clock jumps & same-ms ties).
+		if (deliveryAnchorEventId !== null && typeof c.initiatedEventId === "number" && Number.isFinite(c.initiatedEventId)) {
+			if (c.initiatedEventId < deliveryAnchorEventId) beforeCalls.push(c);
+			else afterCalls.push(c);
+		} else if (deliveryAnchorEventId === null && deliveryAnchorMs !== null) {
+			if (c.timestampMs < deliveryAnchorMs) beforeCalls.push(c);
+			else afterCalls.push(c);
+		} else {
+			unanchoredCalls.push(c);
+		}
 	}
 
 	const toolStartedIdsBySession = new Set<string>();
@@ -585,14 +637,21 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 	let rcInnerErrored = 0;
 	let rcInnerBlocked = 0;
 	let rcOuterOkWithInnerFailureCount = 0;
+	const accountedPrecheckToolCalls = new Set<string>();
+	const accountedApprovalIds = new Set<string>();
 
 	for (const t of input.tools) {
 		const lc = ensureLifecycle(t.role);
 		if (t.isNestedSubCall) {
 			inc(lc.nested, t.toolName);
 		}
-		if (t.status === "blocked" || t.status === "denied") {
+		if (t.status === "blocked_unknown" || t.status === "unknown") {
+			// Prior side-effect outcome unknown: neither succeeded, confirmed failed, nor current precheck rejection.
+			inc(lc.priorSideEffectUnknown, t.toolName);
+		} else if (t.status === "blocked" || t.status === "denied") {
 			inc(lc.precheckRejected, t.toolName);
+			accountedPrecheckToolCalls.add(`${t.sessionId}:${t.toolCallId}:${t.toolName}`);
+			if (t.approvalId) accountedApprovalIds.add(t.approvalId);
 			if (LIMIT_REJECTION_RE.test(t.errorSummary ?? "")) {
 				inc(lc.precheckLimitRejected, t.toolName);
 			} else {
@@ -659,6 +718,19 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 		}
 	}
 
+	// Backfill denied approvals that never produced a `tool_executions` row (deduped by approval.id & sessionId:toolCallId:toolName).
+	for (const ap of input.approvals ?? []) {
+		if (ap.kind !== "approval" || ap.status !== "denied") continue;
+		if (accountedApprovalIds.has(ap.id)) continue;
+		const callKey = `${ap.sessionId}:${ap.toolCallId}:${ap.toolName}`;
+		if (accountedPrecheckToolCalls.has(callKey)) continue;
+		accountedApprovalIds.add(ap.id);
+		accountedPrecheckToolCalls.add(callKey);
+		const lc = ensureLifecycle(ap.role);
+		inc(lc.precheckRejected, ap.toolName);
+		inc(lc.precheckDeniedOrApproval, ap.toolName);
+	}
+
 	// Aggregate Secretary handoff observations (zero raw text).
 	let prefixStableTransitions = 0;
 	let prefixChangedTransitions = 0;
@@ -689,6 +761,7 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 
 	return {
 		deliveryAnchorMs,
+		deliveryAnchorEventId,
 		deliveryAnchorSource,
 		outboundByRole,
 		toolLifecycleByRole,

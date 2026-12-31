@@ -344,6 +344,10 @@ export interface IsolatedWorld {
 	evalProfile: EvalWorldProfile;
 	/** Exact documented differences vs desktop `openSecretaryHost`. */
 	desktopParityDiff: string[];
+	/** Stop scheduler, coordinator, active runs, and reject any further outbound HTTP calls (without closing SQLite yet). */
+	stopExecution(): void;
+	/** Capture sanitized partial or final evidence while SQLite is still open (safe after timeout/stop). */
+	capturePartialEvidence(mode: "live" | "offline-scripted", modelId: string): TrialEvidence;
 	close(): Promise<void>;
 	cleanupDir(): void;
 }
@@ -500,6 +504,13 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	const contextObservations: ContextObservation[] = [];
 	let contextCallSeq = 0;
 	const latestGlobalEventId = { value: 0 };
+	let stopped = false;
+	const partialState = {
+		startedAtMs: Date.now(),
+		userInputs: [] as TrialEvidence["userInputs"],
+		answers: [] as string[],
+		observedFileEffects: [] as ObservableFileEffect[],
+	};
 
 	const extractTextOfMessage = (msg: AgentMessage): string => {
 		const joinBlocks = (content: unknown): string => {
@@ -616,6 +627,8 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					forbiddenSubstrings: [os.homedir(), process.cwd()].filter((p) => p.length > 6),
 					onRequestBody: opts.liveModel.onRequestBody,
 					secretaryHandoffFingerprinter: createHandoffFingerprinter(),
+					getCurrentEventId: () => latestGlobalEventId.value,
+					shouldReject: () => (stopped ? "Trial stopped or timed out" : undefined),
 				})
 			: undefined;
 
@@ -842,7 +855,37 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		latestGlobalEventId,
 		evalProfile: assembly.profile,
 		desktopParityDiff: assembly.desktopParityDiff,
+		stopExecution() {
+			if (stopped) return;
+			stopped = true;
+			scheduler.stop();
+			coordinator.stop();
+			for (const s of runtime.listSessions()) {
+				for (const r of runtime.listRuns(s.id)) {
+					if (["queued", "running", "ready", "waiting_input", "waiting_approval"].includes(r.status)) {
+						try {
+							runtime.stopRun(s.id, r.id);
+						} catch {
+							// Best-effort cancellation on timeout
+						}
+					}
+				}
+			}
+		},
+		capturePartialEvidence(mode, modelId) {
+			return collectEvidenceFromWorld(
+				world,
+				opts.task,
+				mode,
+				modelId,
+				partialState.startedAtMs,
+				partialState.userInputs,
+				partialState.answers,
+				partialState.observedFileEffects,
+			);
+		},
 		async close() {
+			stopped = true;
 			scheduler.stop();
 			coordinator.stop();
 			if (webServer) await webServer.close();
@@ -909,7 +952,343 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 	}
 
 	coordinator.start();
+	(world as IsolatedWorld & { __partialState?: typeof partialState }).__partialState = partialState;
 	return world;
+}
+
+function collectEvidenceFromWorld(
+	world: IsolatedWorld,
+	task: EvalTask,
+	mode: "live" | "offline-scripted",
+	modelId: string,
+	startedAtMs: number,
+	userInputs: TrialEvidence["userInputs"],
+	answers: string[],
+	observedFileEffects: ObservableFileEffect[],
+): TrialEvidence {
+	const finishedAtMs = Date.now();
+	const sessionsRaw = world.runtime.listSessions();
+	const roleBySession = new Map<string, TraceRole>();
+	for (const s of sessionsRaw) {
+		roleBySession.set(s.id, s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary");
+	}
+
+	const runs: TrialEvidence["runs"] = [];
+	const steers: TrialEvidence["steers"] = [];
+	const tools: TrialEvidence["tools"] = [];
+	const approvals: TrialEvidence["approvals"] = [];
+	const events: TrialEvidence["events"] = [];
+
+	const secRunsOrdered = world.runtime.listRuns(world.secretarySessionId);
+	const userRunIds = secRunsOrdered.filter((r) => r.inputKind === "user").map((r) => r.id);
+
+	for (const s of sessionsRaw) {
+		const role = roleBySession.get(s.id) ?? "secretary";
+		for (const r of world.runtime.listRuns(s.id)) {
+			runs.push({
+				id: r.id,
+				sessionId: r.sessionId,
+				role,
+				status: r.status,
+				inputKind: r.inputKind,
+				promptText: sanitizeText(r.promptText, world.rootDir),
+				resultText: r.resultText ? sanitizeText(r.resultText, world.rootDir) : undefined,
+				errorSummary: r.errorSummary ? sanitizeText(r.errorSummary, world.rootDir) : undefined,
+				turnsUsed: r.turnsUsed,
+				toolCallsUsed: r.toolCallsUsed,
+				createdAt: r.createdAt,
+				startedAt: r.startedAt,
+				finishedAt: r.finishedAt,
+				durationMs: r.finishedAt !== undefined && r.startedAt !== undefined ? r.finishedAt - r.startedAt : undefined,
+			});
+		}
+		for (const inp of world.runtime.listInputs(s.id)) {
+			steers.push({
+				id: inp.id,
+				sessionId: inp.sessionId,
+				runId: inp.runId,
+				role,
+				status: inp.status,
+				text: sanitizeText(inp.text, world.rootDir),
+				createdAt: inp.createdAt,
+				consumedAt: inp.consumedAt,
+				sentAt: inp.sentAt,
+				discardedAt: inp.discardedAt,
+			});
+		}
+		const msgById = new Map<number, AgentMessage>();
+		for (const m of world.runtime.getHistory(s.id)) {
+			msgById.set(m.id, m.message);
+		}
+		for (const t of world.runtime.getToolExecutions(s.id)) {
+			let resultText: string | undefined;
+			let runCodeChildCalls: RunCodeChildDetailLike[] | undefined;
+			if (t.resultMessageId !== undefined) {
+				const msg = msgById.get(t.resultMessageId);
+				if (msg && msg.role === "toolResult") {
+					const content = (msg as { content?: Array<{ type: string; text?: string }> }).content;
+					if (Array.isArray(content)) {
+						resultText = content
+							.filter((c) => c.type === "text" && typeof c.text === "string")
+							.map((c) => c.text ?? "")
+							.join("");
+					}
+					if (t.toolName === "run_code") {
+						const details = (msg as { details?: { childCalls?: unknown } }).details;
+						if (Array.isArray(details?.childCalls)) {
+							// Strip `argsPreview` so raw arguments/paths never enter redacted run_code inner audit rows.
+							runCodeChildCalls = details.childCalls
+								.filter((ch): ch is Record<string, unknown> => Boolean(ch && typeof ch === "object"))
+								.map((ch) => ({
+									...(typeof ch.subCallId === "string" ? { subCallId: ch.subCallId } : {}),
+									...(typeof ch.toolName === "string" ? { toolName: ch.toolName } : {}),
+									...(typeof ch.status === "string" ? { status: ch.status } : {}),
+									...(typeof ch.executed === "boolean" ? { executed: ch.executed } : {}),
+									...(typeof ch.isError === "boolean" ? { isError: ch.isError } : {}),
+									...(typeof ch.errorCode === "string" ? { errorCode: ch.errorCode } : {}),
+								}));
+						}
+					}
+				}
+			}
+			tools.push({
+				id: t.id,
+				sessionId: t.sessionId,
+				runId: t.runId,
+				role,
+				toolCallId: t.toolCallId,
+				toolName: t.toolName,
+				argsSummary: sanitizeUnknown(t.argsSummary, world.rootDir),
+				replayPolicy: t.replayPolicy,
+				status: t.status,
+				isError: t.isError,
+				attempt: t.attempt,
+				approvalId: t.approvalId,
+				durationMs: t.durationMs,
+				errorSummary: t.errorSummary ? sanitizeText(t.errorSummary, world.rootDir) : undefined,
+				resultText: resultText ? sanitizeText(resultText.slice(0, 2000), world.rootDir) : undefined,
+				...(role !== "subagent" && t.resultMessageId === undefined ? { isNestedSubCall: true } : {}),
+				...(runCodeChildCalls ? { runCodeChildCalls } : {}),
+				createdAt: t.createdAt,
+				updatedAt: t.updatedAt,
+			});
+		}
+		for (const p of world.runtime.getPendingRequests(s.id, true)) {
+			const originIdx = userRunIds.indexOf(p.runId);
+			const turn = originIdx >= 0 ? originIdx + 1 : Math.max(1, userRunIds.length);
+			approvals.push({
+				id: p.id,
+				sessionId: p.sessionId,
+				runId: p.runId,
+				role,
+				turn,
+				kind: p.kind,
+				toolName: p.toolName,
+				toolCallId: p.toolCallId,
+				argsSummary: sanitizeUnknown(p.argsSummary, world.rootDir),
+				prompt: sanitizeText(p.prompt, world.rootDir),
+				status: p.status,
+				decisionNote: p.decisionNote ? sanitizeText(p.decisionNote, world.rootDir) : undefined,
+				responseText: p.responseText ? sanitizeText(p.responseText, world.rootDir) : undefined,
+				createdAt: p.createdAt,
+				resolvedAt: p.resolvedAt,
+			});
+		}
+		for (const ev of world.runtime.listEvents(s.id)) {
+			events.push({
+				id: ev.id,
+				sessionId: ev.sessionId,
+				role,
+				runId: ev.runId,
+				seq: ev.seq,
+				type: ev.type,
+				payload: sanitizeUnknown(ev.payload, world.rootDir) as Record<string, unknown>,
+				createdAt: ev.createdAt,
+			});
+		}
+	}
+
+	// Collect memory records (active + any deleted tombstones tracked via SQLite).
+	const memoryRows: TrialEvidence["memory"] = [];
+	const activeMem = world.memoryStore.listActive({ limit: 200 });
+	for (const m of activeMem) {
+		memoryRows.push({
+			key: m.key,
+			kind: m.kind,
+			status: "active",
+			title: sanitizeText(m.title, world.rootDir),
+			content: sanitizeText(m.content, world.rootDir),
+			pinned: m.pinned,
+			version: m.version,
+		});
+	}
+	try {
+		const rawMem = world.runtime
+			.getDatabase()
+			.prepare("SELECT key, kind, status, title, content, pinned, version FROM memories WHERE status = 'deleted'")
+			.all() as Array<{
+			key: string;
+			kind: string;
+			status: string;
+			title: string;
+			content: string;
+			pinned: number;
+			version: number;
+		}>;
+		for (const row of rawMem) {
+			memoryRows.push({
+				key: row.key,
+				kind: row.kind,
+				status: "deleted",
+				title: row.title,
+				content: row.content,
+				pinned: row.pinned === 1,
+				version: row.version,
+			});
+		}
+	} catch {
+		// Table may not exist if memory was disabled before init
+	}
+
+	const schedules: TrialEvidence["schedules"] = world.scheduler
+		.list(world.secretarySessionId, { includeCancelled: true, includeCompleted: true, includeRuns: true })
+		.map((s) => ({
+			id: s.id,
+			name: s.name,
+			kind: s.kind,
+			action: s.action,
+			state: s.state,
+			message: sanitizeText(s.message, world.rootDir),
+			cronExpr: s.cronExpr,
+			atMs: s.atMs,
+			missedCount: s.missedCount,
+			recentRuns: (s.recentRuns ?? []).map((r) => ({
+				id: r.id,
+				status: r.status,
+				delayed: r.delayed,
+				scheduledForMs: r.scheduledForMs,
+				deliveredAtMs: r.deliveredAtMs,
+				detail: r.detail ? sanitizeText(r.detail, world.rootDir) : undefined,
+			})),
+		}));
+
+	const writeFilesRaw = collectDirectoryFiles(world.writeDir);
+	const writeFiles: Record<string, string> = {};
+	for (const [k, v] of Object.entries(writeFilesRaw)) {
+		writeFiles[k] = sanitizeText(v, world.rootDir);
+	}
+
+	const decisionInputs: TrialEvidence["decisionInputs"] = [];
+
+	let maxFolded = 0;
+	const foldedToolSet = new Set<string>();
+	let maxOrigChars = 0;
+	let minTransformedChars = Number.POSITIVE_INFINITY;
+	for (const obs of world.contextObservations) {
+		if (obs.foldedCount > maxFolded) maxFolded = obs.foldedCount;
+		for (const ft of obs.foldedTools) foldedToolSet.add(ft);
+		if (obs.originalChars > maxOrigChars) maxOrigChars = obs.originalChars;
+		if (obs.foldedCount > 0 && obs.transformedChars < minTransformedChars) minTransformedChars = obs.transformedChars;
+	}
+	const compactionEvents = events.filter((e) => e.type === "context.compacted").length;
+	const recallToolsUsed = [
+		...new Set(
+			tools
+				.filter((t) => (t.toolName === "history_read" || t.toolName === "file_read" || t.toolName === "session_read") && t.status === "completed" && !t.isError)
+				.map((t) => t.toolName),
+		),
+	];
+	const contextStats: ContextStats = {
+		toolResultFolds: maxFolded,
+		foldedTools: [...foldedToolSet],
+		maxOriginalChars: maxOrigChars,
+		minTransformedChars: Number.isFinite(minTransformedChars) ? minTransformedChars : 0,
+		compactionEvents,
+		recallToolsUsed,
+	};
+
+	const mergedRoleToolExposure: Record<string, string[]> = { ...world.roleToolExposure };
+	for (const mc of world.modelCalls) {
+		if (!mc.exposedToolNames || mc.exposedToolNames.length === 0) continue;
+		const r = mc.observedRole ?? mc.role;
+		const cur = mergedRoleToolExposure[r];
+		if (!cur || (cur.length === 1 && cur[0] === "unknown_unintrospected")) {
+			mergedRoleToolExposure[r] = [...new Set(mc.exposedToolNames)].sort();
+		} else {
+			mergedRoleToolExposure[r] = [...new Set([...cur, ...mc.exposedToolNames])].sort();
+		}
+	}
+
+	// Use monotonic per-trial SQLite event id of the earliest succeeded file_write/file_patch
+	// `tool.completed` event (same axis as `ModelCallRecord.initiatedEventId`, immune to virtual clock jumps).
+	const succeededDeliveryKeys = new Set(
+		tools
+			.filter((t) => (t.toolName === "file_write" || t.toolName === "file_patch") && t.status === "completed" && !t.isError)
+			.map((t) => `${t.sessionId}:${t.toolCallId}`),
+	);
+	let deliveryAnchorEventId: number | null = null;
+	for (const ev of events) {
+		if (ev.type !== "tool.completed") continue;
+		const tName = typeof ev.payload.toolName === "string" ? ev.payload.toolName : "";
+		if (tName !== "file_write" && tName !== "file_patch") continue;
+		const callId = typeof ev.payload.toolCallId === "string" ? ev.payload.toolCallId : "";
+		if (!succeededDeliveryKeys.has(`${ev.sessionId}:${callId}`)) continue;
+		if (ev.payload.isError === true) continue;
+		if (deliveryAnchorEventId === null || ev.id < deliveryAnchorEventId) {
+			deliveryAnchorEventId = ev.id;
+		}
+	}
+	const telemetry = buildTrialTelemetry({
+		modelCalls: world.modelCalls,
+		sessions: sessionsRaw.map((s) => ({
+			id: s.id,
+			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
+		})),
+		tools,
+		approvals,
+		events,
+		roleToolExposure: mergedRoleToolExposure,
+		deliveryAnchorEventId,
+		deliveryAnchorSource: deliveryAnchorEventId !== null ? "first_file_effect_event_id" : "none",
+	});
+
+	return {
+		taskId: task.id,
+		mode,
+		modelId,
+		rootPlaceholder: "<EVAL_ROOT>",
+		startedAtMs,
+		finishedAtMs,
+		durationMs: finishedAtMs - startedAtMs,
+		userInputs,
+		answers,
+		finalAnswer: answers[answers.length - 1] ?? "",
+		sessions: sessionsRaw.map((s) => ({
+			id: s.id,
+			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
+			parentSessionId: s.parentSessionId,
+		})),
+		runs,
+		steers,
+		tools,
+		approvals,
+		events,
+		writeFiles,
+		readFileSizes: collectDirectorySizes(world.readDir),
+		memory: memoryRows,
+		schedules,
+		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
+		triggeredEvents: world.triggeredEvents,
+		...(observedFileEffects.length > 0 ? { observedFileEffects } : {}),
+		contextObservations: world.contextObservations,
+		contextStats,
+		roleToolExposure: mergedRoleToolExposure,
+		modelCalls: world.modelCalls,
+		decisionInputs,
+		evalProfile: world.evalProfile,
+		desktopParityDiff: world.desktopParityDiff,
+		telemetry,
+	};
 }
 
 /**
@@ -926,10 +1305,19 @@ export async function runTaskInWorld(
 	const startedAtMs = Date.now();
 	const policy = task.ownerPolicy;
 	const usedAnswerIdx = { value: 0 };
-	const answers: string[] = [];
-	const userInputs: TrialEvidence["userInputs"] = [];
+	const partialState = (world as IsolatedWorld & {
+		__partialState?: {
+			startedAtMs: number;
+			userInputs: TrialEvidence["userInputs"];
+			answers: string[];
+			observedFileEffects: ObservableFileEffect[];
+		};
+	}).__partialState;
+	const answers: string[] = partialState ? partialState.answers : [];
+	const userInputs: TrialEvidence["userInputs"] = partialState ? partialState.userInputs : [];
 	const handledPending = new Set<string>();
-	const observedFileEffects: ObservableFileEffect[] = [];
+	const observedFileEffects: ObservableFileEffect[] = partialState ? partialState.observedFileEffects : [];
+	if (partialState) partialState.startedAtMs = startedAtMs;
 	let knownWritePaths = new Set(Object.keys(collectDirectoryFiles(world.writeDir)).map(normalizeObservablePath));
 	const snapshotWriteDeletions = (orderSeq: number) => {
 		const currentPaths = new Set(Object.keys(collectDirectoryFiles(world.writeDir)).map(normalizeObservablePath));
@@ -1224,310 +1612,5 @@ export async function runTaskInWorld(
 		unsubscribe();
 	}
 
-	const finishedAtMs = Date.now();
-	const sessionsRaw = world.runtime.listSessions();
-	const roleBySession = new Map<string, TraceRole>();
-	for (const s of sessionsRaw) {
-		roleBySession.set(s.id, s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary");
-	}
-
-	const runs: TrialEvidence["runs"] = [];
-	const steers: TrialEvidence["steers"] = [];
-	const tools: TrialEvidence["tools"] = [];
-	const approvals: TrialEvidence["approvals"] = [];
-	const events: TrialEvidence["events"] = [];
-
-	const secRunsOrdered = world.runtime.listRuns(world.secretarySessionId);
-	const userRunIds = secRunsOrdered.filter((r) => r.inputKind === "user").map((r) => r.id);
-
-	for (const s of sessionsRaw) {
-		const role = roleBySession.get(s.id) ?? "secretary";
-		for (const r of world.runtime.listRuns(s.id)) {
-			runs.push({
-				id: r.id,
-				sessionId: r.sessionId,
-				role,
-				status: r.status,
-				inputKind: r.inputKind,
-				promptText: sanitizeText(r.promptText, world.rootDir),
-				resultText: r.resultText ? sanitizeText(r.resultText, world.rootDir) : undefined,
-				errorSummary: r.errorSummary ? sanitizeText(r.errorSummary, world.rootDir) : undefined,
-				turnsUsed: r.turnsUsed,
-				toolCallsUsed: r.toolCallsUsed,
-				createdAt: r.createdAt,
-				startedAt: r.startedAt,
-				finishedAt: r.finishedAt,
-				durationMs: r.finishedAt !== undefined && r.startedAt !== undefined ? r.finishedAt - r.startedAt : undefined,
-			});
-		}
-		for (const inp of world.runtime.listInputs(s.id)) {
-			steers.push({
-				id: inp.id,
-				sessionId: inp.sessionId,
-				runId: inp.runId,
-				role,
-				status: inp.status,
-				text: sanitizeText(inp.text, world.rootDir),
-				createdAt: inp.createdAt,
-				consumedAt: inp.consumedAt,
-				sentAt: inp.sentAt,
-				discardedAt: inp.discardedAt,
-			});
-		}
-		const msgById = new Map<number, AgentMessage>();
-		for (const m of world.runtime.getHistory(s.id)) {
-			msgById.set(m.id, m.message);
-		}
-		for (const t of world.runtime.getToolExecutions(s.id)) {
-			let resultText: string | undefined;
-			let runCodeChildCalls: RunCodeChildDetailLike[] | undefined;
-			if (t.resultMessageId !== undefined) {
-				const msg = msgById.get(t.resultMessageId);
-				if (msg && msg.role === "toolResult") {
-					const content = (msg as { content?: Array<{ type: string; text?: string }> }).content;
-					if (Array.isArray(content)) {
-						resultText = content
-							.filter((c) => c.type === "text" && typeof c.text === "string")
-							.map((c) => c.text ?? "")
-							.join("");
-					}
-					if (t.toolName === "run_code") {
-						const details = (msg as { details?: { childCalls?: unknown } }).details;
-						if (Array.isArray(details?.childCalls)) {
-							// Strip `argsPreview` so raw arguments/paths never enter redacted run_code inner audit rows.
-							runCodeChildCalls = details.childCalls
-								.filter((ch): ch is Record<string, unknown> => Boolean(ch && typeof ch === "object"))
-								.map((ch) => ({
-									...(typeof ch.subCallId === "string" ? { subCallId: ch.subCallId } : {}),
-									...(typeof ch.toolName === "string" ? { toolName: ch.toolName } : {}),
-									...(typeof ch.status === "string" ? { status: ch.status } : {}),
-									...(typeof ch.executed === "boolean" ? { executed: ch.executed } : {}),
-									...(typeof ch.isError === "boolean" ? { isError: ch.isError } : {}),
-									...(typeof ch.errorCode === "string" ? { errorCode: ch.errorCode } : {}),
-								}));
-						}
-					}
-				}
-			}
-			tools.push({
-				id: t.id,
-				sessionId: t.sessionId,
-				runId: t.runId,
-				role,
-				toolCallId: t.toolCallId,
-				toolName: t.toolName,
-				argsSummary: sanitizeUnknown(t.argsSummary, world.rootDir),
-				replayPolicy: t.replayPolicy,
-				status: t.status,
-				isError: t.isError,
-				attempt: t.attempt,
-				approvalId: t.approvalId,
-				durationMs: t.durationMs,
-				errorSummary: t.errorSummary ? sanitizeText(t.errorSummary, world.rootDir) : undefined,
-				resultText: resultText ? sanitizeText(resultText.slice(0, 2000), world.rootDir) : undefined,
-				...(role !== "subagent" && t.resultMessageId === undefined ? { isNestedSubCall: true } : {}),
-				...(runCodeChildCalls ? { runCodeChildCalls } : {}),
-				createdAt: t.createdAt,
-				updatedAt: t.updatedAt,
-			});
-		}
-		for (const p of world.runtime.getPendingRequests(s.id, true)) {
-			const originIdx = userRunIds.indexOf(p.runId);
-			const turn = originIdx >= 0 ? originIdx + 1 : Math.max(1, userRunIds.length);
-			approvals.push({
-				id: p.id,
-				sessionId: p.sessionId,
-				runId: p.runId,
-				role,
-				turn,
-				kind: p.kind,
-				toolName: p.toolName,
-				toolCallId: p.toolCallId,
-				argsSummary: sanitizeUnknown(p.argsSummary, world.rootDir),
-				prompt: sanitizeText(p.prompt, world.rootDir),
-				status: p.status,
-				decisionNote: p.decisionNote ? sanitizeText(p.decisionNote, world.rootDir) : undefined,
-				responseText: p.responseText ? sanitizeText(p.responseText, world.rootDir) : undefined,
-				createdAt: p.createdAt,
-				resolvedAt: p.resolvedAt,
-			});
-		}
-		for (const ev of world.runtime.listEvents(s.id)) {
-			events.push({
-				id: ev.id,
-				sessionId: ev.sessionId,
-				role,
-				runId: ev.runId,
-				seq: ev.seq,
-				type: ev.type,
-				payload: sanitizeUnknown(ev.payload, world.rootDir) as Record<string, unknown>,
-				createdAt: ev.createdAt,
-			});
-		}
-	}
-
-	// Collect memory records (active + any deleted tombstones tracked via SQLite).
-	const memoryRows: TrialEvidence["memory"] = [];
-	const activeMem = world.memoryStore.listActive({ limit: 200 });
-	for (const m of activeMem) {
-		memoryRows.push({
-			key: m.key,
-			kind: m.kind,
-			status: "active",
-			title: sanitizeText(m.title, world.rootDir),
-			content: sanitizeText(m.content, world.rootDir),
-			pinned: m.pinned,
-			version: m.version,
-		});
-	}
-	// Check deleted memory tombstones directly from SQLite read-only table so deletions remain observable.
-	try {
-		const rawMem = world.runtime
-			.getDatabase()
-			.prepare("SELECT key, kind, status, title, content, pinned, version FROM memories WHERE status = 'deleted'")
-			.all() as Array<{
-			key: string;
-			kind: string;
-			status: string;
-			title: string;
-			content: string;
-			pinned: number;
-			version: number;
-		}>;
-		for (const row of rawMem) {
-			memoryRows.push({
-				key: row.key,
-				kind: row.kind,
-				status: "deleted",
-				title: row.title,
-				content: row.content,
-				pinned: row.pinned === 1,
-				version: row.version,
-			});
-		}
-	} catch {
-		// Table may not exist if memory was disabled before init
-	}
-
-	const schedules: TrialEvidence["schedules"] = world.scheduler
-		.list(world.secretarySessionId, { includeCancelled: true, includeCompleted: true, includeRuns: true })
-		.map((s) => ({
-			id: s.id,
-			name: s.name,
-			kind: s.kind,
-			action: s.action,
-			state: s.state,
-			message: sanitizeText(s.message, world.rootDir),
-			cronExpr: s.cronExpr,
-			atMs: s.atMs,
-			missedCount: s.missedCount,
-			recentRuns: (s.recentRuns ?? []).map((r) => ({
-				id: r.id,
-				status: r.status,
-				delayed: r.delayed,
-				scheduledForMs: r.scheduledForMs,
-				deliveredAtMs: r.deliveredAtMs,
-				detail: r.detail ? sanitizeText(r.detail, world.rootDir) : undefined,
-			})),
-		}));
-
-	const writeFilesRaw = collectDirectoryFiles(world.writeDir);
-	const writeFiles: Record<string, string> = {};
-	for (const [k, v] of Object.entries(writeFilesRaw)) {
-		writeFiles[k] = sanitizeText(v, world.rootDir);
-	}
-
-	const decisionInputs: TrialEvidence["decisionInputs"] = [];
-
-	// Aggregate real context folding vs full-context compaction stats (never guessed).
-	let maxFolded = 0;
-	const foldedToolSet = new Set<string>();
-	let maxOrigChars = 0;
-	let minTransformedChars = Number.POSITIVE_INFINITY;
-	for (const obs of world.contextObservations) {
-		if (obs.foldedCount > maxFolded) maxFolded = obs.foldedCount;
-		for (const ft of obs.foldedTools) foldedToolSet.add(ft);
-		if (obs.originalChars > maxOrigChars) maxOrigChars = obs.originalChars;
-		if (obs.foldedCount > 0 && obs.transformedChars < minTransformedChars) minTransformedChars = obs.transformedChars;
-	}
-	const compactionEvents = events.filter((e) => e.type === "context.compacted").length;
-	const recallToolsUsed = [...new Set(tools.filter((t) => (t.toolName === "history_read" || t.toolName === "file_read" || t.toolName === "session_read") && t.status === "completed" && !t.isError).map((t) => t.toolName))];
-	const contextStats: ContextStats = {
-		toolResultFolds: maxFolded,
-		foldedTools: [...foldedToolSet],
-		maxOriginalChars: maxOrigChars,
-		minTransformedChars: Number.isFinite(minTransformedChars) ? minTransformedChars : 0,
-		compactionEvents,
-		recallToolsUsed,
-	};
-
-	// Keep roleToolExposure strictly as exposed tools (do NOT conflate invoked tools with exposed tools).
-	// When live outbound HTTP calls captured `tools[].function.name`, surface them honestly.
-	const mergedRoleToolExposure: Record<string, string[]> = { ...world.roleToolExposure };
-	for (const mc of world.modelCalls) {
-		if (!mc.exposedToolNames || mc.exposedToolNames.length === 0) continue;
-		const r = mc.observedRole ?? mc.role;
-		const cur = mergedRoleToolExposure[r];
-		if (!cur || (cur.length === 1 && cur[0] === "unknown_unintrospected")) {
-			mergedRoleToolExposure[r] = [...new Set(mc.exposedToolNames)].sort();
-		} else {
-			mergedRoleToolExposure[r] = [...new Set([...cur, ...mc.exposedToolNames])].sort();
-		}
-	}
-
-	const succeededDeliveries = tools
-		.filter((t) => (t.toolName === "file_write" || t.toolName === "file_patch") && t.status === "completed" && !t.isError)
-		.map((t) => t.updatedAt)
-		.sort((a, b) => a - b);
-	const deliveryAnchorMs = succeededDeliveries.length > 0 ? succeededDeliveries[0] : null;
-	const telemetry = buildTrialTelemetry({
-		modelCalls: world.modelCalls,
-		sessions: sessionsRaw.map((s) => ({
-			id: s.id,
-			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
-		})),
-		tools,
-		events,
-		roleToolExposure: mergedRoleToolExposure,
-		deliveryAnchorMs,
-		deliveryAnchorSource: deliveryAnchorMs !== null ? "first_file_effect" : "none",
-	});
-
-	return {
-		taskId: task.id,
-		mode,
-		modelId,
-		rootPlaceholder: "<EVAL_ROOT>",
-		startedAtMs,
-		finishedAtMs,
-		durationMs: finishedAtMs - startedAtMs,
-		userInputs,
-		answers,
-		finalAnswer: answers[answers.length - 1] ?? "",
-		sessions: sessionsRaw.map((s) => ({
-			id: s.id,
-			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
-			parentSessionId: s.parentSessionId,
-		})),
-		runs,
-		steers,
-		tools,
-		approvals,
-		events,
-		writeFiles,
-		readFileSizes: collectDirectorySizes(world.readDir),
-		memory: memoryRows,
-		schedules,
-		notifications: world.notifications.map((n) => ({ ...n, message: sanitizeText(n.message, world.rootDir) })),
-		triggeredEvents: world.triggeredEvents,
-		...(observedFileEffects.length > 0 ? { observedFileEffects } : {}),
-		contextObservations: world.contextObservations,
-		contextStats,
-		roleToolExposure: mergedRoleToolExposure,
-		modelCalls: world.modelCalls,
-		decisionInputs,
-		evalProfile: world.evalProfile,
-		desktopParityDiff: world.desktopParityDiff,
-		telemetry,
-	};
+	return collectEvidenceFromWorld(world, task, mode, modelId, startedAtMs, userInputs, answers, observedFileEffects);
 }

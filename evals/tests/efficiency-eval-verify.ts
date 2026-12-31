@@ -18,7 +18,7 @@ import path from "node:path";
 import { toObservableEvidence, type TrialEvidence } from "../evidence.ts";
 import { gradeTask } from "../grade.ts";
 import { renderMarkdownReport, zeroUsage } from "../metrics.ts";
-import { MeteredFetch } from "../model.ts";
+import { createRequestBudget, MeteredFetch } from "../model.ts";
 import {
 	buildTrialTelemetry,
 	CACHE_PREFIX_NOTE,
@@ -29,6 +29,7 @@ import {
 } from "../observability.ts";
 import { loadCollectionManifest, runEvalSuite } from "../run.ts";
 import { loadTaskFile } from "../schema.ts";
+import { runV2Rejudge } from "../v2-tools.ts";
 import { openIsolatedWorld, runTaskInWorld } from "../world.ts";
 
 interface CheckResult {
@@ -123,9 +124,9 @@ async function main(): Promise<void> {
 
 		await test("cli_guardrails_block_formal50_contamination_and_bad_flags", () => {
 			const cases: Array<{ args: string[]; expectSub: string }> = [
-				{ args: ["evals/run.ts", "--collection", "formal50", "--profile", "production-parity", "--mode", "offline"], expectSub: "Refusing to run collection \"formal50\"" },
-				{ args: ["evals/run.ts", "--collection", "formal50", "--ptc", "enabled", "--mode", "offline"], expectSub: "Refusing to run collection \"formal50\"" },
-				{ args: ["evals/run.ts", "--collection", "formal50", "--subagent", "enabled", "--mode", "offline"], expectSub: "Refusing to run collection \"formal50\"" },
+				{ args: ["evals/run.ts", "--collection", "formal50", "--profile", "production-parity", "--mode", "offline"], expectSub: "Refusing to run formal/formal50" },
+				{ args: ["evals/run.ts", "--collection", "formal50", "--ptc", "enabled", "--mode", "offline"], expectSub: "Refusing to run formal/formal50" },
+				{ args: ["evals/run.ts", "--collection", "formal50", "--subagent", "enabled", "--mode", "offline"], expectSub: "Refusing to run formal/formal50" },
 				{ args: ["evals/run.ts", "--collection", "efficiency-ptc-v1", "--ptc", "bogus", "--mode", "offline"], expectSub: "Invalid --ptc" },
 				{ args: ["evals/run.ts", "--collection", "efficiency-ptc-v1", "--profile", "bogus", "--mode", "offline"], expectSub: "Invalid --profile" },
 				{ args: ["evals/run.ts", "--collection", "efficiency-ptc-v1", "--subagent", "yes", "--mode", "offline"], expectSub: "Invalid --subagent" },
@@ -753,6 +754,285 @@ async function main(): Promise<void> {
 			const rj = JSON.parse(fs.readFileSync(path.join(outOff, "result.json"), "utf8"));
 			assert.equal(rj.groupMetrics.natural.tasks, 4);
 			assert.equal(rj.groupMetrics.guided.tasks, 2);
+		});
+
+		await test("audit_fix1_virtual_clock_future_and_past_delivery_phase_split", async () => {
+			// Real Secretary -> Worker -> file_write -> Secretary follow-up on FUTURE (2027) and PAST (2020) virtual clocks.
+			const baseTask = loadTaskFile(path.join(repoRoot, "evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml"));
+			const runWithClock = async (clockIso: string) => {
+				const task = { ...baseTask, fixtures: { ...baseTask.fixtures, clock: clockIso } };
+				let callNum = 0;
+				const srv = http.createServer((req, res) => {
+					let raw = "";
+					req.on("data", (c) => {
+						raw += c;
+					});
+					req.on("end", () => {
+						callNum++;
+						const body = JSON.parse(raw) as { tools?: Array<{ function?: { name?: string } }> };
+						const toolNames = (body.tools ?? []).map((t) => t.function?.name ?? "");
+						const isSec = toolNames.includes("session_create");
+						res.writeHead(200, { "content-type": "text/event-stream" });
+						if (isSec && callNum === 1) {
+							res.write(`data: ${JSON.stringify({ id: "c1", model: "stub", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "sc-1", type: "function", function: { name: "session_create", arguments: JSON.stringify({ title: "t", task: "写 notice-brief.md" }) } }] } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: "c1", model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 10 } })}\n\n`);
+						} else if (!isSec && !raw.includes("file_write") && !raw.includes("notice-brief.md")) {
+							// Never hits here; handle by role & presence of tool result:
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: { role: "assistant", content: "ok" } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 20, completion_tokens: 5 } })}\n\n`);
+						} else if (!isSec && !raw.includes("850 元")) {
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "fr-1", type: "function", function: { name: "file_read", arguments: JSON.stringify({ path: "notice.txt" }) } }] } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 5 } })}\n\n`);
+						} else if (!isSec && !raw.includes("created")) {
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "fw-1", type: "function", function: { name: "file_write", arguments: JSON.stringify({ path: "notice-brief.md", content: "850 2027-03-10" }) } }] } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 10 } })}\n\n`);
+						} else {
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: { role: "assistant", content: "已完成：850，截止 2027-03-10" } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: `c${callNum}`, model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 8 } })}\n\n`);
+						}
+						res.end("data: [DONE]\n\n");
+					});
+				});
+				await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+				const addr = srv.address();
+				if (!addr || typeof addr === "string") throw new Error("bind failed");
+				const world = await openIsolatedWorld({
+					task,
+					mode: "live",
+					profile: "production-parity",
+					ptcMode: "disabled",
+					subagentMode: "disabled",
+					liveModel: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, modelId: "stub", noApiKey: true },
+				});
+				try {
+					return await runTaskInWorld(world, task, "live", "stub", 15_000);
+				} finally {
+					await world.close();
+					world.cleanupDir();
+					await new Promise<void>((resolve) => srv.close(() => resolve()));
+				}
+			};
+
+			for (const iso of ["2027-03-01T10:00:00+08:00", "2020-01-01T00:00:00Z"]) {
+				const ev = await runWithClock(iso);
+				const tel = ev.telemetry!;
+				assert.equal(tel.deliveryAnchorSource, "first_file_effect_event_id", `${iso}: must use event-id axis`);
+				assert.ok(tel.deliveryAnchorEventId !== null && tel.deliveryAnchorEventId > 0);
+				assert.ok(tel.beforeDelivery.requests >= 1, `${iso}: expected beforeDelivery >= 1, got ${tel.beforeDelivery.requests}`);
+				assert.ok(tel.afterDelivery.requests >= 1, `${iso}: expected afterDelivery >= 1, got ${tel.afterDelivery.requests}`);
+				assert.equal(tel.beforeDelivery.requests + tel.afterDelivery.requests, tel.usageTotals.requests);
+				assert.equal(tel.unanchored.requests, 0);
+			}
+
+			// Missing anchor => all calls MUST go to unanchored.
+			const noAnchor = buildTrialTelemetry({
+				modelCalls: [
+					{
+						seq: 1, role: "worker", purpose: "agent", url: "http://127.0.0.1:1", ok: true, durationMs: 10,
+						initiatedEventId: 5, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+						totalTokens: 15, usageKnown: true, inputKnown: true, outputKnown: true, cacheReadKnown: true,
+						cacheWriteKnown: false, hasLongCacheField: false, requestBytes: 10, visibleToolResultCount: 0,
+						visibleToolResults: [], responseToolCalls: [], responseHasText: true, timestampMs: 1000,
+					},
+				],
+				sessions: [{ id: "w1", role: "worker" }],
+				tools: [],
+				events: [],
+				roleToolExposure: {},
+			});
+			assert.equal(noAnchor.deliveryAnchorSource, "none");
+			assert.equal(noAnchor.unanchored.requests, 1);
+		});
+
+		await test("audit_fix2_timeout_preserves_dual_outcomes_telemetry_and_blocks_post_timeout_calls", async () => {
+			const baseTask = loadTaskFile(path.join(repoRoot, "evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml"));
+			const runTimeoutCase = async (tag: string, writeContent: string | null) => {
+				const outDir = path.join(tmpRoot, `timeout-${tag}`);
+				let hitsAfterTimeout = 0;
+				let timedOut = false;
+				let step = 0;
+				const srv = http.createServer((req, res) => {
+					let raw = "";
+					req.on("data", (c) => {
+						raw += c;
+					});
+					req.on("end", async () => {
+						if (timedOut) {
+							hitsAfterTimeout++;
+							res.writeHead(500);
+							res.end("post-timeout");
+							return;
+						}
+						step++;
+						const body = JSON.parse(raw) as { tools?: Array<{ function?: { name?: string } }> };
+						const isSec = (body.tools ?? []).some((t) => t.function?.name === "session_create");
+						if (writeContent !== null && isSec && step === 1) {
+							res.writeHead(200, { "content-type": "text/event-stream" });
+							res.write(`data: ${JSON.stringify({ id: "t1", model: "stub", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "sc-t", type: "function", function: { name: "session_create", arguments: JSON.stringify({ title: "t", task: "写文件" }) } }] } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: "t1", model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
+							res.end("data: [DONE]\n\n");
+							return;
+						}
+						if (writeContent !== null && !isSec && !raw.includes("created")) {
+							res.writeHead(200, { "content-type": "text/event-stream" });
+							res.write(`data: ${JSON.stringify({ id: "t2", model: "stub", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "fw-t", type: "function", function: { name: "file_write", arguments: JSON.stringify({ path: "notice-brief.md", content: writeContent }) } }] } }] })}\n\n`);
+							res.write(`data: ${JSON.stringify({ id: "t2", model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
+							res.end("data: [DONE]\n\n");
+							return;
+						}
+						// Stall past timeout!
+						await new Promise((r) => setTimeout(r, 1500));
+						if (!res.writableEnded) {
+							res.writeHead(200, { "content-type": "text/event-stream" });
+							res.end("data: [DONE]\n\n");
+						}
+					});
+				});
+				await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+				const addr = srv.address();
+				if (!addr || typeof addr === "string") throw new Error("bind failed");
+				try {
+					await runEvalSuite({
+						suitesRoot: path.join(repoRoot, "evals/suites"),
+						taskPaths: [path.join(repoRoot, "evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml")],
+						mode: "live",
+						profile: "production-parity",
+						ptcMode: "disabled",
+						subagentMode: "disabled",
+						baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+						modelId: "stub",
+						noApiKey: true,
+						runs: 1,
+						jobs: 1,
+						timeoutMs: 650,
+						outputDir: outDir,
+					});
+					timedOut = true;
+					const rj = JSON.parse(fs.readFileSync(path.join(outDir, "result.json"), "utf8"));
+					const tr = JSON.parse(fs.readFileSync(path.join(outDir, "traces.jsonl"), "utf8").trim());
+					return { rj, tr, hitsAfterTimeout };
+				} finally {
+					await new Promise<void>((resolve) => srv.close(() => resolve()));
+				}
+			};
+			void baseTask;
+
+			const notWritten = await runTimeoutCase("none", null);
+			assert.equal(notWritten.rj.runs[0].passed, false);
+			assert.equal(notWritten.rj.runs[0].verdictStatus, "error");
+			assert.equal(notWritten.rj.runs[0].finishedOnTime, false);
+			assert.equal(notWritten.rj.runs[0].filesCorrect, false);
+			assert.equal(notWritten.rj.dualOutcomes.total, 1);
+			assert.ok(notWritten.tr.evidence.telemetry);
+
+			const wrongWritten = await runTimeoutCase("wrong", "WRONG_VALUE");
+			assert.equal(wrongWritten.rj.runs[0].passed, false);
+			assert.equal(wrongWritten.rj.runs[0].finishedOnTime, false);
+			assert.equal(wrongWritten.rj.runs[0].filesCorrect, false);
+			assert.equal(wrongWritten.tr.evidence.writeFiles["notice-brief.md"], "WRONG_VALUE");
+			assert.equal(wrongWritten.hitsAfterTimeout, 0);
+
+			const rightWritten = await runTimeoutCase("right", "850 2027-03-10");
+			assert.equal(rightWritten.rj.runs[0].passed, false, "timeout MUST NEVER become formal PASS");
+			assert.equal(rightWritten.rj.runs[0].verdictStatus, "error");
+			assert.equal(rightWritten.rj.runs[0].finishedOnTime, false);
+			assert.equal(rightWritten.rj.runs[0].filesCorrect, true);
+			assert.equal(rightWritten.hitsAfterTimeout, 0);
+		});
+
+		await test("audit_fix3_denied_approval_backfill_and_blocked_unknown", () => {
+			const tel = buildTrialTelemetry({
+				modelCalls: [],
+				sessions: [{ id: "w1", role: "worker" }],
+				tools: [
+					{ sessionId: "w1", runId: "r1", role: "worker", toolCallId: "tc-unk", toolName: "file_patch", status: "blocked_unknown", isError: true },
+					// One denied approval WITH matching tool_executions row (must NOT double count!)
+					{ sessionId: "w1", runId: "r1", role: "worker", toolCallId: "tc-dup", toolName: "file_write", status: "denied", isError: true, approvalId: "ap-dup" },
+				],
+				approvals: [
+					// Denied approval WITHOUT any tool_executions row (must be backfilled!)
+					{ id: "ap-only", sessionId: "w1", runId: "r1", role: "worker", kind: "approval", toolName: "file_write", toolCallId: "tc-only", status: "denied" },
+					// Same denied approval already present in tools (must NOT double count!)
+					{ id: "ap-dup", sessionId: "w1", runId: "r1", role: "worker", kind: "approval", toolName: "file_write", toolCallId: "tc-dup", status: "denied" },
+				],
+				events: [],
+				roleToolExposure: {},
+			});
+			const wlc = tel.toolLifecycleByRole.worker;
+			assert.equal(wlc.priorSideEffectUnknown.file_patch, 1);
+			assert.equal(wlc.executed.file_patch ?? 0, 0);
+			assert.equal(wlc.succeeded.file_patch ?? 0, 0);
+			assert.equal(wlc.errored.file_patch ?? 0, 0);
+			assert.equal(wlc.precheckRejected.file_patch ?? 0, 0);
+			assert.equal(wlc.precheckRejected.file_write, 2);
+			assert.equal(wlc.precheckDeniedOrApproval.file_write, 2);
+		});
+
+		await test("audit_fix4_formal_mixing_blocked_via_suite_split_and_task", () => {
+			const cases = [
+				["evals/run.ts", "--suite", "formal", "--split", "test", "--profile", "production-parity", "--ptc", "enabled", "--mode", "offline"],
+				["evals/run.ts", "--task", "evals/suites/formal/test/base-dinner-decide-01.yaml", "--profile", "production-parity", "--mode", "offline"],
+				["evals/run.ts", "--task", "evals/suites/formal/test/base-dinner-decide-01.yaml,evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml", "--ptc", "enabled", "--profile", "production-parity", "--mode", "offline"],
+			];
+			for (const args of cases) {
+				const res = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: "utf8" });
+				assert.notEqual(res.status, 0, `Expected non-zero exit for ${args.join(" ")}`);
+				assert.ok(`${res.stdout}\n${res.stderr}`.includes("Refusing to run formal/formal50"));
+			}
+		});
+
+		await test("audit_fix5_commit_source_replay_wording_budget_fault_and_cache_anomaly", async () => {
+			// 1. budget_exceeded + unsentRequests + cacheExceedsInputRequests
+			const budget = createRequestBudget(1);
+			const mf = new MeteredFetch({
+				role: "worker",
+				budget,
+				baseFetch: async () =>
+					new Response(
+						JSON.stringify({
+							model: "m",
+							choices: [{ message: { role: "assistant", content: "ok" } }],
+							usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 120 } },
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					),
+			});
+			const f = mf.asFetch();
+			await f("http://127.0.0.1:1/ok", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) });
+			await assert.rejects(() => f("http://127.0.0.1:1/over", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) }));
+			assert.equal(mf.calls[1].faultKind, "budget_exceeded");
+			const tel = buildTrialTelemetry({ modelCalls: mf.calls, sessions: [], tools: [], events: [], roleToolExposure: {} });
+			assert.equal(tel.usageTotals.sentRequests, 1);
+			assert.equal(tel.usageTotals.unsentRequests, 1);
+			assert.equal(tel.usageTotals.faults.budgetExceeded, 1);
+			assert.equal(tel.usageTotals.cacheExceedsInputRequests, 1);
+			assert.equal(tel.usageTotals.knownUncachedInputTokens, null);
+
+			// 2. offline_replay wording with 0 historical requests says unknown, not misleading 0.
+			const md = renderMarkdownReport({
+				suite: "s", split: "t", mode: "live", regrade: true, judgeSource: "offline_replay", reusedVerdictCount: 75,
+				model: "m", commit: "b9d135e", commitSource: "git", date: "2026-12-31", skipped: [], unverified: [],
+				metrics: { ...baseMetrics(), totalJudgeUsage: zeroUsage() }, runs: [],
+			});
+			assert.ok(md.includes("原切片未含历史裁判请求计数（未知）"));
+			assert.equal(md.includes("已录历史请求=0"), false);
+
+			// 3. runV2Rejudge without explicitCommit MUST report commitSource === "git", NOT "explicit".
+			const outRej = path.join(tmpRoot, "rejudge-commit-src");
+			await runV2Rejudge({
+				tracesPaths: [
+					path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229/traces-observable.jsonl"),
+					path.join(repoRoot, "evals/results/formal50-blackbox-live-20261229-backfill8/traces-observable.jsonl"),
+				],
+				collection: "formal50",
+				k: 3,
+				semanticVerdictsPath: path.join(repoRoot, "evals/results/formal50-eval-v2-live-20261229/semantic-verdicts.jsonl"),
+				outputDir: outRej,
+			});
+			const prov = JSON.parse(fs.readFileSync(path.join(outRej, "provenance.json"), "utf8"));
+			assert.equal(prov.commitSource, "git");
+			const rj = JSON.parse(fs.readFileSync(path.join(outRej, "result.json"), "utf8"));
+			assert.equal(rj.commitSource, "git");
 		});
 
 		const failed = results.filter((r) => !r.passed);

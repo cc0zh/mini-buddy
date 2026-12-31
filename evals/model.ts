@@ -28,8 +28,10 @@ export interface ModelCallRecord {
 	status?: number;
 	ok: boolean;
 	error?: string;
-	faultKind?: "http_error" | "aborted" | "timeout" | "privacy_blocked" | "network_or_other";
+	faultKind?: "http_error" | "aborted" | "timeout" | "privacy_blocked" | "budget_exceeded" | "network_or_other";
 	durationMs: number;
+	/** Monotonic per-trial SQLite event id observed at request initiation (same axis as tool.completed event ids). */
+	initiatedEventId?: number;
 	inputTokens: number;
 	outputTokens: number;
 	cacheReadTokens: number;
@@ -330,6 +332,10 @@ export interface MeteredFetchOptions {
 	onRequestBody?: (body: unknown, url: string) => void;
 	/** Optional per-trial irreversible fingerprinter for Secretary outbound handoff telemetry. */
 	secretaryHandoffFingerprinter?: HandoffFingerprinter;
+	/** Optional monotonic event-id reader sampled at request initiation (avoids mixing virtual and wall clocks). */
+	getCurrentEventId?: () => number;
+	/** Optional guard returning a stop reason to block any outbound call after trial timeout/abort. */
+	shouldReject?: () => string | undefined;
 }
 
 export class MeteredFetch {
@@ -341,6 +347,8 @@ export class MeteredFetch {
 	private readonly forbiddenSubstrings: readonly string[];
 	private readonly onRequestBody?: (body: unknown, url: string) => void;
 	private readonly secretaryHandoffFingerprinter?: HandoffFingerprinter;
+	private readonly getCurrentEventId?: () => number;
+	private readonly shouldReject?: () => string | undefined;
 	private seq = 0;
 
 	constructor(options: MeteredFetchOptions) {
@@ -351,6 +359,8 @@ export class MeteredFetch {
 		this.forbiddenSubstrings = options.forbiddenSubstrings ?? [];
 		this.onRequestBody = options.onRequestBody;
 		this.secretaryHandoffFingerprinter = options.secretaryHandoffFingerprinter;
+		this.getCurrentEventId = options.getCurrentEventId;
+		this.shouldReject = options.shouldReject;
 	}
 
 	asFetch(overrides?: { role?: string; purpose?: ModelCallRecord["purpose"]; onCall?: (record: ModelCallRecord) => void }): FetchFunction {
@@ -360,7 +370,44 @@ export class MeteredFetch {
 		return async (input, init) => {
 			const seq = ++this.seq;
 			const startMs = Date.now();
+			const initiatedEventId = this.getCurrentEventId?.();
 			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+			const rejectReason = this.shouldReject?.();
+			if (rejectReason) {
+				const stoppedRecord: ModelCallRecord = {
+					seq,
+					role,
+					purpose,
+					url: url.replace(/\?.*$/, ""),
+					ok: false,
+					error: `AbortError: ${rejectReason}`,
+					faultKind: "aborted",
+					durationMs: Date.now() - startMs,
+					...(initiatedEventId !== undefined ? { initiatedEventId } : {}),
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					cacheWriteTokens: 0,
+					totalTokens: 0,
+					usageKnown: false,
+					inputKnown: false,
+					outputKnown: false,
+					cacheReadKnown: false,
+					cacheWriteKnown: false,
+					hasLongCacheField: false,
+					requestBytes: 0,
+					visibleToolResultCount: 0,
+					visibleToolResults: [],
+					responseToolCalls: [],
+					responseHasText: false,
+					timestampMs: startMs,
+				};
+				this.calls.push(stoppedRecord);
+				onCall?.(stoppedRecord);
+				const err = new Error(rejectReason);
+				err.name = "AbortError";
+				throw err;
+			}
 			let rawBody = "";
 			if (typeof init?.body === "string") {
 				rawBody = init.body;
@@ -391,6 +438,7 @@ export class MeteredFetch {
 							error: `Error: ${blockedMsg}`,
 							faultKind: "privacy_blocked",
 							durationMs: Date.now() - startMs,
+							...(initiatedEventId !== undefined ? { initiatedEventId } : {}),
 							inputTokens: 0,
 							outputTokens: 0,
 							cacheReadTokens: 0,
@@ -452,6 +500,7 @@ export class MeteredFetch {
 				url: url.replace(/\?.*$/, ""),
 				ok: false,
 				durationMs: 0,
+				...(initiatedEventId !== undefined ? { initiatedEventId } : {}),
 				inputTokens: 0,
 				outputTokens: 0,
 				cacheReadTokens: 0,
@@ -508,7 +557,8 @@ export class MeteredFetch {
 				record.durationMs = Date.now() - startMs;
 				record.error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 				const errText = record.error;
-				if (/privacy guard/i.test(errText)) record.faultKind = "privacy_blocked";
+				if (err instanceof RequestBudgetExceededError) record.faultKind = "budget_exceeded";
+				else if (/privacy guard/i.test(errText)) record.faultKind = "privacy_blocked";
 				else if (/timeout|timed out/i.test(errText)) record.faultKind = "timeout";
 				else if (/AbortError|aborted|cancel/i.test(errText)) record.faultKind = "aborted";
 				else record.faultKind = "network_or_other";
