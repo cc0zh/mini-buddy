@@ -1,5 +1,11 @@
 export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from "./ask-gate.ts";
 export {
+	createPlanUpdateTool,
+	formatExecutionPlanView,
+	PLAN_UPDATE_TOOL_NAME,
+	summarizePlanStatus,
+} from "./execution-plan.ts";
+export {
 	createHistoryReadTool,
 	DEFAULT_HISTORY_READ_MAX_CHARS,
 	HISTORY_READ_TOOL_NAME,
@@ -10,15 +16,20 @@ export {
 	type ToolResultRecallView,
 } from "./history-read.ts";
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
+export { EMPTY_RESPONSE_ERROR, NO_PROGRESS_ERROR } from "./progress-guard.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
 export { OUTPUT_TRUNCATED_ERROR, openRuntime, Runtime } from "./runtime.ts";
 export { getToolExecutionContext } from "./tool-runner.ts";
 export type {
 	CreateSessionOptions,
+	ExecutionPlan,
+	ExecutionPlanStep,
 	ListSessionsFilter,
 	PendingRequestKind,
 	PendingRequestRecord,
 	PendingRequestStatus,
+	PlanStepStatus,
+	ProgressPolicy,
 	RecoverySummary,
 	ReplayPolicy,
 	ReplyOptions,
@@ -26,11 +37,14 @@ export type {
 	ResolveUnknownInput,
 	ResolveUnknownResult,
 	ResumeRunResult,
+	RunExecutionFacts,
 	RunInputKind,
 	RunInputRecord,
 	RunInputStatus,
+	RunOutcome,
 	RunRecord,
 	RunStatus,
+	RunStopCause,
 	RuntimeEvent,
 	RuntimeEventListener,
 	RuntimeEventType,

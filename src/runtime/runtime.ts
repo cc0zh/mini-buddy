@@ -17,6 +17,7 @@ import {
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
 import { attachContextHooks, attachViewOnlyContextHook } from "./context-hook.ts";
+import { createPlanUpdateTool, formatExecutionPlanView, PLAN_UPDATE_TOOL_NAME } from "./execution-plan.ts";
 import {
 	buildToolResultRecallView,
 	createHistoryReadTool,
@@ -27,6 +28,13 @@ import {
 	type ToolResultRecallResponse,
 } from "./history-read.ts";
 import { acquireOwnerLock, type OwnerLockHandle } from "./owner-lock.ts";
+import {
+	buildEphemeralViewMessage,
+	EMPTY_RESPONSE_ERROR,
+	insertViewAfterSystem,
+	NO_PROGRESS_ERROR,
+	RunProgressGuard,
+} from "./progress-guard.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import { RuntimeStore } from "./store.ts";
 import {
@@ -38,14 +46,19 @@ import {
 } from "./tool-runner.ts";
 import type {
 	CreateSessionOptions,
+	ExecutionPlan,
 	ListSessionsFilter,
 	PendingRequestRecord,
+	ProgressPolicy,
 	RecoverySummary,
+	ReplayPolicy,
 	ReplyOptions,
 	ReplyResult,
 	ResolveUnknownInput,
 	ResolveUnknownResult,
 	ResumeRunResult,
+	RunExecutionFacts,
+	RunInputKind,
 	RunInputRecord,
 	RunRecord,
 	RuntimeEvent,
@@ -79,6 +92,8 @@ interface ResolvedBinding {
 	fetch?: FetchFunction;
 	questionTtlMs?: number;
 	enableHistoryRead?: boolean;
+	enableExecutionPlan?: boolean;
+	progressPolicy?: ProgressPolicy;
 	contextStrategy?: ContextStrategy | false;
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
 	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
@@ -96,10 +111,15 @@ interface ActiveRunContext {
 	epoch: number;
 	isChild: boolean;
 	kind: "prompt" | "continue";
+	inputKind: RunInputKind;
 	agent: Agent;
 	authSource: string;
 	cancelled: boolean;
 	closing: boolean;
+	progress: RunProgressGuard;
+	callArgsById: Map<string, unknown>;
+	replayByToolName: Map<string, ReplayPolicy>;
+	resumedAfterUserInput: boolean;
 	suspend?: {
 		kind: "waiting_input" | "waiting_approval";
 		askId: string;
@@ -478,13 +498,36 @@ export class Runtime {
 				);
 				this.store.setPendingResultMessageId(req.id, stored.id);
 				this.fillMissingToolResults(req.sessionId, req.runId, reason);
+				const expGuard = new RunProgressGuard(this.getBinding(req.sessionId).progressPolicy);
+				const expMsgs = this.store.listMessages(req.sessionId).filter((m) => m.runId === req.runId);
+				expGuard.hydrateFromRunHistory(expMsgs, this.store.listToolExecutions(req.sessionId, req.runId), false);
+				const expFacts = expGuard.buildFacts({
+					stopCause: "error",
+					inputKind: run.inputKind,
+					finalText: run.resultText ?? "",
+					plan: this.store.getRunPlan(req.sessionId, req.runId),
+					overrideOutcome: "blocked",
+				});
 				this.store.transitionRunStatus(req.sessionId, req.runId, ["waiting_input", "waiting_approval"], "failed", {
 					expectedEpoch: req.epoch,
 					errorSummary: reason,
+					outcome: expFacts.outcome,
+					executionFacts: expFacts,
 					setFinishedAt: true,
 				});
 				this.discardRemainingInputs(req.sessionId, req.runId);
-				this.emit(req.sessionId, "run.failed", { errorSummary: reason, code: "REQUEST_EXPIRED" }, req.runId);
+				this.emit(
+					req.sessionId,
+					"run.failed",
+					{
+						errorSummary: reason,
+						code: "REQUEST_EXPIRED",
+						outcome: expFacts.outcome,
+						stopCause: expFacts.stopCause,
+						deliverable: expFacts.deliverable,
+					},
+					req.runId,
+				);
 			}
 		}
 		return expired.length;
@@ -520,6 +563,8 @@ export class Runtime {
 			fetch: options.fetch ?? this.defaultFetch,
 			questionTtlMs: options.questionTtlMs ?? this.defaultQuestionTtlMs,
 			enableHistoryRead: options.enableHistoryRead,
+			enableExecutionPlan: options.enableExecutionPlan,
+			progressPolicy: options.progressPolicy,
 			contextStrategy: options.contextStrategy,
 			getContextViewMessages: options.getContextViewMessages,
 			projectMessageForView: options.projectMessageForView,
@@ -544,6 +589,8 @@ export class Runtime {
 			fetch: binding.fetch ?? prev.fetch,
 			questionTtlMs: binding.questionTtlMs ?? prev.questionTtlMs,
 			enableHistoryRead: binding.enableHistoryRead ?? prev.enableHistoryRead,
+			enableExecutionPlan: binding.enableExecutionPlan ?? prev.enableExecutionPlan,
+			progressPolicy: binding.progressPolicy ?? prev.progressPolicy,
 			contextStrategy: binding.contextStrategy !== undefined ? binding.contextStrategy : prev.contextStrategy,
 			getContextViewMessages:
 				binding.getContextViewMessages !== undefined ? binding.getContextViewMessages : prev.getContextViewMessages,
@@ -627,6 +674,18 @@ export class Runtime {
 	getSessionSummary(sessionId: string): SessionSummaryState | undefined {
 		this.assertOpen();
 		return this.store.getSessionSummary(sessionId);
+	}
+
+	/** Return the persisted on-demand working plan for a specific run, if the agent created one. */
+	getRunPlan(sessionId: string, runId: string): ExecutionPlan | undefined {
+		this.assertOpen();
+		return this.store.getRunPlan(sessionId, runId);
+	}
+
+	/** Return the persisted factual execution summary/outcome for a specific run, if recorded. */
+	getRunFacts(sessionId: string, runId: string): RunExecutionFacts | undefined {
+		this.assertOpen();
+		return this.store.getRun(sessionId, runId)?.executionFacts;
 	}
 
 	/**
@@ -1540,13 +1599,25 @@ export class Runtime {
 		}
 
 		if (run.status === "queued") {
+			const cancelFacts = new RunProgressGuard().buildFacts({
+				stopCause: "cancelled",
+				inputKind: run.inputKind,
+				finalText: "",
+			});
 			const updated = this.store.transitionRunStatus(sessionId, runId, ["queued"], "cancelled", {
 				expectedEpoch: run.epoch,
 				cancelRequested: true,
+				outcome: cancelFacts.outcome,
+				executionFacts: cancelFacts,
 				setFinishedAt: true,
 			});
 			if (!updated) return { sessionId, runId, cancelled: false, reason: "Run state changed concurrently." };
-			this.emit(sessionId, "run.cancelled", { runId, previousStatus: "queued" }, runId);
+			this.emit(
+				sessionId,
+				"run.cancelled",
+				{ runId, previousStatus: "queued", outcome: cancelFacts.outcome },
+				runId,
+			);
 			return { sessionId, runId, cancelled: true, previousStatus: "queued" };
 		}
 
@@ -1559,19 +1630,39 @@ export class Runtime {
 			const prevStatus = run.status;
 			const cancelledPending = this.store.cancelPendingRequestsForRun(sessionId, runId, "Run cancelled by user.");
 			this.fillMissingToolResults(sessionId, runId, "Operation cancelled by user.");
+			const cancelGuard = new RunProgressGuard(this.getBinding(sessionId).progressPolicy);
+			const cancelMsgs = this.store.listMessages(sessionId).filter((m) => m.runId === runId);
+			cancelGuard.hydrateFromRunHistory(cancelMsgs, this.store.listToolExecutions(sessionId, runId), false);
+			const cancelFacts = cancelGuard.buildFacts({
+				stopCause: "cancelled",
+				inputKind: run.inputKind,
+				finalText: run.resultText ?? "",
+				plan: this.store.getRunPlan(sessionId, runId),
+			});
 			const updated = this.store.transitionRunStatus(
 				sessionId,
 				runId,
 				["waiting_input", "waiting_approval", "ready", "interrupted"],
 				"cancelled",
-				{ expectedEpoch: run.epoch, cancelRequested: true, setFinishedAt: true },
+				{
+					expectedEpoch: run.epoch,
+					cancelRequested: true,
+					outcome: cancelFacts.outcome,
+					executionFacts: cancelFacts,
+					setFinishedAt: true,
+				},
 			);
 			if (!updated) return { sessionId, runId, cancelled: false, reason: "Run state changed concurrently." };
 			this.discardRemainingInputs(sessionId, runId);
 			this.emit(
 				sessionId,
 				"run.cancelled",
-				{ runId, previousStatus: prevStatus, cancelledPendingCount: cancelledPending.length },
+				{
+					runId,
+					previousStatus: prevStatus,
+					cancelledPendingCount: cancelledPending.length,
+					outcome: cancelFacts.outcome,
+				},
 				runId,
 			);
 			this.pumpQueues();
@@ -1775,6 +1866,13 @@ export class Runtime {
 		return this.resolveContextStrategy(binding) !== undefined;
 	}
 
+	private shouldIncludeExecutionPlan(session: SessionRecord, binding: ResolvedBinding): boolean {
+		if (binding.enableExecutionPlan === true) return true;
+		if (binding.enableExecutionPlan === false) return false;
+		if (session.role === "secretary") return false;
+		return binding.tools.length > 0;
+	}
+
 	private buildWrappedTools(ctx: ActiveRunContext, binding: ResolvedBinding): AgentTool<any>[] {
 		const specs = [...binding.tools];
 		if (!specs.some((s) => s.tool.name === ASK_USER_TOOL_NAME)) {
@@ -1792,6 +1890,34 @@ export class Runtime {
 					readToolResult: (sid, query, paging) => this.readStoredToolResult(sid, query, paging),
 				}),
 			);
+		}
+		if (
+			session &&
+			this.shouldIncludeExecutionPlan(session, binding) &&
+			!specs.some((s) => s.tool.name === PLAN_UPDATE_TOOL_NAME)
+		) {
+			specs.push({
+				tool: createPlanUpdateTool({
+					getPlan: () => this.store.getRunPlan(ctx.sessionId, ctx.runId),
+					savePlan: (plan) => this.store.upsertRunPlan(ctx.sessionId, ctx.runId, plan),
+					redactor: this.redactor,
+					now: this.now,
+					onUpdated: (plan) => {
+						this.emit(
+							ctx.sessionId,
+							"plan.updated",
+							{
+								revision: plan.revision,
+								stepCount: plan.steps.length,
+								factCount: plan.facts.length,
+								openGapCount: plan.openGaps.length,
+							},
+							ctx.runId,
+						);
+					},
+				}),
+				replay: "safe",
+			});
 		}
 		return specs.map((spec) => ({
 			...spec.tool,
@@ -2086,13 +2212,23 @@ export class Runtime {
 		registerHistoryRows(historyRows);
 
 		const remTurns = run.maxTurns - run.turnsUsed;
-		const remToolCalls = run.maxToolCalls - run.toolCallsUsed;
 		if (remTurns <= 0) {
 			const summary = `Stopped: reached max_turns limit (${run.turnsUsed}/${run.maxTurns}).`;
 			this.fillMissingToolResults(run.sessionId, run.id, summary);
+			const guard = new RunProgressGuard(binding.progressPolicy);
+			const runMsgs = this.store.listMessages(run.sessionId).filter((m) => m.runId === run.id);
+			guard.hydrateFromRunHistory(runMsgs, this.store.listToolExecutions(run.sessionId, run.id), false);
+			const facts = guard.buildFacts({
+				stopCause: "max_turns",
+				inputKind: run.inputKind,
+				finalText: run.resultText ?? "",
+				plan: this.store.getRunPlan(run.sessionId, run.id),
+			});
 			this.store.transitionRunStatus(run.sessionId, run.id, ["running"], "failed", {
 				expectedEpoch: run.epoch,
 				errorSummary: summary,
+				outcome: facts.outcome,
+				executionFacts: facts,
 				limitKind: "max_turns",
 				limitUsed: run.turnsUsed,
 				limitMax: run.maxTurns,
@@ -2102,7 +2238,15 @@ export class Runtime {
 			this.emit(
 				run.sessionId,
 				"run.limit_reached",
-				{ kind: "max_turns", used: run.turnsUsed, limit: run.maxTurns },
+				{
+					kind: "max_turns",
+					used: run.turnsUsed,
+					limit: run.maxTurns,
+					outcome: facts.outcome,
+					stopCause: facts.stopCause,
+					deliverable: facts.deliverable,
+					...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
+				},
 				run.id,
 			);
 			this.pumpQueues();
@@ -2114,16 +2258,38 @@ export class Runtime {
 			resolvePromise = resolve;
 		});
 
+		const replayByToolName = new Map<string, ReplayPolicy>();
+		for (const spec of binding.tools) {
+			replayByToolName.set(spec.tool.name, resolveReplayPolicy(spec));
+		}
+		const hasResolvedUserPending =
+			kind === "continue" &&
+			this.store
+				.listPendingRequests(run.sessionId, true)
+				.some(
+					(p) =>
+						p.runId === run.id &&
+						(p.status === "answered" ||
+							p.status === "approved" ||
+							p.status === "denied" ||
+							p.status === "revoked"),
+				);
+
 		const ctx: ActiveRunContext = {
 			sessionId: run.sessionId,
 			runId: run.id,
 			epoch: run.epoch,
 			isChild: session.parentSessionId !== undefined,
 			kind,
+			inputKind: run.inputKind,
 			agent: undefined as unknown as Agent,
 			authSource: binding.authSource,
 			cancelled: false,
 			closing: false,
+			progress: new RunProgressGuard(binding.progressPolicy),
+			callArgsById: new Map<string, unknown>(),
+			replayByToolName,
+			resumedAfterUserInput: hasResolvedUserPending,
 			sawInitialPromptUser: kind === "continue",
 			turnsUsed: run.turnsUsed,
 			toolCallsUsed: run.toolCallsUsed,
@@ -2152,8 +2318,13 @@ export class Runtime {
 			tools: wrappedTools,
 			streamFn: binding.streamFn,
 			fetch: binding.fetch,
-			// Pass REMAINING budget so rebuilds never reset logical Run limits!
-			limits: { maxTurns: remTurns, maxToolCalls: Math.max(1, remToolCalls) },
+			// Single source of truth: Pi reads Runtime's authoritative counters (which include
+			// auxiliary compaction turns, approved executions, and crash recoveries).
+			limits: { maxTurns: run.maxTurns, maxToolCalls: run.maxToolCalls },
+			externalBudget: {
+				getTurnsUsed: () => ctx.turnsUsed,
+				getToolCallsUsed: () => ctx.toolCallsUsed,
+			},
 			onLimitReached: (limit) => {
 				ctx.limitHit = {
 					...limit,
@@ -2203,21 +2374,69 @@ export class Runtime {
 					this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "turns_used");
 					ctx.turnsUsed++;
 				},
-				emit: (type, payload) => this.emit(ctx.sessionId, type, payload, ctx.runId),
+				emit: (type, payload) => {
+					if (type === "context.compacted") {
+						ctx.progress.markPlanViewNeeded("after_compaction");
+					}
+					this.emit(ctx.sessionId, type, payload, ctx.runId);
+				},
 			});
 		} else if (viewProvider || viewProjector) {
 			attachViewOnlyContextHook(agent, viewProvider, viewProjector);
 		}
 
-		// Wrap prepareRequest: mark consumed steers `sent_to_model` and persist `turns_used`.
+		// Layer ephemeral execution feedback / active plan snapshot AFTER context hooks
+		// (strictly non-persisted; zero overhead on healthy turns with no feedback needed).
+		const baseTransformContext = agent.transformContext;
+		agent.transformContext = async (messages, signal) => {
+			if (signal?.aborted) return messages;
+			const base = baseTransformContext ? await baseTransformContext(messages, signal) : messages;
+			const budgetWarnings = ctx.progress.checkBudgetFeedback(
+				ctx.turnsUsed,
+				ctx.maxTurns,
+				ctx.toolCallsUsed,
+				ctx.maxToolCalls,
+			);
+			for (const msg of budgetWarnings) {
+				this.emit(ctx.sessionId, "progress.warning", { reason: "low_budget", message: msg }, ctx.runId);
+			}
+			const feedbackLines = ctx.progress.consumePendingFeedback();
+			const planReason = ctx.progress.consumePlanViewReason();
+			const planView = planReason ? this.store.getRunPlan(ctx.sessionId, ctx.runId) : undefined;
+			if (feedbackLines.length === 0 && !planView) {
+				return base;
+			}
+			const parts: string[] = [];
+			if (planView) {
+				parts.push(formatExecutionPlanView(planView, planReason));
+			}
+			if (feedbackLines.length > 0) {
+				parts.push(ctx.progress.formatFeedbackView(feedbackLines));
+			}
+			return insertViewAfterSystem(base, buildEphemeralViewMessage(parts.join("\n\n")));
+		};
+
+		// Wrap prepareRequest: enforce unified maxTurns gate, mark consumed steers `sent_to_model`, and persist `turns_used`.
 		const origPrepareRequest = agent.prepareRequest;
 		agent.prepareRequest = async (request, signal) => {
 			if (!signal?.aborted && !ctx.cancelled && !ctx.suspend && this.isCurrentEpoch(ctx)) {
+				if (ctx.turnsUsed >= ctx.maxTurns) {
+					ctx.limitHit = {
+						kind: "max_turns",
+						limit: ctx.maxTurns,
+						used: ctx.turnsUsed,
+						hadQueuedMessages: agent.hasQueuedMessages(),
+					};
+					if (agent.hasQueuedMessages()) agent.clearAllQueues();
+					agent.abort();
+					return undefined;
+				}
 				if (ctx.consumedAwaitingRequest.length > 0) {
 					const sent = ctx.consumedAwaitingRequest.splice(0);
 					for (const item of sent) {
 						if (this.store.markInputSentToModel(item.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
 							this.emit(ctx.sessionId, "input.sent_to_model", { inputId: item.inputId }, ctx.runId);
+							ctx.progress.onExternalProgress("user_steer");
 						}
 					}
 				}
@@ -2252,6 +2471,38 @@ export class Runtime {
 				);
 				return { block: true, reason: gate.reason, terminate: true };
 			}
+			// Bounded progress guard: block repeated identical failing/unchanged calls BEFORE executing.
+			const progressBlock = ctx.progress.checkBeforeToolCall(toolCtx.toolCall.name, toolCtx.args);
+			if (progressBlock) {
+				this.store.appendMessage(
+					ctx.sessionId,
+					makeErrorToolResult(
+						toolCtx.toolCall.id,
+						toolCtx.toolCall.name,
+						progressBlock.reason,
+						progressBlock.code,
+						this.now(),
+					),
+					ctx.runId,
+					ctx.authSource,
+				);
+				this.emit(
+					ctx.sessionId,
+					"progress.blocked",
+					{
+						toolCallId: toolCtx.toolCall.id,
+						toolName: toolCtx.toolCall.name,
+						code: progressBlock.code,
+						reason: progressBlock.reason,
+					},
+					ctx.runId,
+				);
+				return {
+					block: true,
+					reason: progressBlock.reason,
+					...(ctx.progress.shouldStopNoProgress() ? { terminate: true } : {}),
+				};
+			}
 			// Defer tool_calls_used increment for approval requests until actually approved & executed.
 			if (approvalTools.has(toolCtx.toolCall.name)) {
 				return undefined;
@@ -2277,11 +2528,46 @@ export class Runtime {
 			return origRes;
 		};
 
-		// Wrap finishTurn: suspend cleanly without draining followUp/steer or calling LLM again!
+		// Wrap finishTurn: suspend cleanly, halt runaway truncation / no-progress loops, detect ABAB cycles,
+		// allow one bounded recovery for empty post-tool user replies, and enforce authoritative turnsUsed.
 		const origFinishTurn = agent.finishTurn;
 		agent.finishTurn = async (turn, signal) => {
 			if (ctx.suspend) return { action: "end" };
+			if (ctx.progress.shouldStopTruncated()) return { action: "end" };
+			if (ctx.progress.shouldStopNoProgress()) return { action: "end" };
+			if (turn.toolResults.length > 0 && turn.message.stopReason !== "length") {
+				const ababWarning = ctx.progress.observeCompletedTurnBatch(
+					extractToolCalls(turn.message),
+					turn.toolResults,
+				);
+				if (ababWarning) {
+					this.emit(ctx.sessionId, "progress.warning", { reason: "abab_cycle", message: ababWarning }, ctx.runId);
+				}
+			}
 			const res = await origFinishTurn?.(turn, signal);
+			if (res?.action === "end") return res;
+			const turnCalls = extractToolCalls(turn.message);
+			const needsAnotherTurn = turn.toolResults.length > 0 || agent.hasQueuedMessages();
+			if (ctx.turnsUsed >= ctx.maxTurns && needsAnotherTurn) {
+				const hadQueuedMessages = agent.hasQueuedMessages();
+				if (hadQueuedMessages) agent.clearAllQueues();
+				ctx.limitHit = { kind: "max_turns", limit: ctx.maxTurns, used: ctx.turnsUsed, hadQueuedMessages };
+				return { action: "end" };
+			}
+			if (
+				!needsAnotherTurn &&
+				ctx.progress.tryScheduleEmptyPostToolRetry({
+					inputKind: ctx.inputKind,
+					stopReason: turn.message.stopReason,
+					hasToolCalls: turnCalls.length > 0,
+					finalText: extractAssistantText(turn.message),
+					turnsUsed: ctx.turnsUsed,
+					maxTurns: ctx.maxTurns,
+				})
+			) {
+				this.emit(ctx.sessionId, "progress.warning", { reason: "empty_post_tool_retry" }, ctx.runId);
+				return { action: "continue" };
+			}
 			return res === undefined ? undefined : res;
 		};
 
@@ -2365,6 +2651,21 @@ export class Runtime {
 				if (ctx.closing && msg.stopReason === "aborted") {
 					return;
 				}
+				for (const tc of extractToolCalls(msg)) {
+					ctx.callArgsById.set(tc.id, tc.arguments);
+				}
+				ctx.progress.recordAssistantTurn(msg);
+				if (msg.stopReason === "length" && extractToolCalls(msg).length > 0) {
+					this.emit(
+						ctx.sessionId,
+						"progress.warning",
+						{
+							reason: "truncated_tool_calls",
+							toolNames: Array.from(new Set(extractToolCalls(msg).map((c) => c.name))),
+						},
+						ctx.runId,
+					);
+				}
 				ctx.lastStopReason = msg.stopReason;
 				if (msg.errorMessage) ctx.lastErrorMessage = msg.errorMessage;
 				if (msg.stopReason !== "aborted" && msg.stopReason !== "error") {
@@ -2385,7 +2686,29 @@ export class Runtime {
 				if (ctx.suspend && msg.toolCallId === ctx.suspend.toolCallId) {
 					return;
 				}
+				// Persist (or fetch deduplicated canonical row) first so runtime-injected `details.code`
+				// values (e.g. BATCH_DEFERRED, PROGRESS_LOOP_BLOCKED, PROGRESS_NO_NEW_INFO) are preserved
+				// when updating ProgressGuard.
 				const stored = this.store.appendMessage(ctx.sessionId, msg, ctx.runId, ctx.authSource);
+				const canonicalTr = stored.message as ToolResultMessage;
+				const obs = ctx.progress.recordToolResult(
+					canonicalTr,
+					ctx.callArgsById.get(canonicalTr.toolCallId),
+					ctx.replayByToolName.get(canonicalTr.toolName),
+				);
+				if (obs.kind === "warning" || obs.kind === "unknown") {
+					this.emit(
+						ctx.sessionId,
+						"progress.warning",
+						{
+							reason: obs.kind === "unknown" ? "unknown_effect" : "no_progress_warning",
+							toolName: canonicalTr.toolName,
+							toolCallId: canonicalTr.toolCallId,
+							...(obs.message ? { message: obs.message } : {}),
+						},
+						ctx.runId,
+					);
+				}
 				refByMessageObj.set(msg, {
 					ref: formatToolResultRef(stored.id),
 					messageId: stored.id,
@@ -2416,6 +2739,16 @@ export class Runtime {
 					const freshRows = this.store.listMessages(ctx.sessionId);
 					registerHistoryRows(freshRows);
 					agent.state.messages = freshRows.map((m) => m.message);
+					// Hydrate progress & factual tallies strictly from this run's persisted history so
+					// suspend/resume and crash recovery never forget prior errors, truncations, or receipts.
+					ctx.progress.hydrateFromRunHistory(
+						freshRows.filter((m) => m.runId === ctx.runId),
+						this.store.listToolExecutions(ctx.sessionId, ctx.runId),
+						ctx.resumedAfterUserInput,
+					);
+					if (!ctx.resumedAfterUserInput && this.store.getRunPlan(ctx.sessionId, ctx.runId)) {
+						ctx.progress.markPlanViewNeeded("resumed");
+					}
 					// Re-inject persisted unconsumed `accepted` steers via Pi's native steer() queue!
 					const unconsumed = this.store.rebindAcceptedInputsEpoch(ctx.sessionId, ctx.runId, ctx.epoch);
 					for (const inp of unconsumed) {
@@ -2439,6 +2772,18 @@ export class Runtime {
 		if (this.activeByRun.get(ctx.runId) === ctx) this.activeByRun.delete(ctx.runId);
 
 		try {
+			const latestPlan = this.store.getRunPlan(ctx.sessionId, ctx.runId);
+			const buildFacts = (
+				stopCause: Parameters<RunProgressGuard["buildFacts"]>[0]["stopCause"],
+				finalText = ctx.lastAssistantText ?? "",
+			) =>
+				ctx.progress.buildFacts({
+					stopCause,
+					inputKind: ctx.inputKind,
+					finalText,
+					plan: latestPlan,
+				});
+
 			if (ctx.suspend) {
 				// Preserve unconsumed `accepted` steers and waiting_* status cleanly.
 				// Emit waiting_* only after the tool batch has exited and all sibling toolResults are persisted,
@@ -2452,10 +2797,16 @@ export class Runtime {
 					current.epoch === ctx.epoch &&
 					current.status === pendingSuspend.kind
 				) {
+					const facts = buildFacts(pendingSuspend.kind);
+					this.store.transitionRunStatus(ctx.sessionId, ctx.runId, [pendingSuspend.kind], pendingSuspend.kind, {
+						expectedEpoch: ctx.epoch,
+						outcome: facts.outcome,
+						executionFacts: facts,
+					});
 					this.emit(
 						ctx.sessionId,
 						pendingSuspend.kind === "waiting_input" ? "run.waiting_input" : "run.waiting_approval",
-						pendingSuspend.eventPayload,
+						{ ...pendingSuspend.eventPayload, outcome: facts.outcome, stopCause: facts.stopCause },
 						ctx.runId,
 					);
 				}
@@ -2474,15 +2825,18 @@ export class Runtime {
 			// Graceful shutdown while run was in flight: mark `interrupted` (NOT completed or user-cancelled)
 			// and preserve unconsumed steers and any unfinished `intent` rows for safe reopen/recovery.
 			if (ctx.closing || this.closing) {
+				const facts = buildFacts("interrupted");
 				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "interrupted", {
 					expectedEpoch: ctx.epoch,
 					errorSummary: "Runtime closed while run was active.",
+					outcome: facts.outcome,
+					executionFacts: facts,
 				});
 				if (updated) {
 					this.emit(
 						ctx.sessionId,
 						"run.interrupted",
-						{ runId: ctx.runId, epoch: ctx.epoch, cause: "close" },
+						{ runId: ctx.runId, epoch: ctx.epoch, cause: "close", outcome: facts.outcome },
 						ctx.runId,
 					);
 				}
@@ -2491,58 +2845,19 @@ export class Runtime {
 
 			this.discardRemainingInputs(ctx.sessionId, ctx.runId, ctx.epoch);
 
-			if (ctx.cancelled || current.cancelRequested || ctx.lastStopReason === "aborted") {
-				this.fillMissingToolResults(ctx.sessionId, ctx.runId, "Operation cancelled by user.");
-				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "cancelled", {
-					expectedEpoch: ctx.epoch,
-					cancelRequested: true,
-					setFinishedAt: true,
-				});
-				if (updated) {
-					this.emit(ctx.sessionId, "run.cancelled", { runId: ctx.runId, previousStatus: "running" }, ctx.runId);
-				}
-			} else if (ctx.lastStopReason === "error") {
-				const safeErr =
-					ctx.lastErrorMessage === "Transcript has unpaired tool calls; refusing to continue."
-						? ctx.lastErrorMessage
-						: this.redactor.safeError(ctx.lastErrorMessage, ctx.authSource);
-				this.fillMissingToolResults(ctx.sessionId, ctx.runId, safeErr);
-				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
-					expectedEpoch: ctx.epoch,
-					errorSummary: safeErr,
-					setFinishedAt: true,
-				});
-				if (updated) {
-					this.emit(ctx.sessionId, "run.failed", { errorSummary: safeErr }, ctx.runId);
-				}
-			} else if (ctx.lastStopReason === "length") {
-				this.fillMissingToolResults(ctx.sessionId, ctx.runId, OUTPUT_TRUNCATED_ERROR);
-				const partialText = ctx.lastAssistantText ?? "";
-				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
-					expectedEpoch: ctx.epoch,
-					...(partialText ? { resultText: partialText } : {}),
-					errorSummary: OUTPUT_TRUNCATED_ERROR,
-					setFinishedAt: true,
-				});
-				if (updated) {
-					this.emit(
-						ctx.sessionId,
-						"run.failed",
-						{
-							errorSummary: OUTPUT_TRUNCATED_ERROR,
-							stopReason: "length",
-							truncated: true,
-							partialResultLength: partialText.length,
-						},
-						ctx.runId,
-					);
-				}
-			} else if (ctx.limitHit) {
+			// Check explicit execution limits BEFORE generic `aborted` because our prepareRequest
+			// budget guard aborts the request when turnsUsed is already at maxTurns.
+			if (ctx.limitHit) {
 				const summary = `Stopped: reached ${ctx.limitHit.kind} limit (${ctx.limitHit.used}/${ctx.limitHit.limit}).`;
+				const partialText = ctx.lastAssistantText ?? "";
+				const facts = buildFacts(ctx.limitHit.kind, partialText);
 				this.fillMissingToolResults(ctx.sessionId, ctx.runId, summary);
 				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
 					expectedEpoch: ctx.epoch,
+					...(partialText ? { resultText: partialText } : {}),
 					errorSummary: summary,
+					outcome: facts.outcome,
+					executionFacts: facts,
 					limitKind: ctx.limitHit.kind,
 					limitUsed: ctx.limitHit.used,
 					limitMax: ctx.limitHit.limit,
@@ -2557,28 +2872,236 @@ export class Runtime {
 							used: ctx.limitHit.used,
 							limit: ctx.limitHit.limit,
 							hadQueuedMessages: ctx.limitHit.hadQueuedMessages,
+							outcome: facts.outcome,
+							stopCause: facts.stopCause,
+							deliverable: facts.deliverable,
+							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
 						},
 						ctx.runId,
 					);
 				}
-			} else {
-				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "completed", {
+			} else if (ctx.cancelled || current.cancelRequested || ctx.lastStopReason === "aborted") {
+				const facts = buildFacts("cancelled");
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, "Operation cancelled by user.");
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "cancelled", {
 					expectedEpoch: ctx.epoch,
-					resultText: ctx.lastAssistantText ?? "",
-					clearErrorSummary: true,
+					cancelRequested: true,
+					outcome: facts.outcome,
+					executionFacts: facts,
 					setFinishedAt: true,
 				});
 				if (updated) {
 					this.emit(
 						ctx.sessionId,
-						"run.completed",
+						"run.cancelled",
+						{ runId: ctx.runId, previousStatus: "running", outcome: facts.outcome },
+						ctx.runId,
+					);
+				}
+			} else if (ctx.lastStopReason === "error") {
+				const safeErr =
+					ctx.lastErrorMessage === "Transcript has unpaired tool calls; refusing to continue."
+						? ctx.lastErrorMessage
+						: this.redactor.safeError(ctx.lastErrorMessage, ctx.authSource);
+				const partialText = ctx.lastAssistantText ?? "";
+				const facts = buildFacts("error", partialText);
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, safeErr);
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+					expectedEpoch: ctx.epoch,
+					...(partialText ? { resultText: partialText } : {}),
+					errorSummary: safeErr,
+					outcome: facts.outcome,
+					executionFacts: facts,
+					setFinishedAt: true,
+				});
+				if (updated) {
+					this.emit(
+						ctx.sessionId,
+						"run.failed",
 						{
-							runId: ctx.runId,
-							stopReason: ctx.lastStopReason ?? "stop",
-							resultLength: (ctx.lastAssistantText ?? "").length,
+							errorSummary: safeErr,
+							outcome: facts.outcome,
+							stopCause: facts.stopCause,
+							deliverable: facts.deliverable,
+							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
 						},
 						ctx.runId,
 					);
+				}
+			} else if (ctx.lastStopReason === "length" || ctx.progress.shouldStopTruncated()) {
+				const partialText = ctx.lastAssistantText ?? "";
+				const facts = buildFacts("length", partialText);
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, OUTPUT_TRUNCATED_ERROR);
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+					expectedEpoch: ctx.epoch,
+					...(partialText ? { resultText: partialText } : {}),
+					errorSummary: OUTPUT_TRUNCATED_ERROR,
+					outcome: facts.outcome,
+					executionFacts: facts,
+					setFinishedAt: true,
+				});
+				if (updated) {
+					this.emit(
+						ctx.sessionId,
+						"run.failed",
+						{
+							errorSummary: OUTPUT_TRUNCATED_ERROR,
+							stopReason: "length",
+							truncated: true,
+							partialResultLength: partialText.length,
+							outcome: facts.outcome,
+							stopCause: facts.stopCause,
+							deliverable: facts.deliverable,
+							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
+						},
+						ctx.runId,
+					);
+				}
+			} else if (ctx.progress.shouldStopNoProgress()) {
+				const partialText = ctx.lastAssistantText ?? "";
+				const facts = buildFacts("no_progress", partialText);
+				this.fillMissingToolResults(ctx.sessionId, ctx.runId, NO_PROGRESS_ERROR);
+				const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+					expectedEpoch: ctx.epoch,
+					...(partialText ? { resultText: partialText } : {}),
+					errorSummary: NO_PROGRESS_ERROR,
+					outcome: facts.outcome,
+					executionFacts: facts,
+					setFinishedAt: true,
+				});
+				if (updated) {
+					this.emit(
+						ctx.sessionId,
+						"progress.stopped",
+						{
+							reason: "no_progress",
+							outcome: facts.outcome,
+							progressInterventions: facts.progressInterventions,
+							openGaps: facts.openGaps,
+						},
+						ctx.runId,
+					);
+					this.emit(
+						ctx.sessionId,
+						"run.failed",
+						{
+							errorSummary: NO_PROGRESS_ERROR,
+							stopCause: "no_progress",
+							outcome: facts.outcome,
+							deliverable: facts.deliverable,
+							...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
+						},
+						ctx.runId,
+					);
+				}
+			} else {
+				const finalText = ctx.lastAssistantText ?? "";
+				const unresolvedTruncated = ctx.progress.getUnresolvedTruncatedTools();
+				if (ctx.progress.hasUnknownEffects()) {
+					const errorSummary = "UNKNOWN_EFFECT: One or more tool executions have unknown outcome.";
+					const facts = buildFacts("unknown_effect", finalText);
+					const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+						expectedEpoch: ctx.epoch,
+						...(finalText ? { resultText: finalText } : {}),
+						errorSummary,
+						outcome: facts.outcome,
+						executionFacts: facts,
+						setFinishedAt: true,
+					});
+					if (updated) {
+						this.emit(
+							ctx.sessionId,
+							"run.failed",
+							{
+								errorSummary,
+								stopCause: facts.stopCause,
+								outcome: facts.outcome,
+								deliverable: facts.deliverable,
+								openGaps: facts.openGaps,
+							},
+							ctx.runId,
+						);
+					}
+				} else if (unresolvedTruncated.length > 0) {
+					const errorSummary = `OUTPUT_TRUNCATED: Truncated tool call(s) were not recovered: ${unresolvedTruncated.join(", ")}.`;
+					const facts = buildFacts("length", finalText);
+					const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+						expectedEpoch: ctx.epoch,
+						...(finalText ? { resultText: finalText } : {}),
+						errorSummary,
+						outcome: facts.outcome,
+						executionFacts: facts,
+						setFinishedAt: true,
+					});
+					if (updated) {
+						this.emit(
+							ctx.sessionId,
+							"run.failed",
+							{
+								errorSummary,
+								stopReason: "length",
+								truncated: true,
+								unresolvedTruncatedTools: unresolvedTruncated,
+								partialResultLength: finalText.length,
+								outcome: facts.outcome,
+								stopCause: facts.stopCause,
+								deliverable: facts.deliverable,
+								openGaps: facts.openGaps,
+							},
+							ctx.runId,
+						);
+					}
+				} else if (finalText.trim().length === 0 && ctx.inputKind === "user") {
+					const facts = buildFacts("empty_response", finalText);
+					const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "failed", {
+						expectedEpoch: ctx.epoch,
+						errorSummary: EMPTY_RESPONSE_ERROR,
+						outcome: facts.outcome,
+						executionFacts: facts,
+						setFinishedAt: true,
+					});
+					if (updated) {
+						this.emit(
+							ctx.sessionId,
+							"run.failed",
+							{
+								errorSummary: EMPTY_RESPONSE_ERROR,
+								stopCause: facts.stopCause,
+								outcome: facts.outcome,
+								deliverable: facts.deliverable,
+								...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
+							},
+							ctx.runId,
+						);
+					}
+				} else {
+					const facts = buildFacts("stop", finalText);
+					const updated = this.store.transitionRunStatus(ctx.sessionId, ctx.runId, ["running"], "completed", {
+						expectedEpoch: ctx.epoch,
+						resultText: finalText,
+						clearErrorSummary: true,
+						outcome: facts.outcome,
+						executionFacts: facts,
+						setFinishedAt: true,
+					});
+					if (updated) {
+						this.emit(
+							ctx.sessionId,
+							"run.completed",
+							{
+								runId: ctx.runId,
+								stopReason: ctx.lastStopReason ?? "stop",
+								resultLength: finalText.length,
+								outcome: facts.outcome,
+								stopCause: facts.stopCause,
+								deliverable: facts.deliverable,
+								...(facts.truncatedTurnCount > 0 ? { truncatedTurnCount: facts.truncatedTurnCount } : {}),
+								...(facts.planRemainingSteps > 0 ? { planRemainingSteps: facts.planRemainingSteps } : {}),
+								...(facts.openGaps.length > 0 ? { openGaps: facts.openGaps } : {}),
+							},
+							ctx.runId,
+						);
+					}
 				}
 			}
 		} finally {

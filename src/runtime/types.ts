@@ -52,12 +52,88 @@ export type RuntimeEventType =
 	| "tool.reused"
 	| "tool.unknown"
 	| "tool.resolved"
+	| "plan.updated"
+	| "progress.warning"
+	| "progress.blocked"
+	| "progress.stopped"
 	| "context.overflow_retry"
 	| "context.overflow_unrecoverable"
 	| "context.compacted"
 	| "context.compaction_skipped";
 
 export type RunInputKind = "user" | "notice";
+
+export type PlanStepStatus = "pending" | "in_progress" | "done" | "blocked" | "dropped";
+
+export interface ExecutionPlanStep {
+	id: string;
+	title: string;
+	status: PlanStepStatus;
+	note?: string;
+}
+
+export interface ExecutionPlan {
+	goal: string;
+	facts: string[];
+	steps: ExecutionPlanStep[];
+	openGaps: string[];
+	revision: number;
+	updatedAt: number;
+}
+
+export type RunOutcome =
+	| "ready_for_review"
+	| "notice_completed"
+	| "partial"
+	| "waiting_user"
+	| "blocked"
+	| "failed"
+	| "cancelled"
+	| "interrupted";
+
+export type RunStopCause =
+	| "stop"
+	| "length"
+	| "error"
+	| "aborted"
+	| "max_turns"
+	| "max_tool_calls"
+	| "no_progress"
+	| "unknown_effect"
+	| "waiting_input"
+	| "waiting_approval"
+	| "interrupted"
+	| "cancelled"
+	| "empty_response";
+
+export interface RunExecutionFacts {
+	outcome: RunOutcome;
+	stopCause: RunStopCause;
+	hasFinalText: boolean;
+	completedToolCount: number;
+	failedToolCount: number;
+	blockedToolCount: number;
+	unknownToolCount: number;
+	truncatedTurnCount: number;
+	unresolvedTruncatedTools: string[];
+	unresolvedFailedTools: string[];
+	progressInterventions: number;
+	planRemainingSteps: number;
+	openGaps: string[];
+	deliverable: boolean;
+	planRevision?: number;
+}
+
+export interface ProgressPolicy {
+	/** Identical failing calls allowed before blocking repeats (default: 2). */
+	maxRepeatedErrors?: number;
+	/** Identical unchanged successful calls allowed before blocking repeats (default: 2). */
+	maxRepeatedNoNewInfo?: number;
+	/** Consecutive guard-blocked calls before terminating the run cleanly (default: 2). */
+	maxConsecutiveBlocked?: number;
+	/** Consecutive truncated tool-call turns allowed before failing as OUTPUT_TRUNCATED (default: 1). */
+	maxTruncatedToolTurns?: number;
+}
 
 export interface ToolExecutionContext {
 	sessionId: string;
@@ -103,6 +179,8 @@ export interface RunRecord {
 	promptText: string;
 	resultText?: string;
 	errorSummary?: string;
+	outcome?: RunOutcome;
+	executionFacts?: RunExecutionFacts;
 	turnsUsed: number;
 	toolCallsUsed: number;
 	maxTurns: number;
@@ -245,6 +323,10 @@ export interface SessionExecutionBinding {
 	questionTtlMs?: number;
 	/** Explicitly enable or disable the self-scoped `history_read` recall tool for this session. */
 	enableHistoryRead?: boolean;
+	/** Explicitly enable or disable the optional `plan_update` working-plan tool for this session. */
+	enableExecutionPlan?: boolean;
+	/** Optional bounded progress-guard thresholds for this session. */
+	progressPolicy?: ProgressPolicy;
 	/** Optional per-session Context strategy override (`false` disables folding). */
 	contextStrategy?: ContextStrategy | false;
 	/**
