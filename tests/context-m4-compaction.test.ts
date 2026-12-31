@@ -402,10 +402,15 @@ describe("M4 Incremental compaction: simulated window, dual compaction, cross-pr
 		}
 		msgs.push({ role: "user", content: "最新追问", timestamp: nextId });
 		refs.set(msgs.at(-1), { ref: `msg:${nextId}`, messageId: nextId });
-		const plan = planIncrementalCompaction({ messages: msgs, resolveRef: (m) => refs.get(m), keepRecentMessages: 1 });
+		const plan = planIncrementalCompaction({
+			messages: msgs,
+			resolveRef: (m) => refs.get(m),
+			resolveMessageSource: (m) => (m.role === "user" ? { sourceKind: "user", ref: refs.get(m) } : undefined),
+			keepRecentMessages: 1,
+		});
 		expect(plan).toBeDefined();
-		expect(plan!.coveredRefs.length).toBeLessThanOrEqual(12);
-		expect(plan!.coveredRefs.some((r) => r.ref === "msg:1" && r.role === "user")).toBe(true);
+		expect(plan!.evidenceRefs.length).toBeLessThanOrEqual(12);
+		expect(plan!.inputAnchors.some((a) => a.ref === "msg:1" && a.kind === "user")).toBe(true);
 
 		const dir = makeTempDir("mb-m4-compact-");
 		const gw = await startGateway((_b, res) => sendText(res, "ok", "r"));
