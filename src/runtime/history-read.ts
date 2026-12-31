@@ -1,9 +1,12 @@
-import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
+	buildExcerptWithEdges,
+	buildStructuralOutline,
 	extractToolResultMeta,
 	extractToolResultText,
 	formatToolResultRef,
 	measureTextMetrics,
+	type OutlineAnchor,
 	parseToolResultRef,
 	sliceTextByCodePoints,
 	type ToolResultSourceMeta,
@@ -15,6 +18,9 @@ import type { RuntimeToolSpec, StoredMessageRecord } from "./types.ts";
 export const HISTORY_READ_TOOL_NAME = "history_read";
 export const DEFAULT_HISTORY_READ_MAX_CHARS = 4_000;
 export const MAX_HISTORY_READ_MAX_CHARS = 12_000;
+export const DEFAULT_OUTLINE_MAX_ANCHORS = 16;
+
+export type ToolResultRecallMode = "page" | "outline";
 
 export interface ToolResultRecallQuery {
 	/** Preferred stable canonical reference (`msg:<id>`). */
@@ -26,6 +32,8 @@ export interface ToolResultRecallQuery {
 }
 
 export interface ToolResultRecallPaging {
+	/** `"page"` (default) returns code-point paginated text; `"outline"` returns structural offset anchors + edge snippets. */
+	mode?: ToolResultRecallMode;
 	/** 0-based Unicode code-point offset (never splits emoji surrogate pairs). */
 	offset?: number;
 	/** Maximum Unicode code points to return (`1..12_000`, default `4_000`). */
@@ -45,6 +53,7 @@ export interface ToolResultRecallView {
 	originalTruncated?: boolean;
 	persistedTruncated: boolean;
 	legacyTruncatedJson?: boolean;
+	mode: ToolResultRecallMode;
 	/** Total stored text length in Unicode code points (post-redaction). */
 	totalChars: number;
 	/** Total stored UTF-16 length (`string.length`) and UTF-8 bytes. */
@@ -54,12 +63,55 @@ export interface ToolResultRecallView {
 	returnedChars: number;
 	nextOffset?: number;
 	hasMore: boolean;
+	/** Structural outline anchors with exact code-point offsets when `mode === "outline"`. */
+	anchors?: OutlineAnchor[];
 	text: string;
 }
 
 export type ToolResultRecallResponse =
 	| { ok: true; view: ToolResultRecallView }
 	| { ok: false; code: "INVALID_REF" | "NOT_FOUND_OR_DENIED"; error: string };
+
+/**
+ * Reusable authorization contract for integration callers (such as Secretary reading
+ * owned Worker evidence snippets). Keeps `history_read` strictly single-session scoped
+ * while sharing identical redaction, trust-labeling, outline, and pagination semantics.
+ */
+export interface AuthorizedRecallReader {
+	read(params: {
+		callerSessionId: string;
+		targetSessionId: string;
+		query: ToolResultRecallQuery;
+		paging?: ToolResultRecallPaging;
+	}): ToolResultRecallResponse;
+}
+
+/**
+ * Construct an authorized cross-session recall reader for integration layers.
+ * Caller MUST supply `isAuthorized(callerSessionId, targetSessionId)` enforcing
+ * ownership/delegation rules. This helper never widens `createHistoryReadTool`'s scope.
+ */
+export function createAuthorizedRecallReader(options: {
+	isAuthorized: (callerSessionId: string, targetSessionId: string) => boolean;
+	readStoredToolResult: (
+		sessionId: string,
+		query: ToolResultRecallQuery,
+		paging?: ToolResultRecallPaging,
+	) => ToolResultRecallResponse;
+}): AuthorizedRecallReader {
+	return {
+		read({ callerSessionId, targetSessionId, query, paging }) {
+			if (!callerSessionId || !targetSessionId || !options.isAuthorized(callerSessionId, targetSessionId)) {
+				return {
+					ok: false,
+					code: "NOT_FOUND_OR_DENIED",
+					error: "Target session is outside the caller's authorized recall scope.",
+				};
+			}
+			return options.readStoredToolResult(targetSessionId, query, paging);
+		},
+	};
+}
 
 export function normalizeRecallQuery(
 	query: ToolResultRecallQuery,
@@ -117,6 +169,47 @@ export function buildToolResultRecallView(
 		? extractToolResultMeta(toolName, safeText, msg.details)
 		: { contentTrust: "tool_output" as const, fields: { role: msg.role } };
 	const metrics = measureTextMetrics(safeText);
+	const mode: ToolResultRecallMode = paging.mode === "outline" ? "outline" : "page";
+
+	if (mode === "outline") {
+		const outline = buildStructuralOutline(safeText, DEFAULT_OUTLINE_MAX_ANCHORS);
+		const edgePreview = buildExcerptWithEdges(safeText, Math.min(600, paging.maxChars ?? 600), {
+			normalizeWhitespace: true,
+			tailRatio: 0.4,
+		});
+		const lines = [
+			`[outline lines=${outline.totalLines} codePoints=${outline.totalCodePoints}]`,
+			...outline.anchors.map((a) => `- offset=${a.offset}: ${a.label}`),
+		];
+		if (edgePreview.text) {
+			lines.push(`[edges] ${edgePreview.text}`);
+		}
+		const outlineText = lines.join("\n");
+		return {
+			ref: formatToolResultRef(record.id),
+			messageId: record.id,
+			sessionId: record.sessionId,
+			...(record.runId ? { runId: record.runId } : {}),
+			...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
+			toolName,
+			isError: isToolResult ? Boolean(msg.isError) : false,
+			contentTrust: meta.contentTrust,
+			source: meta.fields,
+			...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
+			persistedTruncated: Boolean(meta.persistedTruncated),
+			...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
+			mode: "outline",
+			totalChars: outline.totalCodePoints,
+			totalUtf16Chars: metrics.chars,
+			totalUtf8Bytes: metrics.utf8Bytes,
+			offset: 0,
+			returnedChars: Array.from(outlineText).length,
+			hasMore: outline.totalCodePoints > 0,
+			anchors: outline.anchors,
+			text: outlineText,
+		};
+	}
+
 	const rawOffset = paging.offset ?? 0;
 	const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 	const rawMax = paging.maxChars ?? DEFAULT_HISTORY_READ_MAX_CHARS;
@@ -139,6 +232,7 @@ export function buildToolResultRecallView(
 		...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
 		persistedTruncated: Boolean(meta.persistedTruncated),
 		...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
+		mode: "page",
 		totalChars: slice.totalChars,
 		totalUtf16Chars: metrics.chars,
 		totalUtf8Bytes: metrics.utf8Bytes,
@@ -153,6 +247,7 @@ export function buildToolResultRecallView(
 function formatHistoryReadText(view: ToolResultRecallView): string {
 	const headerParts = [
 		`[history_read] ref=${JSON.stringify(view.ref)}`,
+		`mode=${view.mode}`,
 		...(view.runId ? [`runId=${JSON.stringify(view.runId)}`] : []),
 		...(view.toolCallId ? [`toolCallId=${JSON.stringify(view.toolCallId)}`] : []),
 		`tool=${view.toolName}`,
@@ -180,7 +275,11 @@ function formatHistoryReadText(view: ToolResultRecallView): string {
 	if (sourcePairs.length > 0) lines.push(`[source] ${sourcePairs.join(" ")}`);
 	lines.push(notice);
 	lines.push(view.text);
-	if (view.hasMore && view.nextOffset !== undefined) {
+	if (view.mode === "outline") {
+		lines.push(
+			`\n…[use history_read(ref=${JSON.stringify(view.ref)}, mode="page", offset=<anchorOffset>, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS}) to jump directly to a section]`,
+		);
+	} else if (view.hasMore && view.nextOffset !== undefined) {
 		lines.push(
 			`\n…[hasMore=true; continue with history_read(ref=${JSON.stringify(view.ref)}, offset=${view.nextOffset}, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS})]`,
 		);
@@ -209,7 +308,12 @@ export function createHistoryReadTool(options: {
 	) => ToolResultRecallResponse;
 }): RuntimeToolSpec {
 	const parameters = obj({
-		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"（取自折叠占位符）。' }),
+		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"（取自折叠占位符或摘要索引）。' }),
+		mode: opt(
+			union([lit("page"), lit("outline")], {
+				description: '"page"（默认）按偏移分页回读原文；"outline" 返回结构目录与码点偏移以便直跳。',
+			}),
+		),
 		offset: opt(int({ minimum: 0, description: "码点偏移（默认 0）。" })),
 		maxChars: opt(
 			int({
@@ -225,13 +329,13 @@ export function createHistoryReadTool(options: {
 		tool: {
 			name: HISTORY_READ_TOOL_NAME,
 			label: "Read Own History Result",
-			description: '按 ref="msg:<id>" 分页回读本会话已脱敏的历史工具结果。',
+			description: '按 ref="msg:<id>" 分页回读或用 mode="outline" 定位本会话已脱敏的历史消息/工具结果。',
 			parameters,
 			execute: async (_toolCallId, params) => {
 				const res = options.readToolResult(
 					options.sessionId,
 					{ ref: params.ref },
-					{ offset: params.offset, maxChars: params.maxChars },
+					{ mode: params.mode, offset: params.offset, maxChars: params.maxChars },
 				);
 				if (!res.ok) {
 					return recallError(res.code, res.error);
@@ -242,6 +346,7 @@ export function createHistoryReadTool(options: {
 					details: {
 						ok: true,
 						ref: v.ref,
+						mode: v.mode,
 						runId: v.runId,
 						toolCallId: v.toolCallId,
 						toolName: v.toolName,
@@ -256,6 +361,7 @@ export function createHistoryReadTool(options: {
 						returnedChars: v.returnedChars,
 						...(v.nextOffset !== undefined ? { nextOffset: v.nextOffset } : {}),
 						hasMore: v.hasMore,
+						...(v.anchors ? { anchors: v.anchors } : {}),
 					},
 				};
 			},
