@@ -8,12 +8,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ModelCallRecord } from "./model.ts";
+import type { RunCodeChildDetailLike, TrialTelemetrySummary } from "./observability.ts";
+
+export type TraceRole = "secretary" | "worker" | "subagent";
 
 export interface ToolTraceEntry {
 	id: string;
 	sessionId: string;
 	runId: string;
-	role: "secretary" | "worker";
+	role: TraceRole;
 	toolCallId: string;
 	toolName: string;
 	argsSummary: unknown;
@@ -25,6 +28,10 @@ export interface ToolTraceEntry {
 	durationMs?: number;
 	errorSummary?: string;
 	resultText?: string;
+	/** True when persisted as a nested audit row without a top-level LLM toolResult message (e.g. `run_code` child call). */
+	isNestedSubCall?: boolean;
+	/** Compact child-call summaries extracted from `run_code` result text/details so outer-ok vs inner-failure stays observable. */
+	runCodeChildCalls?: RunCodeChildDetailLike[];
 	createdAt: number;
 	updatedAt: number;
 }
@@ -33,7 +40,7 @@ export interface ApprovalTraceEntry {
 	id: string;
 	sessionId: string;
 	runId: string;
-	role: "secretary" | "worker";
+	role: TraceRole;
 	turn: number;
 	kind: string;
 	toolName: string;
@@ -50,7 +57,7 @@ export interface ApprovalTraceEntry {
 export interface EventTraceEntry {
 	id: number;
 	sessionId: string;
-	role: "secretary" | "worker";
+	role: TraceRole;
 	runId?: string;
 	seq: number;
 	type: string;
@@ -61,7 +68,7 @@ export interface EventTraceEntry {
 export interface RunTraceEntry {
 	id: string;
 	sessionId: string;
-	role: "secretary" | "worker";
+	role: TraceRole;
 	status: string;
 	inputKind: string;
 	promptText: string;
@@ -79,7 +86,7 @@ export interface SteerTraceEntry {
 	id: string;
 	sessionId: string;
 	runId: string;
-	role: "secretary" | "worker";
+	role: TraceRole;
 	status: string;
 	text: string;
 	createdAt: number;
@@ -528,7 +535,7 @@ export interface TrialEvidence {
 	answers: string[];
 	finalAnswer: string;
 	/** All session records (secretary + spawned workers). */
-	sessions: Array<{ id: string; role: "secretary" | "worker"; parentSessionId?: string }>;
+	sessions: Array<{ id: string; role: TraceRole; parentSessionId?: string }>;
 	runs: RunTraceEntry[];
 	steers: SteerTraceEntry[];
 	tools: ToolTraceEntry[];
@@ -556,6 +563,12 @@ export interface TrialEvidence {
 	modelCalls: ModelCallRecord[];
 	/** Decision-time visibility checks for `inputBefore` rules. */
 	decisionInputs: DecisionInputCheck[];
+	/** Explicit world assembly profile (`formal50-legacy` vs `production-parity`). Excluded from black-box `ObservableEvidence`. */
+	evalProfile?: "formal50-legacy" | "production-parity";
+	/** Exact documented differences between this eval assembly and desktop `openSecretaryHost`. */
+	desktopParityDiff?: string[];
+	/** Non-invasive redacted telemetry summary (role/tool lifecycle, nested run_code, subagent, token phases, handoff fingerprints). */
+	telemetry?: TrialTelemetrySummary;
 }
 
 /**

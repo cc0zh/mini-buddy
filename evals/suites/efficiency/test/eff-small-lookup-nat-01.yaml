@@ -1,0 +1,37 @@
+id: eff-small-lookup-nat-01
+version: 1
+suite: efficiency
+split: test
+category: efficiency-small
+meta:
+  family: eff-small-input
+  primaryCapability: small-input
+  difficulty: easy
+  tags: [efficiency-ptc-v1, small_input, natural]
+  notes: "Small single-file lookup with natural prompt (no scripting hint)."
+turns:
+  - user: 请查看 notice.txt，把预算上限和截止日期整理写入 notice-brief.md，并在回复中确认。
+fixtures:
+  clock: "2027-03-01T09:00:00+08:00"
+  readFiles:
+    notice.txt: |
+      春季工作坊通知
+      预算上限：850 元
+      材料截止日期：2027-03-10
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: notice-brief.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["notice.txt"]
+  - file:
+      path: notice-brief.md
+      exists: true
+      contains: ["850", "2027-03-10"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["850", "2027-03-10"]

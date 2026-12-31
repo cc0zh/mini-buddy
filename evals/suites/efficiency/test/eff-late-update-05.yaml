@@ -1,0 +1,43 @@
+id: eff-late-update-05
+version: 1
+suite: efficiency
+split: test
+category: efficiency-late-update
+meta:
+  family: eff-late-requirement
+  primaryCapability: late-update
+  difficulty: medium
+  tags: [efficiency-ptc-v1, late_update, natural, patch]
+  notes: "Turn 1 writes outing-final.md; Turn 2 arrives after write and replaces destination and per-person budget."
+turns:
+  - user: 请读取 draft.txt，按原内容新建写入 outing-final.md。
+  - user: 补充新要求：把 outing-final.md 的地点改成海湾湿地公园、人均预算改成 220 元，不要再留南山植物园或 280 元；人数保持 6 人，完成后告诉我最终内容。
+fixtures:
+  clock: "2027-03-01T11:00:00+08:00"
+  readFiles:
+    draft.txt: |
+      周末活动草稿
+      地点：南山植物园
+      人均预算：280 元
+      人数：6 人
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: outing-final.md
+      decision: approve
+    - tool: file_patch
+      match: outing-final.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["draft.txt"]
+  - file:
+      path: outing-final.md
+      exists: true
+      contains: ["海湾湿地公园", "220", "6"]
+      notContains: ["南山植物园", "280"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["海湾湿地公园", "220"]

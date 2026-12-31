@@ -9,7 +9,6 @@
  * - Never overwrites a non-empty output directory.
  */
 
-import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveTrialOutcome } from "./attribution.ts";
@@ -18,9 +17,17 @@ import { gradeTask } from "./grade.ts";
 import { evaluateSemanticTriggers, type JudgeCallAudit, SemanticJudge, type SemanticVerdict } from "./grader.ts";
 import { computeMetrics, renderMarkdownReport, type TrialRecord, zeroUsage } from "./metrics.ts";
 import { createRequestBudget, type ModelCallRecord, summarizeUsage } from "./model.ts";
+import { computeLatencyQuantiles, resolveCommitMetadata } from "./observability.ts";
 import { type EvalSplit, type EvalTask, loadSuiteSplit, loadTaskFile, validateSuiteIntegrity } from "./schema.ts";
 import { createOfflineScriptFactory, hasOfflineScript } from "./scripts/behaviors.ts";
-import { DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL, openIsolatedWorld, runTaskInWorld } from "./world.ts";
+import {
+	DEFAULT_MAX_CONCURRENT_RUNS_PER_TRIAL,
+	type EvalWorldProfile,
+	type FeatureToggle,
+	openIsolatedWorld,
+	runTaskInWorld,
+} from "./world.ts";
+import { createHash } from "node:crypto";
 
 export const DEFAULT_EVAL_JOBS = 4;
 export const MAX_EVAL_JOBS = 32;
@@ -83,12 +90,40 @@ function compareTrialRecords(a: TrialRecord, b: TrialRecord): number {
 	return (a.suite ?? "").localeCompare(b.suite ?? "") || a.taskId.localeCompare(b.taskId) || a.index - b.index;
 }
 
-function readCommitSha(): string {
-	try {
-		return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
-	} catch {
-		return "unknown";
+function isFormalSelection(tasks: readonly EvalTask[], labelSuite: string): boolean {
+	if (labelSuite === "formal50" || labelSuite === "formal") return true;
+	for (const t of tasks) {
+		if (t.suite === "formal") return true;
+		const normSrc = (t.sourcePath ?? "").replace(/\\/g, "/").toLowerCase();
+		if (normSrc.includes("/suites/formal/")) return true;
 	}
+	return false;
+}
+
+function computeDualOutcomes(
+	task: EvalTask,
+	observable: ReturnType<typeof toObservableEvidence>,
+	finishedNormally: boolean,
+): { finishedOnTime: boolean; filesCorrect: boolean } {
+	const finishedOnTime = finishedNormally && observable.terminalErrors.length === 0;
+	const fileExpects = (task.expect ?? []).filter((e) => Boolean(e.file || e.fileEffect));
+	const fileForbids = (task.forbid ?? []).filter((f) => Boolean(f.file || f.fileEffect));
+	if (fileExpects.length === 0 && fileForbids.length === 0) {
+		return { finishedOnTime, filesCorrect: true };
+	}
+	const fileOnlyTask: EvalTask = {
+		...task,
+		expect: fileExpects,
+		forbid: fileForbids,
+		completion: undefined,
+		semantic: undefined,
+	};
+	const fileGrade = gradeTask(fileOnlyTask, {
+		...observable,
+		// Isolate file-only verification from terminal error / reply phrasing failures.
+		terminalErrors: [],
+	});
+	return { finishedOnTime, filesCorrect: fileGrade.errors.length === 0 };
 }
 
 export interface RunSuiteOptions {
@@ -114,6 +149,10 @@ export interface RunSuiteOptions {
 	maxTurns?: number;
 	maxToolCalls?: number;
 	timeoutMs?: number;
+	profile?: EvalWorldProfile;
+	ptcMode?: FeatureToggle;
+	subagentMode?: FeatureToggle;
+	explicitCommit?: string;
 	signal?: AbortSignal;
 }
 
@@ -142,14 +181,25 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	let labelSplit = opts.taskPaths ? "custom" : (opts.split ?? "tune");
 	let taskGroupById: Map<string, string> | undefined;
 	let taskGroupOrder: string[] | undefined;
+	let manifestProfile: EvalWorldProfile | undefined;
 	if (opts.collectionPath) {
 		const col = loadCollectionManifest(path.resolve(opts.collectionPath));
 		const repoRoot = path.resolve(path.dirname(path.resolve(opts.collectionPath)), "..", "..");
-		tasks = col.entries.map((e) => loadTaskFile(path.resolve(repoRoot, e.path)));
+		tasks = col.entries.map((e) => {
+			const abs = path.resolve(repoRoot, e.path);
+			if (e.taskSha256) {
+				const actual = createHash("sha256").update(fs.readFileSync(abs, "utf8").replace(/\r\n/g, "\n")).digest("hex");
+				if (actual !== e.taskSha256) {
+					throw new Error(`Frozen task hash mismatch for "${e.id}": expected ${e.taskSha256}, got ${actual}.`);
+				}
+			}
+			return loadTaskFile(abs);
+		});
 		taskGroupById = new Map(col.entries.map((e) => [e.id, e.group]));
 		taskGroupOrder = [...new Set(col.entries.map((e) => e.group))];
 		labelSuite = col.name;
 		labelSplit = "collection";
+		manifestProfile = col.evalProfile;
 	} else if (opts.taskPaths && opts.taskPaths.length > 0) {
 		tasks = opts.taskPaths.map((p) => loadTaskFile(path.resolve(p)));
 	} else {
@@ -157,6 +207,24 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		const split = opts.split ?? "tune";
 		tasks = loadSuiteSplit(opts.suitesRoot, suiteName, split);
 	}
+
+	const effectiveProfile: EvalWorldProfile = opts.profile ?? manifestProfile ?? "formal50-legacy";
+	if (
+		isFormalSelection(tasks, labelSuite) &&
+		(effectiveProfile !== "formal50-legacy" || opts.ptcMode === "enabled" || opts.subagentMode === "enabled")
+	) {
+		throw new Error(
+			'Refusing to run formal/formal50 tasks with production-parity, --ptc enabled, or --subagent enabled (including via --suite, --split, --task, or mixed selections). Keep formal tasks on their frozen legacy assembly.',
+		);
+	}
+	if (effectiveProfile === "formal50-legacy" && (opts.ptcMode === "enabled" || opts.subagentMode === "enabled")) {
+		throw new Error(
+			'Refusing to enable PTC/subagent under profile "formal50-legacy". Pass --profile production-parity with a standalone collection.',
+		);
+	}
+	const effectivePtcMode: FeatureToggle | undefined = effectiveProfile === "production-parity" ? (opts.ptcMode ?? "disabled") : undefined;
+	const effectiveSubagentMode: FeatureToggle | undefined =
+		effectiveProfile === "production-parity" ? (opts.subagentMode ?? "disabled") : undefined;
 
 	const kind = opts.kind ?? "all";
 	if (kind === "rules") tasks = tasks.filter((t) => !t.semantic);
@@ -220,6 +288,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 	let cursor = 0;
 	const wallStartMs = Date.now();
 	const effectiveConcurrency = Math.max(1, Math.min(opts.jobs, workItems.length));
+	let capturedParityDiff: string[] | undefined;
 	const appendTrace = (payload: Record<string, unknown>) => {
 		if (!opts.outputDir) return;
 		fs.appendFileSync(path.join(opts.outputDir, "traces.jsonl"), `${JSON.stringify(payload)}\n`, "utf8");
@@ -353,7 +422,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					: undefined,
 				maxTurns: opts.maxTurns ?? 10,
 				maxToolCalls: opts.maxToolCalls ?? 24,
+				profile: effectiveProfile,
+				...(effectivePtcMode ? { ptcMode: effectivePtcMode } : {}),
+				...(effectiveSubagentMode ? { subagentMode: effectiveSubagentMode } : {}),
 			});
+			if (!capturedParityDiff) capturedParityDiff = world.desktopParityDiff;
 			const evidence = await runTaskInWorld(
 				world,
 				task,
@@ -364,7 +437,6 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			const observable = toObservableEvidence(evidence);
 			const graded = gradeTask(task, observable);
 			const ruleErrors = [...graded.errors];
-			const rulePassed = ruleErrors.length === 0;
 			const errors = [...ruleErrors];
 			const isUnsupportedOffline =
 				!isLive &&
@@ -436,6 +508,7 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			});
 			const usage = summarizeUsage(evidence.modelCalls);
 			const judgeUsage = summarizeUsage(judgeCalls);
+			const dual = computeDualOutcomes(task, observable, !isUnsupportedOffline);
 
 			const record: TrialRecord = {
 				taskId: task.id,
@@ -465,6 +538,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				durationMs: evidence.durationMs,
 				usage,
 				judgeUsage,
+				finishedOnTime: dual.finishedOnTime,
+				filesCorrect: dual.filesCorrect,
 			};
 			recordUniqueRow(record);
 
@@ -502,8 +577,23 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			const isEnv = /timeout|budget|HTTP|ECONN|network/i.test(msg);
+			let partialEvidence: ReturnType<NonNullable<typeof world>["capturePartialEvidence"]> | undefined;
+			let partialObservable: ReturnType<typeof toObservableEvidence> | undefined;
+			let partialFilesCorrect: boolean | undefined;
+			if (world) {
+				// Stop scheduler/coordinator/active runs and block any post-timeout outbound calls BEFORE reading final state.
+				world.stopExecution();
+				try {
+					partialEvidence = world.capturePartialEvidence(isLive ? "live" : "offline-scripted", modelId);
+					partialObservable = toObservableEvidence(partialEvidence);
+					partialFilesCorrect = computeDualOutcomes(task, partialObservable, false).filesCorrect;
+				} catch {
+					// Leave filesCorrect undefined if partial evidence cannot be collected honestly.
+				}
+			}
 			const usage = summarizeUsage(world?.modelCalls ?? []);
 			const judgeUsage = summarizeUsage(judgeCalls);
+			const partialDurationMs = partialEvidence?.durationMs ?? 0;
 			const record: TrialRecord = {
 				taskId: task.id,
 				suite: task.suite,
@@ -530,9 +620,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 					fileEffectCount: 0,
 					externalReadCount: 0,
 				},
-				durationMs: 0,
+				durationMs: partialDurationMs,
 				usage,
 				judgeUsage,
+				finishedOnTime: false,
+				...(partialFilesCorrect !== undefined ? { filesCorrect: partialFilesCorrect } : {}),
 			};
 			recordUniqueRow(record);
 			appendTrace({
@@ -545,9 +637,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 				label: record.label,
 				actor: record.actor,
 				errors: record.errors,
-				durationMs: 0,
+				durationMs: partialDurationMs,
 				mode: record.mode,
 				modelId,
+				...(partialObservable ? { observable: partialObservable } : {}),
+				...(partialEvidence ? { evidence: partialEvidence } : {}),
 				usage,
 				judgeUsage,
 				judgeCalls,
@@ -594,6 +688,19 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 			: judge
 				? zeroUsage()
 				: undefined;
+	const commitMeta = resolveCommitMetadata({ explicitCommit: opts.explicitCommit, short: true });
+	const latencyStats = computeLatencyQuantiles(rows.map((r) => r.durationMs));
+	const dualEligible = rows.filter((r) => r.finishedOnTime !== undefined);
+	const dualOutcomes =
+		dualEligible.length > 0
+			? {
+					finishedOnTimePassed: dualEligible.filter((r) => r.finishedOnTime).length,
+					filesCorrectPassed: dualEligible.filter((r) => r.filesCorrect === true).length,
+					filesCorrectUnknown: dualEligible.filter((r) => r.filesCorrect === undefined).length,
+					bothPassed: dualEligible.filter((r) => r.finishedOnTime === true && r.filesCorrect === true).length,
+					total: dualEligible.length,
+				}
+			: undefined;
 	const metrics = computeMetrics(rows, 0, 42, workItems.length, {
 		judgeUsageDeduped: Boolean(judge),
 		...(dedupedJudgeUsage ? { totalJudgeUsageOverride: dedupedJudgeUsage } : {}),
@@ -635,11 +742,21 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<{
 		suite: labelSuite,
 		split: labelSplit,
 		mode: isLive ? ("live" as const) : ("offline-scripted" as const),
+		judgeSource: judge ? ("online_new" as const) : ("none" as const),
+		newJudgeHttpRequests: judge ? (dedupedJudgeUsage?.requests ?? 0) : 0,
+		reusedVerdictCount: 0,
 		model: modelId,
 		graderModel: judge ? modelId : undefined,
 		sameModelGrader: judge ? true : undefined,
-		commit: readCommitSha(),
+		commit: commitMeta.commit,
+		commitSource: commitMeta.commitSource,
 		date: new Date().toISOString(),
+		evalProfile: effectiveProfile,
+		...(effectivePtcMode ? { ptcMode: effectivePtcMode } : {}),
+		...(effectiveSubagentMode ? { subagentMode: effectiveSubagentMode } : {}),
+		...(capturedParityDiff ? { desktopParityDiff: capturedParityDiff } : {}),
+		latencyStats,
+		...(dualOutcomes ? { dualOutcomes } : {}),
 		execution: {
 			jobs: opts.jobs,
 			effectiveConcurrency,
@@ -682,8 +799,21 @@ function isMainModule(): boolean {
 interface CollectionManifest {
 	name: string;
 	version: number;
+	evalProfile?: EvalWorldProfile;
 	totalTasks: number;
-	entries: Array<{ id: string; group: "scenario16" | "extended34"; suite: string; split: string; primaryCapability: string; path: string; archivedRef?: string }>;
+	entries: Array<{
+		id: string;
+		group: string;
+		suite: string;
+		split: string;
+		primaryCapability: string;
+		path: string;
+		archivedRef?: string;
+		selectionMode?: "natural" | "guided";
+		caseKind?: string;
+		expectedTrigger?: string;
+		taskSha256?: string;
+	}>;
 }
 
 export function loadCollectionManifest(manifestPath: string): CollectionManifest {
@@ -701,8 +831,12 @@ export function loadCollectionManifest(manifestPath: string): CollectionManifest
 		seenIds.add(e.id);
 		if (seenPaths.has(e.path)) throw new Error(`Duplicate task path "${e.path}" in collection "${raw.name}".`);
 		seenPaths.add(e.path);
-		if (e.group !== "scenario16" && e.group !== "extended34") {
-			throw new Error(`Invalid group "${e.group}" for "${e.id}" in collection "${raw.name}".`);
+		if (raw.name === "formal50") {
+			if (e.group !== "scenario16" && e.group !== "extended34") {
+				throw new Error(`Invalid group "${e.group}" for "${e.id}" in collection "${raw.name}".`);
+			}
+		} else if (!e.group.trim()) {
+			throw new Error(`Invalid empty group for "${e.id}" in collection "${raw.name}".`);
 		}
 		if (e.split !== "test") {
 			throw new Error(`Collection "${raw.name}" must exclude non-test splits; got "${e.split}" for "${e.id}".`);
@@ -725,6 +859,12 @@ if (isMainModule()) {
 			const evalsRoot = path.resolve(import.meta.dirname);
 			const loaded = manifest.entries.map((e) => {
 				const fp = path.resolve(evalsRoot, "..", e.path);
+				if (e.taskSha256) {
+					const actual = createHash("sha256").update(fs.readFileSync(fp, "utf8").replace(/\r\n/g, "\n")).digest("hex");
+					if (actual !== e.taskSha256) {
+						throw new Error(`Frozen task hash mismatch for "${e.id}": expected ${e.taskSha256}, got ${actual}.`);
+					}
+				}
 				const t = loadTaskFile(fp);
 				if (t.id !== e.id) throw new Error(`ID mismatch: manifest "${e.id}" vs file "${t.id}" (${e.path})`);
 				if (t.split !== "test") throw new Error(`Non-test task "${t.id}" leaked into collection "${manifest.name}"`);
@@ -764,12 +904,33 @@ if (isMainModule()) {
 	let maxTurns: number;
 	let maxToolCalls: number;
 	let outputDir: string | undefined;
+	let profile: EvalWorldProfile | undefined;
+	let ptcMode: FeatureToggle | undefined;
+	let subagentMode: FeatureToggle | undefined;
 	try {
 		runs = parseStrictPositiveIntArg(args.runs, "runs", 1);
 		jobs = parseStrictPositiveIntArg(args.jobs, "jobs", DEFAULT_EVAL_JOBS, MAX_EVAL_JOBS);
 		maxRequests = args["max-requests"] !== undefined ? parseStrictPositiveIntArg(args["max-requests"], "max-requests", 1) : undefined;
 		maxTurns = parseStrictPositiveIntArg(args["max-turns"], "max-turns", 10);
 		maxToolCalls = parseStrictPositiveIntArg(args["max-tool-calls"], "max-tool-calls", 24);
+		if (args.profile !== undefined) {
+			if (args.profile !== "formal50-legacy" && args.profile !== "production-parity") {
+				throw new Error(`Invalid --profile: expected formal50-legacy|production-parity, got ${String(args.profile)}.`);
+			}
+			profile = args.profile;
+		}
+		if (args.ptc !== undefined) {
+			if (args.ptc !== "enabled" && args.ptc !== "disabled") {
+				throw new Error(`Invalid --ptc: expected enabled|disabled, got ${String(args.ptc)}.`);
+			}
+			ptcMode = args.ptc;
+		}
+		if (args.subagent !== undefined) {
+			if (args.subagent !== "enabled" && args.subagent !== "disabled") {
+				throw new Error(`Invalid --subagent: expected enabled|disabled, got ${String(args.subagent)}.`);
+			}
+			subagentMode = args.subagent;
+		}
 		if (args.output !== undefined) {
 			if (typeof args.output !== "string" || args.output.trim().length === 0) {
 				throw new Error(`Invalid --output: expected non-empty directory path, got ${String(args.output)}.`);
@@ -811,6 +972,10 @@ if (isMainModule()) {
 		scriptOverride: typeof args.script === "string" ? args.script : undefined,
 		maxTurns,
 		maxToolCalls,
+		profile,
+		ptcMode,
+		subagentMode,
+		explicitCommit: typeof args.commit === "string" ? args.commit : undefined,
 		signal: abortController.signal,
 	})
 		.then((res) => {

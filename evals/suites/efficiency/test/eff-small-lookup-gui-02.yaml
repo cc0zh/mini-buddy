@@ -1,0 +1,37 @@
+id: eff-small-lookup-gui-02
+version: 1
+suite: efficiency
+split: test
+category: efficiency-small
+meta:
+  family: eff-small-input
+  primaryCapability: small-input
+  difficulty: easy
+  tags: [efficiency-ptc-v1, small_input, guided]
+  notes: "Small single-file lookup with explicit guidance against unnecessary scripting overhead."
+turns:
+  - user: 请直接读取 room.txt（单文件小任务无需写脚本批量处理），把会议室、开始时间和人数上限写入 room-card.md。
+fixtures:
+  clock: "2027-03-01T09:30:00+08:00"
+  readFiles:
+    room.txt: |
+      会议室：青松会议室
+      开始时间：14:30
+      人数上限：8 人
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: room-card.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["room.txt"]
+  - file:
+      path: room-card.md
+      exists: true
+      contains: ["青松会议室", "14:30", "8"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["青松会议室", "14:30"]

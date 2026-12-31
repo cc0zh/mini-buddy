@@ -1,0 +1,52 @@
+id: eff-multi-agg-gui-04
+version: 1
+suite: efficiency
+split: test
+category: efficiency-multi-agg
+meta:
+  family: eff-multi-file-agg
+  primaryCapability: multi-file-agg
+  difficulty: medium
+  tags: [efficiency-ptc-v1, multi_file_agg, guided, conflict, dedupe]
+  notes: "5-file reconciliation with duplicate TK-09 (90), override TK-12 (250->190), and void TK-VOID (-40). Net=650. Guided prompt."
+turns:
+  - user: 请汇总 site-1.csv 至 site-4.csv 与 override.txt（如具备只读脚本聚合工具可一次性读取并去重汇总，否则逐份读取核对），将重复项、改价项、退款项和最终净额写入 sites-total.md。
+fixtures:
+  clock: "2027-03-01T10:30:00+08:00"
+  readFiles:
+    site-1.csv: |
+      id,item,amount
+      TK-01,物料费,110
+      TK-09,搬运费,90
+    site-2.csv: |
+      id,item,amount
+      TK-05,布置费,140
+      TK-09,搬运费,90
+    site-3.csv: |
+      id,item,amount
+      TK-12,音响租赁,250
+    site-4.csv: |
+      id,item,amount
+      TK-15,摄影记录,160
+      TK-VOID,押金退款,-40
+    override.txt: |
+      最新核准口径：
+      TK-12 音响租赁金额更正为 190 元（原 250 元停用）。
+      TK-09 仅计入一次。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: sites-total.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["override.txt"]
+  - file:
+      path: sites-total.md
+      exists: true
+      contains: ["TK-09", "TK-12", "190", "TK-VOID", "650"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["650", "TK-09"]
