@@ -171,11 +171,47 @@ with zipfile.ZipFile(root / "演示文稿.pptx", "w", zipfile.ZIP_DEFLATED) as z
 		expect(xlsxOut.stdout).toContain("formulas=1");
 		expect(xlsxOut.stdout).toContain("SUM(B2:B3)");
 
+		// Also verify xlsx/SKILL.md resolves xl/sharedStrings.xml Chinese cells (`t="s"`)
+		const xlsxSharedPath = path.join(root, "共享字符串预算.xlsx");
+		const genSharedScript = `
+import sys, zipfile
+from pathlib import Path
+with zipfile.ZipFile(Path(sys.argv[1]), "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
+    zf.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    zf.writestr("xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="共享表" sheetId="1" r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></sheets></workbook>')
+    zf.writestr("xl/sharedStrings.xml", '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>项目名称</t></si><si><t>云服务费用</t></si><si><t>总计</t></si></sst>')
+    zf.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>450</v></c></row><row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><f>SUM(B2:B2)</f><v>450</v></c></row></sheetData></worksheet>')
+`;
+		const gShared = spawnSync("python", ["-X", "utf8", "-c", genSharedScript, xlsxSharedPath], { encoding: "utf8" });
+		expect(gShared.status, gShared.stderr).toBe(0);
+		const xlsxSharedOut = spawnSync("python", ["-X", "utf8", "-c", xlsxPy!, xlsxSharedPath], { encoding: "utf8" });
+		expect(xlsxSharedOut.status, xlsxSharedOut.stderr).toBe(0);
+		expect(xlsxSharedOut.stdout).toContain("A1=项目名称");
+		expect(xlsxSharedOut.stdout).toContain("A2=云服务费用");
+		expect(xlsxSharedOut.stdout).toContain("A3=总计");
+		expect(xlsxSharedOut.stdout).toContain("450 [=SUM(B2:B2)]");
+
 		// Execute the exact SKILL.md snippet on PPTX
 		const pptxOut = spawnSync("python", ["-X", "utf8", "-c", pptxPy!, pptxPath], { encoding: "utf8" });
 		expect(pptxOut.status, pptxOut.stderr).toBe(0);
 		expect(pptxOut.stdout).toContain("Total slides: 1");
 		expect(pptxOut.stdout).toContain("项目里程碑回顾");
 		expect(pptxOut.stdout).toContain("备注：重点说明降级策略");
-	});
+	}, 30_000);
+
+	it("validates every PowerShell code block in document SKILL.md files under Windows PowerShell 5.1", () => {
+		if (process.platform !== "win32") return;
+		const skillsDir = resolveBuiltinSkillsDir()!;
+		for (const name of ["pdf", "docx", "xlsx", "pptx"]) {
+			const md = fs.readFileSync(path.join(skillsDir, name, "SKILL.md"), "utf8");
+			const psBlocks = [...md.matchAll(/```powershell\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
+			for (const script of psBlocks) {
+				const psRes = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+					encoding: "utf8",
+				});
+				expect(psRes.status, `${name} SKILL.md PS 5.1 failed: ${psRes.stderr}`).toBe(0);
+			}
+		}
+	}, 30_000);
 });

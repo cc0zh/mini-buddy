@@ -98,6 +98,22 @@ type SafeFetchResult =
 
 const BLOCKED_HOSTNAME_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
 
+export function isBlockedWebHostname(rawHostname: string): boolean {
+	const hostname = rawHostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.+$/, "");
+	if (!hostname) return true;
+	if (hostname === "localhost" || BLOCKED_HOSTNAME_SUFFIXES.some((s) => hostname.endsWith(s))) {
+		return true;
+	}
+	if (net.isIP(hostname) !== 0) {
+		return isNonPublicIp(hostname);
+	}
+	return false;
+}
+
 function normalizeDomainList(domains: readonly string[] | undefined): string[] {
 	if (!domains) return [];
 	const out: string[] = [];

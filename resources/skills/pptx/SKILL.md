@@ -22,7 +22,7 @@ description: 处理 PowerPoint PPTX 演示文稿：定位、逐页抽取正文�
 ```powershell
 python -c "import importlib.util; print({'python_pptx': bool(importlib.util.find_spec('pptx'))})"
 foreach ($cmd in @("soffice", "pdftoppm")) {
-  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "$cmd: OK" } else { "$cmd: MISSING" }
+  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "${cmd}: OK" } else { "${cmd}: MISSING" }
 }
 ```
 不得自动安装软件或跳过审批；依赖缺失时如实说明限制并提供 Markdown 大纲/分页文案替代方案。

@@ -39,6 +39,27 @@ import sys, zipfile, xml.etree.ElementTree as ET
 from pathlib import Path
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+def read_cell_value(cell, shared):
+    t = cell.attrib.get("t", "")
+    f = cell.find("m:f", NS)
+    v = cell.find("m:v", NS)
+    if t == "s" and v is not None and v.text is not None:
+        idx = int(v.text)
+        val = shared[idx] if 0 <= idx < len(shared) else f"<invalid shared index {idx}>"
+    elif t == "inlineStr":
+        is_node = cell.find("m:is", NS)
+        val = "".join(n.text or "" for n in is_node.findall(".//m:t", NS)) if is_node is not None else ""
+    elif t == "b" and v is not None:
+        val = "TRUE" if v.text == "1" else "FALSE"
+    elif v is not None and v.text is not None:
+        val = v.text
+    else:
+        val = ""
+    if f is not None and f.text:
+        return f"{val} [={f.text}]" if val != "" else f"={f.text}"
+    return val
+
 with zipfile.ZipFile(Path(sys.argv[1]), "r") as zf:
     wb = ET.fromstring(zf.read("xl/workbook.xml"))
     sheets = [s.attrib.get("name") for s in wb.findall(".//m:sheets/m:sheet", NS)]
@@ -50,14 +71,23 @@ with zipfile.ZipFile(Path(sys.argv[1]), "r") as zf:
     for name in sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")):
         ws = ET.fromstring(zf.read(name))
         formulas = []
+        preview_rows = []
         rows = 0
         for row in ws.findall(".//m:sheetData/m:row", NS):
             rows += 1
+            cells = []
             for c in row.findall("m:c", NS):
+                ref = c.attrib.get("r", "")
+                val = read_cell_value(c, shared)
+                cells.append(f"{ref}={val}")
                 f = c.find("m:f", NS)
                 if f is not None and f.text:
-                    formulas.append((c.attrib.get("r"), f.text))
+                    formulas.append((ref, f.text))
+            if len(preview_rows) < 10:
+                preview_rows.append(" | ".join(cells))
         print(f"{name}: rows={rows} formulas={len(formulas)} sample={formulas[:5]}")
+        for line in preview_rows:
+            print(f"  {line}")
 ```
 
 ## 5. 交付校验清单
