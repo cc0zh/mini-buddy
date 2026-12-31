@@ -33,7 +33,7 @@
 ## 3. 低开销非侵入观测（`evals/observability.ts`）
 
 - **不干扰原则**：只读观察 `MeteredFetch`、`runtime.getToolExecutions` 与 `runtime.listEvents`；不改出站请求体、不发二次推理、不读题目真值（`expect`/`forbid`/`semantic`），`telemetry` 仅写入 `evidence` 而绝不进入黑盒 `observable`。
-- **角色与工具全链路**：按 `role`（含区分 `subagent` 与 `worker`、`observedRole` 不存正文）与 `seq`/`timestampMs` 关联；分离 `exposed`（出站 `tools[].function.name`）、`requested`、`executed`、`succeeded`、`precheckRejected`（`blocked`/`denied`）、`errored`、`nested`。
+- **单一权威来源**：`toolLifecycleByRole` 统一承载 `exposed`/`requested`/`executed`/`succeeded`/`precheckRejected`/`errored`/`nested`（`outboundByRole` 仅保留 HTTP `requests`/`failedRequests` 计数，避免双份工具表漂移）；`precheckRejected` 进一步拆分为 `precheckLimitRejected`（预算/循环限流阻断）与 `precheckDeniedOrApproval`（审批/权限拒绝），与真正执行后报错（`executed` + `errored`）严格区分。
 - **两类盲区专项补强**：
   - `subagent` 无 `tool.started` 事件仍从 `tool_executions` 归入 `role: "subagent"`（不再误归 `secretary`），并记录 `subagentAudit.missingToolStartedEvents`。
   - `run_code` 从结果 `details.childCalls` 剥离 `argsPreview` 后记录内外层状态，显式标出 `outerOkWithInnerFailure`（外层成功不等于内层成功）。
@@ -76,6 +76,7 @@ node evals/tests/eval-v2-m2.ts
 node evals/tests/formal50-verify.ts
 
 # 5. 未来显式真实 PTC A/B 对照（本轮未执行；除 --ptc 外其余变量完全冻结）
+#    主 A/B 保持共享 maxToolCalls=24，仅切换 --ptc；其余业务真值、权限、提示、协议（openai-completions）、--subagent disabled 完全一致
 $env:PI_CACHE_RETENTION = "short"
 node evals/run.ts --mode live --collection efficiency-ptc-v1 --profile production-parity --ptc disabled --subagent disabled --runs 3 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash --output evals/results/eff-ptc-off-r1
 node evals/run.ts --mode live --collection efficiency-ptc-v1 --profile production-parity --ptc enabled  --subagent disabled --runs 3 --base-url http://127.0.0.1:3425/v1 --model opencode-go/deepseek-v4.1-flash --output evals/results/eff-ptc-on-r1
@@ -84,8 +85,12 @@ node evals/run.ts --mode live --collection efficiency-ptc-v1 --profile productio
 ## 7. 可对照变量与不能证明的内容
 
 - **可对照变量**：`--ptc disabled|enabled`（主 A/B）、`--subagent disabled|enabled`（单独开关）、`natural` vs `guided` 题组、同题 `finishedOnTime` vs `filesCorrect`、已知净输入/输出/时延分位/交接前缀稳定性。
+- **关于 `maxNestedToolCalls` 独立预算变量（当前树不存在该接口）**：核查 `553d624` 源码确认 `src/` 尚无 `maxNestedToolCalls` 参数。因此本轮主 A/B 严格保持共享 `maxToolCalls=24` 仅切换 `enableRunCode`，未强行传递不存在参数。待产品集成引入可选 `maxNestedToolCalls?: number`（缺省仍按共享总预算）后，可在 `world.ts`/`run.ts` 增加 `--max-nested-tool-calls <N>` 作为独立第三组对照变量（勿混入主 PTC A/B）。
+- **剩余与桌面端差异（绝不等同于完整桌面端）**：当前评测使用合成 `read/`/`write/`/`skills/`、虚拟时钟、合成 `ownerPolicy`、关闭 `shell`/`web_search`/MCP/OS 通知；直播计量仍经 `createWorkerBindingFactory + openRuntime` 而非直接经 `openSecretaryHost`。
+- **公平性与分组约束**：`eff-multi-agg-gui-04` 明写“如具备只读脚本聚合工具可一次性读取并去重汇总，否则逐份读取核对”，不因关闭 PTC 罚分；`run.ts` 自动按 `group`（`natural`=4、`guided`=2）输出隔离 `groupMetrics`，引导题绝不计入自然选择率或自然净收益。
 - **不能证明的内容**：
   - 离线脚本/loopback stub 结果**不代表**真实模型自主选择率、PTC 收益或质量。
   - 6 题合成效率集合样本小、且不含语义裁判，**不能替代** `formal50` 正式回归或因果归因。
   - 交接前缀指纹未变（`prefixChangedFromPrev=false`）只是服务端缓存命中的必要条件，**不能证明**服务端缓存一定命中。
-  - 未提供单价，不报货币成本；`evals/` 位于 `biome.json` 忽略列表，Biome 未扫描该目录；`evals/specialists/context-facts.ts(240,78)` 存在基线 `553d624` 既有的 `CompactionPlan.coveredRefs` TS 报错（本次未改）。
+  - 未提供单价，不报货币成本；`evals/tsconfig.json` 已全量通过（0 报错，含修复 `context-facts.ts` 对现行 `CompactionPlan` 锚点与来源契约的检查）。
+  - `biome.json` 忽略 `evals/`（未改动共用配置）；已用项目同版规则临时配置实际检查 12 个变更 TS 文件，本轮改动引入 **0 错误 / 0 警告**；仅剩基线既有 `evals/run.ts:427`（1 unused var warning）与 `evals/v2-tools.ts:1119,1130`（2 switch `process.exit` fallthrough errors）。

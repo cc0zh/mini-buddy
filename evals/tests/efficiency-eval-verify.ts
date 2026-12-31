@@ -29,6 +29,7 @@ import {
 } from "../observability.ts";
 import { loadCollectionManifest, runEvalSuite } from "../run.ts";
 import { loadTaskFile } from "../schema.ts";
+import { openIsolatedWorld, runTaskInWorld } from "../world.ts";
 
 interface CheckResult {
 	name: string;
@@ -458,8 +459,10 @@ async function main(): Promise<void> {
 			// Task: eff-small-lookup-nat-01 -> completes on time with WRONG reply/no file => finishedOnTime=true, filesCorrect=false.
 			let reqCount = 0;
 			const srv = http.createServer((req, res) => {
-				let raw = "";
-				req.on("data", (c) => (raw += c));
+				let _raw = "";
+				req.on("data", (c) => {
+					_raw += c;
+				});
 				req.on("end", () => {
 					reqCount++;
 					res.writeHead(200, { "content-type": "text/event-stream" });
@@ -517,6 +520,239 @@ async function main(): Promise<void> {
 			} finally {
 				await new Promise<void>((resolve) => srv.close(() => resolve()));
 			}
+		});
+
+		await test("observability_off_vs_on_identical_outbound_and_observable", async () => {
+			// Normalization helper: strips ONLY ephemeral UUID/run/ask/timestamp tokens & temp root paths.
+			const norm = (val: unknown): unknown => {
+				if (typeof val === "string") {
+					return val
+						.replace(/[A-Za-z]:\\+Users\\+[^\\/"'\s<>|*?]+\\[^\s"'<>]*/gi, "<TEMP_PATH>")
+						.replace(/\/tmp\/[^\s"'<>]+/g, "<TEMP_PATH>")
+						.replace(/\b(sec|wrk|sub|run|srun|ask|tex|call|msg|eval|mb-eval)[-_][A-Za-z0-9_-]+/g, "$1:<ID>")
+						.replace(/\bmsg:\d+\b/g, "msg:<ID>")
+						.replace(/"createdAt":\s*\d+/g, '"createdAt":<TS>')
+						.replace(/"timestamp":\s*\d+/g, '"timestamp":<TS>')
+						.replace(/202\d-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, "<ISO>");
+				}
+				if (Array.isArray(val)) return val.map(norm);
+				if (val && typeof val === "object") {
+					const out: Record<string, unknown> = {};
+					for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+						if (k === "durationMs" || k === "atMs" || k === "createdAt" || k === "resolvedAt" || k === "orderSeq" || k === "decidedOrderSeq" || k === "id" || k === "approvalId") continue;
+						out[k] = norm(v);
+					}
+					return out;
+				}
+				return val;
+			};
+
+			const task = loadTaskFile(path.join(repoRoot, "evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml"));
+			const runVariant = async (enableObservabilityHooks: boolean) => {
+				const captured: Array<{ tools: unknown; messages: unknown }> = [];
+				let seq = 0;
+				const srv = http.createServer((req, res) => {
+					let raw = "";
+					req.on("data", (c) => {
+						raw += c;
+					});
+					req.on("end", () => {
+						seq++;
+						const parsed = JSON.parse(raw) as { tools?: unknown; messages?: unknown };
+						captured.push({ tools: norm(parsed.tools), messages: norm(parsed.messages) });
+						res.writeHead(200, { "content-type": "text/event-stream" });
+						res.write(`data: ${JSON.stringify({ id: `s${seq}`, model: "stub", choices: [{ index: 0, delta: { role: "assistant", content: "预算上限 850，截止 2027-03-10" } }] })}\n\n`);
+						res.write(`data: ${JSON.stringify({ id: `s${seq}`, model: "stub", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, prompt_tokens_details: { cached_tokens: 20 } } })}\n\n`);
+						res.end("data: [DONE]\n\n");
+					});
+				});
+				await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+				const addr = srv.address();
+				if (!addr || typeof addr === "string") throw new Error("Failed to bind loopback stub");
+				const world = await openIsolatedWorld({
+					task,
+					mode: "live",
+					profile: "production-parity",
+					ptcMode: "disabled",
+					subagentMode: "disabled",
+					liveModel: {
+						baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+						modelId: "stub",
+						noApiKey: true,
+						baseFetch: enableObservabilityHooks
+							? undefined
+							: async (input, init) => {
+									// Plain fetch bypasses any extra observation callbacks inside baseFetch.
+									return globalThis.fetch(input, init);
+								},
+						onRequestBody: enableObservabilityHooks
+							? () => {
+									// Read-only observer callback must never mutate request.
+								}
+							: undefined,
+					},
+				});
+				try {
+					const ev = await runTaskInWorld(world, task, "live", "stub", 15_000);
+					const obs = toObservableEvidence(ev);
+					const g = gradeTask(task, obs);
+					return {
+						captured,
+						obs: norm(obs),
+						errors: g.errors,
+						callCount: ev.modelCalls.length,
+						handoffCount: ev.telemetry?.handoff.callCount ?? 0,
+					};
+				} finally {
+					await world.close();
+					world.cleanupDir();
+					await new Promise<void>((resolve) => srv.close(() => resolve()));
+				}
+			};
+
+			const a = await runVariant(false);
+			const b = await runVariant(true);
+			assert.equal(a.callCount, b.callCount);
+			assert.deepEqual(a.captured, b.captured, "outbound tools/messages MUST stay byte-identical under observability");
+			assert.deepEqual(a.obs, b.obs, "normalized ObservableEvidence MUST match identically");
+			assert.deepEqual(a.errors, b.errors);
+			assert.ok(b.handoffCount >= 1);
+		});
+
+		await test("handoff_fingerprinter_salt_stable_within_trial_and_isolated_across_trials", () => {
+			const body = {
+				tools: [{ type: "function", function: { name: "session_create" } }],
+				messages: [
+					{ role: "system", content: "STABLE_SYS" },
+					{ role: "user", content: "STABLE_USER" },
+				],
+			};
+			const fpA = createHandoffFingerprinter();
+			const a1 = fpA.observe(body);
+			const a2 = fpA.observe(body);
+			assert.equal(a2.prefixChangedFromPrev, false, "identical consecutive request MUST keep prefix stable");
+			assert.deepEqual(a1.segments, a2.segments, "salt MUST NOT reset between requests within a trial");
+
+			const fpB = createHandoffFingerprinter();
+			const b1 = fpB.observe(body);
+			assert.notDeepEqual(a1.segments, b1.segments, "different trials MUST use independent per-trial salts");
+		});
+
+		await test("interleaving_timeout_and_preexec_limit_vs_exec_error", async () => {
+			const mf = new MeteredFetch({
+				role: "worker",
+				baseFetch: async (url) => {
+					const u = String(url);
+					if (u.includes("delay")) {
+						await new Promise((r) => setTimeout(r, 25));
+					}
+					if (u.includes("timeout")) {
+						throw new Error("ETIMEDOUT simulated timeout");
+					}
+					return new Response(
+						JSON.stringify({
+							model: "m",
+							choices: [{ message: { role: "assistant", content: "ok" } }],
+							usage: { prompt_tokens: 10, completion_tokens: 5 },
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				},
+			});
+			const secF = mf.asFetch({ role: "secretary" });
+			const wrkF = mf.asFetch({ role: "worker" });
+			const subBody = JSON.stringify({
+				model: "m",
+				messages: [{ role: "system", content: "You are an internal read-only subagent (role=explore)." }],
+				tools: [{ type: "function", function: { name: "file_read" } }],
+			});
+			const wrkBody = JSON.stringify({
+				model: "m",
+				messages: [{ role: "system", content: "worker" }],
+				tools: [{ type: "function", function: { name: "file_read" } }, { type: "function", function: { name: "file_write" } }],
+			});
+			const secBody = JSON.stringify({
+				model: "m",
+				messages: [{ role: "system", content: "secretary" }],
+				tools: [{ type: "function", function: { name: "session_create" } }],
+			});
+
+			const settled = await Promise.allSettled([
+				wrkF("http://127.0.0.1:1/delay-wrk", { method: "POST", body: wrkBody }),
+				wrkF("http://127.0.0.1:1/sub-ok", { method: "POST", body: subBody }),
+				secF("http://127.0.0.1:1/sec-ok", { method: "POST", body: secBody }),
+				wrkF("http://127.0.0.1:1/timeout-wrk", { method: "POST", body: wrkBody }),
+			]);
+			assert.equal(settled.filter((s) => s.status === "fulfilled").length, 3);
+			assert.equal(settled.filter((s) => s.status === "rejected").length, 1);
+			assert.equal(mf.calls.length, 4, "zero dropped requests under interleaving + timeout");
+
+			const tel = buildTrialTelemetry({
+				modelCalls: mf.calls,
+				sessions: [
+					{ id: "sec1", role: "secretary" },
+					{ id: "w1", role: "worker" },
+					{ id: "sub1", role: "subagent" },
+				],
+				tools: [
+					// Pre-execution budget/limit rejection (nested or top-level)
+					{ sessionId: "w1", runId: "r1", role: "worker", toolCallId: "t1", toolName: "file_read", status: "blocked", isError: true, errorSummary: "TOOL_CALL_LIMIT: Maximum bridged tool calls (24) exceeded.", isNestedSubCall: true },
+					// Pre-execution approval/permission denial
+					{ sessionId: "w1", runId: "r1", role: "worker", toolCallId: "t2", toolName: "file_write", status: "denied", isError: true, errorSummary: "Action \"file_write\" denied by user." },
+					// True execution failure after tool started
+					{ sessionId: "w1", runId: "r1", role: "worker", toolCallId: "t3", toolName: "file_read", status: "error", isError: true, errorSummary: "ENOENT: file not found" },
+				],
+				events: [],
+				roleToolExposure: {},
+			});
+			assert.equal(tel.outboundByRole.secretary.requests, 1);
+			assert.equal(tel.outboundByRole.subagent.requests, 1);
+			assert.equal(tel.outboundByRole.worker.requests, 2);
+			assert.equal(tel.outboundByRole.worker.failedRequests, 1);
+			assert.equal(tel.usageTotals.faults.timeout, 1);
+
+			const wlc = tel.toolLifecycleByRole.worker;
+			assert.equal(wlc.precheckLimitRejected.file_read, 1);
+			assert.equal(wlc.precheckDeniedOrApproval.file_write, 1);
+			assert.equal(wlc.precheckRejected.file_read, 1);
+			assert.equal(wlc.precheckRejected.file_write, 1);
+			assert.equal(wlc.executed.file_read, 1);
+			assert.equal(wlc.errored.file_read, 1);
+			assert.equal(wlc.nested.file_read, 1);
+		});
+
+		await test("efficiency_suite_fairness_and_zero_formal50_overlap", async () => {
+			const f50 = loadCollectionManifest(path.join(repoRoot, "evals/collections/formal50.json"));
+			const eff = loadCollectionManifest(path.join(repoRoot, "evals/collections/efficiency-ptc-v1.json"));
+			assert.equal(f50.totalTasks, 50);
+			assert.equal(eff.totalTasks, 6);
+			const f50Ids = new Set(f50.entries.map((e) => e.id));
+			const f50Paths = new Set(f50.entries.map((e) => e.path));
+			for (const e of eff.entries) {
+				assert.equal(f50Ids.has(e.id), false, `overlap task id: ${e.id}`);
+				assert.equal(f50Paths.has(e.path), false, `overlap task path: ${e.path}`);
+				assert.equal(e.group, e.selectionMode, `group must strictly match selectionMode for ${e.id}`);
+			}
+			// Confirm guided multi-file task explicitly permits non-PTC fallback so PTC-off is not unfairly penalized.
+			const guiAgg = loadTaskFile(path.join(repoRoot, "evals/suites/efficiency/test/eff-multi-agg-gui-04.yaml"));
+			assert.ok(guiAgg.turns[0].user.includes("否则"), "guided task must explicitly allow fallback when PTC is disabled");
+
+			// Confirm runEvalSuite emits isolated natural vs guided groupMetrics.
+			const outOff = path.join(tmpRoot, "eff-groups-out");
+			await runEvalSuite({
+				suitesRoot: path.join(repoRoot, "evals/suites"),
+				collectionPath: path.join(repoRoot, "evals/collections/efficiency-ptc-v1.json"),
+				mode: "offline",
+				profile: "production-parity",
+				ptcMode: "disabled",
+				subagentMode: "disabled",
+				runs: 1,
+				jobs: 1,
+				outputDir: outOff,
+			});
+			const rj = JSON.parse(fs.readFileSync(path.join(outOff, "result.json"), "utf8"));
+			assert.equal(rj.groupMetrics.natural.tasks, 4);
+			assert.equal(rj.groupMetrics.guided.tasks, 2);
 		});
 
 		const failed = results.filter((r) => !r.passed);

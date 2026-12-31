@@ -245,7 +245,7 @@ export async function runEfficiencyPtcHandoffSpecialist(): Promise<SpecialistRep
 				scriptStreamFactory: ({ role }): StreamFn => {
 					let sStep = 0;
 					let wStep = 0;
-					return (_m, ctx) => {
+					return (_m, _ctx) => {
 						if (role === "secretary") {
 							sStep++;
 							if (sStep === 1) {

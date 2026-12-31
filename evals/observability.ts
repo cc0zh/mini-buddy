@@ -400,6 +400,10 @@ export interface ToolLifecycleCounts {
 	executed: Record<string, number>;
 	succeeded: Record<string, number>;
 	precheckRejected: Record<string, number>;
+	/** Subset of `precheckRejected` stopped before execution by tool-call budget / loop guard limits. */
+	precheckLimitRejected: Record<string, number>;
+	/** Subset of `precheckRejected` stopped before execution by approval/permission/policy denial. */
+	precheckDeniedOrApproval: Record<string, number>;
 	errored: Record<string, number>;
 	nested: Record<string, number>;
 }
@@ -407,13 +411,12 @@ export interface ToolLifecycleCounts {
 export interface TrialTelemetrySummary {
 	deliveryAnchorMs: number | null;
 	deliveryAnchorSource: "first_file_effect" | "explicit" | "none";
+	/** Outbound HTTP request counts by observed role (`toolLifecycleByRole` is the single source for exposed/requested tools). */
 	outboundByRole: Record<
 		string,
 		{
 			requests: number;
 			failedRequests: number;
-			exposedTools: string[];
-			requestedTools: Record<string, number>;
 		}
 	>;
 	toolLifecycleByRole: Record<string, ToolLifecycleCounts>;
@@ -462,6 +465,9 @@ function inc(map: Record<string, number>, key: string): void {
 	map[key] = (map[key] ?? 0) + 1;
 }
 
+const LIMIT_REJECTION_RE =
+	/\b(?:TOOL_CALL_LIMIT|LIMIT_REACHED|max_tool_calls|maxToolCalls|Repeated identical failing call blocked)\b/i;
+
 export interface BuildTelemetryInput {
 	modelCalls: readonly ModelCallRecord[];
 	sessions: ReadonlyArray<{ id: string; role: string }>;
@@ -473,6 +479,7 @@ export interface BuildTelemetryInput {
 		toolName: string;
 		status: string;
 		isError: boolean;
+		errorSummary?: string;
 		isNestedSubCall?: boolean;
 		runCodeChildCalls?: RunCodeChildDetailLike[];
 	}>;
@@ -498,7 +505,7 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 	const outboundByRole: TrialTelemetrySummary["outboundByRole"] = {};
 	const ensureOutbound = (role: string) => {
 		if (!outboundByRole[role]) {
-			outboundByRole[role] = { requests: 0, failedRequests: 0, exposedTools: [], requestedTools: {} };
+			outboundByRole[role] = { requests: 0, failedRequests: 0 };
 		}
 		return outboundByRole[role];
 	};
@@ -512,6 +519,8 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 				executed: {},
 				succeeded: {},
 				precheckRejected: {},
+				precheckLimitRejected: {},
+				precheckDeniedOrApproval: {},
 				errored: {},
 				nested: {},
 			};
@@ -526,8 +535,6 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 		if (clean.length === 0) continue;
 		const lc = ensureLifecycle(role);
 		lc.exposed = [...new Set([...lc.exposed, ...clean])].sort();
-		const ob = ensureOutbound(role);
-		ob.exposedTools = [...new Set([...ob.exposedTools, ...clean])].sort();
 	}
 
 	const beforeCalls: ModelCallRecord[] = [];
@@ -542,12 +549,10 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 		ob.requests++;
 		if (!c.ok) ob.failedRequests++;
 		if (c.exposedToolNames && c.exposedToolNames.length > 0) {
-			ob.exposedTools = [...new Set([...ob.exposedTools, ...c.exposedToolNames])].sort();
 			lc.exposed = [...new Set([...lc.exposed, ...c.exposedToolNames])].sort();
 		}
 		for (const tc of c.responseToolCalls) {
 			if (tc.name) {
-				inc(ob.requestedTools, tc.name);
 				inc(lc.requested, tc.name);
 			}
 		}
@@ -588,6 +593,11 @@ export function buildTrialTelemetry(input: BuildTelemetryInput): TrialTelemetryS
 		}
 		if (t.status === "blocked" || t.status === "denied") {
 			inc(lc.precheckRejected, t.toolName);
+			if (LIMIT_REJECTION_RE.test(t.errorSummary ?? "")) {
+				inc(lc.precheckLimitRejected, t.toolName);
+			} else {
+				inc(lc.precheckDeniedOrApproval, t.toolName);
+			}
 		} else {
 			inc(lc.executed, t.toolName);
 			if (t.status === "completed" && !t.isError) inc(lc.succeeded, t.toolName);

@@ -225,20 +225,70 @@ export async function runContextFactsSpecialist(): Promise<SpecialistReport> {
 			const idx = longHistory.indexOf(msg);
 			return idx >= 0 ? { ref: `msg:${idx + 1}`, messageId: idx + 1 } : undefined;
 		},
+		resolveMessageSource: (msg) => (msg.role === "user" ? { sourceKind: "user" } : undefined),
 		keepRecentMessages: 4,
 		maxChunkInputChars: 1200,
 	});
+	const coveredRefSet = (p: NonNullable<typeof plan>): Set<string> =>
+		new Set([...p.inputAnchors.map((a) => a.ref), ...p.evidenceRefs.map((e) => e.ref)]);
+	const refsMatchExpectedCoverage = (p: NonNullable<typeof plan>, requiredRefs: readonly string[]): boolean => {
+		const refs = coveredRefSet(p);
+		return requiredRefs.every((r) => refs.has(r));
+	};
+	const expectedEarlyUserRefs = ["msg:1", "msg:3"];
+	const planRefs = plan ? coveredRefSet(plan) : new Set<string>();
+	const rangeConsistent =
+		plan !== undefined &&
+		plan.coveredMessageCount === plan.coveredUpToMessageId - plan.firstCoveredMessageId + 1;
 	cases.push({
 		name: "compaction_plan_preserves_recent_tail",
 		passed:
 			plan !== undefined &&
 			plan.coveredMessageCount >= 2 &&
 			plan.coveredMessageCount <= longHistory.length - 4 &&
+			rangeConsistent &&
+			refsMatchExpectedCoverage(plan, expectedEarlyUserRefs) &&
 			plan.summaryPrompt.includes("青岚科技") &&
 			plan.summaryPrompt.includes("未敲定"),
 		detail: plan
-			? `covered=${plan.coveredMessageCount}/${longHistory.length}, refs=${plan.coveredRefs.length}`
+			? `covered=${plan.coveredMessageCount}/${longHistory.length} (${plan.firstCoveredMessageId}..${plan.coveredUpToMessageId}), inputAnchors=${plan.inputAnchors.length}, evidenceRefs=${plan.evidenceRefs.length}, trackedRefs=${planRefs.size}`
 			: "plan returned undefined",
+	});
+
+	// Counterexample: (a) missing ref on an early message must never be silently swallowed into covered range;
+	// (b) our ref-coverage predicate must reject a plan missing a required anchor ref;
+	// (c) omitting host `resolveMessageSource` fails closed (zero fabricated user inputAnchors).
+	const planWithMissingRef = planIncrementalCompaction({
+		messages: longHistory,
+		resolveRef: (msg) => {
+			const idx = longHistory.indexOf(msg);
+			// Simulate message index 2 (msg:3, containing "未敲定") missing a durable ref.
+			if (idx === 2) return undefined;
+			return idx >= 0 ? { ref: `msg:${idx + 1}`, messageId: idx + 1 } : undefined;
+		},
+		resolveMessageSource: (msg) => (msg.role === "user" ? { sourceKind: "user" } : undefined),
+		keepRecentMessages: 4,
+		maxChunkInputChars: 1200,
+	});
+	const planWithoutSource = planIncrementalCompaction({
+		messages: longHistory,
+		resolveRef: (msg) => {
+			const idx = longHistory.indexOf(msg);
+			return idx >= 0 ? { ref: `msg:${idx + 1}`, messageId: idx + 1 } : undefined;
+		},
+		keepRecentMessages: 4,
+		maxChunkInputChars: 1200,
+	});
+	const provenanceFailsClosed = planWithoutSource !== undefined && planWithoutSource.inputAnchors.length === 0;
+	const unreffedNotSwallowed = planWithMissingRef === undefined || planWithMissingRef.coveredUpToMessageId < 3;
+	const missingAnchorCaught = plan !== undefined && !refsMatchExpectedCoverage(
+		{ ...plan, inputAnchors: plan.inputAnchors.filter((a) => a.ref !== "msg:3") },
+		expectedEarlyUserRefs,
+	);
+	cases.push({
+		name: "compaction_plan_catches_missing_ref",
+		passed: unreffedNotSwallowed && missingAnchorCaught && provenanceFailsClosed,
+		detail: `unreffedNotSwallowed=${unreffedNotSwallowed} (coveredUpTo=${planWithMissingRef?.coveredUpToMessageId ?? "none"}), missingAnchorCaught=${missingAnchorCaught}, provenanceFailsClosed=${provenanceFailsClosed}`,
 	});
 
 	// Silence unused import check
