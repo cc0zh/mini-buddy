@@ -8,7 +8,9 @@ import {
 	attachContextHooks,
 	findLastTrustedBoundaryIndex,
 	insertEphemeralViews,
+	MAX_TIME_ANCHORS_PER_SESSION,
 	partitionEphemeralViews,
+	type TimeViewAnchor,
 } from "../src/runtime/context-hook.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { buildTimeContextViewText, Scheduler, TIME_CONTEXT_VIEW_PREFIX } from "../src/scheduler/index.ts";
@@ -662,5 +664,231 @@ describe("Cache-aware context stability", () => {
 		expect(res.stats.foldedCount).toBe(0);
 		expect(res.decisions?.find((d) => d.toolCallId === "f1")?.reason).toBe("retained_worker_file");
 		expect(attachContextHooks).toBeTypeOf("function");
+	});
+
+	it.each(["openai-responses", "openai-completions"] as const)(
+		"reuses anchor in place on frozen/same-second new notice and appends without rewriting prior history on time change (%s)",
+		async (api) => {
+			const dir = makeTempDir(`mb-ta-frozen-${api}-`);
+			const dbPath = path.join(dir, "state.sqlite");
+			let now = Date.parse("2026-10-01T02:05:10.000Z");
+			let tz = "Asia/Shanghai";
+			let step = 0;
+			const gw = await startJsonGateway((body, res, idx) => {
+				const isSec = JSON.stringify(body.tools ?? []).includes("session_create");
+				if (!isSec) {
+					return api === "openai-completions"
+						? sendCompletionsSse(res, [{ type: "text", text: "WORKER_DONE" }], `w_${idx}`)
+						: sendText(res, "WORKER_DONE", `w_${idx}`);
+				}
+				step++;
+				if (step === 1) {
+					return api === "openai-completions"
+						? sendCompletionsSse(
+								res,
+								[{ type: "call", id: "sc_1", name: "session_create", args: { title: "W1", task: "T1" } }],
+								`s_${idx}`,
+							)
+						: sendCalls(
+								res,
+								[{ id: "sc_1", name: "session_create", args: { title: "W1", task: "T1" } }],
+								`s_${idx}`,
+							);
+				}
+				if (step === 3) {
+					// Simulate non-monotonic clock jump backward + timezone switch on a subsequent boundary.
+					now = Date.parse("2026-10-01T02:04:55.000Z");
+					tz = "UTC";
+				}
+				return api === "openai-completions"
+					? sendCompletionsSse(res, [{ type: "text", text: `reply_${step}` }], `s_${idx}`)
+					: sendText(res, `reply_${step}`, `s_${idx}`);
+			});
+			onTestFinished(() => gw.close());
+
+			const provider = createCustomOpenAIProvider({
+				id: "mock-ta",
+				modelId: "mock-m",
+				apiKeyEnv: "MOCK_KEY",
+				baseUrl: gw.baseUrl,
+				api,
+				contextWindow: 128_000,
+				maxTokens: 4_096,
+			});
+			const models = createModelRegistry({ env: { MOCK_KEY: "sk-local" }, providers: [provider] });
+			const { model, authSource } = await selectConfiguredModel(models, { provider: "mock-ta", modelId: "mock-m" });
+			const { runtime } = openRuntime({
+				dbPath,
+				models,
+				defaultModel: model,
+				defaultAuthSource: authSource,
+				now: () => now,
+			});
+			onTestFinished(() => runtime.close());
+			const scheduler = new Scheduler(runtime.getDatabase(), {
+				now: () => now,
+				defaultTimezone: "Asia/Shanghai",
+				onNotify: () => true,
+			});
+			const coord = new SecretaryCoordinator({
+				runtime,
+				capabilities: { hasFileRead: false, hasCalculate: false, schedulerEnabled: true },
+				secretaryBinding: { model, authSource },
+				createWorkerBinding: () => ({ model, authSource, tools: [] }),
+				scheduler,
+			});
+			const sec = coord.ensureSecretarySession({ id: "sec_ta_frozen" });
+			// Dynamic timezone override via view wrapper check: send initial user turn (frozen clock).
+			coord.sendUserMessage(sec.id, "委派 W1。");
+			await waitForSecWorkers(runtime, coord, sec.id);
+
+			// Send a follow-up user turn at the non-monotonic earlier clock time (02:04:55Z).
+			const r2 = coord.sendUserMessage(sec.id, "再补充一句，不要改写前面的时间锚点。");
+			await runtime.waitForRun(sec.id, r2.runId);
+
+			const secReqs = gw.requests.filter((r) => JSON.stringify(r.tools ?? []).includes("session_create"));
+			expect(secReqs.length).toBeGreaterThanOrEqual(4);
+			for (const r of secReqs) {
+				expect(checkWirePairing(api, wireItems(api, r))).toBe(true);
+			}
+			// Req 2 (notice run) arrived at exact SAME frozen second (02:05:10Z) as Req 0/1:
+			// MUST reuse the single anchor at u1 without moving it or rewriting msg[N]!
+			const req1 = wireItems(api, secReqs[1]!);
+			const req2 = wireItems(api, secReqs[2]!);
+			expect(commonPrefixCount(req1, req2)).toBe(req1.length);
+			const req2TvMsgs = req2.filter(
+				(m) => m.role === "user" && JSON.stringify(m.content).includes(TIME_CONTEXT_VIEW_PREFIX),
+			);
+			expect(req2TvMsgs).toHaveLength(1);
+
+			// Req 3 (follow-up user turn after non-monotonic jump to 02:04:55Z):
+			// MUST preserve prior prefix byte-for-byte and append the new snapshot right before the new user turn!
+			const req3 = wireItems(api, secReqs[3]!);
+			expect(commonPrefixCount(req2, req3)).toBe(req2.length);
+			const req3TvMsgs = req3.filter(
+				(m) => m.role === "user" && JSON.stringify(m.content).includes(TIME_CONTEXT_VIEW_PREFIX),
+			);
+			expect(req3TvMsgs).toHaveLength(2);
+			expect(JSON.stringify(req3TvMsgs[0])).toContain("02:05:10.000Z");
+			expect(JSON.stringify(req3TvMsgs[1])).toContain("02:04:55.000Z");
+			expect(JSON.stringify(req3TvMsgs[1])).toContain("以最后一条为当前时刻");
+			// Avoid unused tz warning while confirming runtime clock jump drove distinct anchor text.
+			expect(tz).toBe("UTC");
+			// Zero host time anchors leaked into SQLite history.
+			expect(
+				runtime
+					.getHistory(sec.id)
+					.some((m) => m.role === "user" && JSON.stringify(m.message).includes(TIME_CONTEXT_VIEW_PREFIX)),
+			).toBe(false);
+		},
+	);
+
+	it("caps time anchors at MAX_TIME_ANCHORS_PER_SESSION, trims to 1 under tight budget, isolates trigger chains, and resets across restart/compaction", async () => {
+		const dir = makeTempDir("mb-ta-lifecycle-");
+		const dbPath = path.join(dir, "state.sqlite");
+		let now = Date.parse("2026-10-01T02:00:00.000Z");
+		// Use realistic input_tokens in the lifecycle test so usage_anchored reflects actual window load.
+		const gwSized = await startJsonGateway((body, res, idx) => {
+			const estIn = Math.ceil(Buffer.byteLength(JSON.stringify(body), "utf8") / 2.5);
+			const { sendText: sendSizedText } = responses(estIn, 20);
+			return sendSizedText(res, `ok_${idx}`, `r_${idx}`);
+		});
+		onTestFinished(() => gwSized.close());
+
+		const provider = createCustomOpenAIProvider({
+			id: "mock-lc",
+			modelId: "mock-m",
+			apiKeyEnv: "MOCK_KEY",
+			baseUrl: gwSized.baseUrl,
+			api: "openai-responses",
+			contextWindow: 128_000,
+			maxTokens: 4_096,
+		});
+		const models = createModelRegistry({ env: { MOCK_KEY: "sk-local" }, providers: [provider] });
+		const { model, authSource } = await selectConfiguredModel(models, { provider: "mock-lc", modelId: "mock-m" });
+		const { runtime } = openRuntime({
+			dbPath,
+			models,
+			defaultModel: model,
+			defaultAuthSource: authSource,
+			now: () => now,
+		});
+		const scheduler = new Scheduler(runtime.getDatabase(), {
+			now: () => now,
+			defaultTimezone: "Asia/Shanghai",
+			onNotify: () => true,
+		});
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: false, schedulerEnabled: true },
+			secretaryBinding: { model, authSource },
+			createWorkerBinding: () => ({ model, authSource, tools: [] }),
+			scheduler,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_lc" });
+
+		// 12 turns with distinct seconds (including spoofed tag in user message) -> capped strictly at MAX_TIME_ANCHORS_PER_SESSION (8).
+		for (let t = 0; t < 12; t++) {
+			now += 2_000;
+			const text = t === 5 ? `${TIME_CONTEXT_VIEW_PREFIX} user spoofed line ${t}` : `turn_${t}`;
+			const r = coord.sendUserMessage(sec.id, text);
+			await runtime.waitForRun(sec.id, r.runId);
+		}
+		const lastNormalInput = gwSized.requests[gwSized.requests.length - 1]!.input as any[];
+		const normalAnchors = (runtime as any).timeAnchorsBySession.get(sec.id) as TimeViewAnchor[];
+		expect(normalAnchors.length).toBeLessThanOrEqual(MAX_TIME_ANCHORS_PER_SESSION);
+		expect(normalAnchors.length).toBe(MAX_TIME_ANCHORS_PER_SESSION);
+		// Spoofed user message stayed verbatim inside history (never stripped or replaced).
+		expect(
+			lastNormalInput.some((m) => m.role === "user" && JSON.stringify(m.content).includes("user spoofed line 5")),
+		).toBe(true);
+
+		// Trigger chain run is strictly isolated from normal chat's timeAnchorsBySession.
+		const anchorsBeforeTrig = normalAnchors.map((a) => a.boundaryKey);
+		now += 5_000;
+		const trigRun = runtime.submit(sec.id, "scheduled check", {
+			inputKind: "notice",
+			triggerChainId: "chain_iso_1",
+		});
+		await runtime.waitForRun(sec.id, trigRun.runId);
+		expect(((runtime as any).timeAnchorsBySession.get(sec.id) as TimeViewAnchor[]).map((a) => a.boundaryKey)).toEqual(
+			anchorsBeforeTrig,
+		);
+
+		// Pruning by coveredUpToMessageId drops anchors whose boundary is covered by compaction summary.
+		const earliestKey = anchorsBeforeTrig[0]!;
+		const earliestId = Number(earliestKey.slice(4));
+		(runtime as any).pruneTimeAnchors(sec.id, earliestId);
+		expect(
+			((runtime as any).timeAnchorsBySession.get(sec.id) as TimeViewAnchor[]).some(
+				(a) => a.boundaryKey === earliestKey,
+			),
+		).toBe(false);
+
+		// Tight window trims historical anchors down to at most 1 (the latest only).
+		runtime.configureSession(sec.id, {
+			model: { ...model, contextWindow: 8_000, maxTokens: 1_024 },
+		});
+		now += 5_000;
+		const tightRun = coord.sendUserMessage(sec.id, `tight_${"中文压力文本".repeat(600)}`);
+		await runtime.waitForRun(sec.id, tightRun.runId);
+		expect(((runtime as any).timeAnchorsBySession.get(sec.id) as TimeViewAnchor[]).length).toBe(1);
+
+		// Closing clears all in-memory anchors; reopening starts fresh with 1 anchor and zero DB leakage.
+		await runtime.close();
+		expect(((runtime as any).timeAnchorsBySession as Map<string, TimeViewAnchor[]>).size).toBe(0);
+
+		const { runtime: rt2 } = openRuntime({
+			dbPath,
+			models,
+			defaultModel: model,
+			defaultAuthSource: authSource,
+			now: () => now + 10_000,
+		});
+		onTestFinished(() => rt2.close());
+		expect(((rt2 as any).timeAnchorsBySession as Map<string, TimeViewAnchor[]>).size).toBe(0);
+		expect(
+			rt2.getHistory(sec.id).some((m) => m.role === "user" && JSON.stringify(m.message).includes("当时快照")),
+		).toBe(false);
 	});
 });

@@ -33,6 +33,13 @@ import type { RuntimeEventType } from "./types.ts";
 export const DEFAULT_MAX_COMPACTION_CALLS_PER_RUN = 2;
 export const DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS = 1_024;
 export const MIN_COMPACTION_OUTPUT_TOKENS = 256;
+export const MAX_TIME_ANCHORS_PER_SESSION = 8;
+
+export interface TimeViewAnchor {
+	/** Canonical persisted message ref (`msg:<id>`) of the boundary immediately after this snapshot. */
+	boundaryKey: string;
+	msg: AgentMessage;
+}
 
 export interface ContextHookDeps {
 	agent: Agent;
@@ -47,6 +54,12 @@ export interface ContextHookDeps {
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	/** Optional session-scoped monotonic set of already-folded refs/ids to prevent cross-run fold<->unfold churn. */
 	priorFoldedIds?: Set<string>;
+	/**
+	 * Optional session-scoped bounded list of already-emitted `CURRENT_TIME_VIEW` anchors
+	 * (pure in-memory, never persisted to SQLite or fed into compaction/summaries).
+	 * Keeps prior emitted anchors in place so new boundaries do not rewrite earlier history prefixes.
+	 */
+	timeViewAnchors?: TimeViewAnchor[];
 	getInjectedViewMessages?: () => readonly AgentMessage[];
 	projectMessageForView?: (
 		message: AgentMessage,
@@ -106,6 +119,46 @@ export function insertAfterSystem(
 	const out = messages.slice();
 	const idx = out[0]?.role === "system" ? 1 : 0;
 	out.splice(idx, 0, ...viewMessages);
+	return out;
+}
+
+/**
+ * Insert prefix ephemeral views after leading `system`, previously emitted time observation
+ * anchors right before their persisted boundary messages (`msg:<id>`), and any unanchored
+ * live time view before the latest trusted boundary (falling back to `insertAfterSystem`).
+ * Never parses message body text to match or remove real user messages.
+ */
+export function insertEphemeralViewsWithAnchors(
+	messages: readonly AgentMessage[],
+	prefixViews: readonly AgentMessage[],
+	anchors: readonly TimeViewAnchor[],
+	liveFallback: readonly AgentMessage[],
+	resolveRef: (message: AgentMessage) => ToolResultRefInfo | undefined,
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
+): AgentMessage[] {
+	const withPrefix = prefixViews.length > 0 ? insertAfterSystem(messages, prefixViews) : messages.slice();
+	let out: AgentMessage[];
+	if (anchors.length > 0) {
+		const anchorByKey = new Map<string, AgentMessage>();
+		for (const a of anchors) anchorByKey.set(a.boundaryKey, a.msg);
+		out = [];
+		for (const msg of withPrefix) {
+			const ref = resolveRef(msg)?.ref;
+			const anchored = ref ? anchorByKey.get(ref) : undefined;
+			if (anchored) out.push(anchored);
+			out.push(msg);
+		}
+	} else {
+		out = withPrefix;
+	}
+	if (liveFallback.length > 0) {
+		const boundaryIdx = findLastTrustedBoundaryIndex(out, resolveMessageSource);
+		if (boundaryIdx >= 0) {
+			out.splice(boundaryIdx, 0, ...liveFallback);
+		} else {
+			return insertAfterSystem(out, liveFallback);
+		}
+	}
 	return out;
 }
 
@@ -327,6 +380,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastSentMessages: AgentMessage[] = [];
 	let lastAnchorFp: AnchorFingerprint | undefined;
 	const priorFoldedIds = deps.priorFoldedIds ?? new Set<string>();
+	const timeViewAnchors = deps.timeViewAnchors ?? [];
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
 	const projectSlice = (
@@ -377,6 +431,63 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		return "none";
 	};
 
+	const syncTimeViewAnchors = (
+		projected: readonly AgentMessage[],
+		rawTimeViews: readonly AgentMessage[],
+		finalRefFn: (m: AgentMessage) => ToolResultRefInfo | undefined,
+		finalSourceFn: (m: AgentMessage) => MessageSourceInfo | undefined,
+		keepOnlyLatest: boolean,
+	): { anchors: TimeViewAnchor[]; liveFallback: AgentMessage[] } => {
+		if (rawTimeViews.length !== 1) {
+			return { anchors: [], liveFallback: rawTimeViews.slice() };
+		}
+		const liveMsg = rawTimeViews[0]!;
+		const liveText = extractMessageText(liveMsg);
+		const visibleKeys = new Set<string>();
+		for (const msg of projected) {
+			const ref = finalRefFn(msg)?.ref;
+			if (ref) visibleKeys.add(ref);
+		}
+		// Prune anchors whose boundary message is no longer visible (e.g. after compaction).
+		for (let i = timeViewAnchors.length - 1; i >= 0; i--) {
+			if (!visibleKeys.has(timeViewAnchors[i]!.boundaryKey)) {
+				timeViewAnchors.splice(i, 1);
+			}
+		}
+		const bIdx = findLastTrustedBoundaryIndex(projected, finalSourceFn);
+		if (bIdx < 0) {
+			return { anchors: [], liveFallback: [liveMsg] };
+		}
+		const bRef = finalRefFn(projected[bIdx]!)?.ref;
+		if (!bRef) {
+			// Unpersisted in-flight boundary: keep existing persisted anchors (unless tight) + emit live view here.
+			const kept = keepOnlyLatest ? [] : timeViewAnchors.slice();
+			return { anchors: kept, liveFallback: [liveMsg] };
+		}
+		const lastAnchor = timeViewAnchors[timeViewAnchors.length - 1];
+		if (lastAnchor && extractMessageText(lastAnchor.msg) === liveText) {
+			// Same exact second & timezone and previous anchor is still visible: reuse in place (zero rewrite/dup).
+			if (keepOnlyLatest && timeViewAnchors.length > 1) {
+				timeViewAnchors.splice(0, timeViewAnchors.length - 1);
+			}
+			return { anchors: timeViewAnchors.slice(), liveFallback: [] };
+		}
+		if (lastAnchor && lastAnchor.boundaryKey === bRef) {
+			// Same boundary with changed clock/timezone (e.g. +38s tool wait): update in place for live accuracy.
+			lastAnchor.msg = liveMsg;
+		} else {
+			// New boundary with changed clock/timezone (or non-monotonic/tz switch): preserve prior anchor, append new.
+			const dupIdx = timeViewAnchors.findIndex((a) => a.boundaryKey === bRef);
+			if (dupIdx >= 0) timeViewAnchors.splice(dupIdx, 1);
+			timeViewAnchors.push({ boundaryKey: bRef, msg: liveMsg });
+		}
+		const maxKeep = keepOnlyLatest ? 1 : MAX_TIME_ANCHORS_PER_SESSION;
+		if (timeViewAnchors.length > maxKeep) {
+			timeViewAnchors.splice(0, timeViewAnchors.length - maxKeep);
+		}
+		return { anchors: timeViewAnchors.slice(), liveFallback: [] };
+	};
+
 	const renderView = (
 		rawMessages: readonly AgentMessage[],
 		pressureOverride?: "pressure" | "tight",
@@ -400,53 +511,77 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
 		const { prefixViews, timeViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		const viewMsgs = [...prefixViews, ...timeViews];
-		for (const vm of viewMsgs) {
-			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
-		}
-		const withView =
-			prefixViews.length > 0 || timeViews.length > 0
-				? insertEphemeralViews(projected, prefixViews, timeViews, finalSourceFn)
-				: projected;
-		const messagesHaveSystemLead = withView[0]?.role === "system";
-		const messagesHaveToolsInSystem = withView.some(
-			(m) => m.role === "system" && Array.isArray(m.toolsAdded) && m.toolsAdded.length > 0,
-		);
-		const overhead = computeOverheadBudget({
-			systemPrompt: agent.state.systemPrompt,
-			tools: agent.state.tools,
-			messagesHaveSystemLead,
-			messagesHaveToolsInSystem,
-		});
-		const viewHash = viewMsgs.length > 0 ? computeContentHash(JSON.stringify(viewMsgs)) : "empty";
-		const toolsHash =
-			agent.state.tools && agent.state.tools.length > 0
-				? computeContentHash(
-						JSON.stringify(agent.state.tools.map((t) => ({ name: t.name, parameters: t.parameters ?? {} }))),
-					)
-				: "empty";
-		const currentFp: AnchorFingerprint = {
-			summaryRev: summary?.revision ?? 0,
-			summaryCoveredUpTo: summary?.coveredUpToMessageId ?? 0,
-			viewHash,
-			toolsHash,
-			projectedChanged,
+		const runWithAnchors = (keepOnlyLatest: boolean) => {
+			const synced = syncTimeViewAnchors(projected, timeViews, finalRefFn, finalSourceFn, keepOnlyLatest);
+			const viewMsgs = [...prefixViews, ...synced.anchors.map((a) => a.msg), ...synced.liveFallback];
+			for (const vm of viewMsgs) {
+				ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
+			}
+			const withView =
+				prefixViews.length > 0 || synced.anchors.length > 0 || synced.liveFallback.length > 0
+					? insertEphemeralViewsWithAnchors(
+							projected,
+							prefixViews,
+							synced.anchors,
+							synced.liveFallback,
+							finalRefFn,
+							finalSourceFn,
+						)
+					: projected;
+			const messagesHaveSystemLead = withView[0]?.role === "system";
+			const messagesHaveToolsInSystem = withView.some(
+				(m) => m.role === "system" && Array.isArray(m.toolsAdded) && m.toolsAdded.length > 0,
+			);
+			const overhead = computeOverheadBudget({
+				systemPrompt: agent.state.systemPrompt,
+				tools: agent.state.tools,
+				messagesHaveSystemLead,
+				messagesHaveToolsInSystem,
+			});
+			const viewHash = viewMsgs.length > 0 ? computeContentHash(JSON.stringify(viewMsgs)) : "empty";
+			const toolsHash =
+				agent.state.tools && agent.state.tools.length > 0
+					? computeContentHash(
+							JSON.stringify(agent.state.tools.map((t) => ({ name: t.name, parameters: t.parameters ?? {} }))),
+						)
+					: "empty";
+			const currentFp: AnchorFingerprint = {
+				summaryRev: summary?.revision ?? 0,
+				summaryCoveredUpTo: summary?.coveredUpToMessageId ?? 0,
+				viewHash,
+				toolsHash,
+				projectedChanged,
+			};
+			const prefixInvalidationReason = computeInvalidationReason(currentFp);
+			const result = contextStrategy.transform({
+				sessionId: deps.sessionId,
+				role: deps.role,
+				messages: withView,
+				model: modelBudgetInfo,
+				pressureOverride,
+				priorFoldedIds,
+				canRecall,
+				overhead,
+				prefixInvalidationReason,
+				resolveMessageSource: finalSourceFn,
+				resolveToolResultRef: finalRefFn,
+			});
+			return { result, currentFp, anchorCount: synced.anchors.length };
 		};
-		const prefixInvalidationReason = computeInvalidationReason(currentFp);
 
-		const result = contextStrategy.transform({
-			sessionId: deps.sessionId,
-			role: deps.role,
-			messages: withView,
-			model: modelBudgetInfo,
-			pressureOverride,
-			priorFoldedIds,
-			canRecall,
-			overhead,
-			prefixInvalidationReason,
-			resolveMessageSource: finalSourceFn,
-			resolveToolResultRef: finalRefFn,
-		});
+		let pass = runWithAnchors(pressureOverride === "pressure" || pressureOverride === "tight");
+		if (
+			!pressureOverride &&
+			pass.anchorCount > 1 &&
+			(pass.result.budget?.overBudget ||
+				pass.result.budget?.level === "pressure" ||
+				pass.result.budget?.level === "tight" ||
+				pass.result.budget?.level === "over_budget_irreducible")
+		) {
+			// Under budget pressure, trim older historical time snapshots down to the latest anchor only.
+			pass = runWithAnchors(true);
+		}
+		const { result, currentFp } = pass;
 		for (const id of result.newlyFoldedIds ?? []) {
 			priorFoldedIds.add(id);
 		}

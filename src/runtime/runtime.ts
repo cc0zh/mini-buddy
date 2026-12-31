@@ -20,7 +20,7 @@ import {
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
-import { attachContextHooks, attachViewOnlyContextHook } from "./context-hook.ts";
+import { attachContextHooks, attachViewOnlyContextHook, type TimeViewAnchor } from "./context-hook.ts";
 import { createPlanUpdateTool, formatExecutionPlanView, PLAN_UPDATE_TOOL_NAME } from "./execution-plan.ts";
 import {
 	buildToolResultRecallView,
@@ -265,6 +265,7 @@ export class Runtime {
 	private readonly activeBySession = new Map<string, ActiveRunContext>();
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
 	private readonly foldedRefsBySession = new Map<string, Set<string>>();
+	private readonly timeAnchorsBySession = new Map<string, TimeViewAnchor[]>();
 	private readonly maxTrackedFoldedSessions = 256;
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
@@ -1299,6 +1300,20 @@ export class Runtime {
 		}
 		if (refs.size === 0) {
 			this.foldedRefsBySession.delete(sessionId);
+		}
+	}
+
+	private pruneTimeAnchors(sessionId: string, coveredUpToMessageId: number): void {
+		const anchors = this.timeAnchorsBySession.get(sessionId);
+		if (!anchors) return;
+		for (let i = anchors.length - 1; i >= 0; i--) {
+			const match = /^msg:([1-9]\d*)$/.exec(anchors[i]!.boundaryKey);
+			if (match && Number(match[1]) <= coveredUpToMessageId) {
+				anchors.splice(i, 1);
+			}
+		}
+		if (anchors.length === 0) {
+			this.timeAnchorsBySession.delete(sessionId);
 		}
 	}
 
@@ -2469,6 +2484,7 @@ export class Runtime {
 		}
 		this.streamStates.clear();
 		this.foldedRefsBySession.clear();
+		this.timeAnchorsBySession.clear();
 
 		const inFlightRuns = Array.from(this.activeByRun.values());
 		for (const ctx of inFlightRuns) {
@@ -3287,10 +3303,12 @@ export class Runtime {
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
 		if (contextStrategy) {
 			let sessionFoldedRefs: Set<string> | undefined;
+			let sessionTimeAnchors: TimeViewAnchor[] | undefined;
 			if (run.triggerChainId === undefined) {
 				const existingSummary = this.store.getSessionSummary(ctx.sessionId);
 				if (existingSummary) {
 					this.pruneFoldedRefs(ctx.sessionId, existingSummary.coveredUpToMessageId);
+					this.pruneTimeAnchors(ctx.sessionId, existingSummary.coveredUpToMessageId);
 				}
 				sessionFoldedRefs = this.foldedRefsBySession.get(ctx.sessionId);
 				if (!sessionFoldedRefs) {
@@ -3300,6 +3318,15 @@ export class Runtime {
 					}
 					sessionFoldedRefs = new Set<string>();
 					this.foldedRefsBySession.set(ctx.sessionId, sessionFoldedRefs);
+				}
+				sessionTimeAnchors = this.timeAnchorsBySession.get(ctx.sessionId);
+				if (!sessionTimeAnchors) {
+					if (this.timeAnchorsBySession.size >= this.maxTrackedFoldedSessions) {
+						const oldestKey = this.timeAnchorsBySession.keys().next().value;
+						if (oldestKey !== undefined) this.timeAnchorsBySession.delete(oldestKey);
+					}
+					sessionTimeAnchors = [];
+					this.timeAnchorsBySession.set(ctx.sessionId, sessionTimeAnchors);
 				}
 			}
 			attachContextHooks({
@@ -3316,6 +3343,7 @@ export class Runtime {
 				resolveRef: (msg) => refByMessageObj.get(msg),
 				resolveMessageSource: (msg) => sourceByMessageObj.get(msg),
 				priorFoldedIds: sessionFoldedRefs,
+				timeViewAnchors: sessionTimeAnchors,
 				getInjectedViewMessages: combinedViewProvider,
 				projectMessageForView: viewProjector,
 				// Keep scheduled trigger chains strictly isolated from the normal user session summary.
@@ -3341,6 +3369,7 @@ export class Runtime {
 							typeof payload.coveredUpToMessageId === "number" ? payload.coveredUpToMessageId : undefined;
 						if (covered !== undefined && run.triggerChainId === undefined) {
 							this.pruneFoldedRefs(ctx.sessionId, covered);
+							this.pruneTimeAnchors(ctx.sessionId, covered);
 						}
 					}
 					this.emit(ctx.sessionId, type, payload, ctx.runId);
