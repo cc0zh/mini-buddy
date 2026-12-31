@@ -12,22 +12,25 @@ export interface TextMetrics {
 	piAiEstTokens: number;
 }
 
-export type MessageProvenanceKind =
-	| "system_prompt"
-	| "user_input"
-	| "system_notice"
-	| "ephemeral_view"
-	| "context_summary"
+/**
+ * Authoritative message source recorded at trusted host/runtime boundaries.
+ * Program logic never infers authority or origin by regex-parsing message text.
+ */
+export type MessageSourceKind =
+	| "system"
+	| "user"
+	| "steer"
+	| "notice"
+	| "scheduled"
 	| "assistant"
 	| "tool_result"
-	| "tool_result_untrusted";
+	| "tool_result_untrusted"
+	| "context_summary"
+	| "ephemeral_view"
+	| "unknown";
 
-/**
- * Optional explicit message source metadata that callers (such as Runtime)
- * can provide so provenance classification never relies solely on framing headers.
- */
 export interface MessageSourceInfo {
-	kind?: "user" | "notice";
+	sourceKind: MessageSourceKind;
 	ref?: ToolResultRefInfo;
 }
 
@@ -54,8 +57,8 @@ export interface ContextFoldPolicy {
 	keepRecentToolTurns?: number;
 	/**
 	 * Number of most recent `history_read` tool results kept verbatim
-	 * (in addition to `keepRecentToolTurns`) so recalled content is never
-	 * folded before the model finishes using it. Defaults to `4`.
+	 * (in addition to `keepRecentToolTurns`) under normal/pressure tiers so recalled
+	 * content is never folded before the model finishes using it. Defaults to `4`.
 	 */
 	keepRecentHistoryReads?: number;
 	/** Only fold read-only tool results strictly longer than this character count. Defaults to `4_000`. */
@@ -74,9 +77,9 @@ export type ContextStage = "initial" | "exploring" | "recalling" | "pressure" | 
 export type SelectionAction = "keep_verbatim" | "fold_excerpt" | "fold_stub";
 
 export type SelectionReason =
+	| "prior_folded"
 	| "recent_turn"
 	| "recent_recall"
-	| "sticky_reused"
 	| "protected_error_or_signal"
 	| "protected_write_or_non_eligible"
 	| "unpaired"
@@ -85,6 +88,7 @@ export type SelectionReason =
 	| "retained_worker_file"
 	| "budget_pressure"
 	| "budget_tight"
+	| "recall_budget_pressure"
 	| "superseded_snapshot"
 	| "aged_out"
 	| "secretary_live_snapshot";
@@ -139,16 +143,20 @@ export interface ContextBudgetReport {
 	outputReserveTokens: number;
 	safetyMarginTokens: number;
 	maxInputTokens: number;
+	/** Low-watermark target used by high/low hysteresis folding (stops clearing once <= lowWaterTokens). */
+	lowWaterTokens: number;
 	estimatedInputTokens: number;
 	estimateSource: "usage_anchored" | "local_estimate";
 	/** Real non-error assistant prefix usage (input + cacheRead + cacheWrite), ONLY when prefix is unmodified. */
 	anchoredUsageTokens?: number;
 	/** Why provider usage anchor was skipped/invalidated, when `estimateSource === "local_estimate"`. */
 	usageAnchorInvalidatedReason?: UsageAnchorInvalidationReason;
-	/** Conservative local token estimate (accounts for CJK, dense JSON punctuation, overhead). */
+	/** Calibrated local token estimate (accounts for CJK, dense JSON punctuation, overhead). */
 	conservativeEstimateTokens?: number;
 	/** Request overhead tokens outside `messages` (tool schemas + out-of-band system prompt). */
 	systemAndToolsTokens?: number;
+	/** True when even most-recent `history_read` results had to be folded to fit tight window. */
+	irreducibleRecallGap?: boolean;
 	cjkChars?: number;
 	densePunctChars?: number;
 	totalChars: number;
@@ -166,13 +174,18 @@ export interface ContextTransformInput {
 	/** Force a tighter deterministic folding tier (used for one controlled overflow retry). */
 	pressureOverride?: "pressure" | "tight";
 	/**
+	 * Monotonic set of `toolCallId`s already folded earlier in the current Run.
+	 * Items in this set remain folded for the rest of the Run to avoid fold <-> unfold churn.
+	 */
+	priorFoldedIds?: ReadonlySet<string>;
+	/**
 	 * Resolve a persisted canonical reference for a `toolResult` message.
 	 * Fail-safe: when `undefined` is returned, the result MUST NOT be folded.
 	 */
 	resolveToolResultRef: (message: AgentMessage) => ToolResultRefInfo | undefined;
 	/**
-	 * Optional explicit source metadata (e.g. `inputKind: "user" | "notice"` from Runtime).
-	 * When omitted, structural envelope detection is used as fallback.
+	 * Resolve authoritative host-recorded source kind (`user`, `steer`, `notice`, `scheduled`,
+	 * `context_summary`, `ephemeral_view`, etc.). Program logic never falls back to body-text regex.
 	 */
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	/** Out-of-band request overhead (tool schemas and system prompt not inside `messages`). */
@@ -191,6 +204,7 @@ export interface ContextTransformInput {
 export interface ContextTransformStats {
 	foldedCount: number;
 	excerptedCount?: number;
+	recallFoldedUnderPressureCount?: number;
 	protectedCount: number;
 	missingRefCount: number;
 	legacyTruncatedJsonCount: number;
@@ -206,6 +220,8 @@ export interface ContextTransformResult {
 	budget?: ContextBudgetReport;
 	stage?: ContextStage;
 	decisions?: SelectionDecision[];
+	/** Canonical refs (`msg:<id>`) or `toolCallId`s folded on this pass (to keep monotonic in-run). */
+	newlyFoldedIds?: string[];
 }
 
 /**

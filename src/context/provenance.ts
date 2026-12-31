@@ -1,18 +1,22 @@
 import type { AgentMessage } from "../engine/index.ts";
-import type { MessageProvenanceKind } from "./types.ts";
-
-/**
- * Anchored runtime envelope headers emitted by mini-buddy itself.
- * Zero business keywords: strictly matches structural framing headers.
- */
-const SYSTEM_EVENT_HEADER_RE = /^\[SYSTEM_EVENT · [A-Z0-9_]+ · NOT_USER_INSTRUCTION\](?:\r?\n|$)/;
-const PERSONAL_MEMORY_VIEW_RE = /^\[PERSONAL_MEMORY_VIEW · /;
-const CONTEXT_SUMMARY_HEADER_RE = /^\[CONTEXT_SUMMARY rev=\d+ coveredUpTo=/;
+import type { MessageSourceInfo, MessageSourceKind } from "./types.ts";
 
 export interface OutlineAnchor {
 	/** 0-based Unicode code-point offset matching `history_read(offset=...)`. */
 	offset: number;
 	label: string;
+}
+
+export interface StructuralOutlineResult {
+	totalCodePoints: number;
+	totalLines: number;
+	/**
+	 * True only when the text contains genuine structural landmarks (Markdown headings,
+	 * top-level JSON keys, or distinct bracketed section headers). Never fabricated via
+	 * equidistant line sampling on plain prose.
+	 */
+	hasUsefulStructure: boolean;
+	anchors: OutlineAnchor[];
 }
 
 export function extractMessageText(message: { content?: unknown }): string {
@@ -30,32 +34,17 @@ export function extractMessageText(message: { content?: unknown }): string {
 		.join("\n");
 }
 
-export function isSystemNoticeText(text: string): boolean {
-	return SYSTEM_EVENT_HEADER_RE.test(text.trimStart());
-}
-
-export function isEphemeralViewText(text: string): boolean {
-	return PERSONAL_MEMORY_VIEW_RE.test(text.trimStart());
-}
-
-export function isSummaryText(text: string): boolean {
-	return CONTEXT_SUMMARY_HEADER_RE.test(text.trimStart());
-}
-
 /**
- * Classify message provenance using:
- * 1. Message role (`system`, `assistant`, `toolResult`, `user`).
- * 2. Explicit caller-provided `sourceKind` (`"user" | "notice"`) when available.
- * 3. Anchored runtime framing headers for `role="user"` envelopes (since Pi's wire
- *    protocol carries notices, ephemeral views, and summaries as `role="user"`).
+ * Resolve the authoritative source kind of a message strictly from:
+ * 1. Explicit host-recorded metadata (`sourceInfo.sourceKind`), when supplied.
+ * 2. Structural `message.role` (and `tool_result` trust metadata).
  *
- * Summaries and notices never gain user authority or permission escalation.
+ * NEVER parses message body text or framing headers for authority or provenance.
+ * A `role="user"` message without explicit host metadata is classified as `"unknown"`.
  */
-export function classifyMessageProvenance(
-	msg: AgentMessage,
-	explicitSourceKind?: "user" | "notice",
-): MessageProvenanceKind {
-	if (msg.role === "system") return "system_prompt";
+export function resolveAuthoritativeSourceKind(msg: AgentMessage, sourceInfo?: MessageSourceInfo): MessageSourceKind {
+	if (sourceInfo?.sourceKind) return sourceInfo.sourceKind;
+	if (msg.role === "system") return "system";
 	if (msg.role === "assistant") return "assistant";
 	if (msg.role === "toolResult") {
 		const det =
@@ -71,25 +60,25 @@ export function classifyMessageProvenance(
 		}
 		return "tool_result";
 	}
-	const text = extractMessageText(msg);
-	if (isSummaryText(text)) return "context_summary";
-	if (isEphemeralViewText(text)) return "ephemeral_view";
-	if (explicitSourceKind === "notice" || isSystemNoticeText(text)) return "system_notice";
-	return "user_input";
+	return "unknown";
 }
 
-export function isGenuineUserMessage(msg: AgentMessage, explicitSourceKind?: "user" | "notice"): boolean {
-	return classifyMessageProvenance(msg, explicitSourceKind) === "user_input";
+export function isGenuineUserSourceKind(kind: MessageSourceKind): boolean {
+	return kind === "user" || kind === "steer";
 }
 
-export function formatProvenanceLabel(kind: MessageProvenanceKind): string {
+export function formatSourceLabel(kind: MessageSourceKind): string {
 	switch (kind) {
-		case "system_prompt":
+		case "system":
 			return "system";
-		case "user_input":
+		case "user":
 			return "user";
-		case "system_notice":
+		case "steer":
+			return "user_steer";
+		case "notice":
 			return "system_notice:NOT_USER_INSTRUCTION";
+		case "scheduled":
+			return "scheduled_run:NOT_USER_INSTRUCTION";
 		case "ephemeral_view":
 			return "ephemeral_view:NON_AUTHORITATIVE";
 		case "context_summary":
@@ -100,13 +89,14 @@ export function formatProvenanceLabel(kind: MessageProvenanceKind): string {
 			return "tool_untrusted";
 		case "tool_result":
 			return "tool_result";
+		case "unknown":
+			return "unknown_origin";
 	}
 }
 
 /**
  * Produce a code-point-safe excerpt keeping BOTH head and tail when text exceeds `maxChars`.
- * Corrections, constraints, or final conclusions placed at the end of a long message
- * remain visible instead of being blindly sliced off.
+ * Constraints or corrections placed at the end of a long message remain visible.
  */
 export function buildExcerptWithEdges(
 	rawText: string,
@@ -142,18 +132,11 @@ function compactLabel(line: string, maxLen = 64): string {
 }
 
 /**
- * Extract deterministic structural anchors (headings, bracketed headers, numbered items,
- * or top-level JSON keys) with exact Unicode code-point offsets matching `history_read`.
- * Purely structural — zero business keywords.
+ * Extract ONLY genuine structural landmarks (top-level JSON keys, Markdown headings,
+ * or distinct bracketed section headers) with exact Unicode code-point offsets matching
+ * `history_read`. Never fabricates equidistant pseudo-outline entries on plain prose.
  */
-export function buildStructuralOutline(
-	text: string,
-	maxAnchors = 10,
-): {
-	totalCodePoints: number;
-	totalLines: number;
-	anchors: OutlineAnchor[];
-} {
+export function buildStructuralOutline(text: string, maxAnchors = 10): StructuralOutlineResult {
 	const safeMax = Math.max(1, Math.min(30, Math.floor(maxAnchors)));
 	const totalLines = text.length === 0 ? 0 : text.split("\n").length;
 	const totalCodePoints = Array.from(text).length;
@@ -173,62 +156,58 @@ export function buildStructuralOutline(
 			const parsed: unknown = JSON.parse(text);
 			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 				const keys = Object.keys(parsed as Record<string, unknown>);
-				for (const key of keys) {
-					if (anchors.length >= safeMax) break;
-					const needle = JSON.stringify(key);
-					const idx = text.indexOf(needle);
-					if (idx >= 0) {
-						const cpOffset = Array.from(text.slice(0, idx)).length;
-						add(cpOffset, `key:${key}`);
+				if (keys.length >= 2) {
+					for (const key of keys) {
+						if (anchors.length >= safeMax) break;
+						const needle = JSON.stringify(key);
+						const idx = text.indexOf(needle);
+						if (idx >= 0) {
+							const cpOffset = Array.from(text.slice(0, idx)).length;
+							add(cpOffset, `key:${key}`);
+						}
 					}
-				}
-				if (anchors.length > 0) {
-					return { totalCodePoints, totalLines, anchors };
+					if (anchors.length >= 2) {
+						return { totalCodePoints, totalLines, hasUsefulStructure: true, anchors };
+					}
+					anchors.length = 0;
 				}
 			}
 		} catch {
-			// Fall through to line-based outline for truncated/non-strict JSON.
+			// Fall through to heading scan.
 		}
 	}
 
 	const lines = text.split("\n");
 	let cpCursor = 0;
-	let lastAddedOffset = -1;
-	const minSpacing = Math.max(120, Math.floor(totalCodePoints / Math.max(1, safeMax * 2)));
+	const seenHeaderTags = new Set<string>();
+	const headingAnchors: OutlineAnchor[] = [];
+	const tagAnchors: OutlineAnchor[] = [];
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
 		const t = line.trim();
-		const isFirst = i === 0 && t.length > 0;
-		const isHeading = /^#{1,4}\s+\S/.test(t);
-		const isHeaderTag = /^\[[a-zA-Z0-9_.: -]{2,40}\]/.test(t);
-		const isSectionNum = /^(?:\d+[.)、]|[-*]\s+\S)/.test(t) && t.length <= 120;
-		const isSpacedBreak = t.length > 0 && cpCursor - lastAddedOffset >= Math.max(400, minSpacing * 2);
-
-		if (
-			isFirst ||
-			isHeading ||
-			isHeaderTag ||
-			(isSectionNum && cpCursor - lastAddedOffset >= minSpacing) ||
-			isSpacedBreak
-		) {
-			add(cpCursor, `L${i + 1}: ${t}`);
-			lastAddedOffset = cpCursor;
-			if (anchors.length >= safeMax) break;
+		if (/^#{1,4}\s+\S/.test(t) && headingAnchors.length < safeMax) {
+			headingAnchors.push({ offset: cpCursor, label: compactLabel(`L${i + 1}: ${t}`, 64) });
+		} else {
+			const tagMatch = /^(\[[a-zA-Z0-9_.: -]{2,32}\])/.exec(t);
+			if (tagMatch && !seenHeaderTags.has(tagMatch[1]!) && tagAnchors.length < safeMax) {
+				// Skip the synthetic `[file_read]` header prefix on line 0 when counting distinct sections.
+				if (!(i === 0 && tagMatch[1] === "[file_read]")) {
+					seenHeaderTags.add(tagMatch[1]!);
+					tagAnchors.push({ offset: cpCursor, label: compactLabel(`L${i + 1}: ${t}`, 64) });
+				}
+			}
 		}
 		cpCursor += Array.from(line).length + (i < lines.length - 1 ? 1 : 0);
 	}
 
-	if (totalCodePoints > 0 && anchors.length < safeMax) {
-		const tailLineIdx = lines.length - 1;
-		const tailLine = lines[tailLineIdx]?.trim() ?? "";
-		if (tailLine) {
-			const tailOffset = Math.max(0, totalCodePoints - Array.from(lines[tailLineIdx]!).length);
-			if (tailOffset > lastAddedOffset + 20) {
-				add(tailOffset, `L${tailLineIdx + 1} (tail): ${tailLine}`);
-			}
-		}
-	}
+	const chosen = headingAnchors.length >= 2 ? headingAnchors : tagAnchors.length >= 2 ? tagAnchors : [];
+	for (const a of chosen) add(a.offset, a.label);
 
-	return { totalCodePoints, totalLines, anchors };
+	return {
+		totalCodePoints,
+		totalLines,
+		hasUsefulStructure: anchors.length >= 2,
+		anchors,
+	};
 }

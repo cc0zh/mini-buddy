@@ -12,11 +12,11 @@ import type {
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_OUTPUT_RESERVE_TOKENS = 4_096;
+/** High-watermark trigger ratio: escalate folding tier only when estimated input exceeds this share. */
 export const PRESSURE_TRIGGER_RATIO = 0.85;
+/** Low-watermark target ratio: once triggered, stop folding oldest items once <= this share. */
+export const LOW_WATER_RATIO = 0.65;
 
-/**
- * Per-message protocol framing estimate (role markers, separators).
- */
 const MESSAGE_FRAMING_TOKENS = 4;
 
 // CJK Unified Ideographs + Extensions + Hiragana/Katakana + Hangul + fullwidth forms.
@@ -46,12 +46,12 @@ export interface ConservativeTokenDetail {
 }
 
 /**
- * Evidence-based conservative local token estimator for mixed CJK, English, and dense JSON.
- * No external tokenizer dependency, single deterministic formula:
- * - CJK / fullwidth chars: ~0.85 tok/char (Han BPE is typically 0.6–1.0 tok/char vs pi-ai's 0.28).
- * - Dense structural punctuation (JSON keys/escapes): ~0.5 tok/char.
+ * Calibrated local token estimator for mixed CJK, English, and dense JSON:
+ * - CJK / fullwidth chars: ~0.72 tok/char (closer to typical BPE 0.6–0.75 vs old utf8Bytes/3 = 1.0+ overshoot,
+ *   while still ~2.5× safer than pi-ai's optimistic chars/3.5).
+ * - Dense structural punctuation (JSON keys/escapes): ~0.45 tok/char.
  * - Remaining chars: ~0.3 tok/char.
- * - Never drops below `pi-ai`'s `estimateTextTokens(text)` or `Math.ceil(utf8Bytes / 3.2)` for CJK-heavy strings.
+ * - Never drops below `pi-ai`'s `estimateTextTokens(text)`.
  */
 export function estimateTextTokensDetailed(text: string): ConservativeTokenDetail {
 	if (text.length === 0) {
@@ -63,9 +63,8 @@ export function estimateTextTokensDetailed(text: string): ConservativeTokenDetai
 	const punctMatches = text.match(DENSE_PUNCT_RE);
 	const densePunctChars = punctMatches ? punctMatches.length : 0;
 	const otherChars = Math.max(0, m.chars - cjkChars - densePunctChars);
-	const weighted = Math.ceil(cjkChars * 0.85 + densePunctChars * 0.5 + otherChars * 0.3);
-	const utf8Floor = cjkChars > 0 ? Math.ceil(m.utf8Bytes / 3) : 0;
-	const tokens = Math.max(m.piAiEstTokens, weighted, utf8Floor);
+	const weighted = Math.ceil(cjkChars * 0.72 + densePunctChars * 0.45 + otherChars * 0.3);
+	const tokens = Math.max(m.piAiEstTokens, weighted);
 	return {
 		tokens,
 		piAiEstTokens: m.piAiEstTokens,
@@ -192,12 +191,11 @@ export function computeOverheadBudget(params: {
 /**
  * Compute an explainable request-level budget report distinguishing:
  * - actual `model.contextWindow` vs fallback `DEFAULT_CONTEXT_WINDOW`
- * - `outputReserveTokens` and `safetyMarginTokens`
+ * - `outputReserveTokens`, `safetyMarginTokens`, and `lowWaterTokens`
  * - out-of-band `systemPrompt` + `tools` schema overhead
  * - `usage_anchored` (real non-error assistant input usage ONLY when prefix is unmodified)
- *   vs `local_estimate` (conservative CJK + dense JSON aware estimate)
+ *   vs `local_estimate` (calibrated CJK + dense JSON aware estimate)
  * - exact reason when `usage_anchored` was invalidated
- * - exact UTF-8 bytes and UTF-16 chars (never equated with tokens)
  */
 export function estimateRequestBudget(
 	messages: readonly AgentMessage[],
@@ -209,6 +207,7 @@ export function estimateRequestBudget(
 		disableUsageAnchor?: boolean;
 		prefixInvalidationReason?: UsageAnchorInvalidationReason;
 		overhead?: ContextBudgetOverhead;
+		irreducibleRecallGap?: boolean;
 	},
 ): ContextBudgetReport {
 	const hasModelWindow =
@@ -220,6 +219,7 @@ export function estimateRequestBudget(
 			: Math.min(DEFAULT_OUTPUT_RESERVE_TOKENS, Math.max(1, Math.floor(contextWindow / 2)));
 	const safetyMarginTokens = Math.min(4_096, Math.max(512, Math.floor(contextWindow * 0.1)));
 	const maxInputTokens = Math.max(1, contextWindow - outputReserveTokens - safetyMarginTokens);
+	const lowWaterTokens = Math.max(1, Math.floor(maxInputTokens * LOW_WATER_RATIO));
 
 	const overheadChars = (options.overhead?.systemPromptChars ?? 0) + (options.overhead?.toolsChars ?? 0);
 	const overheadBytes = (options.overhead?.systemPromptUtf8Bytes ?? 0) + (options.overhead?.toolsUtf8Bytes ?? 0);
@@ -306,6 +306,7 @@ export function estimateRequestBudget(
 		outputReserveTokens,
 		safetyMarginTokens,
 		maxInputTokens,
+		lowWaterTokens,
 		estimatedInputTokens,
 		estimateSource,
 		...(anchoredUsageTokens !== undefined ? { anchoredUsageTokens } : {}),
@@ -314,6 +315,7 @@ export function estimateRequestBudget(
 			: {}),
 		conservativeEstimateTokens: localTokens,
 		...(overheadTokens > 0 ? { systemAndToolsTokens: overheadTokens } : {}),
+		...(options.irreducibleRecallGap ? { irreducibleRecallGap: true } : {}),
 		cjkChars,
 		densePunctChars,
 		totalChars,

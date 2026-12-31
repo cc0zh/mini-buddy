@@ -1,7 +1,7 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "../engine/index.ts";
-import { estimateMessageTokensConservative, estimateTextTokensConservative, measureTextMetrics } from "./budget.ts";
-import { buildExcerptWithEdges, buildStructuralOutline, extractMessageText } from "./provenance.ts";
+import { estimateMessageTokensConservative, estimateTextTokensConservative } from "./budget.ts";
+import { buildStructuralOutline, extractMessageText } from "./provenance.ts";
 import type { ContextStage, SelectionDecision, ToolResultRefInfo, ToolResultSourceMeta } from "./types.ts";
 
 export interface RecallSignal {
@@ -51,8 +51,6 @@ export function shouldProtectBySignal(toolMsg: ToolResultMessage, text: string):
 	}
 	if (det?.pending === true) return true;
 	if (PROTECTED_SIGNAL_RE.test(text.slice(0, 300))) return true;
-	// Protect session_read snapshots that contain live pending approvals/questions
-	// unless legacy-truncated (which is already incomplete on disk and must degrade cleanly).
 	if (toolMsg.toolName === "session_read") {
 		const parsed = tryParseJsonObject(text);
 		if (parsed && Array.isArray(parsed.pendingRequests) && parsed.pendingRequests.length > 0) {
@@ -118,8 +116,8 @@ function resourceKeyForSnapshot(
 /**
  * Analyze structural signals directly from the transcript (zero extra storage, zero LLM call):
  * - tool turns & `history_read` indices
- * - repeated/recent `history_read` recalls per `msg:<id>` (anti-thrashing stickiness)
- * - superseded older snapshots of the exact same `file_read` range or `session_read` target
+ * - `history_read` recall counts per `msg:<id>` (scoring / diagnostics)
+ * - superseded older snapshots of the exact same `file_read` range, post-write stale reads, or `session_read` target
  * - active task stage (`initial`, `exploring`, `recalling`)
  */
 export function analyzeTranscriptSignals(
@@ -224,24 +222,21 @@ export function analyzeTranscriptSignals(
 }
 
 /**
- * Render an optional compact structural outline snippet (<= maxChars) for recallable
- * non-web tool outputs when folding under normal pressure, so the model sees section
- * offsets and can jump directly via `history_read(ref, offset=...)` instead of paging blindly.
+ * Render a compact structural outline snippet (<= maxChars) ONLY when the text contains
+ * genuine structural landmarks (`hasUsefulStructure === true`: Markdown headings, top-level
+ * JSON keys, or distinct bracketed section headers). Never fabricates equidistant pseudo-outlines.
  */
 export function buildCompactOutlineSnippet(
 	toolName: string,
 	text: string,
 	contentTrust: ToolResultSourceMeta["contentTrust"],
-	maxChars = 320,
+	maxChars = 300,
 ): string | undefined {
 	if (contentTrust === "untrusted_external_web") return undefined;
 	if (toolName === "session_read" || toolName === "session_list") return undefined;
 	if (text.length < 1_200) return undefined;
 	const outline = buildStructuralOutline(text, 6);
-	if (outline.anchors.length === 0) {
-		const ex = buildExcerptWithEdges(text, Math.min(200, maxChars), { normalizeWhitespace: true });
-		return `[preview] ${ex.text}`;
-	}
+	if (!outline.hasUsefulStructure) return undefined;
 	const parts = outline.anchors.map((a) => `@${a.offset} ${a.label}`);
 	let joined = `[outline lines=${outline.totalLines} cp=${outline.totalCodePoints}] ${parts.join(" | ")}`;
 	if (joined.length > maxChars) {
@@ -255,7 +250,7 @@ export function buildCompactOutlineSnippet(
 export function conservativeMessageTokens(msg: AgentMessage): number {
 	if (msg.role === "toolResult") {
 		const text = extractMessageText(msg);
-		return Math.max(estimateTextTokensConservative(text), Math.ceil(measureTextMetrics(text).utf8Bytes / 3));
+		return Math.max(estimateTextTokensConservative(text), Math.ceil(Buffer.byteLength(text, "utf8") / 3));
 	}
 	return estimateMessageTokensConservative(msg);
 }
