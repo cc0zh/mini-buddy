@@ -15,6 +15,8 @@ export interface DesktopConfig {
 	theme: ThemeMode;
 	lastSessionId?: string;
 	memoryEnabled?: boolean;
+	shellEnabled?: boolean;
+	codeExecutionEnabled?: boolean;
 	hideHintShown?: boolean;
 	mcpEnabled?: Record<string, boolean>;
 }
@@ -50,6 +52,10 @@ export interface CapabilitiesView {
 	hasReadDirs: boolean;
 	hasWriteDirs: boolean;
 	hasCalculate: boolean;
+	shellEnabled: boolean;
+	shellAvailable: boolean;
+	shellDialectLabel: string;
+	codeExecutionEnabled: boolean;
 	skills: SkillInfoView[];
 	mcpServers: McpServerView[];
 }
@@ -417,6 +423,8 @@ export interface MiniBuddyDesktopApi {
 	listMemories(query?: string): Promise<MemoryListView>;
 	deleteMemory(key: string): Promise<ActionResult>;
 	setMemoryEnabled(enabled: boolean): Promise<ActionResult>;
+	setShellEnabled(enabled: boolean): Promise<ActionResult>;
+	setCodeExecutionEnabled(enabled: boolean): Promise<ActionResult>;
 	getCapabilities(): Promise<CapabilitiesView>;
 	setMcpServerEnabled(serverId: string, enabled: boolean): Promise<ActionResult>;
 	restartMcpServer(serverId: string): Promise<ActionResult>;

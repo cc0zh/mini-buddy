@@ -115,5 +115,24 @@ export function extractApprovalPreview(
 		return { targetPath, previewText, isTruncated, ...(warning ? { warning, blocked } : {}) };
 	}
 
+	if (toolName === "shell") {
+		const isBlocked = /^Approve shell command \(BLOCKED:/i.test(headerLine);
+		const cwdMatch = /^Working directory:\s+(.+)$/m.exec(prompt);
+		if (cwdMatch) targetPath = cwdMatch[1].trim();
+		const marker = "--- command ---\n";
+		const idx = prompt.indexOf(marker);
+		const previewText = idx >= 0 ? prompt.slice(idx + marker.length) : prompt;
+		warning = isBlocked
+			? "命令或工作目录校验未通过（或 Shell 已在设置中关闭），无法执行。请先拒绝。"
+			: "本机当前系统用户权限执行，并非文件沙箱：起始工作目录和最小化环境不能阻止命令访问授权目录之外的文件或网络。";
+		return {
+			targetPath,
+			previewText,
+			isTruncated: false,
+			warning,
+			...(isBlocked ? { blocked: true } : {}),
+		};
+	}
+
 	return { targetPath, previewText: prompt, isTruncated, ...(warning ? { warning, blocked } : {}) };
 }

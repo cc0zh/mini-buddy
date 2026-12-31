@@ -2508,6 +2508,71 @@ export class Runtime {
 						onUpdate,
 						isCancelled: () => ctx.cancelled,
 						isClosing: () => ctx.closing || this.closing,
+						nestedCall: {
+							chargeBudget: () => {
+								if (ctx.cancelled || signal?.aborted || ctx.closing || this.closing) {
+									return { ok: false, code: "CANCELLED", reason: "Run cancelled." };
+								}
+								if (!this.isCurrentEpoch(ctx)) {
+									return { ok: false, code: "STALE_RUN", reason: "Run epoch is no longer active." };
+								}
+								if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
+									return {
+										ok: false,
+										code: "LIMIT_REACHED",
+										reason: `Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`,
+									};
+								}
+								this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
+								ctx.toolCallsUsed++;
+								return { ok: true };
+							},
+							recordSubCallAudit: (entry) => {
+								const argsHash = sha256Hex(canonicalJson(entry.args));
+								const argsSummary = this.redactor.value(entry.args, 1_024, 6);
+								this.store.upsertNestedToolAudit({
+									id: `tex_${randomUUID()}`,
+									sessionId: ctx.sessionId,
+									runId: ctx.runId,
+									toolCallId: entry.subCallId,
+									toolName: entry.toolName,
+									argsHash,
+									argsSummary,
+									replayPolicy: entry.replayPolicy,
+									status: entry.status,
+									isError: entry.isError,
+									durationMs: entry.durationMs,
+									errorSummary: entry.errorSummary,
+								});
+								if (entry.status === "intent") {
+									this.emit(
+										ctx.sessionId,
+										"tool.intent",
+										{
+											toolCallId: entry.subCallId,
+											parentToolCallId: toolCallId,
+											toolName: entry.toolName,
+											replayPolicy: entry.replayPolicy,
+										},
+										ctx.runId,
+									);
+								} else {
+									this.emit(
+										ctx.sessionId,
+										"tool.completed",
+										{
+											toolCallId: entry.subCallId,
+											parentToolCallId: toolCallId,
+											toolName: entry.toolName,
+											status: entry.status,
+											isError: entry.isError,
+											...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
+										},
+										ctx.runId,
+									);
+								}
+							},
+						},
 						// Budget was already checked & charged inside beforeToolCall for normal calls!
 						checkAndChargeBudget: () => ({ ok: true }),
 					})

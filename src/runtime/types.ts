@@ -222,10 +222,27 @@ export interface ProgressPolicy {
 	maxTruncatedToolTurns?: number;
 }
 
+export interface NestedToolBridgeHooks {
+	/** Atomically checks & charges one unit against the active run's `maxToolCalls` budget. */
+	chargeBudget: () => { ok: true } | { ok: false; code: string; reason: string };
+	/** Persists a durable `tool_executions` audit row for a nested sub-call WITHOUT polluting LLM `messages`. */
+	recordSubCallAudit: (entry: {
+		subCallId: string;
+		toolName: string;
+		args: unknown;
+		replayPolicy: ReplayPolicy;
+		status: ToolExecutionStatus;
+		isError: boolean;
+		durationMs?: number;
+		errorSummary?: string;
+	}) => void;
+}
+
 export interface ToolExecutionContext {
 	sessionId: string;
 	runId: string;
 	toolCallId: string;
+	nestedCall?: NestedToolBridgeHooks;
 }
 
 export interface SessionRecord {

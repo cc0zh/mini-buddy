@@ -220,6 +220,10 @@ function registerIpc(ctrl: DesktopController): void {
 	);
 	ipcMain.handle("mb:deleteMemory", (_e, key: string) => ctrl.deleteMemory(String(key ?? "")));
 	ipcMain.handle("mb:setMemoryEnabled", (_e, enabled: boolean) => ctrl.setMemoryEnabled(Boolean(enabled)));
+	ipcMain.handle("mb:setShellEnabled", (_e, enabled: boolean) => ctrl.setShellEnabled(Boolean(enabled)));
+	ipcMain.handle("mb:setCodeExecutionEnabled", (_e, enabled: boolean) =>
+		ctrl.setCodeExecutionEnabled(Boolean(enabled)),
+	);
 	ipcMain.handle("mb:getCapabilities", () => ctrl.getCapabilities());
 	ipcMain.handle("mb:setMcpServerEnabled", (_e, serverId: string, enabled: boolean) =>
 		ctrl.setMcpServerEnabled(String(serverId ?? ""), Boolean(enabled)),

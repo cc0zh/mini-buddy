@@ -11,6 +11,7 @@ import { canonicalJson, sha256Hex } from "./ask-gate.ts";
 import type { Redactor } from "./redact.ts";
 import type { RuntimeStore } from "./store.ts";
 import type {
+	NestedToolBridgeHooks,
 	PendingRequestRecord,
 	ReplayPolicy,
 	RuntimeEventType,
@@ -105,6 +106,7 @@ export async function executeTrackedTool(
 		onUpdate?: AgentToolUpdateCallback<any>;
 		isCancelled?: () => boolean;
 		isClosing?: () => boolean;
+		nestedCall?: NestedToolBridgeHooks;
 		checkAndChargeBudget: () => { ok: true } | { ok: false; reason: string; code: string };
 	},
 ): Promise<{
@@ -325,7 +327,12 @@ export async function executeTrackedTool(
 	const startedAt = performance.now();
 	let execResult: AgentToolResult<unknown>;
 	let isError = false;
-	const execCtx: ToolExecutionContext = { sessionId, runId, toolCallId };
+	const execCtx: ToolExecutionContext = {
+		sessionId,
+		runId,
+		toolCallId,
+		...(ctx.nestedCall ? { nestedCall: ctx.nestedCall } : {}),
+	};
 	if (ctx.assistantMessage) {
 		const tc: AgentToolCall = {
 			type: "toolCall",
@@ -444,6 +451,25 @@ export async function reconcileInterruptedTools(
 				toolName: exec.toolName,
 				replayPolicy: exec.replayPolicy,
 				reason: exec.recoveryNote ?? "Outcome unknown; explicit verification required.",
+			});
+			continue;
+		}
+
+		// Nested read-only programmatic sub-calls (`:sub:`) have no top-level assistant toolCall;
+		// mark interrupted `safe` sub-call intents cleanly as `error` so they never falsely deadlock recovery.
+		if (exec.toolCallId.includes(":sub:") && exec.replayPolicy === "safe") {
+			store.upsertNestedToolAudit({
+				id: exec.id,
+				sessionId,
+				runId,
+				toolCallId: exec.toolCallId,
+				toolName: exec.toolName,
+				argsHash: exec.argsHash,
+				argsSummary: exec.argsSummary,
+				replayPolicy: exec.replayPolicy,
+				status: "error",
+				isError: true,
+				errorSummary: "Parent programmatic execution was interrupted.",
 			});
 			continue;
 		}

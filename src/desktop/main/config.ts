@@ -31,6 +31,8 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	writeDirs: [],
 	theme: "system",
 	memoryEnabled: true,
+	shellEnabled: false,
+	codeExecutionEnabled: false,
 	hideHintShown: false,
 	mcpEnabled: {},
 };
@@ -69,6 +71,11 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 			: fallback.lastSessionId;
 
 	const memoryEnabled = typeof raw?.memoryEnabled === "boolean" ? raw.memoryEnabled : (fallback.memoryEnabled ?? true);
+	const shellEnabled = typeof raw?.shellEnabled === "boolean" ? raw.shellEnabled : (fallback.shellEnabled ?? false);
+	const codeExecutionEnabled =
+		typeof raw?.codeExecutionEnabled === "boolean"
+			? raw.codeExecutionEnabled
+			: (fallback.codeExecutionEnabled ?? false);
 	const hideHintShown =
 		typeof raw?.hideHintShown === "boolean" ? raw.hideHintShown : (fallback.hideHintShown ?? false);
 	const mcpEnabled =
@@ -85,6 +92,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		theme,
 		...(lastSessionId ? { lastSessionId } : {}),
 		memoryEnabled,
+		shellEnabled,
+		codeExecutionEnabled,
 		hideHintShown,
 		mcpEnabled,
 	};
@@ -154,6 +163,8 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		theme: config.theme,
 		...(config.lastSessionId ? { lastSessionId: config.lastSessionId } : {}),
 		memoryEnabled: config.memoryEnabled ?? true,
+		shellEnabled: config.shellEnabled ?? false,
+		codeExecutionEnabled: config.codeExecutionEnabled ?? false,
 		hideHintShown: config.hideHintShown ?? false,
 		mcpEnabled: sanitizeMcpEnabled(config.mcpEnabled),
 	};

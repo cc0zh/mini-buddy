@@ -1677,6 +1677,71 @@ export class RuntimeStore {
 	}
 
 	/**
+	 * Record an audit row for a nested programmatic tool call (e.g. `run_code` child call)
+	 * directly in `tool_executions` with `result_message_id = NULL` so LLM `messages` stay compact.
+	 */
+	upsertNestedToolAudit(input: {
+		id: string;
+		sessionId: string;
+		runId: string;
+		toolCallId: string;
+		toolName: string;
+		argsHash: string;
+		argsSummary?: unknown;
+		replayPolicy: ReplayPolicy;
+		status: ToolExecutionStatus;
+		isError: boolean;
+		durationMs?: number;
+		errorSummary?: string;
+	}): void {
+		const now = this.now();
+		const argsSummaryJson =
+			input.argsSummary !== undefined ? JSON.stringify(this.redactor.value(input.argsSummary, 1_024, 6)) : null;
+		const safeErr = input.errorSummary !== undefined ? this.redactor.text(input.errorSummary, 1_024) : null;
+		const existing = this.getToolExecution(input.runId, input.toolCallId);
+		if (!existing) {
+			this.db
+				.prepare(
+					`INSERT INTO tool_executions
+					 (id, session_id, run_id, tool_call_id, tool_name, args_hash, args_summary_json, replay_policy, status, attempt, is_error, duration_ms, error_summary, retry_allowed, created_at, updated_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, ?, ?)`,
+				)
+				.run(
+					input.id,
+					input.sessionId,
+					input.runId,
+					input.toolCallId,
+					input.toolName,
+					input.argsHash,
+					argsSummaryJson,
+					input.replayPolicy,
+					input.status,
+					input.isError ? 1 : 0,
+					input.durationMs ?? null,
+					safeErr,
+					now,
+					now,
+				);
+			return;
+		}
+		this.db
+			.prepare(
+				`UPDATE tool_executions
+				 SET status = ?, is_error = ?, duration_ms = COALESCE(?, duration_ms), error_summary = ?, updated_at = ?
+				 WHERE run_id = ? AND tool_call_id = ?`,
+			)
+			.run(
+				input.status,
+				input.isError ? 1 : 0,
+				input.durationMs ?? null,
+				safeErr,
+				now,
+				input.runId,
+				input.toolCallId,
+			);
+	}
+
+	/**
 	 * Atomically append the canonical `toolResult` message, update `tool_executions` receipt,
 	 * and link `pending_requests.result_message_id` (if approval-backed) in ONE short transaction.
 	 */

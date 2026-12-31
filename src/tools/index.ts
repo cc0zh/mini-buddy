@@ -39,6 +39,43 @@ export {
 } from "./file-read.ts";
 export { DEFAULT_MAX_FILE_BYTES, sha256BufferHex } from "./path-security.ts";
 export {
+	createRunCodeTool,
+	createRunCodeToolSpec,
+	DEFAULT_RUN_CODE_LIMITS,
+	executeQuickJsInWorker,
+	isAllowedReadOnlyToolName,
+	MAX_RUN_CODE_WALL_CLOCK_MS,
+	MIN_RUN_CODE_WALL_CLOCK_MS,
+	mergeRunCodeLimits,
+	type QuickJsRuntimeAssets,
+	RUN_CODE_ALLOWED_READONLY_TOOLS,
+	RUN_CODE_DENIED_TOOLS,
+	RUN_CODE_TOOL_NAME,
+	type RunCodeChildCallSummary,
+	type RunCodeDetails,
+	type RunCodeLimits,
+	type RunCodeToolOptions,
+	resolveQuickJsAssets,
+} from "./run-code/index.ts";
+export {
+	buildMinimalShellEnv,
+	createShellApprovalDescriber,
+	createShellTool,
+	createShellToolSpec,
+	DEFAULT_MAX_SHELL_OUTPUT_BYTES,
+	DEFAULT_SHELL_TIMEOUT_MS,
+	killProcessTree,
+	MAX_SHELL_COMMAND_LENGTH,
+	MAX_SHELL_TIMEOUT_MS,
+	MIN_SHELL_TIMEOUT_MS,
+	type ResolvedShellExecutable,
+	resolveAndAuthorizeShellCwd,
+	resolveShellExecutable,
+	SHELL_TOOL_NAME,
+	type ShellToolDetails,
+	type ShellToolOptions,
+} from "./shell.ts";
+export {
 	createSkillReadTool,
 	DEFAULT_MAX_SKILL_BYTES,
 	loadTrustedSkillCatalog,

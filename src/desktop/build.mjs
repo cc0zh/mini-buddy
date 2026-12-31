@@ -56,6 +56,42 @@ async function run() {
 		fs.rmSync(dstResources, { recursive: true, force: true });
 		fs.cpSync(srcResources, dstResources, { recursive: true });
 	}
+	// Bundle standalone QuickJS WASM worker + wasm asset into dist/desktop/resources/ptc/ so packaged apps
+	// run `run_code` cleanly from extraResources with zero app.asar or node_modules dependency.
+	const ptcOutDir = path.join(dstResources, "ptc");
+	fs.mkdirSync(ptcOutDir, { recursive: true });
+	await esbuild({
+		entryPoints: [path.join(rootDir, "src/tools/run-code/worker.ts")],
+		outfile: path.join(ptcOutDir, "quickjs-worker.mjs"),
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		target: "node22",
+		sourcemap: false,
+		banner: {
+			js: 'import { createRequire as __mbPtcRequire } from "node:module"; const require = __mbPtcRequire(import.meta.url);',
+		},
+		external: ["node:*"],
+	});
+	const wasmCandidates = [
+		path.join(rootDir, "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm"),
+	];
+	const pnpmDir = path.join(rootDir, "node_modules/.pnpm");
+	if (fs.existsSync(pnpmDir)) {
+		for (const entry of fs.readdirSync(pnpmDir)) {
+			if (entry.startsWith("@jitl+quickjs-wasmfile-release-sync@")) {
+				wasmCandidates.push(
+					path.join(pnpmDir, entry, "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm"),
+				);
+			}
+		}
+	}
+	const wasmSrc = wasmCandidates.find((p) => fs.existsSync(p));
+	if (!wasmSrc) {
+		throw new Error("Could not locate @jitl/quickjs-wasmfile-release-sync emscripten-module.wasm for packaging.");
+	}
+	fs.copyFileSync(wasmSrc, path.join(ptcOutDir, "emscripten-module.wasm"));
+
 	const iconPng = path.join(rootDir, "build", "icon.png");
 	if (fs.existsSync(iconPng)) {
 		fs.mkdirSync(dstResources, { recursive: true });

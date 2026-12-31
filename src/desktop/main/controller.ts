@@ -4,7 +4,7 @@ import path from "node:path";
 import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
-import { loadTrustedSkillCatalog } from "../../tools/index.ts";
+import { loadTrustedSkillCatalog, resolveShellExecutable } from "../../tools/index.ts";
 import {
 	readRegularFileForHashOrPatch,
 	resolveAllowedRoots,
@@ -142,6 +142,10 @@ export class DesktopController {
 				skillDirs: builtinSkillsDir ? [builtinSkillsDir] : [],
 				mcpDefinitions: mcpDefs,
 				mcpEnabledOverrides: this.config.mcpEnabled,
+				enableShell: this.config.shellEnabled === true,
+				isShellEnabled: () => this.config.shellEnabled === true,
+				enableRunCode: this.config.codeExecutionEnabled === true,
+				isRunCodeEnabled: () => this.config.codeExecutionEnabled === true,
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				onNotify: (event) => {
@@ -349,11 +353,19 @@ export class DesktopController {
 		const hasReadDirs = this.config.readDirs.length > 0 || this.config.writeDirs.length > 0;
 		const hasWriteDirs = this.config.writeDirs.length > 0;
 		const hasCalculate = hasReadDirs;
+		const shellEnabled = this.config.shellEnabled === true;
+		const shellAvailable = hasReadDirs;
+		const shellDialectLabel = resolveShellExecutable().dialectLabel;
+		const codeExecutionEnabled = this.config.codeExecutionEnabled === true;
 		if (this.host) {
 			return {
 				hasReadDirs,
 				hasWriteDirs,
 				hasCalculate,
+				shellEnabled,
+				shellAvailable,
+				shellDialectLabel,
+				codeExecutionEnabled,
 				skills: this.host.skillCatalog.map((s) => ({
 					name: s.name,
 					description: s.description,
@@ -369,6 +381,10 @@ export class DesktopController {
 			hasReadDirs,
 			hasWriteDirs,
 			hasCalculate,
+			shellEnabled,
+			shellAvailable,
+			shellDialectLabel,
+			codeExecutionEnabled,
 			skills: fallbackSkills.map((s) => ({
 				name: s.name,
 				description: s.description,
@@ -417,6 +433,20 @@ export class DesktopController {
 
 	async setMemoryEnabled(enabled: boolean): Promise<ActionResult> {
 		this.config = { ...this.config, memoryEnabled: Boolean(enabled) };
+		saveDesktopConfig(this.userDataDir, this.config);
+		if (!this.host) return { ok: true };
+		return this.restartHost();
+	}
+
+	async setShellEnabled(enabled: boolean): Promise<ActionResult> {
+		this.config = { ...this.config, shellEnabled: Boolean(enabled) };
+		saveDesktopConfig(this.userDataDir, this.config);
+		if (!this.host) return { ok: true };
+		return this.restartHost();
+	}
+
+	async setCodeExecutionEnabled(enabled: boolean): Promise<ActionResult> {
+		this.config = { ...this.config, codeExecutionEnabled: Boolean(enabled) };
 		saveDesktopConfig(this.userDataDir, this.config);
 		if (!this.host) return { ok: true };
 		return this.restartHost();

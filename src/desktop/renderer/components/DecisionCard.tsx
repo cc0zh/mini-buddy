@@ -14,6 +14,7 @@ interface DecisionCardProps {
 export function formatActionTitle(toolName?: string): string {
 	if (toolName === "file_patch") return "修改文件";
 	if (toolName === "file_write") return "新建文件";
+	if (toolName === "shell") return "执行本机命令";
 	return toolName ? `执行操作` : "确认操作";
 }
 
@@ -109,7 +110,9 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 			? "申请修改现有文件"
 			: card.toolName === "file_write"
 				? "申请新建文件"
-				: "申请执行操作";
+				: card.toolName === "shell"
+					? "申请执行本机命令（非文件沙箱）"
+					: "申请执行操作";
 	const handleDecision = async (approved: boolean) => {
 		if (busy) return;
 		if (approved && card.blocked) return;

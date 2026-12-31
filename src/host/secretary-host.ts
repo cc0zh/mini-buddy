@@ -9,6 +9,7 @@ import {
 	type SupportedCustomApi,
 	selectConfiguredModel,
 } from "../model/index.ts";
+import type { ToolBindingEntry } from "../runtime/index.ts";
 import {
 	openRuntime,
 	type RecoverySummary,
@@ -26,11 +27,14 @@ import {
 	createFilePatchVersionGetter,
 	createFileReadTool,
 	createFileWriteTool,
+	createRunCodeToolSpec,
+	createShellToolSpec,
 	createSkillReadTool,
 	createWebFetchTool,
 	createWebSearchTool,
 	describeFileWriteApproval,
 	loadTrustedSkillCatalog,
+	resolveShellExecutable,
 	resolveWebSearchProvider,
 	type SkillEntry,
 	type WebSearchProvider,
@@ -107,6 +111,11 @@ export interface WorkerBindingFactoryOptions {
 	allowWriteDirs: readonly string[];
 	enableCalculate: boolean;
 	enableWeb: boolean;
+	enableShell?: boolean;
+	isShellEnabled?: () => boolean;
+	enableRunCode?: boolean;
+	isRunCodeEnabled?: () => boolean;
+	redactText?: (text: string, maxChars?: number) => string;
 	allowDomains: readonly string[];
 	searchProvider?: WebSearchProvider;
 	skillCatalog: readonly SkillEntry[];
@@ -119,8 +128,10 @@ export interface WorkerBindingFactoryOptions {
 
 export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
+	const shellEnabledFn = opts.isShellEnabled ?? (() => Boolean(opts.enableShell));
+	const runCodeEnabledFn = opts.isRunCodeEnabled ?? (() => Boolean(opts.enableRunCode));
 	return (): SessionExecutionBinding => {
-		const tools = [];
+		const tools: ToolBindingEntry[] = [];
 		if (allReadRoots.length > 0) {
 			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(createFileReadTool({ allowedRoots: allReadRoots }));
@@ -168,6 +179,29 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}
 			}
 		}
+		// Snapshot read-only candidate specs before adding `shell` / `run_code` so neither can ever bridge into QuickJS.
+		const getCandidateSpecs = () =>
+			tools.map((entry) =>
+				typeof entry === "object" && entry !== null && "tool" in entry ? entry : { tool: entry },
+			);
+		if (opts.enableShell && allReadRoots.length > 0) {
+			tools.push(
+				createShellToolSpec({
+					allowedRoots: allReadRoots,
+					isEnabled: shellEnabledFn,
+					redactText: opts.redactText,
+				}),
+			);
+		}
+		if (opts.enableRunCode) {
+			tools.push(
+				createRunCodeToolSpec({
+					getCandidateTools: getCandidateSpecs,
+					isEnabled: runCodeEnabledFn,
+					redactText: opts.redactText,
+				}),
+			);
+		}
 		return {
 			tools,
 			model: opts.model,
@@ -188,6 +222,10 @@ export interface OpenSecretaryHostOptions {
 	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
 	enableWeb?: boolean;
+	enableShell?: boolean;
+	isShellEnabled?: () => boolean;
+	enableRunCode?: boolean;
+	isRunCodeEnabled?: () => boolean;
 	allowDomains?: readonly string[];
 	searchProvider?: WebSearchProviderKind;
 	searchApiKeyEnv?: string;
@@ -229,6 +267,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	const skillDirs = opts.skillDirs ?? [];
 	const enableCalculate = opts.enableCalculate ?? (allowDirs.length > 0 || allowWriteDirs.length > 0);
 	const enableWeb = opts.enableWeb ?? false;
+	const enableShell = opts.enableShell ?? false;
+	const enableRunCode = opts.enableRunCode ?? false;
 	const disableMemory = opts.disableMemory ?? false;
 
 	const maxChildConcurrentRuns = resolveChildConcurrencyCap(maxConcurrentRuns);
@@ -250,6 +290,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		"file_write",
 		"file_patch",
 		"calculate",
+		"shell",
+		"run_code",
 		"web_search",
 		"web_fetch",
 		"skill_read",
@@ -271,6 +313,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		allowWriteDirs,
 		enableCalculate,
 		enableWeb,
+		enableShell,
+		isShellEnabled: opts.isShellEnabled,
+		enableRunCode,
+		isRunCodeEnabled: opts.isRunCodeEnabled,
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
 		allowDomains,
 		searchProvider,
 		skillCatalog,
@@ -322,6 +369,9 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			hasFileWrite: allowWriteDirs.length > 0,
 			hasFilePatch: allowWriteDirs.length > 0,
 			hasCalculate: enableCalculate,
+			hasShell: enableShell && allReadRoots.length > 0,
+			shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
+			hasRunCode: enableRunCode,
 			hasWebSearch: enableWeb && searchProvider !== undefined,
 			hasWebFetch: enableWeb,
 			searchProviderId: searchProvider?.id,

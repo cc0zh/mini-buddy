@@ -1,0 +1,536 @@
+import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import type { AgentTool, AgentToolCall } from "../../engine/index.ts";
+import { runToolCall } from "../../engine/index.ts";
+import { getToolExecutionContext } from "../../runtime/tool-runner.ts";
+import type { RuntimeToolSpec } from "../../runtime/types.ts";
+import { executeQuickJsInWorker, type QuickJsRuntimeAssets } from "./executor.ts";
+import {
+	DEFAULT_RUN_CODE_LIMITS,
+	isAllowedReadOnlyToolName,
+	MAX_RUN_CODE_WALL_CLOCK_MS,
+	MIN_RUN_CODE_WALL_CLOCK_MS,
+	mergeRunCodeLimits,
+	RUN_CODE_DENIED_TOOLS,
+	RUN_CODE_TOOL_NAME,
+	type RunCodeChildCallSummary,
+	type RunCodeDetails,
+	type RunCodeLimits,
+} from "./types.ts";
+
+export { executeQuickJsInWorker, type QuickJsRuntimeAssets, resolveQuickJsAssets } from "./executor.ts";
+export {
+	DEFAULT_RUN_CODE_LIMITS,
+	isAllowedReadOnlyToolName,
+	MAX_RUN_CODE_WALL_CLOCK_MS,
+	MIN_RUN_CODE_WALL_CLOCK_MS,
+	mergeRunCodeLimits,
+	RUN_CODE_ALLOWED_READONLY_TOOLS,
+	RUN_CODE_DENIED_TOOLS,
+	RUN_CODE_TOOL_NAME,
+	type RunCodeChildCallSummary,
+	type RunCodeDetails,
+	type RunCodeLimits,
+} from "./types.ts";
+
+export interface RunCodeToolOptions {
+	/**
+	 * Resolves the currently bound tool specs for this Worker session.
+	 * Only tools present here AND explicitly allowed read-only AND `replay === "safe"`
+	 * AND NOT `requiresApproval` are bridged into QuickJS.
+	 */
+	getCandidateTools: () => readonly RuntimeToolSpec[];
+	/** Live enablement check (re-evaluated on every `run_code` invocation and child bridge call). */
+	isEnabled: () => boolean;
+	/** Optional extra read-only tool names allowed (still must be present, safe, non-approval, non-denied). */
+	extraAllowedReadOnlyTools?: ReadonlySet<string>;
+	/** Optional secret redactor applied to console output and return text. */
+	redactText?: (text: string, maxChars?: number) => string;
+	/** Optional execution limit overrides. */
+	limits?: Partial<RunCodeLimits>;
+	/** Optional Worker/WASM asset override (useful in tests). */
+	assets?: QuickJsRuntimeAssets;
+}
+
+class ExecutionSemaphore {
+	private active = 0;
+	private readonly max: number;
+
+	constructor(max: number) {
+		this.max = max;
+	}
+
+	tryAcquire(): (() => void) | undefined {
+		if (this.active >= this.max) return undefined;
+		this.active++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.active--;
+		};
+	}
+}
+
+export function resolveEligibleRunCodeTools(
+	candidates: readonly RuntimeToolSpec[],
+	extraAllowed?: ReadonlySet<string>,
+): Map<string, RuntimeToolSpec> {
+	const eligible = new Map<string, RuntimeToolSpec>();
+	for (const spec of candidates) {
+		const name = spec.tool.name;
+		if (spec.requiresApproval) continue;
+		const replay = spec.replay ?? (spec.tool.replay === "safe" ? "safe" : "never");
+		if (replay !== "safe") continue;
+		if (!isAllowedReadOnlyToolName(name, extraAllowed)) continue;
+		eligible.set(name, spec);
+	}
+	return eligible;
+}
+
+function buildDeniedList(
+	candidates: readonly RuntimeToolSpec[],
+	eligible: ReadonlyMap<string, RuntimeToolSpec>,
+): string[] {
+	const denied = new Set<string>(RUN_CODE_DENIED_TOOLS);
+	for (const spec of candidates) {
+		if (!eligible.has(spec.tool.name)) {
+			denied.add(spec.tool.name);
+		}
+	}
+	return [...denied].sort();
+}
+
+function buildRunCodeDescription(allowedNames: readonly string[], limits: RunCodeLimits): string {
+	const toolsText =
+		allowedNames.length > 0
+			? `Callable read-only tools via \`await tools.<name>(args)\`: ${allowedNames.join(", ")}.`
+			: "No read-only tools are currently callable inside this sandbox.";
+	return [
+		"Execute isolated JavaScript inside a dedicated QuickJS WebAssembly worker to loop, filter, transform, and aggregate results from multiple granted read-only tool calls in a single turn — keeping bulky intermediate outputs out of the model context.",
+		"NO filesystem, host environment, Node APIs, or raw network access are exposed.",
+		"Shell, write/patch, approval, memory, scheduling, delegation, and nested run_code calls are strictly forbidden.",
+		toolsText,
+		"Each `tools.<name>(args)` resolves to `{ ok, text, details, isError }` where `text` is the tool output string.",
+		`Return a compact JSON-serializable summary via \`return ...;\`. Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
+	].join(" ");
+}
+
+const runCodeParameters = obj({
+	code: str({
+		minLength: 1,
+		maxLength: DEFAULT_RUN_CODE_LIMITS.maxCodeBytes,
+		description:
+			"Async-capable JavaScript body executed inside QuickJS WASM (top-level `await` and `return` supported). Access granted read-only tools via `await tools.<name>(args)`.",
+	}),
+	description: opt(
+		str({
+			minLength: 1,
+			maxLength: 240,
+			description: "Short human-readable summary of what this script aggregates or computes.",
+		}),
+	),
+	timeoutMs: opt(
+		int({
+			minimum: MIN_RUN_CODE_WALL_CLOCK_MS,
+			maximum: MAX_RUN_CODE_WALL_CLOCK_MS,
+			description: `Optional wall-clock timeout in ms (default ${DEFAULT_RUN_CODE_LIMITS.maxWallClockMs}, max ${MAX_RUN_CODE_WALL_CLOCK_MS}).`,
+		}),
+	),
+});
+
+function extractTextFromContent(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part) =>
+			part &&
+			typeof part === "object" &&
+			(part as { type?: unknown }).type === "text" &&
+			typeof (part as { text?: unknown }).text === "string"
+				? (part as { text: string }).text
+				: "",
+		)
+		.join("\n");
+}
+
+function previewArgs(argsJson: string, redactText?: (t: string, max?: number) => string): string {
+	const raw = redactText ? redactText(argsJson, 200) : argsJson;
+	return raw.length > 200 ? `${raw.slice(0, 197)}...` : raw;
+}
+
+function formatRunCodeOutput(input: {
+	ok: boolean;
+	code?: string;
+	errorMessage?: string;
+	hasValue: boolean;
+	valueJson?: string;
+	consoleText: string;
+	consoleTruncated: boolean;
+	toolCallCount: number;
+	deniedCallCount: number;
+	computeMs: number;
+	wallClockMs: number;
+	bridgeBytesUsed: number;
+	redactText?: (t: string, max?: number) => string;
+}): string {
+	const header = `[run_code ${input.ok ? "ok" : `error=${input.code ?? "FAILED"}`} calls=${input.toolCallCount}${input.deniedCallCount > 0 ? ` denied=${input.deniedCallCount}` : ""} computeMs=${input.computeMs} wallMs=${input.wallClockMs} bridgeBytes=${input.bridgeBytesUsed}]`;
+	const parts: string[] = [header];
+	if (!input.ok && input.errorMessage) {
+		const safeErr = input.redactText ? input.redactText(input.errorMessage, 2048) : input.errorMessage;
+		parts.push(safeErr);
+	}
+	if (input.consoleText.length > 0) {
+		const safeConsole = input.redactText ? input.redactText(input.consoleText, 16 * 1024) : input.consoleText;
+		parts.push(`--- console${input.consoleTruncated ? " (truncated)" : ""} ---\n${safeConsole.trimEnd()}`);
+	}
+	if (input.ok) {
+		if (input.hasValue && input.valueJson !== undefined) {
+			const safeVal = input.redactText ? input.redactText(input.valueJson, 32 * 1024) : input.valueJson;
+			parts.push(safeVal);
+		} else if (input.consoleText.length === 0) {
+			parts.push("(no return value)");
+		}
+	}
+	return parts.join("\n");
+}
+
+export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof runCodeParameters, RunCodeDetails> {
+	const baseLimits = mergeRunCodeLimits(opts.limits);
+	const semaphore = new ExecutionSemaphore(baseLimits.maxConcurrentExecutions);
+	const initialEligible = resolveEligibleRunCodeTools(opts.getCandidateTools(), opts.extraAllowedReadOnlyTools);
+	const initialAllowedNames = [...initialEligible.keys()].sort();
+
+	return {
+		name: RUN_CODE_TOOL_NAME,
+		label: "Run Code (QuickJS Sandbox)",
+		replay: "safe",
+		description: buildRunCodeDescription(initialAllowedNames, baseLimits),
+		parameters: runCodeParameters,
+		execute: async (toolCallId, params, signal) => {
+			if (!opts.isEnabled()) {
+				return {
+					content: [
+						{ type: "text", text: "Error (RUN_CODE_DISABLED): Code execution sandbox is disabled in settings." },
+					],
+					details: {
+						ok: false,
+						code: "RUN_CODE_DISABLED",
+						toolCallCount: 0,
+						deniedCallCount: 0,
+						bridgeBytesUsed: 0,
+						computeMs: 0,
+						wallClockMs: 0,
+						childCalls: [],
+						allowedTools: [],
+						sandbox: "quickjs-wasm-worker",
+					},
+					isError: true,
+				};
+			}
+
+			const releaseSlot = semaphore.tryAcquire();
+			if (!releaseSlot) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Error (CONCURRENCY_LIMIT): Too many concurrent run_code executions (limit ${baseLimits.maxConcurrentExecutions}).`,
+						},
+					],
+					details: {
+						ok: false,
+						code: "CONCURRENCY_LIMIT",
+						toolCallCount: 0,
+						deniedCallCount: 0,
+						bridgeBytesUsed: 0,
+						computeMs: 0,
+						wallClockMs: 0,
+						childCalls: [],
+						allowedTools: [],
+						sandbox: "quickjs-wasm-worker",
+					},
+					isError: true,
+				};
+			}
+
+			const execCtx = getToolExecutionContext();
+			const nestedHooks = execCtx?.nestedCall;
+			const childCalls: RunCodeChildCallSummary[] = [];
+			let toolCallCount = 0;
+			let deniedCallCount = 0;
+			let seq = 0;
+
+			try {
+				const candidates = opts.getCandidateTools();
+				const eligible = resolveEligibleRunCodeTools(candidates, opts.extraAllowedReadOnlyTools);
+				const allowedToolNames = [...eligible.keys()].sort();
+				const deniedToolNames = buildDeniedList(candidates, eligible);
+				const limits = mergeRunCodeLimits({
+					...baseLimits,
+					...(params.timeoutMs !== undefined ? { maxWallClockMs: params.timeoutMs } : {}),
+				});
+
+				const outcome = await executeQuickJsInWorker({
+					code: params.code,
+					allowedToolNames,
+					deniedToolNames,
+					limits,
+					signal,
+					assets: opts.assets,
+					onToolCall: async ({ name, argsJson, signal: childSignal }) => {
+						const subCallId = `${toolCallId}:sub:${++seq}`;
+						const argsPreview = previewArgs(argsJson, opts.redactText);
+						const started = performance.now();
+
+						if (!opts.isEnabled()) {
+							deniedCallCount++;
+							childCalls.push({
+								subCallId,
+								toolName: name,
+								argsPreview,
+								status: "blocked",
+								isError: true,
+								durationMs: 0,
+								responseBytes: 0,
+								errorCode: "RUN_CODE_DISABLED",
+							});
+							return {
+								ok: false,
+								errorCode: "RUN_CODE_DISABLED",
+								errorMessage: "Code execution sandbox was disabled.",
+							};
+						}
+
+						// Re-resolve live tool binding on every child call to honor revocations immediately.
+						const liveEligible = resolveEligibleRunCodeTools(
+							opts.getCandidateTools(),
+							opts.extraAllowedReadOnlyTools,
+						);
+						const spec = liveEligible.get(name);
+						if (!spec) {
+							deniedCallCount++;
+							childCalls.push({
+								subCallId,
+								toolName: name,
+								argsPreview,
+								status: "blocked",
+								isError: true,
+								durationMs: 0,
+								responseBytes: 0,
+								errorCode: "TOOL_FORBIDDEN",
+							});
+							return {
+								ok: false,
+								errorCode: "TOOL_FORBIDDEN",
+								errorMessage: `Tool "${name}" is not granted or not permitted inside run_code.`,
+							};
+						}
+
+						if (childSignal.aborted || signal?.aborted) {
+							return { ok: false, errorCode: "CANCELLED", errorMessage: "Execution cancelled." };
+						}
+
+						if (toolCallCount >= limits.maxToolCalls) {
+							deniedCallCount++;
+							return {
+								ok: false,
+								errorCode: "TOOL_CALL_LIMIT",
+								errorMessage: `Maximum bridged tool calls (${limits.maxToolCalls}) exceeded.`,
+							};
+						}
+
+						let parsedArgs: Record<string, unknown>;
+						try {
+							const v = JSON.parse(argsJson) as unknown;
+							if (!v || typeof v !== "object" || Array.isArray(v)) {
+								return {
+									ok: false,
+									errorCode: "INVALID_ARGS",
+									errorMessage: "Tool arguments must be a JSON object.",
+								};
+							}
+							parsedArgs = v as Record<string, unknown>;
+						} catch {
+							return { ok: false, errorCode: "INVALID_ARGS", errorMessage: "Invalid JSON tool arguments." };
+						}
+
+						if (spec.verifyPermission) {
+							const perm = await spec.verifyPermission(parsedArgs);
+							if (perm !== true) {
+								deniedCallCount++;
+								const reason = typeof perm === "string" ? perm : "permission denied";
+								nestedHooks?.recordSubCallAudit({
+									subCallId,
+									toolName: name,
+									args: parsedArgs,
+									replayPolicy: "safe",
+									status: "blocked",
+									isError: true,
+									durationMs: Math.round(performance.now() - started),
+									errorSummary: reason,
+								});
+								childCalls.push({
+									subCallId,
+									toolName: name,
+									argsPreview,
+									status: "blocked",
+									isError: true,
+									durationMs: Math.round(performance.now() - started),
+									responseBytes: 0,
+									errorCode: "PERMISSION_DENIED",
+								});
+								return { ok: false, errorCode: "PERMISSION_DENIED", errorMessage: reason };
+							}
+						}
+
+						// Charge real Runtime maxToolCalls budget if running inside Runtime!
+						if (nestedHooks) {
+							const budget = nestedHooks.chargeBudget();
+							if (!budget.ok) {
+								deniedCallCount++;
+								childCalls.push({
+									subCallId,
+									toolName: name,
+									argsPreview,
+									status: "blocked",
+									isError: true,
+									durationMs: Math.round(performance.now() - started),
+									responseBytes: 0,
+									errorCode: budget.code,
+								});
+								return { ok: false, errorCode: budget.code, errorMessage: budget.reason };
+							}
+						}
+
+						toolCallCount++;
+						nestedHooks?.recordSubCallAudit({
+							subCallId,
+							toolName: name,
+							args: parsedArgs,
+							replayPolicy: "safe",
+							status: "intent",
+							isError: false,
+						});
+
+						// Execute through Pi's `runToolCall` so schema parameter validation matches top-level calls identically.
+						const fakeTc: AgentToolCall = {
+							type: "toolCall",
+							id: subCallId,
+							name,
+							arguments: parsedArgs as any,
+						};
+						const combinedSignal = signal ? AbortSignal.any([childSignal, signal]) : childSignal;
+						const callOutcome = await runToolCall(fakeTc, {
+							tools: [spec.tool],
+							assistantMessage: {
+								role: "assistant",
+								content: [fakeTc],
+								api: "openai-responses",
+								provider: "internal",
+								model: "run_code",
+								usage: {
+									input: 0,
+									output: 0,
+									cacheRead: 0,
+									cacheWrite: 0,
+									totalTokens: 0,
+									cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+								},
+								stopReason: "toolUse",
+								timestamp: Date.now(),
+							},
+							context: { messages: [], tools: [spec.tool] },
+							signal: combinedSignal,
+						});
+
+						const durationMs = Math.round(performance.now() - started);
+						const rawText = extractTextFromContent(callOutcome.result.content);
+						const text = opts.redactText ? opts.redactText(rawText, limits.maxBridgeMessageBytes) : rawText;
+						const isError = callOutcome.isError;
+						const payload = JSON.stringify({
+							ok: !isError,
+							isError,
+							text,
+							details: callOutcome.result.details ?? null,
+						});
+						const responseBytes = Buffer.byteLength(payload, "utf8");
+						const errorCode =
+							isError &&
+							callOutcome.result.details &&
+							typeof (callOutcome.result.details as { code?: unknown }).code === "string"
+								? (callOutcome.result.details as { code: string }).code
+								: isError
+									? "TOOL_ERROR"
+									: undefined;
+
+						nestedHooks?.recordSubCallAudit({
+							subCallId,
+							toolName: name,
+							args: parsedArgs,
+							replayPolicy: "safe",
+							status: isError ? "error" : "completed",
+							isError,
+							durationMs,
+							...(isError ? { errorSummary: text.slice(0, 240) } : {}),
+						});
+						childCalls.push({
+							subCallId,
+							toolName: name,
+							argsPreview,
+							status: isError ? "error" : "completed",
+							isError,
+							durationMs,
+							responseBytes,
+							...(errorCode ? { errorCode } : {}),
+						});
+						return { ok: true, resultJson: payload };
+					},
+				});
+
+				const outputText = formatRunCodeOutput({
+					ok: outcome.ok,
+					code: outcome.code,
+					errorMessage: outcome.errorMessage,
+					hasValue: outcome.hasValue,
+					valueJson: outcome.valueJson,
+					consoleText: outcome.consoleText,
+					consoleTruncated: outcome.consoleTruncated,
+					toolCallCount,
+					deniedCallCount,
+					computeMs: outcome.computeMs,
+					wallClockMs: outcome.wallClockMs,
+					bridgeBytesUsed: outcome.bridgeBytesUsed,
+					redactText: opts.redactText,
+				});
+
+				return {
+					content: [{ type: "text", text: outputText }],
+					details: {
+						ok: outcome.ok,
+						...(outcome.code ? { code: outcome.code } : {}),
+						toolCallCount,
+						deniedCallCount,
+						bridgeBytesUsed: outcome.bridgeBytesUsed,
+						computeMs: outcome.computeMs,
+						wallClockMs: outcome.wallClockMs,
+						...(outcome.consoleTruncated ? { consoleTruncated: true } : {}),
+						childCalls,
+						allowedTools: allowedToolNames,
+						sandbox: "quickjs-wasm-worker",
+					},
+					isError: !outcome.ok,
+				};
+			} finally {
+				releaseSlot();
+			}
+		},
+	};
+}
+
+export function createRunCodeToolSpec(opts: RunCodeToolOptions): RuntimeToolSpec {
+	return {
+		tool: createRunCodeTool(opts),
+		replay: "safe",
+		requiresApproval: false,
+		verifyPermission: () => (opts.isEnabled() ? true : "code execution sandbox is disabled in settings"),
+	};
+}

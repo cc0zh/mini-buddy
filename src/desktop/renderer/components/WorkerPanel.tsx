@@ -53,6 +53,8 @@ const TOOL_LABEL: Record<string, string> = {
 	file_write: "新建文件",
 	file_patch: "修改文件",
 	calculate: "计算核对",
+	shell: "执行本机命令",
+	run_code: "运行隔离 JS 聚合",
 	web_search: "检索网页资料",
 	web_fetch: "读取网页内容",
 	skill_read: "读取参考方法",
@@ -67,6 +69,8 @@ const TOOL_ERROR_LABEL: Record<string, string> = {
 	file_write: "新建文件失败",
 	file_patch: "修改文件失败",
 	calculate: "计算核对失败",
+	shell: "本机命令执行失败",
+	run_code: "隔离 JS 执行失败",
 	web_search: "检索网页失败",
 	web_fetch: "读取网页失败",
 	skill_read: "读取参考方法失败",
@@ -103,6 +107,8 @@ function summarizeCapabilitiesUsed(tools: WorkerDetailView["tools"]): string[] {
 		else if (t.toolName === "file_write" || t.toolName === "file_patch") out.add("文件写入/修改（审批）");
 		else if (t.toolName === "file_read" || t.toolName === "file_list") out.add("文件读取");
 		else if (t.toolName === "calculate") out.add("算术核对");
+		else if (t.toolName === "shell") out.add("本机命令执行（审批）");
+		else if (t.toolName === "run_code") out.add("隔离 JS 编程式调用");
 	}
 	return [...out];
 }

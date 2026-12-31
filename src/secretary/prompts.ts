@@ -4,6 +4,9 @@ export interface RoleCapabilities {
 	hasFileWrite?: boolean;
 	hasFilePatch?: boolean;
 	hasCalculate: boolean;
+	hasShell?: boolean;
+	shellDialectLabel?: string;
+	hasRunCode?: boolean;
 	hasWebSearch?: boolean;
 	hasWebFetch?: boolean;
 	searchProviderId?: string;
@@ -50,6 +53,17 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	}
 	if (cap.hasCalculate) {
 		tools.push("calculate（受限四则/括号/幂运算，禁止任意代码执行）");
+	}
+	if (cap.hasShell) {
+		const dialect = cap.shellDialectLabel ? `${cap.shellDialectLabel}` : "本机 Shell";
+		tools.push(
+			`shell（${dialect} 本机命令执行；执行前须经用户人工审批；工作目录限定在已授权目录作为起始位置，但属本机当前用户权限执行、非文件沙箱）`,
+		);
+	}
+	if (cap.hasRunCode) {
+		tools.push(
+			"run_code（隔离 QuickJS/WASM Worker 沙箱，支持异步循环筛选与聚合；仅桥接当前已授予的只读工具，拒绝 shell/写入/审批/记忆/委派/嵌套 run_code；无文件系统/宿主环境/原生网络）",
+		);
 	}
 	if (cap.hasWebSearch) {
 		const providerLabel = cap.searchProviderId ? `，后端：${cap.searchProviderId}` : "";

@@ -98,6 +98,32 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 		}
 	};
 
+	const toggleShell = async () => {
+		if (!caps) return;
+		setCapBusyId("__shell__");
+		setCapError(undefined);
+		try {
+			const res = await window.miniBuddy.setShellEnabled(!caps.shellEnabled);
+			if (!res.ok) setCapError(res.error ?? "切换本机 Shell 失败");
+			await loadCaps();
+		} finally {
+			setCapBusyId(null);
+		}
+	};
+
+	const toggleRunCode = async () => {
+		if (!caps) return;
+		setCapBusyId("__run_code__");
+		setCapError(undefined);
+		try {
+			const res = await window.miniBuddy.setCodeExecutionEnabled(!caps.codeExecutionEnabled);
+			if (!res.ok) setCapError(res.error ?? "切换代码沙箱失败");
+			await loadCaps();
+		} finally {
+			setCapBusyId(null);
+		}
+	};
+
 	const toggleMcp = async (srv: McpServerView) => {
 		setCapBusyId(srv.id);
 		setCapError(undefined);
@@ -455,6 +481,69 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 									))
 								)}
 							</div>
+
+							{caps && (
+								<div className="cap-section">
+									<div className="cap-section-title">
+										<Wrench size={13} />
+										<span>Worker 执行能力（默认关闭 · 秘书不可用）</span>
+									</div>
+
+									<div className="cap-card" data-testid="cap-shell-card">
+										<div className="cap-card-head">
+											<div className="cap-badges">
+												<strong>受控本机 Shell</strong>
+												<span className={caps.shellEnabled ? "pill amber" : "pill"}>
+													{caps.shellEnabled ? "已启用（逐次审批）" : "已关闭"}
+												</span>
+												<span className="pill">{caps.shellDialectLabel}</span>
+											</div>
+											<button
+												type="button"
+												className={`btn btn-sm${caps.shellEnabled ? "" : " btn-primary"}`}
+												data-testid="toggle-shell-btn"
+												disabled={capBusyId === "__shell__"}
+												onClick={() => void toggleShell()}
+											>
+												{caps.shellEnabled ? "关闭" : "启用"}
+											</button>
+										</div>
+										<div className="field-hint">
+											仅在 Worker 内按你的逐次人工审批执行命令。
+											<strong>注意：这是本机当前用户权限执行，并非文件沙箱</strong>；
+											起始工作目录限定在已授权文件夹且最小化继承环境，但命令本身仍可能访问目录外文件或网络。
+											{!caps.shellAvailable ? "（请先在「工作目录」中添加至少一个目录。）" : ""}
+										</div>
+									</div>
+
+									<div className="cap-card" data-testid="cap-run-code-card">
+										<div className="cap-card-head">
+											<div className="cap-badges">
+												<strong>隔离 JS 编程式调用（run_code）</strong>
+												<span className={caps.codeExecutionEnabled ? "pill green" : "pill"}>
+													{caps.codeExecutionEnabled ? "已启用" : "已关闭"}
+												</span>
+												<span className="pill">QuickJS WASM Worker</span>
+											</div>
+											<button
+												type="button"
+												className={`btn btn-sm${caps.codeExecutionEnabled ? "" : " btn-primary"}`}
+												data-testid="toggle-run-code-btn"
+												disabled={capBusyId === "__run_code__"}
+												onClick={() => void toggleRunCode()}
+											>
+												{caps.codeExecutionEnabled ? "关闭" : "启用"}
+											</button>
+										</div>
+										<div className="field-hint">
+											在独立 QuickJS WebAssembly Worker 中运行受限
+											JavaScript，循环筛选并聚合多次只读工具结果，避免大量原文进入上下文。
+											不暴露文件系统、宿主环境或原生网络；明确拒绝
+											shell、写入、审批、记忆、委派和嵌套代码调用。
+										</div>
+									</div>
+								</div>
+							)}
 
 							{caps && (
 								<div className="cap-section">
