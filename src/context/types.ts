@@ -32,6 +32,8 @@ export type MessageSourceKind =
 export interface MessageSourceInfo {
 	sourceKind: MessageSourceKind;
 	ref?: ToolResultRefInfo;
+	/** Host-recorded persisted creation timestamp (epoch ms, e.g. SQLite `messages.created_at`). */
+	createdAt?: number;
 }
 
 export interface ToolResultRefInfo {

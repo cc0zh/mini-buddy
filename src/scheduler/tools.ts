@@ -60,7 +60,7 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 				kind: union([lit("once"), lit("cron")]),
 				action: opt(union([lit("notify"), lit("run")])),
 				at: opt(str({ description: "once：ISO-8601 或本地时间（与 afterMs 二选一）" })),
-				afterMs: opt(num({ minimum: 1 })),
+				afterMs: opt(num({ minimum: 1, description: "once：自工具执行时刻起的延时毫秒（与 at 二选一）" })),
 				cron: opt(str({ description: "cron：5 段表达式" })),
 				timezone: opt(str({ description: "IANA 时区" })),
 				message: str({ minLength: 1 }),
@@ -87,7 +87,12 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 				if (!res.ok) {
 					return jsonResult({ ok: false, code: res.code, error: res.error }, true);
 				}
-				return jsonResult({ ok: true, schedule: res.value, ...(res.replayed ? { replayed: true } : {}) });
+				return jsonResult({
+					ok: true,
+					currentTime: scheduler.getCurrentTimeSnapshot(),
+					schedule: res.value,
+					...(res.replayed ? { replayed: true } : {}),
+				});
 			},
 		},
 		verify: async (ctx) => {
@@ -109,13 +114,21 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 		tool: {
 			name: "schedule_list",
 			label: "List Schedules",
-			description: "列出当前秘书会话归属的计划、下次触发时间/时区及最近记录。",
+			description: "列出当前秘书会话计划及实时 currentTime；仅需现时传 includeSchedules=false。",
 			parameters: obj({
+				includeSchedules: opt(bool({ description: "false 时仅返回实时 currentTime，不查询计划列表（默认 true）" })),
 				includeCancelled: opt(bool()),
 				includeCompleted: opt(bool()),
 				includeRuns: opt(bool()),
 			}),
 			execute: async (_toolCallId, params) => {
+				if (params.includeSchedules === false) {
+					return jsonResult({
+						ok: true,
+						defaultTimezone: scheduler.getDefaultTimezone(),
+						currentTime: scheduler.getCurrentTimeSnapshot(),
+					});
+				}
 				const schedules = scheduler.list(secretarySessionId, {
 					includeCancelled: params.includeCancelled,
 					includeCompleted: params.includeCompleted,
@@ -124,6 +137,7 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 				return jsonResult({
 					ok: true,
 					defaultTimezone: scheduler.getDefaultTimezone(),
+					currentTime: scheduler.getCurrentTimeSnapshot(),
 					schedules,
 				});
 			},
@@ -169,7 +183,12 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 				if (!res.ok) {
 					return jsonResult({ ok: false, code: res.code, error: res.error }, true);
 				}
-				return jsonResult({ ok: true, schedule: res.value, ...(res.replayed ? { replayed: true } : {}) });
+				return jsonResult({
+					ok: true,
+					currentTime: scheduler.getCurrentTimeSnapshot(),
+					schedule: res.value,
+					...(res.replayed ? { replayed: true } : {}),
+				});
 			},
 		},
 		verify: makeVerify(),
@@ -205,7 +224,12 @@ export function createScheduleTools(opts: ScheduleToolsOptions): RuntimeToolSpec
 				if (!res.ok) {
 					return jsonResult({ ok: false, code: res.code, error: res.error }, true);
 				}
-				return jsonResult({ ok: true, schedule: res.value, ...(res.replayed ? { replayed: true } : {}) });
+				return jsonResult({
+					ok: true,
+					currentTime: scheduler.getCurrentTimeSnapshot(),
+					schedule: res.value,
+					...(res.replayed ? { replayed: true } : {}),
+				});
 			},
 		},
 		verify: makeVerify(),

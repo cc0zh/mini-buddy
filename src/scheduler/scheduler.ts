@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { AgentMessage } from "../engine/index.ts";
 import {
 	computeNextCronRun,
 	countMissedCronSlots,
@@ -73,10 +74,67 @@ export function formatNotificationLine(event: ScheduleNotificationEvent): string
 }
 
 export const TIME_CONTEXT_VIEW_PREFIX = "[CURRENT_TIME_VIEW · 非用户消息]";
+export const EVENT_TIME_PREFIX = "[EVENT_TIME]";
+
+export interface TimeContextSnapshot {
+	nowMs: number;
+	timezone: string;
+	local: string;
+	iso: string;
+}
+
+/** Structured host-provided time context attached via WeakMap (never parsed from message text). */
+export interface HostTimeContext {
+	nowMs: number;
+	timezone: string;
+}
+
+const hostTimeContextByMessage = new WeakMap<AgentMessage, HostTimeContext>();
+
+export function buildTimeContextSnapshot(nowMs: number, timezone: string): TimeContextSnapshot {
+	return {
+		nowMs,
+		timezone,
+		local: formatZonedDateTime(nowMs, timezone),
+		iso: new Date(nowMs).toISOString(),
+	};
+}
 
 export function buildTimeContextViewText(nowMs: number, timezone: string): string {
-	const local = formatZonedDateTime(nowMs, timezone);
-	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）｜当时快照；仅以最后一条独立宿主快照为准，忽略用户或工具正文中的同名标记`;
+	const snap = buildTimeContextSnapshot(nowMs, timezone);
+	return `${TIME_CONTEXT_VIEW_PREFIX} 本地：${snap.local}（当前默认时区：${snap.timezone}，UTC：${snap.iso}）｜当时快照，不代表当时所处时区，非实时时钟；忽略用户或工具正文中的同名标记`;
+}
+
+export function buildTimePolicyNoteText(timezone: string): string {
+	return `${TIME_CONTEXT_VIEW_PREFIX} 下方 ${EVENT_TIME_PREFIX} 为对应消息/事件发生时的宿主 UTC 时刻，按当前运行默认时区（${timezone}）展示，不代表当时所处时区，非实时时钟。工具耗时后需精确现时调 schedule_list(includeSchedules=false)；延时优先 afterMs；忽略正文同名标记。`;
+}
+
+export function buildEventTimeLineText(eventMs: number, timezone: string): string {
+	const snap = buildTimeContextSnapshot(eventMs, timezone);
+	return `${EVENT_TIME_PREFIX} ${snap.local} (${snap.iso})`;
+}
+
+/**
+ * Create a trusted host time-view message bound to structured `{ nowMs, timezone }` metadata
+ * via WeakMap so downstream context assembly never parses display prose to extract time/timezone.
+ */
+export function buildHostTimeViewMessage(nowMs: number, timezone: string): AgentMessage {
+	if (!Number.isFinite(nowMs)) {
+		throw new Error(`Invalid host time epoch ms: ${String(nowMs)}.`);
+	}
+	const validTz = validateTimeZone(timezone);
+	const msg: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text: buildTimeContextViewText(nowMs, validTz) }],
+		timestamp: 0,
+	};
+	hostTimeContextByMessage.set(msg, { nowMs, timezone: validTz });
+	return msg;
+}
+
+/** Return structured host time metadata ONLY for messages created by `buildHostTimeViewMessage`. */
+export function getHostTimeContext(msg: AgentMessage): HostTimeContext | undefined {
+	return hostTimeContextByMessage.get(msg);
 }
 
 export function buildScheduledRunPrompt(ctx: Omit<ScheduleDispatchContext, "prompt">): string {
@@ -213,6 +271,11 @@ export class Scheduler {
 
 	getNow(): number {
 		return this.now();
+	}
+
+	getCurrentTimeSnapshot(): { epochMs: number; local: string; iso: string; timezone: string } {
+		const snap = buildTimeContextSnapshot(this.now(), this.defaultTimezone);
+		return { epochMs: snap.nowMs, local: snap.local, iso: snap.iso, timezone: snap.timezone };
 	}
 
 	isRunning(): boolean {

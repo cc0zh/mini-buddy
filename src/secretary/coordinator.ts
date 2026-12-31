@@ -19,7 +19,7 @@ import type {
 	SubmitRunResult,
 } from "../runtime/index.ts";
 import {
-	buildTimeContextViewText,
+	buildHostTimeViewMessage,
 	createScheduleTools,
 	type ScheduleMutationAuthority,
 	type Scheduler,
@@ -465,19 +465,7 @@ export class SecretaryCoordinator {
 				? () => {
 						const out: import("../engine/index.ts").AgentMessage[] = [];
 						if (this.scheduler) {
-							out.push({
-								role: "user",
-								content: [
-									{
-										type: "text",
-										text: buildTimeContextViewText(
-											this.scheduler.getNow(),
-											this.scheduler.getDefaultTimezone(),
-										),
-									},
-								],
-								timestamp: 0,
-							});
+							out.push(buildHostTimeViewMessage(this.scheduler.getNow(), this.scheduler.getDefaultTimezone()));
 						}
 						if (memoryEnabled && this.memory) {
 							const msg = buildMemoryViewMessage(this.memory.store, {
