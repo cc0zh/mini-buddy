@@ -111,7 +111,7 @@ function buildRunCodeDescription(allowedNames: readonly string[], limits: RunCod
 		"Shell, write/patch, approval, memory, scheduling, delegation, and nested run_code calls are strictly forbidden.",
 		toolsText,
 		"Each `tools.<name>(args)` resolves to `{ ok, text, details, isError }` where `text` is the tool output string.",
-		`Return a compact JSON-serializable summary via \`return ...;\`. Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
+		`Return a compact JSON-serializable summary via \`return ...;\`. Limits: heap=${Math.round(limits.maxHeapBytes / (1024 * 1024))}MiB, compute=${limits.maxComputeMs}ms, wallClock=${limits.maxWallClockMs}ms, maxCalls=${limits.maxToolCalls}, maxConcurrent=${limits.maxConcurrentToolCalls}, maxConcurrentSandboxes=${limits.maxConcurrentExecutions}, maxBridgeMsg=${Math.round(limits.maxBridgeMessageBytes / 1024)}KiB, maxTotalBridge=${Math.round(limits.maxTotalBridgeBytes / 1024)}KiB, maxConsole=${Math.round(limits.maxConsoleBytes / 1024)}KiB, maxResult=${Math.round(limits.maxResultBytes / 1024)}KiB.`,
 	].join(" ");
 }
 
@@ -281,23 +281,40 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 						const argsPreview = previewArgs(argsJson, opts.redactText);
 						const started = performance.now();
 
-						if (!opts.isEnabled()) {
+						const recordBlocked = (
+							errorCode: string,
+							errorMessage: string,
+							argsForAudit: unknown = argsPreview,
+							replayPolicy: "safe" | "never" = "safe",
+						) => {
 							deniedCallCount++;
+							const durationMs = Math.round(performance.now() - started);
+							nestedHooks?.recordSubCallAudit({
+								subCallId,
+								toolName: name,
+								args: argsForAudit,
+								replayPolicy,
+								status: "blocked",
+								isError: true,
+								durationMs,
+								errorSummary: `${errorCode}: ${errorMessage}`,
+							});
 							childCalls.push({
 								subCallId,
 								toolName: name,
 								argsPreview,
 								status: "blocked",
+								executed: false,
 								isError: true,
-								durationMs: 0,
+								durationMs,
 								responseBytes: 0,
-								errorCode: "RUN_CODE_DISABLED",
+								errorCode,
 							});
-							return {
-								ok: false,
-								errorCode: "RUN_CODE_DISABLED",
-								errorMessage: "Code execution sandbox was disabled.",
-							};
+							return { ok: false as const, errorCode, errorMessage };
+						};
+
+						if (!opts.isEnabled()) {
+							return recordBlocked("RUN_CODE_DISABLED", "Code execution sandbox was disabled.");
 						}
 
 						// Re-resolve live tool binding on every child call to honor revocations immediately.
@@ -307,78 +324,41 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 						);
 						const spec = liveEligible.get(name);
 						if (!spec) {
-							deniedCallCount++;
-							childCalls.push({
-								subCallId,
-								toolName: name,
+							return recordBlocked(
+								"TOOL_FORBIDDEN",
+								`Tool "${name}" is not granted or not permitted inside run_code.`,
 								argsPreview,
-								status: "blocked",
-								isError: true,
-								durationMs: 0,
-								responseBytes: 0,
-								errorCode: "TOOL_FORBIDDEN",
-							});
-							return {
-								ok: false,
-								errorCode: "TOOL_FORBIDDEN",
-								errorMessage: `Tool "${name}" is not granted or not permitted inside run_code.`,
-							};
+								"never",
+							);
 						}
 
 						if (childSignal.aborted || signal?.aborted) {
-							return { ok: false, errorCode: "CANCELLED", errorMessage: "Execution cancelled." };
+							return recordBlocked("CANCELLED", "Execution cancelled.");
 						}
 
 						if (toolCallCount >= limits.maxToolCalls) {
-							deniedCallCount++;
-							return {
-								ok: false,
-								errorCode: "TOOL_CALL_LIMIT",
-								errorMessage: `Maximum bridged tool calls (${limits.maxToolCalls}) exceeded.`,
-							};
+							return recordBlocked(
+								"TOOL_CALL_LIMIT",
+								`Maximum bridged tool calls (${limits.maxToolCalls}) exceeded.`,
+							);
 						}
 
 						let parsedArgs: Record<string, unknown>;
 						try {
 							const v = JSON.parse(argsJson) as unknown;
 							if (!v || typeof v !== "object" || Array.isArray(v)) {
-								return {
-									ok: false,
-									errorCode: "INVALID_ARGS",
-									errorMessage: "Tool arguments must be a JSON object.",
-								};
+								return recordBlocked("INVALID_ARGS", "Tool arguments must be a JSON object.");
 							}
 							parsedArgs = v as Record<string, unknown>;
 						} catch {
-							return { ok: false, errorCode: "INVALID_ARGS", errorMessage: "Invalid JSON tool arguments." };
+							return recordBlocked("INVALID_ARGS", "Invalid JSON tool arguments.");
 						}
 
 						if (spec.verifyPermission) {
 							const perm = await spec.verifyPermission(parsedArgs);
 							if (perm !== true) {
-								deniedCallCount++;
 								const reason = typeof perm === "string" ? perm : "permission denied";
-								nestedHooks?.recordSubCallAudit({
-									subCallId,
-									toolName: name,
-									args: parsedArgs,
-									replayPolicy: "safe",
-									status: "blocked",
-									isError: true,
-									durationMs: Math.round(performance.now() - started),
-									errorSummary: reason,
-								});
-								childCalls.push({
-									subCallId,
-									toolName: name,
-									argsPreview,
-									status: "blocked",
-									isError: true,
-									durationMs: Math.round(performance.now() - started),
-									responseBytes: 0,
-									errorCode: "PERMISSION_DENIED",
-								});
-								return { ok: false, errorCode: "PERMISSION_DENIED", errorMessage: reason };
+								return recordBlocked("PERMISSION_DENIED", reason, parsedArgs);
 							}
 						}
 
@@ -386,18 +366,7 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 						if (nestedHooks) {
 							const budget = nestedHooks.chargeBudget();
 							if (!budget.ok) {
-								deniedCallCount++;
-								childCalls.push({
-									subCallId,
-									toolName: name,
-									argsPreview,
-									status: "blocked",
-									isError: true,
-									durationMs: Math.round(performance.now() - started),
-									responseBytes: 0,
-									errorCode: budget.code,
-								});
-								return { ok: false, errorCode: budget.code, errorMessage: budget.reason };
+								return recordBlocked(budget.code, budget.reason, parsedArgs);
 							}
 						}
 
@@ -477,6 +446,7 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 							toolName: name,
 							argsPreview,
 							status: isError ? "error" : "completed",
+							executed: true,
 							isError,
 							durationMs,
 							responseBytes,

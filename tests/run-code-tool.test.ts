@@ -77,6 +77,12 @@ describe("QuickJS WASM run_code isolation & resource limits", () => {
 			getCandidateTools: () => [],
 			isEnabled: () => true,
 		});
+		expect(tool.description).toContain("maxConcurrent=");
+		expect(tool.description).toContain("maxConcurrentSandboxes=");
+		expect(tool.description).toContain("maxBridgeMsg=");
+		expect(tool.description).toContain("maxTotalBridge=");
+		expect(tool.description).toContain("maxConsole=");
+		expect(tool.description).toContain("maxResult=");
 		const res = await tool.execute("rc-1", {
 			code: `
 				const nums = [1, 2, 3, 4, 5, 6];
@@ -103,6 +109,12 @@ describe("QuickJS WASM run_code isolation & resource limits", () => {
 			getCandidateTools: () => [],
 			isEnabled: () => true,
 		});
+		expect(tool.description).toContain("maxConcurrent=");
+		expect(tool.description).toContain("maxConcurrentSandboxes=");
+		expect(tool.description).toContain("maxBridgeMsg=");
+		expect(tool.description).toContain("maxTotalBridge=");
+		expect(tool.description).toContain("maxConsole=");
+		expect(tool.description).toContain("maxResult=");
 
 		const voidRes = await tool.execute("rc-void", { code: "const x = 1 + 2;" });
 		expect(voidRes.isError).toBe(false);
@@ -346,7 +358,11 @@ describe("run_code with real Runtime budget, SQLite audit, and context-savings e
 			},
 		});
 
+		const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
 		try {
+			runtime.subscribe((ev) => {
+				if (ev.sessionId === "w-rc") events.push({ type: ev.type, payload: ev.payload });
+			});
 			runtime.createSession({ id: "w-rc", role: "worker", tools: [listSpec, readSpec, runCodeSpec] });
 			const sub = runtime.submit("w-rc", "read 5 files with budget 4");
 			await waitFor(() => {
@@ -359,18 +375,41 @@ describe("run_code with real Runtime budget, SQLite audit, and context-savings e
 			expect(run?.toolCallsUsed).toBe(4);
 			expect(run?.resultText).toContain("LIMIT_REACHED");
 
-			// Audit rows persisted in tool_executions with result_message_id = NULL (no orphaned messages!).
+			// Audit rows persisted in tool_executions with result_message_id = NULL (no orphaned messages!),
+			// honestly distinguishing executed (`completed`) vs refused (`blocked`).
 			const execs = runtime.getToolExecutions("w-rc", sub.runId);
 			const subExecs = execs.filter((e) => e.toolCallId.includes(":sub:"));
-			expect(subExecs).toHaveLength(3);
+			const completedSubs = subExecs.filter((e) => e.status === "completed");
+			const blockedSubs = subExecs.filter((e) => e.status === "blocked");
+			expect(completedSubs).toHaveLength(3);
+			expect(blockedSubs).toHaveLength(2);
 			for (const s of subExecs) {
 				expect(s.resultMessageId).toBeUndefined();
 				expect(s.toolName).toBe("file_read");
-				expect(s.status).toBe("completed");
 			}
+			for (const b of blockedSubs) {
+				expect(b.isError).toBe(true);
+				expect(b.errorSummary).toContain("LIMIT_REACHED");
+			}
+			// No synthetic tool.intent/tool.completed events for never-executed blocked sub-calls.
+			const blockedIds = new Set(blockedSubs.map((b) => b.toolCallId));
+			const fakeEvents = events.filter(
+				(e) =>
+					(e.type === "tool.intent" || e.type === "tool.completed") &&
+					blockedIds.has(String(e.payload.toolCallId)),
+			);
+			expect(fakeEvents).toHaveLength(0);
+
 			const toolResultMsgs = runtime.getHistory("w-rc").filter((m) => m.role === "toolResult");
 			expect(toolResultMsgs).toHaveLength(1);
 			expect(toolResultMsgs[0].toolCallId).toBe("rc-call-1");
+			const rcDetails = (toolResultMsgs[0].message as any).details as RunCodeDetails;
+			expect(rcDetails.childCalls.filter((c) => c.executed)).toHaveLength(3);
+			expect(
+				rcDetails.childCalls.filter(
+					(c) => !c.executed && c.status === "blocked" && c.errorCode === "LIMIT_REACHED",
+				),
+			).toHaveLength(2);
 
 			// Live disable check blocks further run_code execution.
 			enabled = false;

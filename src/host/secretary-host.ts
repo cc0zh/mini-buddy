@@ -14,6 +14,7 @@ import {
 	openRuntime,
 	type RecoverySummary,
 	type Runtime,
+	type RuntimeToolSpec,
 	type SessionExecutionBinding,
 	type SessionRecord,
 } from "../runtime/index.ts";
@@ -179,11 +180,14 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}
 			}
 		}
-		// Snapshot read-only candidate specs before adding `shell` / `run_code` so neither can ever bridge into QuickJS.
-		const getCandidateSpecs = () =>
+		// Snapshot an immutable copy of read-only candidate specs before adding `shell` / `run_code`
+		// so subsequent pushes to `tools` can never mutate the array visible to QuickJS.
+		const candidateSpecs: readonly RuntimeToolSpec[] = Object.freeze(
 			tools.map((entry) =>
 				typeof entry === "object" && entry !== null && "tool" in entry ? entry : { tool: entry },
-			);
+			),
+		);
+		const getCandidateSpecs = () => candidateSpecs;
 		if (opts.enableShell && allReadRoots.length > 0) {
 			tools.push(
 				createShellToolSpec({
