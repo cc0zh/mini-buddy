@@ -3,6 +3,19 @@ import fs from "node:fs/promises";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import {
+	DEFAULT_MAX_IMAGE_BYTES,
+	DEFAULT_MAX_IMAGE_DIMENSION,
+	DEFAULT_MAX_IMAGE_PIXELS,
+	isImageExtension,
+	readImageFileAsToolResult,
+} from "./file-read-image.ts";
+import {
+	DEFAULT_MAX_PDF_FILE_BYTES,
+	DEFAULT_MAX_PDF_OUTPUT_BYTES,
+	isPdfExtension,
+	readPdfFileAsToolResult,
+} from "./file-read-pdf.ts";
+import {
 	DEFAULT_MAX_FILE_BYTES,
 	type ResolvedAuthorizedTarget,
 	readRegularFileForHashOrPatch,
@@ -12,6 +25,13 @@ import {
 } from "./path-security.ts";
 
 export { resolveAllowedRoots } from "./path-security.ts";
+export {
+	DEFAULT_MAX_IMAGE_BYTES,
+	DEFAULT_MAX_IMAGE_DIMENSION,
+	DEFAULT_MAX_IMAGE_PIXELS,
+	DEFAULT_MAX_PDF_FILE_BYTES,
+	DEFAULT_MAX_PDF_OUTPUT_BYTES,
+};
 
 export const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
 export const DEFAULT_MAX_LINES = 200;
@@ -25,6 +45,16 @@ export interface FileReadLimits {
 	maxLines?: number;
 	/** Maximum bytes scanned from disk in a single call (guards huge files / high startLine). */
 	maxScanBytes?: number;
+	/** Maximum PDF file size in bytes (default 20 MB). */
+	maxPdfFileBytes?: number;
+	/** Maximum UTF-8 bytes of PDF text returned in a single call (default 24 KB). */
+	maxPdfOutputBytes?: number;
+	/** Maximum raw image file size in bytes (default 5 MB). */
+	maxImageBytes?: number;
+	/** Maximum image width/height in pixels (default 8192). */
+	maxImageDimension?: number;
+	/** Maximum image pixel count width*height (default 25M). */
+	maxImagePixels?: number;
 }
 
 export interface FileReadToolOptions {
@@ -34,26 +64,19 @@ export interface FileReadToolOptions {
 	 */
 	allowedRoots: readonly string[];
 	limits?: FileReadLimits;
+	/**
+	 * Whether the active model accepts native image input blocks (`model.input.includes("image")`).
+	 * Defaults to false so unknown models degrade safely to metadata without receiving image/base64 payloads.
+	 */
+	supportsImage?: boolean | (() => boolean);
 }
 
 export type FileReadTruncationReason = "max_lines" | "max_bytes" | "max_scan_bytes";
 
 export interface FileReadDetails {
 	ok: boolean;
-	code?:
-		| "NO_ALLOWED_ROOTS"
-		| "INVALID_PATH"
-		| "INVALID_RANGE"
-		| "OUTSIDE_ALLOWED_ROOT"
-		| "HARD_LINK_NOT_ALLOWED"
-		| "SENSITIVE_FILE"
-		| "NOT_FOUND"
-		| "NOT_REGULAR_FILE"
-		| "BINARY_FILE"
-		| "INVALID_UTF8"
-		| "RANGE_OUT_OF_BOUNDS"
-		| "ABORTED"
-		| "READ_ERROR";
+	kind?: "text" | "pdf" | "image";
+	code?: string;
 	/** Relative normalized path inside the matched allowed root (only set when authorized). */
 	path?: string;
 	startLine?: number;
@@ -62,7 +85,7 @@ export interface FileReadDetails {
 	totalLinesKnown?: number;
 	bytesReturned?: number;
 	truncated?: boolean;
-	truncationReason?: FileReadTruncationReason;
+	truncationReason?: FileReadTruncationReason | "page_window";
 	/** True when the last returned line was cut mid-line (not a complete line). */
 	partialLine?: boolean;
 	/**
@@ -77,23 +100,46 @@ export interface FileReadDetails {
 	nextStartLine?: number;
 	/** Exact SHA-256 content version of the full file (when size <= maxFileBytes for patching). */
 	version?: string;
+	// PDF fields
+	totalPages?: number;
+	pagesRequested?: string;
+	pagesRead?: number[];
+	unreadRanges?: string[];
+	nextPages?: string;
+	noTextDetected?: boolean;
+	// Image fields
+	mimeType?: string;
+	bytes?: number;
+	width?: number;
+	height?: number;
+	imageDelivered?: boolean;
+	degradedReason?: "model_no_vision";
+	mimeMismatch?: boolean;
 }
 
 const fileReadParameters = obj({
 	path: str({
 		minLength: 1,
-		description: "Path to a plain UTF-8 text file inside an explicitly allowed directory.",
+		description:
+			"Path to a UTF-8 text file, PDF (.pdf), or image (.png/.jpg/.jpeg/.gif/.webp) inside an explicitly allowed directory.",
 	}),
 	startLine: opt(
 		int({
 			minimum: 1,
-			description: "Optional 1-based first line number to read (inclusive).",
+			description: "Optional 1-based first line number to read (inclusive; text files only).",
 		}),
 	),
 	endLine: opt(
 		int({
 			minimum: 1,
-			description: "Optional 1-based last line number to read (inclusive).",
+			description: "Optional 1-based last line number to read (inclusive; text files only).",
+		}),
+	),
+	pages: opt(
+		str({
+			minLength: 1,
+			description:
+				"Optional 1-based page range for PDF files only, e.g. '1', '1-5', or '5-' (max 20 pages per call).",
 		}),
 	),
 });
@@ -146,7 +192,7 @@ async function readBoundedTextFile(
 	target: ResolvedAuthorizedTarget,
 	startLine: number,
 	endLine: number | undefined,
-	limits: Required<FileReadLimits>,
+	limits: { maxOutputBytes: number; maxLines: number; maxScanBytes: number },
 	signal?: AbortSignal,
 ): Promise<AgentToolResult<FileReadDetails>> {
 	const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
@@ -417,7 +463,7 @@ export function createFileReadTool(
 	options: FileReadToolOptions,
 ): AgentTool<typeof fileReadParameters, FileReadDetails> {
 	const allowedRoots = resolveAllowedRoots(options.allowedRoots);
-	const limits: Required<FileReadLimits> = {
+	const textLimits = {
 		maxOutputBytes: normalizePositiveLimit(
 			options.limits?.maxOutputBytes,
 			DEFAULT_MAX_OUTPUT_BYTES,
@@ -426,18 +472,73 @@ export function createFileReadTool(
 		maxLines: normalizePositiveLimit(options.limits?.maxLines, DEFAULT_MAX_LINES, "maxLines"),
 		maxScanBytes: normalizePositiveLimit(options.limits?.maxScanBytes, DEFAULT_MAX_SCAN_BYTES, "maxScanBytes"),
 	};
+	const maxPdfFileBytes = normalizePositiveLimit(
+		options.limits?.maxPdfFileBytes,
+		DEFAULT_MAX_PDF_FILE_BYTES,
+		"maxPdfFileBytes",
+	);
+	const maxPdfOutputBytes = normalizePositiveLimit(
+		options.limits?.maxPdfOutputBytes,
+		DEFAULT_MAX_PDF_OUTPUT_BYTES,
+		"maxPdfOutputBytes",
+	);
+	const maxImageBytes = normalizePositiveLimit(
+		options.limits?.maxImageBytes,
+		DEFAULT_MAX_IMAGE_BYTES,
+		"maxImageBytes",
+	);
+	const maxImageDimension = normalizePositiveLimit(
+		options.limits?.maxImageDimension,
+		DEFAULT_MAX_IMAGE_DIMENSION,
+		"maxImageDimension",
+	);
+	const maxImagePixels = normalizePositiveLimit(
+		options.limits?.maxImagePixels,
+		DEFAULT_MAX_IMAGE_PIXELS,
+		"maxImagePixels",
+	);
+	const resolveSupportsImage = () =>
+		typeof options.supportsImage === "function" ? options.supportsImage() : options.supportsImage === true;
 
 	return {
 		name: "file_read",
 		label: "File Read",
 		description:
-			"Read a plain UTF-8 text file inside an explicitly allowed directory. Supports optional 1-based startLine and endLine. Output is bounded and reports truncation clearly (if cannotContinueByLine=true, do not retry the same line or skip ahead blindly). Rejects paths outside allowed scope, symlinks/junctions escaping scope, multi-hard-link files, binary files, and sensitive credential files.",
+			"Read a UTF-8 text file, PDF (.pdf, paginated text extraction via optional 'pages' like '1-5'), or common image (.png/.jpg/.jpeg/.gif/.webp) inside an explicitly allowed directory. Images are passed natively to vision-capable models and safely degrade to metadata on text-only models. Text reads preserve exact version hashes for file_patch. Rejects out-of-scope paths, symlink escapes, multi-hard-link files, and sensitive credential files.",
 		parameters: fileReadParameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
 			if (signal?.aborted) {
 				return errorResult("Operation aborted.", "ABORTED");
 			}
+			const auth = await resolveAndAuthorizePath(params.path, allowedRoots, signal);
+			if (!auth.ok) {
+				return errorResult(auth.message, auth.code);
+			}
+
+			if (isPdfExtension(auth.target.realPath)) {
+				const pdfRes = await readPdfFileAsToolResult({
+					target: auth.target,
+					pages: params.pages,
+					maxFileBytes: maxPdfFileBytes,
+					maxOutputBytes: maxPdfOutputBytes,
+					signal,
+				});
+				return pdfRes as AgentToolResult<FileReadDetails>;
+			}
+
+			if (isImageExtension(auth.target.realPath)) {
+				const imgRes = await readImageFileAsToolResult({
+					target: auth.target,
+					supportsImage: resolveSupportsImage(),
+					maxImageBytes,
+					maxDimension: maxImageDimension,
+					maxPixels: maxImagePixels,
+					signal,
+				});
+				return imgRes as AgentToolResult<FileReadDetails>;
+			}
+
 			const startLine = params.startLine ?? 1;
 			const endLine = params.endLine;
 			if (!Number.isSafeInteger(startLine) || startLine < 1) {
@@ -453,11 +554,7 @@ export function createFileReadTool(
 				);
 			}
 
-			const auth = await resolveAndAuthorizePath(params.path, allowedRoots, signal);
-			if (!auth.ok) {
-				return errorResult(auth.message, auth.code);
-			}
-			return readBoundedTextFile(auth.target, startLine, endLine, limits, signal);
+			return readBoundedTextFile(auth.target, startLine, endLine, textLimits, signal);
 		},
 	};
 }

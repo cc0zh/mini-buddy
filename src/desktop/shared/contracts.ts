@@ -1,5 +1,6 @@
 import type { SupportedCustomApi } from "../../model/index.ts";
 import type { RunStatus } from "../../runtime/index.ts";
+import type { WebSearchProviderKind } from "../../tools/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type AuthMode = "keyless" | "env";
@@ -17,6 +18,11 @@ export interface DesktopConfig {
 	memoryEnabled?: boolean;
 	hideHintShown?: boolean;
 	mcpEnabled?: Record<string, boolean>;
+	webEnabled?: boolean;
+	webAllowedDomains?: string[];
+	webSearchProvider?: WebSearchProviderKind;
+	webSearchApiKeyEnv?: string;
+	supportsVision?: boolean;
 }
 
 export interface McpServerView {
@@ -46,10 +52,23 @@ export interface SkillInfoView {
 	available: boolean;
 }
 
+export interface WebCapabilitiesView {
+	enabled: boolean;
+	fetchAvailable: boolean;
+	searchAvailable: boolean;
+	searchProvider: WebSearchProviderKind;
+	searchProviderLabel: string;
+	allowedDomains: string[];
+	searchApiKeyEnv: string;
+	searchEnvVarPresent: boolean;
+	warning?: string;
+}
+
 export interface CapabilitiesView {
 	hasReadDirs: boolean;
 	hasWriteDirs: boolean;
 	hasCalculate: boolean;
+	web: WebCapabilitiesView;
 	skills: SkillInfoView[];
 	mcpServers: McpServerView[];
 }

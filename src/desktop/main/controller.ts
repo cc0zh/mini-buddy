@@ -4,7 +4,13 @@ import path from "node:path";
 import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
-import { loadTrustedSkillCatalog } from "../../tools/index.ts";
+import {
+	type HostResolver,
+	loadTrustedSkillCatalog,
+	type WebFetchFn,
+	type WebSearchProvider,
+	type WebSearchProviderKind,
+} from "../../tools/index.ts";
 import {
 	readRegularFileForHashOrPatch,
 	resolveAllowedRoots,
@@ -59,6 +65,10 @@ export interface DesktopControllerOptions {
 	onPush: (event: DesktopPushEvent) => void;
 	onNotify?: (input: DesktopNotificationInput) => void;
 	onPendingCountChange?: (totalPending: number) => void;
+	/** Optional internal test-only overrides for isolated web provider verification (never exposed over IPC). */
+	webFetchFn?: WebFetchFn;
+	webResolveHost?: HostResolver;
+	webSearchProviderInstance?: WebSearchProvider;
 }
 
 export class DesktopController {
@@ -70,6 +80,10 @@ export class DesktopController {
 	private readonly onPendingCountChange?: (totalPending: number) => void;
 
 	private config: DesktopConfig;
+	private webEnabledLive = false;
+	private readonly webFetchFn?: WebFetchFn;
+	private readonly webResolveHost?: HostResolver;
+	private readonly webSearchProviderInstance?: WebSearchProvider;
 	private host?: SecretaryHostHandle;
 	private unsubEvents?: () => void;
 	private unsubStream?: () => void;
@@ -86,6 +100,10 @@ export class DesktopController {
 		this.onNotify = opts.onNotify;
 		this.onPendingCountChange = opts.onPendingCountChange;
 		this.config = loadDesktopConfig(this.userDataDir);
+		this.webEnabledLive = this.config.webEnabled === true;
+		this.webFetchFn = opts.webFetchFn;
+		this.webResolveHost = opts.webResolveHost;
+		this.webSearchProviderInstance = opts.webSearchProviderInstance;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 	}
 
@@ -130,9 +148,12 @@ export class DesktopController {
 				api: this.config.api,
 				apiKeyEnv: this.config.apiKeyEnv,
 				noApiKey: this.config.authMode === "keyless",
+				supportsVision: this.config.supportsVision === true,
 			});
 			const builtinSkillsDir = resolveBuiltinSkillsDir();
 			const mcpDefs = this.getTrustedMcpDefinitions();
+			const webEnabled = this.config.webEnabled === true;
+			this.webEnabledLive = webEnabled;
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
 				sessionId: this.activeSessionId,
@@ -142,6 +163,14 @@ export class DesktopController {
 				skillDirs: builtinSkillsDir ? [builtinSkillsDir] : [],
 				mcpDefinitions: mcpDefs,
 				mcpEnabledOverrides: this.config.mcpEnabled,
+				enableWeb: webEnabled,
+				isWebEnabled: () => !this.disposed && this.webEnabledLive,
+				allowDomains: this.config.webAllowedDomains ?? [],
+				searchProvider: this.config.webSearchProvider ?? "auto",
+				searchApiKeyEnv: this.config.webSearchApiKeyEnv?.trim() || undefined,
+				webFetchFn: this.webFetchFn,
+				webResolveHost: this.webResolveHost,
+				webSearchProviderInstance: this.webSearchProviderInstance,
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				onNotify: (event) => {
@@ -345,15 +374,54 @@ export class DesktopController {
 		return defs;
 	}
 
+	private buildWebCapabilitiesView(): CapabilitiesView["web"] {
+		const enabled = this.config.webEnabled === true;
+		const provider: WebSearchProviderKind = this.config.webSearchProvider ?? "auto";
+		const allowedDomains = [...(this.config.webAllowedDomains ?? [])];
+		const configuredKeyEnv = this.config.webSearchApiKeyEnv?.trim() ?? "";
+		const effectiveKeyEnv =
+			provider === "brave"
+				? configuredKeyEnv || "BRAVE_API_KEY"
+				: provider === "tavily"
+					? configuredKeyEnv || "TAVILY_API_KEY"
+					: "";
+		const searchEnvVarPresent = effectiveKeyEnv ? Boolean(process.env[effectiveKeyEnv]?.trim()) : true;
+		const providerLabels: Record<WebSearchProviderKind, string> = {
+			auto: "bing-rss（自动免密钥）",
+			"bing-rss": "bing-rss（免密钥）",
+			brave: "Brave Search",
+			tavily: "Tavily Search",
+			none: "已关闭检索",
+		};
+		const searchAvailable = enabled && provider !== "none";
+		let warning: string | undefined;
+		if (enabled && (provider === "brave" || provider === "tavily") && !searchEnvVarPresent) {
+			warning = `当前进程环境未检测到搜索密钥变量 ${effectiveKeyEnv}，web_search 将明确报错（web_fetch 仍可用）。`;
+		}
+		return {
+			enabled,
+			fetchAvailable: enabled,
+			searchAvailable,
+			searchProvider: provider,
+			searchProviderLabel: providerLabels[provider],
+			allowedDomains,
+			searchApiKeyEnv: effectiveKeyEnv,
+			searchEnvVarPresent,
+			...(warning ? { warning } : {}),
+		};
+	}
+
 	async getCapabilities(): Promise<CapabilitiesView> {
 		const hasReadDirs = this.config.readDirs.length > 0 || this.config.writeDirs.length > 0;
 		const hasWriteDirs = this.config.writeDirs.length > 0;
 		const hasCalculate = hasReadDirs;
+		const web = this.buildWebCapabilitiesView();
 		if (this.host) {
 			return {
 				hasReadDirs,
 				hasWriteDirs,
 				hasCalculate,
+				web,
 				skills: this.host.skillCatalog.map((s) => ({
 					name: s.name,
 					description: s.description,
@@ -369,6 +437,7 @@ export class DesktopController {
 			hasReadDirs,
 			hasWriteDirs,
 			hasCalculate,
+			web,
 			skills: fallbackSkills.map((s) => ({
 				name: s.name,
 				description: s.description,
@@ -512,11 +581,18 @@ export class DesktopController {
 
 	async saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
 		const next = normalizeDesktopConfig(input, this.config);
+		// Synchronously revoke live web access right away when turning webEnabled off.
+		if (next.webEnabled === false) {
+			this.webEnabledLive = false;
+		}
 		const validationError = validateDesktopConfigForConnection(next);
 		if (validationError) {
+			// Restore live flag only if current config was still enabled and save was rejected.
+			this.webEnabledLive = this.config.webEnabled === true;
 			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
 		}
 		this.config = next;
+		this.webEnabledLive = next.webEnabled === true;
 		saveDesktopConfig(this.userDataDir, this.config);
 		const res = await this.restartHost();
 		return { ...res, snapshot: this.getSnapshot() };
@@ -747,6 +823,12 @@ export class DesktopController {
 		} catch {
 			return { ok: false, error: "文件不存在或无权读取。" };
 		}
+		if (/\.(pdf|png|jpe?g|gif|webp|docx?|xlsx?|pptx?)$/i.test(auth.target.displayPath)) {
+			return {
+				ok: false,
+				error: "暂不支持在文本预览窗直接显示二进制文档或图片，请由 Worker 使用 file_read 读取 PDF/图片内容或用本地应用打开。",
+			};
+		}
 		const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, MAX_PREVIEW_BYTES);
 		if (!loaded.ok) {
 			return { ok: false, error: loaded.message };
@@ -770,6 +852,7 @@ export class DesktopController {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.webEnabledLive = false;
 		await this.teardownHost();
 	}
 }

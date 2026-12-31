@@ -102,6 +102,55 @@ export function insertAfterSystem(
 }
 
 /**
+ * Strip image blocks from historical (prior-turn) `toolResult` messages when building
+ * the outbound model view, preserving current-turn images intact and NEVER mutating SQLite.
+ */
+export function stripHistoricalToolImages(messages: readonly AgentMessage[]): {
+	messages: AgentMessage[];
+	replacedFrom: WeakMap<AgentMessage, AgentMessage>;
+} {
+	const replacedFrom = new WeakMap<AgentMessage, AgentMessage>();
+	let lastUserIdx = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i]?.role === "user") {
+			lastUserIdx = i;
+			break;
+		}
+	}
+	if (lastUserIdx <= 0) return { messages: messages.slice(), replacedFrom };
+	let changed = false;
+	const out = messages.map((msg, i) => {
+		if (i >= lastUserIdx || msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
+		if (!msg.content.some((b) => typeof b === "object" && b !== null && (b as { type?: unknown }).type === "image")) {
+			return msg;
+		}
+		changed = true;
+		const det =
+			typeof msg.details === "object" && msg.details !== null ? (msg.details as { path?: unknown }) : undefined;
+		const srcPath = typeof det?.path === "string" && det.path ? `, ${det.path}` : "";
+		const next: AgentMessage = {
+			...msg,
+			content: msg.content.map((b) => {
+				if (typeof b === "object" && b !== null && (b as { type?: unknown }).type === "image") {
+					const mime =
+						typeof (b as { mimeType?: unknown }).mimeType === "string"
+							? (b as { mimeType: string }).mimeType
+							: "image";
+					return {
+						type: "text" as const,
+						text: `[image omitted from prior turn: ${mime}${srcPath}; re-read with file_read if pixels are still needed]`,
+					};
+				}
+				return b;
+			}),
+		};
+		replacedFrom.set(next, msg);
+		return next;
+	});
+	return { messages: changed ? out : messages.slice(), replacedFrom };
+}
+
+/**
  * Minimal hook used when folding/compaction is disabled (`contextStrategy: false`)
  * so ephemeral view providers (such as Memory) continue working independently.
  */
@@ -112,7 +161,8 @@ export function attachViewOnlyContextHook(
 ): void {
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
-		const base = projectMessageForView ? messages.map((m) => projectMessageForView(m, "view")) : messages;
+		const stripped = stripHistoricalToolImages(messages).messages;
+		const base = projectMessageForView ? stripped.map((m) => projectMessageForView(m, "view")) : stripped;
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
 		return viewMsgs.length > 0 ? insertAfterSystem(base, viewMsgs) : base;
 	};
@@ -214,11 +264,18 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		pressureOverride?: "pressure" | "tight",
 		options?: { silent?: boolean },
 	) => {
+		const stripped = stripHistoricalToolImages(rawMessages);
+		const safeResolveRef = (m: AgentMessage) => resolveRef(stripped.replacedFrom.get(m) ?? m);
+		const safeResolveSource = resolveMessageSource
+			? (m: AgentMessage) => resolveMessageSource(stripped.replacedFrom.get(m) ?? m)
+			: undefined;
 		const summary = getSummary();
-		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary, (sm) => {
+		const withSummary = applySummaryToMessages(stripped.messages, safeResolveRef, summary, (sm) => {
 			ephemeralSourceMap.set(sm, { sourceKind: "context_summary" });
 		});
 		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
+		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
+		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
 		for (const vm of viewMsgs) {
 			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
@@ -260,8 +317,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			canRecall,
 			overhead,
 			prefixInvalidationReason,
-			resolveMessageSource: sourceFn,
-			resolveToolResultRef: refFn,
+			resolveMessageSource: finalSourceFn,
+			resolveToolResultRef: finalRefFn,
 		});
 		for (const id of result.newlyFoldedIds ?? []) {
 			priorFoldedIds.add(id);

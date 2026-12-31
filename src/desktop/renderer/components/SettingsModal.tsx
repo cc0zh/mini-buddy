@@ -8,6 +8,7 @@ import type {
 	McpServerView,
 	ThemeMode,
 } from "../../shared/contracts.ts";
+import { WebSettingsSection } from "./WebSettingsSection.tsx";
 
 export type SettingsTab = "model" | "folders" | "capabilities";
 
@@ -35,6 +36,10 @@ const MCP_STATUS_CLASS: Record<McpServerView["status"], string> = {
 const SKILL_DISPLAY_NAME: Record<string, string> = {
 	"meeting-brief": "会议简报整理",
 	"source-fact-check": "来源核查与修订",
+	pdf: "PDF 读取与处理",
+	docx: "Word (DOCX) 文档处理",
+	xlsx: "Excel (XLSX) 表格处理",
+	pptx: "PowerPoint (PPTX) 演示文稿处理",
 };
 
 export function SettingsModal({ config, initialTab = "model", onClose, onSave }: SettingsModalProps) {
@@ -47,6 +52,7 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [theme, setTheme] = useState<ThemeMode>(config.theme);
+	const [supportsVision, setSupportsVision] = useState(config.supportsVision === true);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | undefined>();
 
@@ -87,7 +93,17 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 		setSaving(true);
 		setError(undefined);
 		try {
-			const res = await onSave({ baseUrl, modelId, api, authMode, apiKeyEnv, readDirs, writeDirs, theme });
+			const res = await onSave({
+				baseUrl,
+				modelId,
+				api,
+				authMode,
+				apiKeyEnv,
+				readDirs,
+				writeDirs,
+				theme,
+				supportsVision,
+			});
 			if (res.ok) {
 				onClose();
 			} else {
@@ -120,6 +136,12 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 		} finally {
 			setCapBusyId(null);
 		}
+	};
+
+	const saveWebPatch = async (patch: Partial<DesktopConfig>) => {
+		const res = await onSave(patch);
+		await loadCaps();
+		return res;
 	};
 
 	return (
@@ -244,6 +266,25 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 									</span>
 								</div>
 							)}
+
+							<div className="field">
+								<label
+									htmlFor="mb-supports-vision"
+									style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+								>
+									<input
+										id="mb-supports-vision"
+										type="checkbox"
+										checked={supportsVision}
+										onChange={(e) => setSupportsVision(e.target.checked)}
+									/>
+									<span>模型支持图片输入（视觉能力）</span>
+								</label>
+								<span className="field-hint">
+									默认关闭。仅当所填模型确认支持视觉图片输入时开启；关闭时 Worker
+									读取图片会自动安全降级为元数据，绝不向纯文本模型发送图片或 base64。
+								</span>
+							</div>
 						</>
 					)}
 
@@ -345,6 +386,8 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 									以下工具均为内置只读辅助能力，仅按你的授权开关运行，不会访问无关电脑环境或修改文件；任何新建或改写文件都会先请你确认。
 								</span>
 							</div>
+
+							<WebSettingsSection config={config} webCaps={caps?.web} onSaveWeb={saveWebPatch} />
 
 							<div className="cap-section">
 								<div className="cap-section-title">
