@@ -5,14 +5,18 @@ import type { CoveredMessageRef, SessionSummaryState } from "../context/index.ts
 import type { AgentMessage } from "../engine/index.ts";
 import type { Redactor } from "./redact.ts";
 import type {
+	ExecutionPlan,
+	ExecutionPlanStep,
 	ListSessionsFilter,
 	PendingRequestKind,
 	PendingRequestRecord,
 	PendingRequestStatus,
 	ReplayPolicy,
+	RunExecutionFacts,
 	RunInputKind,
 	RunInputRecord,
 	RunInputStatus,
+	RunOutcome,
 	RunRecord,
 	RunStatus,
 	RuntimeEvent,
@@ -24,7 +28,7 @@ import type {
 	UndeliveredChildEventFilter,
 } from "./types.ts";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -58,8 +62,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	prompt_text TEXT NOT NULL,
 	result_text TEXT,
 	error_summary TEXT,
+	outcome TEXT,
+	facts_json TEXT,
 	turns_used INTEGER NOT NULL DEFAULT 0,
 	tool_calls_used INTEGER NOT NULL DEFAULT 0,
+	provider_requests_used INTEGER NOT NULL DEFAULT 0,
 	max_turns INTEGER NOT NULL,
 	max_tool_calls INTEGER NOT NULL,
 	limit_kind TEXT,
@@ -182,6 +189,18 @@ CREATE TABLE IF NOT EXISTS session_summaries (
 	revision INTEGER NOT NULL DEFAULT 1,
 	updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS run_plans (
+	run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	goal TEXT NOT NULL,
+	facts_json TEXT NOT NULL DEFAULT '[]',
+	steps_json TEXT NOT NULL DEFAULT '[]',
+	open_gaps_json TEXT NOT NULL DEFAULT '[]',
+	revision INTEGER NOT NULL DEFAULT 1,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_plans_session ON run_plans(session_id, updated_at);
 `;
 
 const POST_MIGRATE_INDEX_SQL = `
@@ -237,8 +256,13 @@ function mapRun(row: Record<string, any>): RunRecord {
 		...(row.error_summary !== null && row.error_summary !== undefined
 			? { errorSummary: row.error_summary as string }
 			: {}),
+		...(row.outcome !== null && row.outcome !== undefined ? { outcome: row.outcome as RunOutcome } : {}),
+		...(row.facts_json !== null && row.facts_json !== undefined
+			? { executionFacts: JSON.parse(row.facts_json as string) as RunExecutionFacts }
+			: {}),
 		turnsUsed: row.turns_used as number,
 		toolCallsUsed: row.tool_calls_used as number,
+		providerRequestsUsed: (row.provider_requests_used as number | undefined) ?? 0,
 		maxTurns: row.max_turns as number,
 		maxToolCalls: row.max_tool_calls as number,
 		...(row.limit_kind !== null && row.limit_kind !== undefined
@@ -407,7 +431,7 @@ export class RuntimeStore {
 			}
 			const version = Number(row.value);
 			if (version === 3) {
-				// Safe in-place upgrade from M2 (v3) -> v4: existing sessions keep role/parent_session_id = NULL.
+				// Safe in-place upgrade from M2 (v3) -> v6: existing sessions keep role/parent_session_id = NULL.
 				this.ensureColumn("sessions", "role", "TEXT");
 				this.ensureColumn("sessions", "parent_session_id", "TEXT REFERENCES sessions(id) ON DELETE SET NULL");
 				this.ensureColumn("sessions", "origin_message_id", "INTEGER");
@@ -416,6 +440,9 @@ export class RuntimeStore {
 				this.ensureColumn("runs", "origin_message_id", "INTEGER");
 				this.ensureColumn("runs", "origin_run_id", "TEXT");
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "outcome", "TEXT");
+				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.ensureColumn(
 					"runs",
 					"input_kind",
@@ -427,9 +454,12 @@ export class RuntimeStore {
 					.run(String(SCHEMA_VERSION));
 				return;
 			}
-			if (version === 4) {
-				// Safe in-place upgrade from v4 -> v5: adds optional session_summaries table and trigger_chain_id.
+			if (version === 4 || version === 5) {
+				// Safe in-place upgrade from v4/v5 -> v6: adds optional outcome/facts_json, provider_requests_used, and run_plans table.
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "outcome", "TEXT");
+				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				this.db
 					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
@@ -438,6 +468,9 @@ export class RuntimeStore {
 			}
 			if (version === SCHEMA_VERSION) {
 				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
+				this.ensureColumn("runs", "outcome", "TEXT");
+				this.ensureColumn("runs", "facts_json", "TEXT");
+				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				return;
 			}
@@ -806,7 +839,7 @@ export class RuntimeStore {
 		sessionId: string,
 		runId: string,
 		expectedEpoch: number,
-		field: "turns_used" | "tool_calls_used",
+		field: "turns_used" | "tool_calls_used" | "provider_requests_used",
 	): boolean {
 		const info = this.db
 			.prepare(
@@ -828,6 +861,8 @@ export class RuntimeStore {
 			resultText?: string;
 			errorSummary?: string;
 			clearErrorSummary?: boolean;
+			outcome?: RunOutcome;
+			executionFacts?: RunExecutionFacts;
 			limitKind?: "max_turns" | "max_tool_calls";
 			limitUsed?: number;
 			limitMax?: number;
@@ -854,6 +889,14 @@ export class RuntimeStore {
 			} else if (patch?.errorSummary !== undefined) {
 				sets.push("error_summary = ?");
 				params.push(this.redactor.text(patch.errorSummary, 1_024));
+			}
+			if (patch?.outcome !== undefined) {
+				sets.push("outcome = ?");
+				params.push(patch.outcome);
+			}
+			if (patch?.executionFacts !== undefined) {
+				sets.push("facts_json = ?");
+				params.push(JSON.stringify(this.redactor.value(patch.executionFacts, 1_024, 6)));
 			}
 			if (patch?.limitKind !== undefined) {
 				sets.push("limit_kind = ?, limit_used = ?, limit_max = ?");
@@ -1538,6 +1581,61 @@ export class RuntimeStore {
 						.prepare("SELECT * FROM events WHERE session_id = ? ORDER BY seq ASC, id ASC")
 						.all(sessionId) as Record<string, any>[]);
 		return rows.map(mapEvent);
+	}
+
+	getRunPlan(sessionId: string, runId: string): ExecutionPlan | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM run_plans WHERE session_id = ? AND run_id = ? LIMIT 1")
+			.get(sessionId, runId) as Record<string, any> | undefined;
+		if (!row) return undefined;
+		const safeParseArray = <T>(raw: unknown): T[] => {
+			try {
+				const parsed = JSON.parse(String(raw ?? "[]"));
+				return Array.isArray(parsed) ? (parsed as T[]) : [];
+			} catch {
+				return [];
+			}
+		};
+		return {
+			goal: String(row.goal),
+			facts: safeParseArray<string>(row.facts_json),
+			steps: safeParseArray<ExecutionPlanStep>(row.steps_json),
+			openGaps: safeParseArray<string>(row.open_gaps_json),
+			revision: Number(row.revision),
+			updatedAt: Number(row.updated_at),
+		};
+	}
+
+	upsertRunPlan(sessionId: string, runId: string, plan: ExecutionPlan): void {
+		this.db
+			.prepare(
+				`INSERT INTO run_plans (run_id, session_id, goal, facts_json, steps_json, open_gaps_json, revision, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(run_id) DO UPDATE SET
+				   goal = excluded.goal,
+				   facts_json = excluded.facts_json,
+				   steps_json = excluded.steps_json,
+				   open_gaps_json = excluded.open_gaps_json,
+				   revision = excluded.revision,
+				   updated_at = excluded.updated_at`,
+			)
+			.run(
+				runId,
+				sessionId,
+				this.redactor.text(plan.goal, 240),
+				JSON.stringify(plan.facts.map((f) => this.redactor.text(f, 240))),
+				JSON.stringify(
+					plan.steps.map((s) => ({
+						id: this.redactor.text(s.id, 32),
+						title: this.redactor.text(s.title, 160),
+						status: s.status,
+						...(s.note !== undefined ? { note: this.redactor.text(s.note, 240) } : {}),
+					})),
+				),
+				JSON.stringify(plan.openGaps.map((g) => this.redactor.text(g, 240))),
+				plan.revision,
+				plan.updatedAt,
+			);
 	}
 
 	listUndeliveredChildEvents(filter: UndeliveredChildEventFilter = {}): RuntimeEvent[] {
