@@ -628,4 +628,185 @@ describe("secretary handoff correctness boundaries (8801935 follow-up)", () => {
 		expect(badItem.reviewRequired).toBe(true);
 		expect(badItem.reviewReasons).toContain("has_tool_error_or_block");
 	});
+
+	it("downgrades only the superseded item in a queued direct-review batch inside the outbound derived view while preserving B, refs, history, and untouched batches", async () => {
+		const dir = makeTempDir("mb-bd-partial-sup-");
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "partial-sup.sqlite"),
+			defaultModel: fakeModel(),
+			maxConcurrentRuns: 6,
+			maxChildConcurrentRuns: 6,
+		});
+		onTestFinished(() => runtime.close());
+
+		const gateSec = Promise.withResolvers<void>();
+		let secBusy = false;
+		const outboundPrompts: string[] = [];
+		const makeCalcWorker = (
+			id: string,
+			title: string,
+			originMessageId: number,
+			originRunId: string,
+			reply: (prompt: string) => string,
+		) =>
+			runtime.createSession({
+				id,
+				title,
+				role: "worker",
+				parentSessionId: sec.id,
+				originMessageId,
+				originRunId,
+				tools: [{ tool: createCalculateTool(), replay: "safe" }],
+				streamFn: (_m, ctx) => {
+					const lastUserIdx = ctx.messages.map((m) => m.role).lastIndexOf("user");
+					const hasOut = ctx.messages.slice(lastUserIdx + 1).some((m) => m.role === "toolResult");
+					const p = msgText(ctx.messages[lastUserIdx]);
+					if (!hasOut) {
+						return asst(
+							[{ type: "toolCall", id: `c_${id}`, name: "calculate", arguments: { expression: "3*7" } }],
+							"toolUse",
+						);
+					}
+					return asst([{ type: "text", text: reply(p) }], "stop");
+				},
+			});
+
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: false, hasCalculate: true },
+			createWorkerBinding: () => ({ tools: [{ tool: createCalculateTool(), replay: "safe" }] }),
+			secretaryBinding: {
+				streamFn: (_m, ctx) => {
+					const last = [...ctx.messages].reverse().find((m) => m.role === "user");
+					const txt = msgText(last);
+					if (txt.includes("HOLD_SEC")) {
+						secBusy = true;
+						const s = createAssistantMessageEventStream();
+						void (async () => {
+							await gateSec.promise;
+							s.push({
+								type: "done",
+								reason: "stop",
+								message: {
+									role: "assistant",
+									content: [{ type: "text", text: "released" }],
+									api: "openai-responses",
+									provider: "custom",
+									model: "mock-boundary",
+									usage: {
+										input: 0,
+										output: 0,
+										cacheRead: 0,
+										cacheWrite: 0,
+										totalTokens: 0,
+										cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+									},
+									stopReason: "stop",
+									timestamp: Date.now(),
+								},
+							});
+							s.end();
+						})();
+						return s;
+					}
+					outboundPrompts.push(txt);
+					return asst([{ type: "text", text: "ok" }], "stop");
+				},
+			},
+			maxAutoRounds: 10,
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_psup" });
+
+		// Hold secretary busy so queued notices wait before model consumption.
+		const rHold = coord.sendUserMessage(sec.id, "HOLD_SEC");
+		await waitFor(() => secBusy, "secretary busy");
+
+		// Batch 1: A and B (both clean short directReviewAllowed=true, same origin 80/u80).
+		const wA = makeCalcWorker("w_ps_a", "任务A", 80, "u80", (p) =>
+			p.includes("A2") ? "A2新结论=已改口" : "A旧结论=已失效",
+		);
+		const wB = makeCalcWorker("w_ps_b", "任务B", 80, "u80", () => "B未变结论=保持有效");
+		const rA = runtime.submit(wA.id, "A1", { originMessageId: 80, originRunId: "u80" });
+		const rB = runtime.submit(wB.id, "B1", { originMessageId: 80, originRunId: "u80" });
+		await Promise.all([runtime.waitForRun(wA.id, rA.runId), runtime.waitForRun(wB.id, rB.runId)]);
+		const dAB = coord.deliverPending(sec.id);
+		expect(dAB.delivered).toHaveLength(2);
+		const abRunId = dAB.delivered[0]!.parentRunId;
+		expect(dAB.delivered[1]!.parentRunId).toBe(abRunId);
+		expect(runtime.getRun(sec.id, abRunId)?.status).toBe("queued");
+		const persistedBefore = runtime.getRun(sec.id, abRunId)!.promptText;
+
+		// Control batch 2: C and D (same origin 82/u82, neither superseded).
+		const wC = makeCalcWorker("w_ps_c", "任务C", 82, "u82", () => "C对照结论=有效");
+		const wD = makeCalcWorker("w_ps_d", "任务D", 82, "u82", () => "D对照结论=有效");
+		const rC = runtime.submit(wC.id, "C1", { originMessageId: 82, originRunId: "u82" });
+		const rD = runtime.submit(wD.id, "D1", { originMessageId: 82, originRunId: "u82" });
+		await Promise.all([runtime.waitForRun(wC.id, rC.runId), runtime.waitForRun(wD.id, rD.runId)]);
+		const dCD = coord.deliverPending(sec.id);
+		const cdRunId = dCD.delivered[0]!.parentRunId;
+		expect(dCD.delivered[1]!.parentRunId).toBe(cdRunId);
+
+		// User revises ONLY A -> A2 supersedes A while [A, B] batch is still queued; A2's notice queues AFTER [A, B]!
+		const rA2 = runtime.submit(wA.id, "A2", {
+			originMessageId: 81,
+			originRunId: "u81",
+			supersedes: [{ sessionId: wA.id, runId: rA.runId }],
+		});
+		await runtime.waitForRun(wA.id, rA2.runId);
+		const dA2 = coord.deliverPending(sec.id);
+		expect(dA2.delivered).toHaveLength(1);
+		// Batch [A, B] must NOT be cancelled because B is still fresh!
+		expect(runtime.getRun(sec.id, abRunId)?.status).toBe("queued");
+
+		// Release secretary and inspect the ACTUAL outbound messages sent to the model.
+		gateSec.resolve();
+		await runtime.waitForRun(sec.id, rHold.runId);
+		await runtime.waitForSessionIdle(sec.id);
+
+		// Persisted SQLite batch record remains untouched (history not mutated).
+		expect(runtime.getRun(sec.id, abRunId)!.promptText).toBe(persistedBefore);
+
+		const abOutbound = outboundPrompts.find((p) => p.includes(rA.runId) && p.includes(rB.runId));
+		expect(abOutbound).toBeDefined();
+		const abParsed = parseNotice(abOutbound!);
+		expect(abParsed.kind).toBe("batch");
+		expect(abParsed.raw.allDirectReviewAllowed).toBe(false);
+		expect(abParsed.raw.anyReviewRequired).toBe(true);
+
+		const aItem = (abParsed.raw.updates as any[]).find((u) => u.childRunId === rA.runId)!;
+		const bItem = (abParsed.raw.updates as any[]).find((u) => u.childRunId === rB.runId)!;
+		expect(aItem.directReviewAllowed).toBe(false);
+		expect(aItem.reviewRequired).toBe(true);
+		expect(aItem.freshness).toBe("superseded");
+		expect(aItem.staleBySupersede).toBe(true);
+		expect(aItem.staleSinceSnapshot).toBe(true);
+		expect(aItem.supersededByRunIds).toEqual([rA2.runId]);
+		expect(aItem.deliverable).toBe(false);
+		expect(aItem.staleInvalidatedDeliverable).toBe(true);
+		expect(aItem.resultText).toBeUndefined();
+		expect(aItem.resultTrust).toBeUndefined();
+		expect(aItem.outputRef).toBeTruthy();
+		expect(aItem.outputVersion).toBeTruthy();
+		expect(aItem.toolReceipts).toHaveLength(1);
+		expect(abOutbound).not.toContain("A旧结论=已失效");
+
+		// B remains fully intact and directly readable!
+		expect(bItem.directReviewAllowed).toBe(true);
+		expect(bItem.freshness).toBe("fresh");
+		expect(bItem.resultText).toBe("B未变结论=保持有效");
+		expect(bItem.toolReceipts).toHaveLength(1);
+
+		// A2 delivered separately after [A, B] with fresh text!
+		const a2Outbound = outboundPrompts.find((p) => p.includes("A2新结论=已改口"));
+		expect(a2Outbound).toBeDefined();
+
+		// Untouched control batch [C, D] stays allDirectReviewAllowed=true with both texts intact!
+		const cdOutbound = outboundPrompts.find((p) => p.includes(rC.runId) && p.includes(rD.runId));
+		expect(cdOutbound).toBeDefined();
+		const cdParsed = parseNotice(cdOutbound!);
+		expect(cdParsed.raw.allDirectReviewAllowed).toBe(true);
+		expect(cdParsed.raw.anyReviewRequired).toBe(false);
+		expect(cdOutbound).toContain("C对照结论=有效");
+		expect(cdOutbound).toContain("D对照结论=有效");
+	});
 });
