@@ -531,3 +531,12 @@ export function formatUpstreamContextView(
 	}
 	return blocks.join("\n\n");
 }
+
+/**
+ * Authoritative single-source check for unresolved tool executions that prohibit silent `supersedes`.
+ * Completed executions are intentionally excluded so legitimate version revisions keep prior facts
+ * and request fresh approvals without pretending to roll back completed work.
+ */
+export function findUnresolvedExecution(executions: readonly ToolExecutionRecord[]): ToolExecutionRecord | undefined {
+	return executions.find((e) => e.status === "intent" || e.status === "unknown");
+}

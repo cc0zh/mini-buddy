@@ -402,6 +402,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		defaultLimits: { maxTurns, maxToolCalls },
 		maxConcurrentRuns,
 		maxChildConcurrentRuns,
+		...(opts.now ? { now: opts.now } : {}),
 	});
 
 	const allReadRoots = [...allowDirs, ...allowWriteDirs];

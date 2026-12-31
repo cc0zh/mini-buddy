@@ -12,6 +12,7 @@ import {
 	ASK_USER_TOOL_NAME,
 	createAuthorizedRecallReader,
 	DEFAULT_RECALL_AVAILABLE_REFS_LIMIT,
+	findUnresolvedExecution,
 	getToolExecutionContext,
 	type RunLineageInfo,
 	type RunRef,
@@ -199,7 +200,7 @@ function checkSupersedesNoUnresolvedEffects(
 	  } {
 	for (const sup of supersedes) {
 		const execs = runtime.getToolExecutions(sup.sessionId, sup.runId);
-		const unresolved = execs.find((e) => e.status === "intent" || e.status === "unknown");
+		const unresolved = findUnresolvedExecution(execs);
 		if (unresolved) {
 			return {
 				ok: false,

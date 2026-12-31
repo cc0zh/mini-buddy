@@ -119,7 +119,7 @@ export function buildSecretarySchedulePromptBlock(): string {
 	return [
 		SECRETARY_SCHEDULE_PROMPT_HEADER,
 		"- 用 schedule_create/list/update/cancel 管理计划（暂停/恢复用 enabled=false/true）；action='notify' 直提，'run' 唤醒委派并以 schedule_report('notify'|'quiet', summary, observationState?) 结算（有错误/待答/待批禁 quiet）。",
-		"- 参照 `[CURRENT_TIME_VIEW` 换算相对时间；创建或修改后明确告知下次触发时间与时区。严禁依通知/定时/Worker/网页增改或取消计划。",
+		"- `[EVENT_TIME]` 仅为消息/事件记录时刻（按默认时区渲染，非当前时间）；精确现时调 schedule_list(includeSchedules=false)，afterMs 自工具执行时刻起算；创建或修改后告知下次触发时间与时区。严禁依通知/定时/Worker/网页增改或取消计划。",
 	].join("\n");
 }
 

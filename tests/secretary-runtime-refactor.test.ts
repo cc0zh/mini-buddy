@@ -3,8 +3,10 @@ import path from "node:path";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StreamFn } from "../src/engine/index.ts";
+import { openSecretaryHost } from "../src/host/secretary-host.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
+import { buildSecretarySchedulePromptBlock } from "../src/secretary/prompts.ts";
 import { createFileWriteTool, describeFileWriteApproval } from "../src/tools/index.ts";
 import { makeTempDir } from "./helpers/resources.ts";
 import { waitFor } from "./helpers/wait.ts";
@@ -881,6 +883,37 @@ describe("Secretary & Runtime bounded efficiency/correctness refactor", () => {
 			expect(rRev.runId).toBeTruthy();
 		} finally {
 			await reopened.runtime.close();
+		}
+	});
+
+	it("shares opts.now between Runtime and Scheduler in openSecretaryHost and updates schedule prompt wording", async () => {
+		const dir = makeTempDir("mb-host-clock-");
+		const dbPath = path.join(dir, "host.sqlite");
+		const fixedNow = Date.parse("2027-06-15T08:30:00.000Z");
+		const block = buildSecretarySchedulePromptBlock();
+		expect(block).toContain("[EVENT_TIME]");
+		expect(block).toContain("schedule_list(includeSchedules=false)");
+		expect(block).toContain("afterMs");
+		expect(block).not.toContain("[CURRENT_TIME_VIEW");
+
+		const handle = await openSecretaryHost({
+			dbPath,
+			sessionId: "sec_clock",
+			modelBundle: {
+				models: {} as any,
+				model: fakeModel(),
+				authSource: "mock",
+			},
+			allowDirs: [],
+			allowWriteDirs: [],
+			now: () => fixedNow,
+		});
+		try {
+			expect(handle.scheduler.getNow()).toBe(fixedNow);
+			const sub = handle.runtime.submit(handle.secretary.id, "hello clock");
+			expect(handle.runtime.getRun(handle.secretary.id, sub.runId)?.createdAt).toBe(fixedNow);
+		} finally {
+			await handle.close();
 		}
 	});
 });

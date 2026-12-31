@@ -28,6 +28,7 @@ export {
 	extractDeliveredArtifacts,
 	extractRunSideEffects,
 	findRunOutputMessageRef,
+	findUnresolvedExecution,
 	formatUpstreamContextView,
 	isRunSatisfiedAsDependency,
 	type UpstreamDeliverableSnapshot,

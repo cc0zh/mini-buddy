@@ -40,6 +40,7 @@ import {
 	describeApprovalLineageInvalidation,
 	extractDeliveredArtifacts,
 	findRunOutputMessageRef,
+	findUnresolvedExecution,
 	formatUpstreamContextView,
 	isRunSatisfiedAsDependency,
 	type UpstreamDeliverableSnapshot,
@@ -1464,7 +1465,7 @@ export class Runtime {
 	private assertSupersedesNoUnresolvedEffects(supersedes: readonly RunRef[]): void {
 		for (const sup of supersedes) {
 			const execs = this.store.listToolExecutions(sup.sessionId, sup.runId);
-			const unresolved = execs.find((e) => e.status === "intent" || e.status === "unknown");
+			const unresolved = findUnresolvedExecution(execs);
 			if (unresolved) {
 				const err = new Error(
 					`APPROVAL_EXECUTION_STARTED: Cannot supersede run "${sup.runId}" because tool "${unresolved.toolName}" (${unresolved.toolCallId}) has unresolved status "${unresolved.status}".`,
