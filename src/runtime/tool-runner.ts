@@ -31,6 +31,11 @@ export interface ToolRunnerDeps {
 	redactor: Redactor;
 	now: () => number;
 	emit: (sessionId: string, type: RuntimeEventType, payload: Record<string, unknown>, runId?: string) => void;
+	/** Optional unified lineage gate re-checked synchronously right before consuming an approval & writing intent. */
+	verifyApprovalLineage?: (
+		sessionId: string,
+		runId: string,
+	) => { ok: true } | { ok: false; code: string; reason: string };
 }
 
 export function resolveReplayPolicy(spec: RuntimeToolSpec): ReplayPolicy {
@@ -108,6 +113,7 @@ export async function executeTrackedTool(
 	durationMs?: number;
 	reused?: boolean;
 	limitReached?: boolean;
+	blockedCode?: string;
 }> {
 	const { store, redactor, now, emit } = deps;
 	const { sessionId, runId, toolCallId, spec, args } = ctx;
@@ -174,7 +180,7 @@ export async function executeTrackedTool(
 		if (approvalId) {
 			emit(sessionId, "approval.blocked", { askId: approvalId, toolCallId, reason: text }, runId);
 		}
-		return { result: { content: tr.content, details: tr.details, isError: true }, isError: true };
+		return { result: { content: tr.content, details: tr.details, isError: true }, isError: true, blockedCode: code };
 	};
 
 	// 2. Check identity when retrying a previously admitted durable `intent`.
@@ -257,6 +263,17 @@ export async function executeTrackedTool(
 		if (perm !== true) {
 			const reason = `Permission check denied for "${toolName}": ${typeof perm === "string" ? perm : "denied"}.`;
 			return blockWithReceipt("blocked", reason, "PERMISSION_DENIED", ctx.approval?.id);
+		}
+	}
+
+	// Synchronous final lineage gate right before consuming the approval & writing durable intent:
+	// ensures no superseded delegation or stale/blocked upstream can start a new approved write.
+	// Already-dispatched intents (`resumingExistingIntent`), completed receipts, and unknown effects
+	// are explicitly NOT revoked or rolled back.
+	if (spec.requiresApproval && !resumingExistingIntent && deps.verifyApprovalLineage) {
+		const lineageCheck = deps.verifyApprovalLineage(sessionId, runId);
+		if (!lineageCheck.ok) {
+			return blockWithReceipt("blocked", lineageCheck.reason, lineageCheck.code, ctx.approval?.id);
 		}
 	}
 

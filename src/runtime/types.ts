@@ -139,6 +139,7 @@ export interface ReviewCoverage {
 	totalChars: number;
 	viewedRanges: Array<[number, number]>;
 	unreadTailChars: number;
+	unreadChars?: number;
 	fullyRead: boolean;
 }
 

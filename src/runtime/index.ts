@@ -18,13 +18,16 @@ export {
 	type ToolResultRecallView,
 } from "./history-read.ts";
 export {
+	APPROVAL_LINEAGE_INVALIDATED_CODE,
 	computeReviewCoverage,
 	DEFAULT_UPSTREAM_HANDOFF_MAX_CHARS,
 	deriveRunLineageMap,
+	describeApprovalLineageInvalidation,
 	extractDeliveredArtifacts,
 	extractRunSideEffects,
 	findRunOutputMessageRef,
 	formatUpstreamContextView,
+	isRunSatisfiedAsDependency,
 	type UpstreamDeliverableSnapshot,
 	wouldCreateEdgeCycle,
 } from "./lineage.ts";

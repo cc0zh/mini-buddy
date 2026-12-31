@@ -30,11 +30,14 @@ import {
 	type ToolResultRecallResponse,
 } from "./history-read.ts";
 import {
+	APPROVAL_LINEAGE_INVALIDATED_CODE,
 	computeReviewCoverage,
 	deriveRunLineageMap,
+	describeApprovalLineageInvalidation,
 	extractDeliveredArtifacts,
 	findRunOutputMessageRef,
 	formatUpstreamContextView,
+	isRunSatisfiedAsDependency,
 	type UpstreamDeliverableSnapshot,
 } from "./lineage.ts";
 import { acquireOwnerLock, type OwnerLockHandle } from "./owner-lock.ts";
@@ -152,6 +155,7 @@ interface ActiveRunContext {
 	lastStopReason?: string;
 	lastErrorMessage?: string;
 	lastAssistantText?: string;
+	forceBlockedOutcome?: boolean;
 	promise: Promise<void>;
 	resolvePromise: () => void;
 }
@@ -317,7 +321,212 @@ export class Runtime {
 			emit: (sessionId, type, payload, runId) => {
 				this.emit(sessionId, type, payload, runId);
 			},
+			verifyApprovalLineage: (sessionId, runId) => this.checkRunApprovalLineage(sessionId, runId),
 		};
+	}
+
+	private checkRunApprovalLineage(
+		sessionId: string,
+		runId: string,
+	): { ok: true } | { ok: false; code: string; reason: string } {
+		const lineage = this.getRunLineage(sessionId, runId);
+		const reason = describeApprovalLineageInvalidation(lineage);
+		if (!reason) return { ok: true };
+		return { ok: false, code: APPROVAL_LINEAGE_INVALIDATED_CODE, reason };
+	}
+
+	/**
+	 * Unified invalidation pass over a lineage component:
+	 * - Revokes any `pending` or unconsumed `approved` request whose run is `superseded`, `stale`,
+	 *   or dependency-`blocked` — provided NO durable `intent`, `completed`, or `unknown` execution
+	 *   exists yet for that toolCallId (already-executing/executed/unknown operations preserve facts).
+	 * - Transitions affected `waiting_approval`/`ready` runs (and `interrupted` runs with no unfinished
+	 *   tool executions) to `failed` with `outcome: "blocked"` and `deliverable: false` so the Worker
+	 *   is never left stuck waiting forever and revisions can proceed immediately.
+	 */
+	private invalidateStaleApprovals(seedRunIds: readonly string[], options?: { pump?: boolean }): number {
+		if (seedRunIds.length === 0) return 0;
+		const { runs, edges } = this.collectLineageComponent(seedRunIds);
+		if (runs.length === 0) return 0;
+		const execMap = new Map<string, ToolExecutionRecord[]>();
+		for (const r of runs) {
+			execMap.set(r.id, this.store.listToolExecutions(r.sessionId, r.id));
+		}
+		const lineageMap = deriveRunLineageMap({ runs, edges, toolExecutionsByRun: execMap });
+
+		const pendingEvents: Array<{
+			sessionId: string;
+			type: RuntimeEventType;
+			payload: Record<string, unknown>;
+			runId: string;
+		}> = [];
+		let revokedCount = 0;
+		let freedRun = false;
+
+		for (const run of runs) {
+			const lineage = lineageMap.get(run.id);
+			const reason = describeApprovalLineageInvalidation(lineage);
+			if (!reason) continue;
+
+			const candidates = this.store
+				.listPendingRequests(run.sessionId, true)
+				.filter(
+					(p) =>
+						p.runId === run.id &&
+						p.kind === "approval" &&
+						(p.status === "pending" || (p.status === "approved" && p.consumedAt === undefined)),
+				);
+			if (candidates.length === 0) continue;
+
+			const binding = this.getBinding(run.sessionId);
+			for (const req of candidates) {
+				const existingExec = this.store.getToolExecution(run.id, req.toolCallId);
+				if (
+					existingExec &&
+					(existingExec.status === "intent" ||
+						existingExec.status === "completed" ||
+						existingExec.status === "unknown")
+				) {
+					continue;
+				}
+				const outcome = this.store.transaction(() => {
+					const updatedReq = this.store.resolvePendingRequest({
+						askId: req.id,
+						sessionId: run.sessionId,
+						kind: "approval",
+						allowedStatuses: ["pending", "approved"],
+						status: "revoked",
+						decisionNote: reason,
+					});
+					if (!updatedReq) return undefined;
+					const storedMsg = this.store.appendMessage(
+						run.sessionId,
+						makeErrorToolResult(
+							req.toolCallId,
+							req.toolName,
+							reason,
+							APPROVAL_LINEAGE_INVALIDATED_CODE,
+							this.now(),
+						),
+						run.id,
+						binding.authSource,
+					);
+					this.store.setPendingResultMessageId(req.id, storedMsg.id);
+
+					const freshRun = this.store.getRun(run.sessionId, run.id);
+					let failedRun = false;
+					let failedFacts: ReturnType<RunProgressGuard["buildFacts"]> | undefined;
+					let discardedInputIds: string[] = [];
+					if (
+						freshRun &&
+						(freshRun.status === "waiting_approval" ||
+							freshRun.status === "ready" ||
+							(freshRun.status === "interrupted" &&
+								this.store.listUnfinishedToolExecutions(freshRun.sessionId, freshRun.id).length === 0))
+					) {
+						this.fillMissingToolResults(freshRun.sessionId, freshRun.id, reason);
+						const guard = this.createProgressGuard(binding);
+						const runMsgs = this.store.listMessages(freshRun.sessionId).filter((m) => m.runId === freshRun.id);
+						guard.hydrateFromRunHistory(
+							runMsgs,
+							this.store.listToolExecutions(freshRun.sessionId, freshRun.id),
+							false,
+						);
+						failedFacts = guard.buildFacts({
+							stopCause: "error",
+							inputKind: freshRun.inputKind,
+							finalText: freshRun.resultText ?? "",
+							providerRequestsUsed: freshRun.providerRequestsUsed,
+							plan: this.store.getRunPlan(freshRun.sessionId, freshRun.id),
+							overrideOutcome: "blocked",
+						});
+						const moved = this.store.transitionRunStatus(
+							freshRun.sessionId,
+							freshRun.id,
+							["waiting_approval", "ready", "interrupted"],
+							"failed",
+							{
+								expectedEpoch: freshRun.epoch,
+								errorSummary: reason,
+								outcome: failedFacts.outcome,
+								executionFacts: failedFacts,
+								setFinishedAt: true,
+							},
+						);
+						if (moved) {
+							discardedInputIds = this.store.discardUnconsumedInputs(freshRun.sessionId, freshRun.id);
+							failedRun = true;
+						}
+					}
+					return { failedRun, failedFacts, discardedInputIds };
+				});
+				if (!outcome) continue;
+				revokedCount++;
+				for (const inputId of outcome.discardedInputIds) {
+					pendingEvents.push({
+						sessionId: run.sessionId,
+						type: "input.discarded",
+						payload: { inputId },
+						runId: run.id,
+					});
+				}
+				pendingEvents.push({
+					sessionId: run.sessionId,
+					type: "approval.revoked",
+					payload: {
+						askId: req.id,
+						toolCallId: req.toolCallId,
+						toolName: req.toolName,
+						code: APPROVAL_LINEAGE_INVALIDATED_CODE,
+						reason,
+						freshness: lineage!.freshness,
+					},
+					runId: run.id,
+				});
+				if (outcome.failedRun && outcome.failedFacts) {
+					freedRun = true;
+					pendingEvents.push({
+						sessionId: run.sessionId,
+						type: "run.failed",
+						payload: {
+							errorSummary: reason,
+							code: APPROVAL_LINEAGE_INVALIDATED_CODE,
+							outcome: outcome.failedFacts.outcome,
+							stopCause: outcome.failedFacts.stopCause,
+							deliverable: outcome.failedFacts.deliverable,
+							freshness: lineage!.freshness,
+							...(lineage!.staleReasons.length > 0 ? { staleReasons: lineage!.staleReasons } : {}),
+						},
+						runId: run.id,
+					});
+				}
+			}
+		}
+
+		for (const ev of pendingEvents) {
+			this.emit(ev.sessionId, ev.type, ev.payload, ev.runId);
+		}
+		if (freedRun && options?.pump !== false && !this.closed && !this.closing) {
+			this.pumpQueues();
+		}
+		return revokedCount;
+	}
+
+	private invalidateAllStaleApprovals(): number {
+		const activeApprovalRunIds = Array.from(
+			new Set(
+				this.store
+					.listPendingRequests(undefined, true)
+					.filter(
+						(p) =>
+							p.kind === "approval" &&
+							(p.status === "pending" || (p.status === "approved" && p.consumedAt === undefined)),
+					)
+					.map((p) => p.runId),
+			),
+		);
+		if (activeApprovalRunIds.length === 0) return 0;
+		return this.invalidateStaleApprovals(activeApprovalRunIds, { pump: false });
 	}
 
 	private emit(
@@ -448,6 +657,7 @@ export class Runtime {
 	recover(): RecoverySummary {
 		this.assertWritable();
 		const expiredRequests = this.expireDueRequests();
+		this.invalidateAllStaleApprovals();
 		let interruptedRuns = 0;
 		let unknownToolExecutions = 0;
 		for (const run of this.store.listRunsByStatus("running")) {
@@ -1010,10 +1220,7 @@ export class Runtime {
 				for (const d of dependsOn) {
 					const dr = this.store.getRun(d.sessionId, d.runId);
 					const dl = depMap.get(d.runId);
-					if (!dr || dr.status !== "completed" || dr.outcome === "partial" || dr.outcome === "blocked") {
-						return true;
-					}
-					if (dl && dl.freshness !== "fresh") return true;
+					if (!isRunSatisfiedAsDependency(dr, dl)) return true;
 				}
 				return false;
 			})();
@@ -1053,6 +1260,9 @@ export class Runtime {
 				},
 				runId,
 			);
+			if (supersedes.length > 0) {
+				this.invalidateStaleApprovals([run.id, ...supersedes.map((s) => s.runId)]);
+			}
 			return { sessionId, runId, status: "queued", epoch: run.epoch };
 		}
 
@@ -1087,6 +1297,9 @@ export class Runtime {
 			},
 			runId,
 		);
+		if (supersedes.length > 0) {
+			this.invalidateStaleApprovals([run.id, ...supersedes.map((s) => s.runId)]);
+		}
 		this.launchRun(run, "prompt");
 		return { sessionId, runId, status: "running", epoch: run.epoch };
 	}
@@ -1621,6 +1834,23 @@ export class Runtime {
 			};
 		}
 
+		const lineageCheck = this.checkRunApprovalLineage(sessionId, run.id);
+		if (!lineageCheck.ok) {
+			this.invalidateStaleApprovals([run.id]);
+			const updatedReq = this.store.getPendingRequest(askId);
+			const updatedRun = this.store.getRun(sessionId, run.id);
+			return {
+				ok: false,
+				sessionId,
+				runId: run.id,
+				askId,
+				kind: "approval",
+				status: updatedReq?.status ?? "revoked",
+				runStatus: updatedRun?.status,
+				reason: lineageCheck.reason,
+			};
+		}
+
 		const binding = this.getBinding(sessionId);
 		const targetStatus = decision.approved ? "approved" : "denied";
 
@@ -1955,6 +2185,10 @@ export class Runtime {
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
 
 	private startReadyRun(run: RunRecord): RunRecord | undefined {
+		if (this.invalidateStaleApprovals([run.id], { pump: false }) > 0) {
+			const fresh = this.store.getRun(run.sessionId, run.id);
+			if (!fresh || fresh.status !== "ready") return undefined;
+		}
 		const transitioned = this.store.transitionRunStatus(run.sessionId, run.id, ["ready"], "running", {
 			expectedEpoch: run.epoch,
 			bumpEpoch: true,
@@ -2083,9 +2317,12 @@ export class Runtime {
 		return this.resolveContextStrategy(binding) !== undefined;
 	}
 
-	private shouldIncludeExecutionPlan(_session: SessionRecord, binding: ResolvedBinding): boolean {
+	private shouldIncludeExecutionPlan(session: SessionRecord, binding: ResolvedBinding): boolean {
 		if (binding.enableExecutionPlan === true) return true;
 		if (binding.enableExecutionPlan === false) return false;
+		// Secretary coordinates via owned runs/edges/session_read; avoid imposing ~850–1600 B of
+		// plan_update schema overhead on every Secretary request unless explicitly opted in.
+		if (session.role === "secretary") return false;
 		return binding.tools.length > 0;
 	}
 
@@ -2364,7 +2601,7 @@ export class Runtime {
 			return;
 		}
 
-		await executeTrackedTool(this.toolRunnerDeps(), {
+		const execOutcome = await executeTrackedTool(this.toolRunnerDeps(), {
 			sessionId: ctx.sessionId,
 			runId: ctx.runId,
 			epoch: ctx.epoch,
@@ -2395,6 +2632,15 @@ export class Runtime {
 				return { ok: true };
 			},
 		});
+		if (execOutcome.blockedCode === APPROVAL_LINEAGE_INVALIDATED_CODE) {
+			const text = execOutcome.result.content
+				.filter((b): b is { type: "text"; text: string } => b.type === "text")
+				.map((b) => b.text)
+				.join("\n");
+			ctx.lastStopReason = "error";
+			ctx.forceBlockedOutcome = true;
+			ctx.lastErrorMessage = text || APPROVAL_LINEAGE_INVALIDATED_CODE;
+		}
 	}
 
 	private launchRun(run: RunRecord, kind: "prompt" | "continue"): void {
@@ -3003,7 +3249,7 @@ export class Runtime {
 					await agent.prompt(run.promptText);
 				} else {
 					await this.executeApprovedCallIfPending(ctx, binding);
-					if (ctx.cancelled || ctx.limitHit) return;
+					if (ctx.cancelled || ctx.limitHit || ctx.forceBlockedOutcome) return;
 					if (!this.hasCompleteToolPairing(ctx.sessionId, ctx.runId)) {
 						ctx.lastStopReason = "error";
 						ctx.lastErrorMessage = "Transcript has unpaired tool calls; refusing to continue.";
@@ -3056,6 +3302,7 @@ export class Runtime {
 					finalText,
 					providerRequestsUsed: ctx.providerRequestsUsed,
 					plan: latestPlan,
+					...(ctx.forceBlockedOutcome ? { overrideOutcome: "blocked" as const } : {}),
 				});
 
 			if (ctx.suspend) {

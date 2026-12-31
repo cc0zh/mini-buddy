@@ -102,14 +102,23 @@ export function buildExcerptWithEdges(
 	rawText: string,
 	maxChars: number,
 	options?: { normalizeWhitespace?: boolean; tailRatio?: number },
-): { text: string; excerpted: boolean; originalChars: number } {
+): { text: string; excerpted: boolean; originalChars: number; headChars: number; tailChars: number } {
 	const cleaned = options?.normalizeWhitespace ? rawText.replace(/\s+/g, " ").trim() : rawText.trim();
 	const points = Array.from(cleaned);
 	const originalChars = points.length;
-	if (maxChars <= 0) return { text: "", excerpted: originalChars > 0, originalChars };
-	if (originalChars <= maxChars) return { text: cleaned, excerpted: false, originalChars };
+	if (maxChars <= 0) return { text: "", excerpted: originalChars > 0, originalChars, headChars: 0, tailChars: 0 };
+	if (originalChars <= maxChars) {
+		return { text: cleaned, excerpted: false, originalChars, headChars: originalChars, tailChars: 0 };
+	}
 	if (maxChars < 16) {
-		return { text: `${points.slice(0, Math.max(1, maxChars - 1)).join("")}…`, excerpted: true, originalChars };
+		const headChars = Math.max(1, maxChars - 1);
+		return {
+			text: `${points.slice(0, headChars).join("")}…`,
+			excerpted: true,
+			originalChars,
+			headChars,
+			tailChars: 0,
+		};
 	}
 	const marker = " …[omitted]… ";
 	const usable = Math.max(2, maxChars - marker.length);
@@ -121,7 +130,13 @@ export function buildExcerptWithEdges(
 		.slice(originalChars - tailLen)
 		.join("")
 		.trimStart();
-	return { text: `${head}${marker}${tail}`, excerpted: true, originalChars };
+	return {
+		text: `${head}${marker}${tail}`,
+		excerpted: true,
+		originalChars,
+		headChars: Array.from(head).length,
+		tailChars: Array.from(tail).length,
+	};
 }
 
 function compactLabel(line: string, maxLen = 64): string {

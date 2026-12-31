@@ -643,6 +643,14 @@ export class SecretaryCoordinator {
 									})()
 								: [];
 
+						const historicalDeliverable = childRun.executionFacts?.deliverable;
+						const lineageInvalidated =
+							childRunLineage !== undefined &&
+							(childRunLineage.freshness !== "fresh" || childRunLineage.dependencyGate === "blocked");
+						const effectiveDeliverable =
+							historicalDeliverable !== undefined
+								? Boolean(historicalDeliverable && !lineageInvalidated)
+								: undefined;
 						const payload: Record<string, unknown> = {
 							childSessionId: child.id,
 							childTitle: child.title,
@@ -655,7 +663,10 @@ export class SecretaryCoordinator {
 							...(childRun.executionFacts
 								? {
 										stopCause: childRun.executionFacts.stopCause,
-										deliverable: childRun.executionFacts.deliverable,
+										deliverable: effectiveDeliverable,
+										...(historicalDeliverable && lineageInvalidated
+											? { staleInvalidatedDeliverable: true }
+											: {}),
 										providerRequestsUsed: childRun.executionFacts.providerRequestsUsed,
 										...(childRun.executionFacts.openGaps.length > 0
 											? { openGaps: childRun.executionFacts.openGaps }

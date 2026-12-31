@@ -11,30 +11,22 @@ export const MAX_PLAN_GAPS = 10;
 const planStepStatusSchema = union([lit("pending"), lit("in_progress"), lit("done"), lit("blocked"), lit("dropped")]);
 
 const planStepSchema = obj({
-	id: opt(str({ minLength: 1, maxLength: 32, description: "Stable short step id (optional)." })),
-	title: str({ minLength: 1, maxLength: 160, description: "Concise action or verification step." }),
+	id: opt(str({ minLength: 1, maxLength: 32 })),
+	title: str({ minLength: 1, maxLength: 160 }),
 	status: planStepStatusSchema,
-	note: opt(str({ maxLength: 240, description: "Brief outcome, blocker, or reason for replanning." })),
+	note: opt(str({ maxLength: 240 })),
 });
 
 const planUpdateParameters = obj({
-	goal: str({ minLength: 1, maxLength: 240, description: "Current concrete goal (update when user modifies scope)." }),
-	facts: opt(
-		arr(str({ minLength: 1, maxLength: 240 }), {
-			maxItems: MAX_PLAN_FACTS,
-			description: "Verified facts already obtained so replanning preserves valid work.",
-		}),
-	),
+	goal: str({ minLength: 1, maxLength: 240, description: "Current goal." }),
+	facts: opt(arr(str({ minLength: 1, maxLength: 240 }), { maxItems: MAX_PLAN_FACTS, description: "Verified facts." })),
 	steps: arr(planStepSchema, {
 		minItems: 1,
 		maxItems: MAX_PLAN_STEPS,
-		description: "Concise ordered steps with honest statuses (pending, in_progress, done, blocked, dropped).",
+		description: "Ordered steps.",
 	}),
 	openGaps: opt(
-		arr(str({ minLength: 1, maxLength: 240 }), {
-			maxItems: MAX_PLAN_GAPS,
-			description: "Unresolved questions, blockers, or missing evidence remaining.",
-		}),
+		arr(str({ minLength: 1, maxLength: 240 }), { maxItems: MAX_PLAN_GAPS, description: "Remaining gaps." }),
 	),
 });
 

@@ -205,14 +205,17 @@ export function computeReviewCoverage(
 		}
 	}
 	const merged = mergeRanges(ranges);
+	const coveredChars = merged.reduce((sum, [start, end]) => sum + Math.max(0, end - start), 0);
 	const coveredEnd = merged.length > 0 ? merged[merged.length - 1]![1] : 0;
 	const unreadTailChars = Math.max(0, totalChars - coveredEnd);
+	const unreadChars = Math.max(0, totalChars - coveredChars);
 	const fullyRead = totalChars === 0 || (merged.length === 1 && merged[0]![0] === 0 && merged[0]![1] >= totalChars);
 	return {
 		ref,
 		totalChars,
 		viewedRanges: merged,
 		unreadTailChars,
+		unreadChars,
 		fullyRead,
 	};
 }
@@ -424,6 +427,56 @@ export function deriveRunLineageMap(params: {
 	}
 
 	return result;
+}
+
+export const APPROVAL_LINEAGE_INVALIDATED_CODE = "APPROVAL_LINEAGE_INVALIDATED";
+
+/**
+ * Single-source pure predicate answering whether an upstream run is currently satisfied
+ * as a `dependsOn` prerequisite (fresh, completed, and not partial/blocked).
+ */
+export function isRunSatisfiedAsDependency(
+	run: RunRecord | undefined,
+	lineage: Pick<RunLineageInfo, "freshness"> | undefined,
+): boolean {
+	if (!run || run.status !== "completed") return false;
+	if (run.outcome === "partial" || run.outcome === "blocked") return false;
+	if (lineage && lineage.freshness !== "fresh") return false;
+	return true;
+}
+
+function formatStaleReasonSummary(r: RunStaleReason): string {
+	if (r.kind === "upstream_superseded") {
+		const by = r.supersededByRunIds?.length ? ` by ${r.supersededByRunIds.join(", ")}` : "";
+		return `${r.upstreamRunId} superseded${by}`;
+	}
+	return `${r.upstreamRunId} ${r.kind.replace(/^upstream_/, "")}`;
+}
+
+/**
+ * Returns a concise human-readable invalidation reason if executing a new approval-gated
+ * action for this run would act on a superseded delegation or broken/stale upstream input.
+ * Returns `undefined` when lineage is fresh and unblocked.
+ */
+export function describeApprovalLineageInvalidation(lineage: RunLineageInfo | undefined): string | undefined {
+	if (!lineage) return undefined;
+	if (lineage.freshness === "fresh" && lineage.dependencyGate !== "blocked") {
+		return undefined;
+	}
+	const details: string[] = [];
+	const seen = new Set<string>();
+	for (const r of [...lineage.staleReasons, ...lineage.blockedBy]) {
+		const text = formatStaleReasonSummary(r);
+		if (!seen.has(text)) {
+			seen.add(text);
+			details.push(text);
+		}
+	}
+	const state =
+		lineage.freshness !== "fresh"
+			? `${lineage.freshness}${lineage.dependencyGate === "blocked" ? " (blocked)" : ""}`
+			: "blocked";
+	return `${APPROVAL_LINEAGE_INVALIDATED_CODE}: Approval invalidated because delegation/upstream lineage is ${state}${details.length > 0 ? ` (${details.join("; ")})` : ""}.`;
 }
 
 export interface UpstreamDeliverableSnapshot {

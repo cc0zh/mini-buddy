@@ -74,7 +74,7 @@ export function formatNotificationLine(event: ScheduleNotificationEvent): string
 
 export function buildTimeContextViewText(nowMs: number, timezone: string): string {
 	const local = formatZonedDateTime(nowMs, timezone);
-	return `[CURRENT_TIME_VIEW · 非用户消息]\n当前本地时间：${local}（时区：${timezone}，UTC：${new Date(nowMs).toISOString()}）。创建一次性或周期提醒/定时任务时请据此换算，并向用户明确展示下一次触发时间与时区。`;
+	return `[CURRENT_TIME_VIEW · 非用户消息] 本地：${local}（${timezone}，UTC：${new Date(nowMs).toISOString()}）`;
 }
 
 export function buildScheduledRunPrompt(ctx: Omit<ScheduleDispatchContext, "prompt">): string {

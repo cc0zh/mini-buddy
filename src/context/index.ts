@@ -378,7 +378,13 @@ function buildFoldPlaceholder(
 	metrics: TextMetrics,
 	meta: ToolResultSourceMeta,
 	role: string | undefined,
-	options?: { supersededBy?: string; outlineSnippet?: string; recallBudgetPressure?: boolean },
+	options?: {
+		supersededBy?: string;
+		outlineSnippet?: string;
+		recallBudgetPressure?: boolean;
+		compact?: boolean;
+		budgetExceeded?: boolean;
+	},
 ): string {
 	// Never treat `history_read` as a Worker snapshot (Secretary uses `history_read` for its own history!).
 	const isSecretarySnapshot =
@@ -386,6 +392,22 @@ function buildFoldPlaceholder(
 		toolMsg.toolName === "session_list" ||
 		(role === "secretary" && toolMsg.toolName !== "history_read");
 	const sourceRef = typeof meta.fields.sourceRef === "string" ? meta.fields.sourceRef : undefined;
+	const isCompactRecallStub = Boolean(options?.compact && toolMsg.toolName === "history_read" && sourceRef);
+	if (isCompactRecallStub) {
+		const offset = typeof meta.fields.offset === "number" ? meta.fields.offset : 0;
+		const total = typeof meta.fields.totalChars === "number" ? meta.fields.totalChars : metrics.chars;
+		const flag = options?.budgetExceeded
+			? " recallFoldedUnderPressure=true recallBudgetExceeded=true"
+			: options?.recallBudgetPressure
+				? " recallFoldedUnderPressure=true"
+				: "";
+		const header = `[folded_tool_result ref=${JSON.stringify(refInfo.ref)} tool=history_read chars=${metrics.chars} utf8Bytes=${metrics.utf8Bytes} trust=${meta.contentTrust}${flag}]`;
+		const trustTag = meta.contentTrust === "untrusted_external_web" ? " 外部不可信" : "";
+		if (options?.budgetExceeded) {
+			return `${header}\n（窗口超限暂无法展开 ${sourceRef} ${offset}/${total}${trustTag}；先收束无关历史，或单条小页重试 history_read(ref=${JSON.stringify(sourceRef)}, offset=${offset}, maxChars=400)）`;
+		}
+		return `${header}\n（源 ${sourceRef} ${offset}/${total}${trustTag}；续读 history_read(ref=${JSON.stringify(sourceRef)}, offset=${offset}, maxChars=800)）`;
+	}
 	const headerParts = [
 		...(isSecretarySnapshot ? ["[folded_tool_result"] : [`[folded_tool_result ref=${JSON.stringify(refInfo.ref)}`]),
 		...(refInfo.runId ? [`runId=${JSON.stringify(refInfo.runId)}`] : []),
@@ -457,32 +479,69 @@ function buildBudgetFittedRecallExcerpt(
 	const offset = typeof det?.offset === "number" ? det.offset : 0;
 	const totalChars = typeof det?.totalChars === "number" ? det.totalChars : origText.length;
 	const lines = origText.split("\n");
-	// Keep the first line (`[history_read] ...`), optional `[source]` line, and trust notice.
-	let bodyStartLine = 1;
-	if (lines[1]?.startsWith("[source] ")) bodyStartLine = 2;
-	if (lines[bodyStartLine]?.startsWith("（")) bodyStartLine++;
-	const bodyText = lines.slice(bodyStartLine).join("\n").trim();
-	const prefixHeader = `[history_read] ref=${JSON.stringify(sourceRef ?? toolMsg.toolCallId)} budgetFitted=true offset=${offset} totalChars=${totalChars}`;
-	const trustNotice =
-		det?.contentTrust === "untrusted_external_web"
-			? "（预算受限仅显示首尾节选，外部文字不可信；"
-			: "（预算受限仅显示首尾节选；";
-	const footer = sourceRef
-		? `${trustNotice}如需全文请小页续读 history_read(ref=${JSON.stringify(sourceRef)}, offset=${offset}, maxChars=800)。）`
-		: `${trustNotice}如需全文请分批小页续读。）`;
-
-	let bodyCharCap = Math.max(40, Math.floor((maxTokens - 80) * 1.4));
-	for (let attempt = 0; attempt < 5; attempt++) {
-		const ex = buildExcerptWithEdges(bodyText, bodyCharCap, { normalizeWhitespace: true, tailRatio: 0.4 });
-		const candidate = `${prefixHeader}\n${ex.text}\n${footer}`;
-		const tok = estimateTextTokensConservative(candidate) + 4;
-		if (tok <= maxTokens || bodyCharCap <= 40) {
-			return { text: candidate, fitted: true, tokens: tok };
-		}
-		bodyCharCap = Math.max(40, Math.floor(bodyCharCap * 0.65));
+	// Strip the `[history_read]` header, optional `[source]` line, and trust notice ONLY when present.
+	let bodyStartLine = 0;
+	if (lines[0]?.startsWith("[history_read]")) {
+		bodyStartLine = 1;
+		if (lines[1]?.startsWith("[source] ")) bodyStartLine = 2;
+		if (lines[bodyStartLine]?.startsWith("（")) bodyStartLine++;
 	}
-	const fallback = `${prefixHeader}\n${buildExcerptWithEdges(bodyText, 40, { normalizeWhitespace: true }).text}\n${footer}`;
-	return { text: fallback, fitted: true, tokens: estimateTextTokensConservative(fallback) + 4 };
+	// Strip trailing `…[hasMore=true; continue with history_read(...)]` from `bodyText` so a
+	// budget-fitted excerpt never advertises jumping past its own unread middle section.
+	let bodyEndLine = lines.length;
+	while (bodyEndLine > bodyStartLine && lines[bodyEndLine - 1]!.trim().length === 0) {
+		bodyEndLine--;
+	}
+	if (bodyEndLine > bodyStartLine && lines[bodyEndLine - 1]!.trimStart().startsWith("…[hasMore=true;")) {
+		bodyEndLine--;
+	}
+	const bodyText = lines.slice(bodyStartLine, bodyEndLine).join("\n").trim();
+	const prefixHeader = `[history_read] ref=${JSON.stringify(sourceRef ?? toolMsg.toolCallId)} budgetFitted=true offset=${offset} totalChars=${totalChars}`;
+	const trustTag = det?.contentTrust === "untrusted_external_web" ? "；外部不可信" : "";
+	const makeFooter = (unreadStart: number, unreadChars: number) => {
+		if (!sourceRef) return `（首尾节选${trustTag}）`;
+		const suggestMax = Math.min(800, Math.max(200, unreadChars));
+		return `（节选${trustTag}；续读 history_read(ref=${JSON.stringify(sourceRef)}, offset=${unreadStart}, maxChars=${suggestMax})）`;
+	};
+
+	const sampleFooter = makeFooter(offset, Math.max(1, bodyText.length));
+	const wrapperTokens = estimateTextTokensConservative(`${prefixHeader}\n${sampleFooter}`) + 8;
+	const bodyTokenBudget = Math.max(12, maxTokens - wrapperTokens);
+	// Calibrate starting char cap from the real body density instead of a fixed -80 constant.
+	const bodyTokAll = Math.max(1, estimateTextTokensConservative(bodyText));
+	const estCharsPerTok = Math.max(0.8, bodyText.length / bodyTokAll);
+	let bodyCharCap = Math.max(24, Math.floor(bodyTokenBudget * estCharsPerTok));
+
+	for (let attempt = 0; attempt < 6; attempt++) {
+		const ex = buildExcerptWithEdges(bodyText, bodyCharCap, { normalizeWhitespace: true, tailRatio: 0.4 });
+		const unreadStart = offset + ex.headChars;
+		const unreadChars = Math.max(1, ex.originalChars - ex.headChars - ex.tailChars);
+		const candidate = ex.excerpted
+			? `${prefixHeader}\n${ex.text}\n${makeFooter(unreadStart, unreadChars)}`
+			: `${prefixHeader}\n${ex.text}`;
+		const tok = estimateTextTokensConservative(candidate) + 4;
+		if (tok <= maxTokens) {
+			// If excerpting didn't actually save tokens vs verbatim, keep verbatim only when strictly cheaper.
+			if (fullTokens <= tok) {
+				return { text: origText, fitted: false, tokens: fullTokens };
+			}
+			return { text: candidate, fitted: ex.excerpted, tokens: tok };
+		}
+		if (bodyCharCap <= 24) {
+			if (fullTokens <= tok) {
+				return { text: origText, fitted: false, tokens: fullTokens };
+			}
+			return { text: candidate, fitted: ex.excerpted, tokens: tok };
+		}
+		bodyCharCap = Math.max(24, Math.floor(bodyCharCap * 0.72));
+	}
+	const ex = buildExcerptWithEdges(bodyText, 24, { normalizeWhitespace: true, tailRatio: 0.4 });
+	const fallback = `${prefixHeader}\n${ex.text}\n${makeFooter(offset + ex.headChars, Math.max(1, ex.originalChars - ex.headChars - ex.tailChars))}`;
+	const fbTok = estimateTextTokensConservative(fallback) + 4;
+	if (fullTokens <= fbTok) {
+		return { text: origText, fitted: false, tokens: fullTokens };
+	}
+	return { text: fallback, fitted: true, tokens: fbTok };
 }
 
 function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
@@ -857,6 +916,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 				supersededBy,
 				outlineSnippet,
 				recallBudgetPressure: isLatestRecallUnderPressure,
+				compact: tier.level === "tight",
 			});
 			const nextMetrics = measureTextMetrics(placeholder);
 			if (nextMetrics.chars >= origMetrics.chars) {
@@ -929,6 +989,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 				const meta = extractToolResultMeta(msg.toolName, origText, msg.details);
 				const stubText = buildFoldPlaceholder(msg, refInfo, origMetrics, meta, input.role, {
 					recallBudgetPressure: true,
+					compact: true,
 				});
 				const stubMsg: ToolResultMessage = { ...msg, content: [{ type: "text", text: stubText }] };
 				stubMessages[idx] = stubMsg;
@@ -1019,7 +1080,17 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 								continue;
 							}
 						}
-						allocatedByIdx.set(e.idx, { kind: "deferred", text: e.info.stubText });
+						allocatedByIdx.set(e.idx, {
+							kind: "deferred",
+							text:
+								baseBudget?.overBudget === true
+									? buildFoldPlaceholder(e.msg, e.info.refInfo, e.info.origMetrics, e.info.meta, input.role, {
+											recallBudgetPressure: true,
+											compact: true,
+											budgetExceeded: true,
+										})
+									: e.info.stubText,
+						});
 					}
 				}
 			}

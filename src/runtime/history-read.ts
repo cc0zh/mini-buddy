@@ -322,20 +322,10 @@ export function createHistoryReadTool(options: {
 	) => ToolResultRecallResponse;
 }): RuntimeToolSpec {
 	const parameters = obj({
-		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"（取自折叠占位符或摘要索引）。' }),
-		mode: opt(
-			union([lit("page"), lit("outline")], {
-				description: '"page"（默认，推荐）按偏移分页回读原文；"outline" 仅适合多章节/JSON结构化长文定位偏移。',
-			}),
-		),
-		offset: opt(int({ minimum: 0, description: "码点偏移（默认 0）。" })),
-		maxChars: opt(
-			int({
-				minimum: 1,
-				maximum: MAX_HISTORY_READ_MAX_CHARS,
-				description: `单页最大码点数（默认 ${DEFAULT_HISTORY_READ_MAX_CHARS}，上限 ${MAX_HISTORY_READ_MAX_CHARS}）。`,
-			}),
-		),
+		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"' }),
+		mode: opt(union([lit("page"), lit("outline")], { description: '"page"（默认）分页；"outline" 结构偏移' })),
+		offset: opt(int({ minimum: 0 })),
+		maxChars: opt(int({ minimum: 1, maximum: MAX_HISTORY_READ_MAX_CHARS })),
 	});
 
 	return {
@@ -343,7 +333,7 @@ export function createHistoryReadTool(options: {
 		tool: {
 			name: HISTORY_READ_TOOL_NAME,
 			label: "Read Own History Result",
-			description: '按 ref="msg:<id>" 分页回读本会话已脱敏的历史消息/工具结果（默认 mode="page"）。',
+			description: '按 ref="msg:<id>" 分页回读本会话已脱敏的历史消息/工具结果。',
 			parameters,
 			execute: async (_toolCallId, params) => {
 				const res = options.readToolResult(

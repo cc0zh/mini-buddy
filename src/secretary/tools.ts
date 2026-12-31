@@ -44,13 +44,25 @@ const DEFAULT_MAX_RESPONSE_CHARS = 16_000;
 const MIN_MAX_RESPONSE_CHARS = 2_000;
 const HARD_MAX_RESPONSE_CHARS = 32_000;
 
+function slicePreview(
+	text: string | undefined,
+	maxCodePoints: number,
+): { text: string | undefined; truncated: boolean; totalChars: number; returnedChars: number } {
+	if (text === undefined) return { text: undefined, truncated: false, totalChars: 0, returnedChars: 0 };
+	const sliced = sliceTextByCodePoints(text, 0, Math.max(0, maxCodePoints));
+	if (!sliced.hasMore) {
+		return { text, truncated: false, totalChars: sliced.totalChars, returnedChars: sliced.returnedChars };
+	}
+	return {
+		text: `${sliced.text}…[truncated:${sliced.totalChars - sliced.returnedChars}chars]`,
+		truncated: true,
+		totalChars: sliced.totalChars,
+		returnedChars: sliced.returnedChars,
+	};
+}
+
 function truncate(text: string | undefined, maxChars: number): string | undefined {
-	if (text === undefined) return undefined;
-	if (text.length <= maxChars) return text;
-	// Surrogate-pair safe truncation so emoji are never split into lone surrogates.
-	const sliced = sliceTextByCodePoints(text, 0, Math.max(0, maxChars));
-	if (!sliced.hasMore) return text;
-	return `${sliced.text}…[truncated:${sliced.totalChars - sliced.returnedChars}chars]`;
+	return slicePreview(text, maxChars).text;
 }
 
 function compactArgsSummary(args: unknown, maxChars = 240): unknown {
@@ -415,27 +427,20 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	});
 
 	const runRefSchema = obj({
-		sessionId: str({ minLength: 1, description: "所属 Worker sessionId" }),
-		runId: str({ minLength: 1, description: "目标 runId" }),
+		sessionId: str({ minLength: 1 }),
+		runId: str({ minLength: 1 }),
 	});
 
 	const sessionCreateParams = obj({
-		title: opt(str({ minLength: 1, maxLength: 120, description: "简短工作标题" })),
-		task: str({ minLength: 1, description: "清楚具体的执行目标" }),
-		background: opt(str({ description: "完成本任务所需的最小必要背景，勿转发整段对话" })),
-		sources: opt(
-			arr(str({ minLength: 1, maxLength: 300 }), {
-				maxItems: 20,
-				description: "可用来源引用（路径、URL 或已核实标识）",
-			}),
-		),
-		constraints: opt(str({ description: "明确边界与禁止事项" })),
-		expectedOutput: opt(str({ maxLength: 1_024, description: "期望交付形态与关键要素" })),
-		acceptance: opt(str({ description: "可核对的验收标准" })),
-		dependsOn: opt(
-			arr(runRefSchema, { maxItems: 12, description: "需等待就绪并自动注入有界摘录的前置 Worker 运行" }),
-		),
-		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "本任务明确替代/重做的旧 Worker 运行" })),
+		title: opt(str({ minLength: 1, maxLength: 120 })),
+		task: str({ minLength: 1, description: "执行目标" }),
+		background: opt(str({ description: "必要背景，勿转整段对话" })),
+		sources: opt(arr(str({ minLength: 1, maxLength: 300 }), { maxItems: 20, description: "来源引用" })),
+		constraints: opt(str({ description: "边界与禁止项" })),
+		expectedOutput: opt(str({ maxLength: 1_024, description: "期望交付" })),
+		acceptance: opt(str({ description: "验收标准" })),
+		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "前置依赖（等待并注入摘录）" })),
+		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "明确替代的旧运行" })),
 	});
 
 	const sessionCreateSpec: RuntimeToolSpec = {
@@ -443,8 +448,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_create",
 			label: "Create And Dispatch Worker",
-			description:
-				"创建受限的独立 Worker 会话并立即非阻塞交办任务（一次完成创建与派工）。可声明 dependsOn（等待前置就绪并自动传入有界摘录）与 supersedes（明确替代旧运行）。仅返回已受理回执，不会等待 Worker 完成。",
+			description: "创建独立 Worker 并异步交办任务（不等待完成）；支持 dependsOn 与 supersedes。",
 			parameters: sessionCreateParams,
 			execute: async (toolCallId, params) => {
 				const execCtx = getToolExecutionContext();
@@ -519,7 +523,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_list",
 			label: "List Owned Workers",
-			description: "列出当前秘书名下的 Worker 会话、最新运行状态及待答复问题。",
+			description: "列出名下 Worker 及最新状态、待答/待批。",
 			parameters: sessionListParams,
 			execute: async () => {
 				const workers = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
@@ -539,9 +543,11 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 							r.status === "ready",
 					);
 					const blockedRuns = allRuns.filter((r) => lineageMap.get(r.id)?.dependencyGate === "blocked");
-					const waitingDepsRuns = allRuns.filter(
-						(r) => r.status === "queued" && lineageMap.get(r.id)?.dependencyGate === "waiting",
-					);
+					const waitingDepsRuns = allRuns.filter((r) => {
+						if (r.status !== "queued") return false;
+						const lin = lineageMap.get(r.id);
+						return lin?.dependencyGate === "waiting" && lin.freshness === "fresh";
+					});
 					const pendingAll = runtime.getPendingRequests(w.id, false);
 					const pending = pendingAll
 						.filter((r) => r.kind === "question")
@@ -601,17 +607,13 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	};
 
 	const sessionReadParams = obj({
-		sessionId: str({ minLength: 1, description: "所属 Worker sessionId" }),
-		runId: opt(str({ minLength: 1, description: "按 runId 收窄总览" })),
-		includeMessages: opt(union([lit(true), lit(false)], { description: "附带最近消息摘要（含可回查 ref）" })),
-		resultRef: opt(str({ minLength: 1, description: '回查单条工具输出或长答复原文："msg:<id>"' })),
-		mode: opt(
-			union([lit("page"), lit("outline")], {
-				description: '回查模式："page"（默认）按码点分页；"outline" 返回章节/JSON键锚点与首尾摘录',
-			}),
-		),
-		offset: opt(int({ minimum: 0, description: "回查码点偏移（默认 0）" })),
-		maxChars: opt(int({ minimum: 1, maximum: 12_000, description: "回查页大小（默认 4000）" })),
+		sessionId: str({ minLength: 1 }),
+		runId: opt(str({ minLength: 1 })),
+		includeMessages: opt(union([lit(true), lit(false)])),
+		resultRef: opt(str({ minLength: 1, description: '"msg:<id>" 原文回查' })),
+		mode: opt(union([lit("page"), lit("outline")])),
+		offset: opt(int({ minimum: 0 })),
+		maxChars: opt(int({ minimum: 1, maximum: 12_000 })),
 	});
 
 	const defaultResponseBudget = Math.max(
@@ -624,8 +626,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_read",
 			label: "Read Owned Worker",
-			description:
-				'返回 Worker 有界状态总览、executionFacts、交付文件、lineage/freshness、outputRef 及 reviewCoverage；传 resultRef="msg:<id>"（支持 mode="page"|"outline"）可受限分页回查工具原文或 Worker 长答复/失败部分产出。',
+			description: '查 Worker 状态、回执、lineage/reviewCoverage；传 resultRef="msg:<id>" 可分页/outline 回读原文。',
 			parameters: sessionReadParams,
 			execute: async (_toolCallId, params) => {
 				let worker: SessionRecord;
@@ -889,40 +890,77 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				}));
 
 				const lineageMap = runtime.getRunLineageMap(selectedRuns.map((r) => r.id));
+				const runMetaById = new Map<
+					string,
+					{
+						rawResultText?: string;
+						rawPromptText: string;
+						rawErrorSummary?: string;
+						outRef?: { messageId: number; ref: string; totalChars: number };
+						hasArtifacts: boolean;
+						isPartialFailure: boolean;
+						resultTextTruncated: boolean;
+					}
+				>();
+				const resolveContentKind = (
+					meta: { hasArtifacts: boolean; isPartialFailure: boolean; outRef?: { totalChars: number } },
+					truncated: boolean,
+				) =>
+					meta.hasArtifacts
+						? "file_delivered"
+						: meta.isPartialFailure
+							? "partial_failure"
+							: truncated
+								? "long_text"
+								: meta.outRef && meta.outRef.totalChars > 0
+									? "text"
+									: "empty";
 				const runs = selectedRuns.map((r) => {
 					const outRef = runtime.getRunOutputRef(worker.id, r.id);
 					const deliveredArtifacts = runtime.getDeliveredArtifacts(worker.id, r.id);
 					const plan = runtime.getRunPlan(worker.id, r.id);
 					const planSummary = plan ? summarizePlanStatus(plan) : undefined;
-					const resultTextTruncated = r.resultText !== undefined && r.resultText.length > maxPreview;
+					const preview = slicePreview(r.resultText, maxPreview);
+					const resultTextTruncated = preview.truncated || Boolean(outRef && outRef.totalChars > maxPreview);
 					const reviewCoverage =
-						outRef && (resultTextTruncated || outRef.totalChars > maxPreview)
+						outRef && resultTextTruncated
 							? runtime.getReviewCoverage(secretarySessionId, worker.id, outRef.ref, outRef.totalChars)
 							: undefined;
-					const contentKind =
-						deliveredArtifacts.length > 0
-							? "file_delivered"
-							: r.status === "failed" || r.outcome === "partial" || r.outcome === "blocked"
-								? "partial_failure"
-								: resultTextTruncated || (outRef && outRef.totalChars > maxPreview)
-									? "long_text"
-									: outRef && outRef.totalChars > 0
-										? "text"
-										: "empty";
-					const lineage = serializeLineage(lineageMap.get(r.id));
+					const hasArtifacts = deliveredArtifacts.length > 0;
+					const isPartialFailure = r.status === "failed" || r.outcome === "partial" || r.outcome === "blocked";
+					runMetaById.set(r.id, {
+						rawResultText: r.resultText,
+						rawPromptText: r.promptText,
+						rawErrorSummary: r.errorSummary,
+						outRef,
+						hasArtifacts,
+						isPartialFailure,
+						resultTextTruncated,
+					});
+					const contentKind = resolveContentKind({ hasArtifacts, isPartialFailure, outRef }, resultTextTruncated);
+					const rawLineage = lineageMap.get(r.id);
+					const lineage = serializeLineage(rawLineage);
+					const lineageInvalidated =
+						rawLineage !== undefined &&
+						(rawLineage.freshness !== "fresh" || rawLineage.dependencyGate === "blocked");
+					const currentlyDeliverable =
+						r.executionFacts !== undefined
+							? Boolean(r.executionFacts.deliverable && !lineageInvalidated)
+							: undefined;
 					return {
 						runId: r.id,
 						isLatest: latestRun?.id === r.id,
 						status: r.status,
 						...(r.outcome ? { outcome: r.outcome } : {}),
 						...(r.executionFacts ? { executionFacts: r.executionFacts } : {}),
+						...(currentlyDeliverable !== undefined ? { currentlyDeliverable } : {}),
 						...(r.expectedOutput ? { expectedOutput: r.expectedOutput } : {}),
 						...(r.sources && r.sources.length > 0 ? { sources: r.sources } : {}),
 						contentKind,
 						originMessageId: r.originMessageId,
 						originRunId: r.originRunId,
 						promptPreview: truncate(r.promptText, 400),
-						...(r.resultText !== undefined ? { resultText: truncate(r.resultText, maxPreview) } : {}),
+						...(preview.text !== undefined ? { resultText: preview.text } : {}),
 						...(outRef ? { outputRef: outRef.ref, resultChars: outRef.totalChars } : {}),
 						...(resultTextTruncated ? { resultTextTruncated: true } : {}),
 						...(reviewCoverage ? { reviewCoverage } : {}),
@@ -1001,16 +1039,50 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					omissions.omittedSteerInputs++;
 					omissions.truncated = true;
 				}
+				const applySecondaryClip = (
+					r: (typeof runs)[number],
+					resultCap: number,
+					promptCap: number,
+					errCap?: number,
+				) => {
+					const meta = runMetaById.get(r.runId);
+					if (!meta) return;
+					if (meta.rawResultText !== undefined) {
+						const clipped = slicePreview(meta.rawResultText, resultCap);
+						if (clipped.truncated || r.resultText !== clipped.text) {
+							r.resultText = clipped.text;
+							if (clipped.truncated) {
+								r.resultTextTruncated = true;
+								meta.resultTextTruncated = true;
+								r.contentKind = resolveContentKind(meta, true);
+								if (meta.outRef && !r.reviewCoverage) {
+									r.reviewCoverage = runtime.getReviewCoverage(
+										secretarySessionId,
+										worker.id,
+										meta.outRef.ref,
+										meta.outRef.totalChars,
+									);
+								}
+								omissions.truncated = true;
+							}
+						}
+					}
+					const pClip = slicePreview(meta.rawPromptText, promptCap);
+					if (pClip.truncated && r.promptPreview !== pClip.text) {
+						r.promptPreview = pClip.text;
+						omissions.truncated = true;
+					}
+					if (errCap !== undefined && meta.rawErrorSummary !== undefined) {
+						const eClip = slicePreview(meta.rawErrorSummary, errCap);
+						if (eClip.truncated && r.errorSummary !== eClip.text) {
+							r.errorSummary = eClip.text;
+							omissions.truncated = true;
+						}
+					}
+				};
 				if (!fits()) {
 					for (const r of runs) {
-						if (r.resultText && r.resultText.length > 300) {
-							r.resultText = truncate(r.resultText, 300);
-							omissions.truncated = true;
-						}
-						if (r.promptPreview && r.promptPreview.length > 160) {
-							r.promptPreview = truncate(r.promptPreview, 160);
-							omissions.truncated = true;
-						}
+						applySecondaryClip(r, 300, 160);
 					}
 				}
 				while (!fits() && runs.length > 1) {
@@ -1038,12 +1110,10 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				}
 				if (!fits()) {
 					for (const r of runs) {
-						if (r.resultText) r.resultText = truncate(r.resultText, 120);
-						if (r.promptPreview) r.promptPreview = truncate(r.promptPreview, 80);
-						if (r.errorSummary) r.errorSummary = truncate(r.errorSummary, 120);
+						applySecondaryClip(r, 120, 80, 120);
 					}
 					for (const p of pending) {
-						p.prompt = truncate(p.prompt, 160);
+						p.prompt = truncate(p.prompt, 160) ?? "";
 					}
 					omissions.truncated = true;
 				}
@@ -1055,27 +1125,14 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	};
 
 	const sessionSendParams = obj({
-		sessionId: str({ minLength: 1, description: "目标原 Worker sessionId（仅限当前秘书名下）" }),
-		message: str({ minLength: 1, description: "要发送给该 Worker 的后续修改要求、返工说明或运行中插话" }),
-		mode: opt(
-			union([lit("next_run"), lit("steer")], {
-				description: "默认 next_run（非阻塞排队执行新一轮）；仅在 Worker 正在运行时可用 steer 插话",
-			}),
-		),
-		runId: opt(
-			str({
-				minLength: 1,
-				description: "预期目标 runId（mode='steer' 必填）：绑定正在运行的 Run，遇切换或撤回不会误投新 Run",
-			}),
-		),
-		sources: opt(
-			arr(str({ minLength: 1, maxLength: 300 }), { maxItems: 20, description: "补充或替换的可用来源引用" }),
-		),
-		expectedOutput: opt(str({ maxLength: 1_024, description: "期望交付形态" })),
-		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "仅 mode='next_run'：需等待就绪的前置运行" })),
-		supersedes: opt(
-			arr(runRefSchema, { maxItems: 12, description: "仅 mode='next_run'：本轮明确替代/返工的旧运行" }),
-		),
+		sessionId: str({ minLength: 1 }),
+		message: str({ minLength: 1, description: "续改/返工/插话内容" }),
+		mode: opt(union([lit("next_run"), lit("steer")], { description: "默认 next_run；steer 须传 runId" })),
+		runId: opt(str({ minLength: 1, description: "mode='steer' 必填目标 runId" })),
+		sources: opt(arr(str({ minLength: 1, maxLength: 300 }), { maxItems: 20 })),
+		expectedOutput: opt(str({ maxLength: 1_024 })),
+		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "仅 next_run：前置依赖" })),
+		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "仅 next_run：替代旧运行" })),
 	});
 
 	const sessionSendSpec: RuntimeToolSpec = {
@@ -1083,8 +1140,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_send",
 			label: "Send To Owned Worker",
-			description:
-				"向原 Worker 会话发送续改要求、返工指令或运行中插话（非阻塞）。若 Worker 正在等待提问答复，请改用 session_answer。",
+			description: "向原 Worker 发送续改、返工或运行中插话（非阻塞）；待答提问改用 session_answer。",
 			parameters: sessionSendParams,
 			execute: async (toolCallId, params) => {
 				try {
@@ -1271,8 +1327,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	};
 
 	const sessionStopParams = obj({
-		sessionId: str({ minLength: 1, description: "目标 Worker sessionId（仅限当前秘书名下）" }),
-		runId: str({ minLength: 1, description: "要定向停止的 runId" }),
+		sessionId: str({ minLength: 1 }),
+		runId: str({ minLength: 1 }),
 	});
 
 	const sessionStopSpec: RuntimeToolSpec = {
@@ -1280,7 +1336,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_stop",
 			label: "Stop Owned Worker Run",
-			description: "按 (sessionId, runId) 定向停止当前秘书名下 Worker 的指定运行。",
+			description: "按 (sessionId, runId) 停止名下 Worker 的指定运行。",
 			parameters: sessionStopParams,
 			execute: async (_toolCallId, params) => {
 				try {
@@ -1318,9 +1374,9 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	};
 
 	const sessionAnswerParams = obj({
-		sessionId: str({ minLength: 1, description: "目标 Worker sessionId（仅限当前秘书名下）" }),
-		askId: str({ minLength: 1, description: "Worker 的待答复提问 askId（仅限 question，不支持 approval）" }),
-		answer: str({ minLength: 1, description: "基于已确认用户上下文或用户回复的答复内容" }),
+		sessionId: str({ minLength: 1 }),
+		askId: str({ minLength: 1, description: "pending 提问 askId（非审批）" }),
+		answer: str({ minLength: 1 }),
 	});
 
 	const sessionAnswerSpec: RuntimeToolSpec = {
@@ -1328,7 +1384,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		tool: {
 			name: "session_answer",
 			label: "Answer Owned Worker Question",
-			description: "定向答复当前秘书名下 Worker 的 pending 提问（askId）。不能用于批准敏感操作。",
+			description: "答复名下 Worker 的 pending 提问；严禁用于审批。",
 			parameters: sessionAnswerParams,
 			execute: async (_toolCallId, params) => {
 				try {
@@ -1367,16 +1423,10 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 	};
 
 	const askUserParams = obj({
-		question: str({ minLength: 1, description: "Clear question for the user when required information is missing." }),
-		options: opt(arr(str({ minLength: 1 }), { description: "Optional choices for the user." })),
-		ttlMs: opt(num({ minimum: 1, description: "Optional expiry window in milliseconds." })),
-		relayForAskId: opt(
-			str({
-				minLength: 1,
-				description:
-					"仅在替当前秘书名下某 Worker 转问其 pending 提问时传入该 Worker 的 askId；独立用户偏好/决定或不确定时必须省略。",
-			}),
-		),
+		question: str({ minLength: 1 }),
+		options: opt(arr(str({ minLength: 1 }))),
+		ttlMs: opt(num({ minimum: 1 })),
+		relayForAskId: opt(str({ minLength: 1, description: "仅替 Worker 转问其 pending 提问时传" })),
 	});
 
 	const secretaryAskUserSpec: RuntimeToolSpec = {
@@ -1384,7 +1434,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 			name: ASK_USER_TOOL_NAME,
 			label: "Ask User",
 			description:
-				"Ask the user for missing information or a decision before proceeding. If authorized local sources may answer the question, delegate verification via session_create first instead of calling ask_user in the same batch. Do not use this for operation approval. When relaying an owned Worker's pending question, pass relayForAskId so direct answers unblock the stale relay without affecting unrelated asks.",
+				"向用户追问缺失信息或决策（勿用于审批；授权资料可查证时先 session_create；转问 Worker 传 relayForAskId）。",
 			parameters: askUserParams,
 			execute: async () => {
 				throw new Error("ask_user must be executed through Runtime.");
