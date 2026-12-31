@@ -40,42 +40,51 @@ const BLOCKED_RESULT_CODES = new Set([
 	"RECONCILED_NOT_APPLIED",
 ]);
 const UNKNOWN_RESULT_CODES = new Set(["UNKNOWN_EFFECT", "INTERRUPTED_NO_INTENT"]);
-const TARGET_ID_FIELDS = ["path", "file", "url", "id", "key", "sku", "sessionId", "target", "name"] as const;
 
 function isMetaTool(toolName: string): boolean {
 	return toolName === PLAN_UPDATE_TOOL_NAME || toolName === ASK_USER_TOOL_NAME;
 }
 
+export type RecoveryKeyResolver = (toolName: string, args: unknown) => string | undefined;
+
 /**
- * Derive a deterministic per-target identity so succeeding on object B (e.g. `path="b.md"`)
- * never erases an unresolved failure or truncation on object A (`path="a.md"`), while
- * re-issuing a truncated write for the SAME `path="b.md"` with complete content resolves it.
+ * Derive a deterministic operation identity for gap tracking & resolution:
+ * - Default (no domain-owned equivalence): exact `(toolName, sha256(canonicalJson(args)))`.
+ *   Invariant to JSON key order / omitted `undefined`, while ensuring distinct line ranges,
+ *   pages, offsets, or targets on the same resource are NEVER treated as substitutable.
+ * - Optional override: when a tool explicitly declares `getRecoveryKey(args)`, Runtime uses
+ *   that non-empty key scoped to `toolName` so a corrected/complete retry can resolve its
+ *   own prior failed/truncated attempt without hardcoding business field names in Runtime.
  */
-function describeCallTarget(toolName: string, args: unknown): { key: string; label: string } {
+function describeOperation(
+	toolName: string,
+	args: unknown,
+	resolveRecoveryKey?: RecoveryKeyResolver,
+	formatText?: (raw: string, maxChars: number) => string,
+): { key: string; label: string } {
+	const safeFormat = (raw: string, max: number) =>
+		formatText ? formatText(raw, max) : raw.length > max ? `${raw.slice(0, max)}…` : raw;
 	if (args === undefined || args === null) {
 		return { key: toolName, label: toolName };
 	}
-	if (typeof args === "object" && !Array.isArray(args)) {
-		const rec = args as Record<string, unknown>;
-		for (const field of TARGET_ID_FIELDS) {
-			const val = rec[field];
-			if (typeof val === "string" && val.trim().length > 0) {
-				const clipped = val.trim().slice(0, 64);
-				return {
-					key: `${toolName}:${field}=${clipped}`,
-					label: `${toolName}(${field}=${JSON.stringify(clipped)})`,
-				};
+	if (resolveRecoveryKey) {
+		try {
+			const rawKey = resolveRecoveryKey(toolName, args);
+			if (typeof rawKey === "string" && rawKey.trim().length > 0) {
+				const clipped = safeFormat(rawKey.trim(), 160);
+				const digest = sha256Hex(rawKey.trim());
+				return { key: `${toolName}:eq:${digest}`, label: `${toolName}(${clipped})` };
 			}
-			if (typeof val === "number" && Number.isFinite(val)) {
-				return { key: `${toolName}:${field}=${val}`, label: `${toolName}(${field}=${val})` };
-			}
-		}
-		if (Object.keys(rec).length === 0) {
-			return { key: toolName, label: toolName };
+		} catch {
+			// Fall back to exact canonical operation identity when tool-supplied resolver throws.
 		}
 	}
-	const hash = sha256Hex(canonicalJson(args));
-	return { key: `${toolName}:${hash}`, label: `${toolName}(#${hash.slice(0, 8)})` };
+	const canonical = canonicalJson(args);
+	if (canonical === "{}") {
+		return { key: toolName, label: toolName };
+	}
+	const hash = sha256Hex(canonical);
+	return { key: `${toolName}:${hash}`, label: `${toolName}(${safeFormat(canonical, 200)})` };
 }
 
 function extractResultText(msg: ToolResultMessage): string {
@@ -145,8 +154,10 @@ interface CallHistoryStats {
  */
 export class RunProgressGuard {
 	private readonly policy: ResolvedProgressPolicy;
+	private readonly resolveRecoveryKey?: RecoveryKeyResolver;
+	private readonly formatText?: (raw: string, maxChars: number) => string;
 	private readonly callStats = new Map<string, CallHistoryStats>();
-	/** Map from target key -> human-readable redacted label; prevents object B success from erasing object A gap. */
+	/** Map from stable operation identity (or tool-declared recovery key) -> redacted label. */
 	private readonly activeErrorTargets = new Map<string, string>();
 	private readonly unresolvedTruncatedTargets = new Map<string, string>();
 	private readonly unknownToolIds = new Set<string>();
@@ -169,8 +180,17 @@ export class RunProgressGuard {
 	private forceStopNoProgress = false;
 	private forceStopTruncated = false;
 
-	constructor(policy?: ProgressPolicy) {
+	constructor(
+		policy?: ProgressPolicy,
+		opts?: { resolveRecoveryKey?: RecoveryKeyResolver; formatText?: (raw: string, maxChars: number) => string },
+	) {
 		this.policy = resolveProgressPolicy(policy);
+		this.resolveRecoveryKey = opts?.resolveRecoveryKey;
+		this.formatText = opts?.formatText;
+	}
+
+	private opIdentity(toolName: string, args: unknown): { key: string; label: string } {
+		return describeOperation(toolName, args, this.resolveRecoveryKey, this.formatText);
 	}
 
 	/**
@@ -202,7 +222,7 @@ export class RunProgressGuard {
 					this.consecutiveTruncatedTurns++;
 					for (const tc of calls) {
 						if (!isMetaTool(tc.name)) {
-							const target = describeCallTarget(tc.name, tc.arguments);
+							const target = this.opIdentity(tc.name, tc.arguments);
 							this.unresolvedTruncatedTargets.set(target.key, target.label);
 						}
 					}
@@ -307,7 +327,7 @@ export class RunProgressGuard {
 			this.progressInterventions++;
 			for (const tc of calls) {
 				if (!isMetaTool(tc.name)) {
-					const target = describeCallTarget(tc.name, tc.arguments);
+					const target = this.opIdentity(tc.name, tc.arguments);
 					this.unresolvedTruncatedTargets.set(target.key, target.label);
 				}
 			}
@@ -356,7 +376,7 @@ export class RunProgressGuard {
 				this.blockedToolCount++;
 			}
 			if (!isMetaTool(toolName) && code !== "PROGRESS_LOOP_BLOCKED") {
-				const target = describeCallTarget(toolName, args);
+				const target = this.opIdentity(toolName, args);
 				this.activeErrorTargets.set(target.key, target.label);
 			}
 			return { kind: "none" };
@@ -364,7 +384,7 @@ export class RunProgressGuard {
 
 		const isErr = Boolean(tr.isError);
 		const meta = isMetaTool(toolName);
-		const target = describeCallTarget(toolName, args);
+		const target = this.opIdentity(toolName, args);
 		if (!isErr) {
 			if (!meta) {
 				this.completedToolCount++;
