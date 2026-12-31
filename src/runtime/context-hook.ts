@@ -209,7 +209,11 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		return "none";
 	};
 
-	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
+	const renderView = (
+		rawMessages: readonly AgentMessage[],
+		pressureOverride?: "pressure" | "tight",
+		options?: { silent?: boolean },
+	) => {
 		const summary = getSummary();
 		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary, (sm) => {
 			ephemeralSourceMap.set(sm, { sourceKind: "context_summary" });
@@ -221,10 +225,14 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		}
 		const withView = viewMsgs.length > 0 ? insertAfterSystem(projected, viewMsgs) : projected;
 		const messagesHaveSystemLead = withView[0]?.role === "system";
+		const messagesHaveToolsInSystem = withView.some(
+			(m) => m.role === "system" && Array.isArray(m.toolsAdded) && m.toolsAdded.length > 0,
+		);
 		const overhead = computeOverheadBudget({
 			systemPrompt: agent.state.systemPrompt,
 			tools: agent.state.tools,
 			messagesHaveSystemLead,
+			messagesHaveToolsInSystem,
 		});
 		const viewHash = viewMsgs.length > 0 ? computeContentHash(JSON.stringify(viewMsgs)) : "empty";
 		const toolsHash =
@@ -258,9 +266,17 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		for (const id of result.newlyFoldedIds ?? []) {
 			priorFoldedIds.add(id);
 		}
-		if ((result.stats.recallFoldedUnderPressureCount ?? 0) > 0) {
+		if (
+			!options?.silent &&
+			((result.stats.recallFoldedUnderPressureCount ?? 0) > 0 || (result.stats.recallBudgetFittedCount ?? 0) > 0)
+		) {
 			emit("context.recall_budget_pressure", {
-				count: result.stats.recallFoldedUnderPressureCount,
+				count: result.stats.recallFoldedUnderPressureCount ?? 0,
+				fittedCount: result.stats.recallBudgetFittedCount ?? 0,
+				deferredCount: result.stats.recallFoldedUnderPressureCount ?? 0,
+				...(result.deferredRecallRefs && result.deferredRecallRefs.length > 0
+					? { deferredRefs: result.deferredRecallRefs }
+					: {}),
 				level: result.budget?.level ?? "tight",
 				maxInputTokens: result.budget?.maxInputTokens,
 				estimatedInputTokens: result.budget?.estimatedInputTokens,
@@ -425,7 +441,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			emit("context.compaction_skipped", { trigger, reason: "persist_rejected" });
 			return { compacted: false, reason: "persist_rejected" };
 		}
-		const afterRendered = prevRenderedSize ? renderView(rawMessages).result : undefined;
+		const afterRendered = prevRenderedSize ? renderView(rawMessages, undefined, { silent: true }).result : undefined;
 		const afterSize = afterRendered ? serializedSize(afterRendered.messages) : undefined;
 		emit("context.compacted", {
 			trigger,

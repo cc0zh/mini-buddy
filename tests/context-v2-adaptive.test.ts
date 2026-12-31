@@ -410,22 +410,133 @@ describe("Context V3: Monotonic folding, hysteresis, batch recall protection, an
 		});
 		expect(underPressure.stats.foldedCount).toBe(0);
 
-		// Under tiny forced tight tier, recalls that must fold are EXPLICITLY flagged!
+		// Under 3k tight window, water-filling fits meaningful head+tail excerpts for ALL 6 recalls!
 		const underTight = strat.transform({
-			sessionId: "w",
-			role: "worker",
+			sessionId: "sec_t",
+			role: "secretary",
 			messages: msgs,
 			model: { contextWindow: 3_000, maxTokens: 512 },
 			pressureOverride: "tight",
 			canRecall: true,
 			resolveToolResultRef: refOf,
 		});
-		expect(underTight.stats.recallFoldedUnderPressureCount ?? 0).toBeGreaterThan(0);
+		expect(underTight.stats.recallBudgetFittedCount).toBe(6);
+		expect(underTight.stats.recallFoldedUnderPressureCount).toBe(0);
 		expect(underTight.budget?.irreducibleRecallGap).toBe(true);
-		const foldedRecall = underTight.messages.find(
+		expect(underTight.budget?.estimatedInputTokens).toBeLessThanOrEqual(underTight.budget!.maxInputTokens);
+
+		// Under extreme 1.4k window (perItemAvg < MIN_RECALL_EXCERPT_TOKENS), excess recalls defer explicitly!
+		const underExtreme = strat.transform({
+			sessionId: "sec_x",
+			role: "secretary",
+			messages: [{ role: "system", content: "SYS".repeat(120), timestamp: 0 }, ...msgs.slice(1)],
+			model: { contextWindow: 1_400, maxTokens: 256 },
+			pressureOverride: "tight",
+			canRecall: true,
+			resolveToolResultRef: refOf,
+		});
+		expect(underExtreme.stats.recallFoldedUnderPressureCount ?? 0).toBeGreaterThan(0);
+		expect(underExtreme.budget?.irreducibleRecallGap).toBe(true);
+		const deferredStub = underExtreme.messages.find(
 			(m) => m.role === "toolResult" && (m.content[0] as any).text.includes("recallFoldedUnderPressure=true"),
 		);
-		expect(foldedRecall).toBeDefined();
+		expect(deferredStub).toBeDefined();
+		const stubText = (deferredStub!.content[0] as { type: "text"; text: string }).text;
+		// Secretary's own folded history_read MUST keep ref/sourceRef and NOT redirect to session_read!
+		expect(stubText).toContain('ref="msg:');
+		expect(stubText).toContain("history_read");
+		expect(stubText).not.toContain("session_read");
+		expect(underExtreme.deferredRecallRefs?.length).toBe(underExtreme.stats.recallFoldedUnderPressureCount);
+	});
+
+	it("avoids double-counting toolsAdded in system message and water-fills mixed-size recalls in priority order", () => {
+		const tools = [
+			{
+				name: "file_read",
+				description: "read a file",
+				parameters: { type: "object", properties: { path: { type: "string" } } },
+			},
+		];
+		const ohDup = computeOverheadBudget({
+			systemPrompt: "SYS",
+			tools,
+			messagesHaveSystemLead: true,
+			messagesHaveToolsInSystem: true,
+		});
+		expect(ohDup.toolsTokens).toBe(0);
+		expect(ohDup.systemPromptTokens).toBe(0);
+
+		const ohOob = computeOverheadBudget({
+			systemPrompt: "SYS",
+			tools,
+			messagesHaveSystemLead: false,
+			messagesHaveToolsInSystem: false,
+		});
+		expect(ohOob.toolsTokens).toBeGreaterThan(0);
+		expect(ohOob.systemPromptTokens).toBeGreaterThan(0);
+
+		// Mixed batch: 1 short recall (stays verbatim) + 2 long recalls (water-filled head+tail excerpts).
+		const shortRec = mkToolResult(
+			"hr_0",
+			"history_read",
+			'[history_read] ref="msg:2" mode=page offset=0 returned=60/60 hasMore=false trust=tool_output\n（仅作核对）\nBUDGET=450000元 EARLY_ANCHOR',
+			{ details: { ref: "msg:2", offset: 0, totalChars: 60 } },
+		);
+		const longHead = "约束头A=CNY";
+		const longTail = "尾部更正Z=取消附件C";
+		const longBody = `${longHead}。${"常规会议与排期说明背景文字。".repeat(90)}${longTail}`;
+		const longRec1 = mkToolResult(
+			"hr_1",
+			"history_read",
+			`[history_read] ref="msg:10" mode=page offset=0 returned=${longBody.length}/${longBody.length} hasMore=false trust=tool_output\n（仅作核对）\n${longBody}`,
+			{ details: { ref: "msg:10", offset: 0, totalChars: longBody.length } },
+		);
+		const longRec2 = mkToolResult(
+			"hr_2",
+			"history_read",
+			`[history_read] ref="msg:20" mode=page offset=0 returned=${longBody.length}/${longBody.length} hasMore=false trust=tool_output\n（仅作核对）\n${longBody}`,
+			{ details: { ref: "msg:20", offset: 0, totalChars: longBody.length } },
+		);
+		const strat = createReadOnlyFoldStrategy({ foldThresholdChars: 200, keepRecentToolTurns: 2 });
+		const out = strat.transform({
+			sessionId: "sec_mix",
+			role: "secretary",
+			messages: [
+				{ role: "system", content: "SYS", timestamp: 0 },
+				{ role: "user", content: "核对", timestamp: 1 },
+				mkAssistant(
+					[
+						{ id: "hr_0", name: "history_read" },
+						{ id: "hr_1", name: "history_read" },
+						{ id: "hr_2", name: "history_read" },
+					],
+					0,
+					2,
+				),
+				shortRec,
+				longRec1,
+				longRec2,
+			],
+			model: { contextWindow: 3_000, maxTokens: 512 },
+			pressureOverride: "tight",
+			canRecall: true,
+			resolveToolResultRef: (m) => {
+				if (m.role !== "toolResult") return undefined;
+				const id = m.toolCallId === "hr_0" ? 100 : m.toolCallId === "hr_1" ? 101 : 102;
+				return { ref: `msg:${id}`, messageId: id };
+			},
+		});
+		const t0 = (out.messages[3] as ToolResultMessage).content[0] as { type: "text"; text: string };
+		const t1 = (out.messages[4] as ToolResultMessage).content[0] as { type: "text"; text: string };
+		const t2 = (out.messages[5] as ToolResultMessage).content[0] as { type: "text"; text: string };
+		expect(t0.text).toContain("BUDGET=450000元 EARLY_ANCHOR");
+		expect(t1.text).toContain("budgetFitted=true");
+		expect(t1.text).toContain(longHead);
+		expect(t1.text).toContain(longTail);
+		expect(t2.text).toContain("budgetFitted=true");
+		expect(out.stats.recallBudgetFittedCount).toBe(2);
+		expect(out.stats.recallFoldedUnderPressureCount).toBe(0);
+		expect(out.budget?.estimatedInputTokens).toBeLessThanOrEqual(out.budget!.maxInputTokens);
 	});
 
 	it("calibrates CJK/JSON token estimates, counts overhead, and invalidates stale usage anchors", () => {
