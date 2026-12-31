@@ -129,9 +129,16 @@ describe("code-point preview unification, recall budget fitting, and stale deliv
 						secToolsSeen = ctx.tools.map((t) => t.name);
 					}
 					const last = lastUserText(ctx);
-					if (last.includes("CHILD_SESSION_UPDATE")) {
+					if (last.includes("CHILD_SESSION_UPDATE") || last.includes("CHILD_SESSION_BATCH_UPDATE")) {
 						const line = last.split("\n").find((l) => l.startsWith("{"));
-						if (line) notices.push(JSON.parse(line));
+						if (line) {
+							const parsed = JSON.parse(line);
+							if (Array.isArray(parsed.updates)) {
+								notices.push(...parsed.updates);
+							} else {
+								notices.push(parsed);
+							}
+						}
 						return asst([{ type: "text", text: "noted" }]);
 					}
 					if (last.includes("DISPATCH_ALL") && !parseToolJson(ctx, "c1")) {
@@ -319,7 +326,9 @@ describe("code-point preview unification, recall budget fitting, and stale deliv
 			secretaryBinding: {
 				streamFn: makeStream((_idx, ctx) => {
 					const last = lastUserText(ctx);
-					if (last.includes("CHILD_SESSION_UPDATE")) return asst([{ type: "text", text: "ok" }]);
+					if (last.includes("CHILD_SESSION_UPDATE") || last.includes("CHILD_SESSION_BATCH_UPDATE")) {
+						return asst([{ type: "text", text: "ok" }]);
+					}
 					if (last.includes("SETUP") && !parseToolJson(ctx, "ca")) {
 						return asst(
 							[{ type: "toolCall", id: "ca", name: "session_create", arguments: { title: "A", task: "DO_A1" } }],
