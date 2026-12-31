@@ -1,4 +1,4 @@
-import { BookOpen, FolderPlus, RefreshCw, ShieldCheck, Trash2, Wrench, X } from "lucide-react";
+import { BookOpen, Folder, FolderPlus, RefreshCw, ShieldCheck, Trash2, Wrench, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type {
 	AuthMode,
@@ -9,13 +9,14 @@ import type {
 	ThemeMode,
 } from "../../shared/contracts.ts";
 
+export type SettingsTab = "model" | "folders" | "capabilities";
+
 interface SettingsModalProps {
 	config: DesktopConfigView;
+	initialTab?: SettingsTab;
 	onClose: () => void;
 	onSave: (next: Partial<DesktopConfig>) => Promise<{ ok: boolean; error?: string }>;
 }
-
-type SettingsTab = "model" | "folders" | "capabilities";
 
 const MCP_STATUS_LABEL: Record<McpServerView["status"], string> = {
 	connected: "已连接",
@@ -36,8 +37,8 @@ const SKILL_DISPLAY_NAME: Record<string, string> = {
 	"source-fact-check": "来源核查与修订",
 };
 
-export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
-	const [tab, setTab] = useState<SettingsTab>("model");
+export function SettingsModal({ config, initialTab = "model", onClose, onSave }: SettingsModalProps) {
+	const [tab, setTab] = useState<SettingsTab>(initialTab);
 	const [baseUrl, setBaseUrl] = useState(config.baseUrl);
 	const [modelId, setModelId] = useState(config.modelId);
 	const [api, setApi] = useState(config.api);
@@ -63,6 +64,14 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 			void loadCaps();
 		}
 	}, [tab, loadCaps]);
+
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape" && !saving) onClose();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [onClose, saving]);
 
 	const pickDir = async (kind: "read" | "write") => {
 		const res = await window.miniBuddy.pickDirectory(kind);
@@ -258,7 +267,10 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 									) : (
 										readDirs.map((d) => (
 											<div key={d} className="dir-item">
-												<span title={d}>{d}</span>
+												<div className="dir-item-main">
+													<Folder size={13} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+													<span title={d}>{d}</span>
+												</div>
 												<button
 													type="button"
 													className="icon-btn"
@@ -295,7 +307,10 @@ export function SettingsModal({ config, onClose, onSave }: SettingsModalProps) {
 									) : (
 										writeDirs.map((d) => (
 											<div key={d} className="dir-item">
-												<span title={d}>{d}</span>
+												<div className="dir-item-main">
+													<Folder size={13} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+													<span title={d}>{d}</span>
+												</div>
 												<button
 													type="button"
 													className="icon-btn"

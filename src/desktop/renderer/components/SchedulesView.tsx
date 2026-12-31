@@ -78,6 +78,15 @@ export function SchedulesView({ activeSessionId, configured, onJumpToSession, on
 		void load();
 	}, [load]);
 
+	useEffect(() => {
+		if (!modalOpen) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape" && !saving) setModalOpen(false);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [modalOpen, saving]);
+
 	const openCreate = () => {
 		setEditing(null);
 		setName("");

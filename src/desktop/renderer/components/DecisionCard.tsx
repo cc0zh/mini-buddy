@@ -124,9 +124,8 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 				<div className="decision-header-main">
 					<AlertTriangle size={15} className="decision-icon-amber" />
 					<span>{actionLabel}</span>
-					{card.workerTitle && <span className="pill">{card.workerTitle}</span>}
 				</div>
-				<span className="pill amber">仅本次生效</span>
+				{card.workerTitle && <span className="pill">{card.workerTitle}</span>}
 			</div>
 			<div className="decision-body">
 				{card.warning && (
@@ -151,12 +150,17 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 				{card.isTruncated && <div className="field-hint">内容较长已按上限截断展示，确认前可核对目标路径。</div>}
 			</div>
 			<div className="decision-footer">
-				{card.targetPath && (
-					<div className="decision-footer-target" title={card.targetPath}>
-						<span>{formatActionTitle(card.toolName)}：</span>
-						<strong>{card.targetPath.split(/[\\/]/).pop() || card.targetPath}</strong>
-					</div>
-				)}
+				<div className="decision-footer-target" title={card.targetPath}>
+					{card.targetPath ? (
+						<>
+							<span>{formatActionTitle(card.toolName)}：</span>
+							<strong>{card.targetPath.split(/[\\/]/).pop() || card.targetPath}</strong>
+						</>
+					) : (
+						<span>确认后将执行上述操作</span>
+					)}
+					<span className="decision-scope-note">仅本次生效</span>
+				</div>
 				<div className="decision-footer-actions">
 					<input
 						type="text"
@@ -166,25 +170,27 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 						disabled={busy}
 						onChange={(e) => setNote(e.target.value)}
 					/>
-					<button
-						type="button"
-						className="btn btn-danger"
-						disabled={busy}
-						onClick={() => void handleDecision(false)}
-					>
-						<X size={14} />
-						<span>拒绝</span>
-					</button>
-					<button
-						type="button"
-						className="btn btn-primary"
-						disabled={busy || Boolean(card.blocked)}
-						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : undefined}
-						onClick={() => void handleDecision(true)}
-					>
-						<Check size={14} />
-						<span>允许本次</span>
-					</button>
+					<div className="decision-btn-group">
+						<button
+							type="button"
+							className="btn btn-danger"
+							disabled={busy}
+							onClick={() => void handleDecision(false)}
+						>
+							<X size={14} />
+							<span>拒绝</span>
+						</button>
+						<button
+							type="button"
+							className="btn btn-primary"
+							disabled={busy || Boolean(card.blocked)}
+							title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : undefined}
+							onClick={() => void handleDecision(true)}
+						>
+							<Check size={14} />
+							<span>允许本次</span>
+						</button>
+					</div>
 				</div>
 			</div>
 		</section>

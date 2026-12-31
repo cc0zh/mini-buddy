@@ -4,6 +4,7 @@ import {
 	ArrowUp,
 	Bell,
 	Bookmark,
+	ChevronRight,
 	Clock,
 	FileText,
 	FolderOpen,
@@ -33,7 +34,7 @@ import { DecisionCard, SettledDecisionRow } from "./components/DecisionCard.tsx"
 import { MemoryView } from "./components/MemoryView.tsx";
 import { SafeMarkdown } from "./components/SafeMarkdown.tsx";
 import { SchedulesView } from "./components/SchedulesView.tsx";
-import { SettingsModal } from "./components/SettingsModal.tsx";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal.tsx";
 import { WorkerPanel } from "./components/WorkerPanel.tsx";
 
 const WORKER_STATUS_TEXT: Record<WorkerBadgeStatus, string> = {
@@ -84,6 +85,7 @@ export function App() {
 	const [recoveryBusy, setRecoveryBusy] = useState(false);
 	const [bannerError, setBannerError] = useState<string | undefined>();
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
 	const [activeView, setActiveView] = useState<"chat" | "schedules" | "memory">("chat");
 	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 780);
 	const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
@@ -275,9 +277,14 @@ export function App() {
 		void draft;
 	}, [draft]);
 
+	const openSettings = (tab: SettingsTab = "model") => {
+		setSettingsTab(tab);
+		setSettingsOpen(true);
+	};
+
 	const handleSend = async (explicitText?: string) => {
 		if (!snapshot?.configured) {
-			setSettingsOpen(true);
+			openSettings("model");
 			return;
 		}
 		const targetSessionId = snapshot.activeSessionId;
@@ -311,7 +318,7 @@ export function App() {
 
 	const handleNewConversation = async () => {
 		if (!snapshot?.configured) {
-			setSettingsOpen(true);
+			openSettings("model");
 			return;
 		}
 		// Protect any conversation holding an unsent in-memory draft from being cleared or reused as blank.
@@ -456,7 +463,7 @@ export function App() {
 			? ["整理资料目录里的重点，生成一份结构化 Markdown 汇总", "梳理已有纪要中的关键待办与风险，按优先级列成清单"]
 			: snapshot.config.readDirs.length > 0
 				? ["阅读当前资料目录，帮我提炼核心结论和下一步建议"]
-				: ["帮我把今天的几件杂事排好先后顺序"];
+				: ["帮我把今天的几件杂事排好先后顺序", "帮我起草一封简洁清晰的项目进度同步邮件"];
 
 	return (
 		<div className={shellClass}>
@@ -563,7 +570,7 @@ export function App() {
 					</div>
 
 					<div className="sidebar-footer">
-						<button type="button" className="nav-row" onClick={() => setSettingsOpen(true)}>
+						<button type="button" className="nav-row" onClick={() => openSettings("model")}>
 							<Settings size={14} style={{ flexShrink: 0 }} />
 							<span className="nav-row-label">{snapshot.configured ? "模型、目录与工具" : "连接与设置"}</span>
 						</button>
@@ -598,15 +605,15 @@ export function App() {
 							{topTitle}
 						</span>
 						{isRunning ? (
-							<span className="topbar-status-pill">
+							<output className="topbar-status-pill">
 								<span className="status-dot running" aria-hidden="true" />
 								思考中
-							</span>
+							</output>
 						) : blockingRun ? (
-							<span className="topbar-status-pill interrupted">
+							<output className="topbar-status-pill interrupted">
 								<span className="status-dot interrupted" aria-hidden="true" />
 								待恢复
-							</span>
+							</output>
 						) : null}
 					</div>
 					<div className="topbar-right">
@@ -645,7 +652,7 @@ export function App() {
 						activeSessionId={snapshot.activeSessionId}
 						configured={snapshot.configured}
 						onJumpToSession={(sid) => void handleSelectConversation(sid)}
-						onOpenSettings={() => setSettingsOpen(true)}
+						onOpenSettings={() => openSettings("model")}
 					/>
 				) : activeView === "memory" ? (
 					<MemoryView
@@ -668,49 +675,102 @@ export function App() {
 											<>
 												<h1 className="empty-title">把一件真实的事情交给我</h1>
 												<p className="empty-desc">
-													先连接你的模型即可开始交谈；需要整理或保存文件时，再按需授权工作文件夹。
+													连接模型即可开始交谈；需要整理或保存文件时，再按需授权目录。
 												</p>
 												<div className="empty-actions">
 													<button
 														type="button"
 														className="btn btn-primary btn-lg"
-														onClick={() => setSettingsOpen(true)}
+														onClick={() => openSettings("model")}
 													>
 														<span>连接模型</span>
 													</button>
 												</div>
+												<section className="empty-prep-list" aria-label="开始前需要准备">
+													<div className="empty-prep-item">
+														<span className="empty-prep-num">01</span>
+														<span>
+															<strong>连接模型</strong>：填写 OpenAI 兼容地址与模型名，本机回环可免密钥。
+														</span>
+													</div>
+													<div className="empty-prep-item">
+														<span className="empty-prep-num">02</span>
+														<span>
+															<strong>按需授权目录</strong>
+															：不选目录也能聊，整理文件时再添加只读或可写目录。
+														</span>
+													</div>
+													<div className="empty-prep-item">
+														<span className="empty-prep-num">03</span>
+														<span>
+															<strong>改动逐次确认</strong>：新建或修改文件前均先展示变更，确认后才落盘。
+														</span>
+													</div>
+												</section>
+												<button
+													type="button"
+													className="empty-inline-link"
+													onClick={() => openSettings("capabilities")}
+												>
+													<span>查看内置工具与整理方法</span>
+													<ChevronRight size={13} />
+												</button>
 											</>
 										) : (
 											<>
 												<h1 className="empty-title">今天想先处理哪件事？</h1>
 												<p className="empty-desc">
-													交代目标后我会在后台完成并随时向你汇报，需要改动文件时会先请你确认。
+													交代目标后会在后台整理并汇报，需要改动文件时会先请你核对并确认。
 												</p>
 												{totalDirs === 0 ? (
-													<div className="empty-actions">
-														<button
-															type="button"
-															className="btn btn-primary"
-															onClick={() => setSettingsOpen(true)}
-														>
-															<FolderOpen size={14} />
-															<span>选择工作文件夹</span>
-														</button>
-													</div>
-												) : (
-													<div className="starter-grid">
-														{taskStarters.map((starter) => (
+													<>
+														<div className="empty-actions" style={{ marginBottom: 18 }}>
 															<button
-																key={starter}
 																type="button"
-																className="starter-btn"
-																onClick={() => void handleSend(starter)}
+																className="btn btn-primary"
+																onClick={() => openSettings("folders")}
 															>
-																<span>{starter}</span>
-																<ArrowUp size={13} className="starter-arrow" />
+																<FolderOpen size={14} />
+																<span>选择工作文件夹</span>
 															</button>
-														))}
-													</div>
+														</div>
+														<div className="starter-grid">
+															{taskStarters.map((starter) => (
+																<button
+																	key={starter}
+																	type="button"
+																	className="starter-btn"
+																	onClick={() => void handleSend(starter)}
+																>
+																	<span>{starter}</span>
+																	<ArrowUp size={13} className="starter-arrow" />
+																</button>
+															))}
+														</div>
+														<div className="empty-context-note">
+															暂未授权目录，现在也可以直接对话或拆解待办
+														</div>
+													</>
+												) : (
+													<>
+														<div className="starter-grid">
+															{taskStarters.map((starter) => (
+																<button
+																	key={starter}
+																	type="button"
+																	className="starter-btn"
+																	onClick={() => void handleSend(starter)}
+																>
+																	<span>{starter}</span>
+																	<ArrowUp size={13} className="starter-arrow" />
+																</button>
+															))}
+														</div>
+														<div className="empty-context-note">
+															已授权只读 {snapshot.config.readDirs.length} / 可写{" "}
+															{snapshot.config.writeDirs.length} 个目录 · 改写文件前均会请你确认
+														</div>
+													</>
 												)}
 											</>
 										)}
@@ -801,9 +861,15 @@ export function App() {
 														)}
 														<div className="worker-card-meta">
 															<span>
+																<span className="worker-card-role">后台助手</span>
+																{" · "}
 																{hasArt
-																	? `已生成 ${item.artifacts.length} 份文件 · 点击查看`
-																	: `共 ${item.toolCount} 步 · 查看详情`}
+																	? `已生成 ${item.artifacts.length} 份文件`
+																	: `共 ${item.toolCount} 步`}
+															</span>
+															<span className="worker-card-link">
+																<span>{hasArt ? "查看成果" : "查看详情"}</span>
+																<ChevronRight size={12} />
 															</span>
 														</div>
 													</button>
@@ -824,7 +890,11 @@ export function App() {
 									})}
 
 									{streaming && (
-										<div className="msg-assistant msg-streaming" data-testid="streaming-preview">
+										<div
+											className="msg-assistant msg-streaming"
+											data-testid="streaming-preview"
+											aria-live="polite"
+										>
 											<SafeMarkdown text={streaming.text} />
 											<div className="streaming-tag">
 												<span className="status-dot running" aria-hidden="true" />
@@ -929,8 +999,8 @@ export function App() {
 												<button
 													type="button"
 													className="composer-chip"
-													title={`当前模型：${snapshot.config.modelId}`}
-													onClick={() => setSettingsOpen(true)}
+													title={`当前模型：${snapshot.config.modelId}（点击修改连接）`}
+													onClick={() => openSettings("model")}
 												>
 													<span className="composer-chip-text">{snapshot.config.modelId}</span>
 												</button>
@@ -938,7 +1008,7 @@ export function App() {
 													type="button"
 													className="composer-chip"
 													title={`工作文件夹 · 只读 ${snapshot.config.readDirs.length} / 可写 ${snapshot.config.writeDirs.length}（点击管理）`}
-													onClick={() => setSettingsOpen(true)}
+													onClick={() => openSettings("folders")}
 												>
 													<FolderOpen size={12} style={{ flexShrink: 0 }} />
 													<span className="composer-chip-text">
@@ -1015,7 +1085,12 @@ export function App() {
 			)}
 
 			{settingsOpen && (
-				<SettingsModal config={snapshot.config} onClose={() => setSettingsOpen(false)} onSave={handleSaveConfig} />
+				<SettingsModal
+					config={snapshot.config}
+					initialTab={settingsTab}
+					onClose={() => setSettingsOpen(false)}
+					onSave={handleSaveConfig}
+				/>
 			)}
 		</div>
 	);

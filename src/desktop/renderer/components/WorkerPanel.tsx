@@ -91,6 +91,14 @@ function resolveToolLabel(toolName: string, isError = false): string {
 	return toolName;
 }
 
+function extractDecisionTargetName(summary: string): string | undefined {
+	const targetMatch = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/m.exec(summary);
+	if (targetMatch) return targetMatch[1].trim().split(/[\\/]/).pop();
+	const patchMatch = /^Approve file_patch on\s+(.+?)\s+\(/m.exec(summary);
+	if (patchMatch) return patchMatch[1].trim().split(/[\\/]/).pop();
+	return undefined;
+}
+
 function summarizeCapabilitiesUsed(tools: WorkerDetailView["tools"]): string[] {
 	const out = new Set<string>();
 	for (const t of tools) {
@@ -252,15 +260,15 @@ export function WorkerPanel({
 						className={`panel-tab${tab === "details" ? " active" : ""}`}
 						onClick={() => setTab("details")}
 					>
+						<span className={`status-dot panel-tab-dot ${detail.status}`} aria-hidden="true" />
 						<span>任务详情</span>
-						<span className={STATUS_PILL_CLASS[detail.status]}>{STATUS_LABEL[detail.status]}</span>
 					</button>
 				</div>
 				<div style={{ display: "flex", alignItems: "center", gap: 3 }}>
 					{canStop && (
 						<button
 							type="button"
-							className="icon-btn"
+							className="icon-btn danger"
 							title="停止当前执行"
 							aria-label="停止当前执行"
 							onClick={() => void onStopRun(detail.sessionId, canStop.runId)}
@@ -359,7 +367,8 @@ export function WorkerPanel({
 				<div className="panel-scroll">
 					<div>
 						<div className="panel-section-title">
-							<span>{detail.title}</span>
+							<span className="panel-detail-title">{detail.title}</span>
+							<span className={STATUS_PILL_CLASS[detail.status]}>{STATUS_LABEL[detail.status]}</span>
 						</div>
 						{detail.latestResultText ? (
 							<div className="detail-summary">
@@ -429,33 +438,49 @@ export function WorkerPanel({
 								<span>已处理确认（{detail.resolvedDecisions.length}）</span>
 							</div>
 							<div className="tool-list">
-								{detail.resolvedDecisions.map((d) => (
-									<div
-										key={d.askId}
-										className="tool-item"
-										style={{ flexDirection: "column", alignItems: "flex-start", gap: 3 }}
-									>
-										<div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
-											<span
-												className={
-													d.status === "approved" || d.status === "answered" ? "pill green" : "pill"
-												}
+								{detail.resolvedDecisions.map((d) => {
+									const targetName = d.kind === "approval" ? extractDecisionTargetName(d.summary) : undefined;
+									return (
+										<div
+											key={d.askId}
+											className="tool-item"
+											style={{ flexDirection: "column", alignItems: "flex-start", gap: 3 }}
+										>
+											<div
+												style={{
+													display: "flex",
+													alignItems: "center",
+													gap: 6,
+													width: "100%",
+													minWidth: 0,
+												}}
 											>
-												{d.status === "approved"
-													? "已允许"
-													: d.status === "denied"
-														? "已拒绝"
-														: d.status === "answered"
-															? "已回答"
-															: d.status}
-											</span>
-											<span className="tool-item-label">
-												{d.kind === "question" ? "问答确认" : resolveToolLabel(d.toolName ?? "")}
-											</span>
+												<span
+													className={
+														d.status === "approved" || d.status === "answered" ? "pill green" : "pill"
+													}
+												>
+													{d.status === "approved"
+														? "已允许"
+														: d.status === "denied"
+															? "已拒绝"
+															: d.status === "answered"
+																? "已回答"
+																: d.status}
+												</span>
+												<span className="tool-item-label">
+													{d.kind === "question" ? "问答确认" : resolveToolLabel(d.toolName ?? "")}
+												</span>
+												{targetName && (
+													<span className="tool-item-path" title={targetName}>
+														{targetName}
+													</span>
+												)}
+											</div>
+											{d.decisionNote && <div className="field-hint">备注：{d.decisionNote}</div>}
 										</div>
-										{d.decisionNote && <div className="field-hint">备注：{d.decisionNote}</div>}
-									</div>
-								))}
+									);
+								})}
 							</div>
 						</div>
 					)}
