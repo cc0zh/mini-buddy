@@ -7,7 +7,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { buildSyntheticPdf } from "../helpers/synthetic-pdf.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-capabilities-e2e-v2";
+const SHOT_DIR = process.env.MINI_BUDDY_E2E_SHOT_DIR || path.join(os.tmpdir(), "mb-capabilities-e2e-shots");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 const MATCHING_ELECTRON_CANDIDATES = [
@@ -461,10 +461,13 @@ try {
 	const shellCardText = await page.getByTestId("cap-shell-card").textContent();
 	assert.ok(shellCardText?.includes("并非文件沙箱"), "Missing non-sandbox warning in Shell card");
 
-	// Verify initial Web pill shows 已关闭 (and explanatory text retains 默认关闭)
+	// Verify initial Web pill shows 已关闭 and new EnsoCode/Exa fallback disclosure is visible
 	const webSec1 = page.getByTestId("web-settings-section");
 	const webInitialPill = await webSec1.locator(".cap-badges .pill").first().textContent();
 	assert.equal(webInitialPill?.trim(), "已关闭", `Expected Web status pill 已关闭, got: ${webInitialPill}`);
+	const webBodyText = await webSec1.textContent();
+	assert.ok(webBodyText?.includes("Exa MCP"), `Expected Exa MCP fallback disclosure in WebSettingsSection, got: ${webBodyText}`);
+	assert.ok(webBodyText?.includes("默认关闭"), "Expected 默认关闭 retained in WebSettingsSection description");
 
 	// Enable Web + domain whitelist
 	await page.locator("#mb-web-domains").fill("example.com");

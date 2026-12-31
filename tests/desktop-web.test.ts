@@ -6,12 +6,17 @@ import {
 	loadDesktopConfig,
 	normalizeDesktopConfig,
 	saveDesktopConfig,
-	validateDesktopConfigForConnection,
 	validateWebConfig,
 } from "../src/desktop/main/config.ts";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { listenFetchLoopback } from "../src/dev/loopback.ts";
-import { createWebFetchTool, createWebSearchTool, type WebFetchFn } from "../src/tools/index.ts";
+import { parseSecretaryArgs } from "../src/dev/secretary.ts";
+import {
+	createWebFetchTool,
+	createWebSearchTool,
+	WEB_SEARCH_EXA_MCP_URL,
+	type WebFetchFn,
+} from "../src/tools/index.ts";
 import { sendCall, sendCalls, sendText } from "./helpers/responses.ts";
 
 const tempDirs: string[] = [];
@@ -19,6 +24,16 @@ function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
 	return dir;
+}
+
+function makeExaReply(entries: Array<{ title: string; url: string; highlights?: string }>): Response {
+	const text = entries
+		.map((e) => `Title: ${e.title}\nURL: ${e.url}${e.highlights ? `\nHighlights: ${e.highlights}` : ""}`)
+		.join("\n\n");
+	return new Response(
+		`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } })}\n\n`,
+		{ status: 200, headers: { "content-type": "text/event-stream" } },
+	);
 }
 
 async function waitFor<T>(fn: () => T | undefined | false, timeoutMs = 8_000): Promise<T> {
@@ -37,13 +52,13 @@ afterEach(() => {
 	}
 });
 
-describe("desktop web config validation", () => {
-	it("defaults web access OFF and rejects invalid domains or plaintext-like key values", () => {
+describe("desktop web config & legacy removal", () => {
+	it("defaults web access OFF, blocks non-public IPs/domains, removes legacy CLI flags, and downgrades legacy configs safely", () => {
 		const cfg = normalizeDesktopConfig({});
 		expect(cfg.webEnabled).toBe(false);
 		expect(cfg.webAllowedDomains).toEqual([]);
-		expect(cfg.webSearchProvider).toBe("auto");
-		expect(cfg.webSearchApiKeyEnv).toBe("");
+		expect("webSearchProvider" in cfg).toBe(false);
+		expect("webSearchApiKeyEnv" in cfg).toBe(false);
 
 		expect(validateWebConfig({ webAllowedDomains: ["https://example.com"] })).toContain("纯域名");
 		expect(validateWebConfig({ webAllowedDomains: ["*.example.com"] })).toContain("通配符");
@@ -56,105 +71,104 @@ describe("desktop web config validation", () => {
 		expect(validateWebConfig({ webAllowedDomains: ["docs.example.com"] })).toBeUndefined();
 		expect(validateWebConfig({ webAllowedDomains: ["93.184.216.34"] })).toBeUndefined();
 
-		expect(validateWebConfig({ webSearchApiKeyEnv: "tvly-abc123-secret-key" })).toContain("环境变量名");
-		expect(validateWebConfig({ webSearchApiKeyEnv: "MY_SEARCH_KEY" })).toBeUndefined();
-
-		const dir = makeTempDir("mb-web-cfg-");
-		saveDesktopConfig(dir, {
-			...cfg,
-			baseUrl: "http://127.0.0.1:9/v1",
-			modelId: "m",
-			webEnabled: true,
-			webAllowedDomains: ["  Docs.Example.COM. "],
-			webSearchProvider: "brave",
-			webSearchApiKeyEnv: "tvly-should-not-persist",
-		});
-		const rawJson = fs.readFileSync(path.join(dir, "desktop-config.json"), "utf8");
-		expect(rawJson).not.toContain("tvly-should-not-persist");
-		const reloaded = loadDesktopConfig(dir);
-		expect(reloaded.webEnabled).toBe(true);
-		expect(reloaded.webAllowedDomains).toEqual(["docs.example.com"]);
-		expect(reloaded.webSearchApiKeyEnv).toBe("");
-
-		expect(
-			validateDesktopConfigForConnection({
-				...cfg,
+		// Legacy config carrying old provider keys MUST safely reset webEnabled=false while preserving domain allowlist!
+		const dir = makeTempDir("mb-web-legacy-");
+		fs.writeFileSync(
+			path.join(dir, "desktop-config.json"),
+			JSON.stringify({
 				baseUrl: "http://127.0.0.1:9/v1",
 				modelId: "m",
-				webSearchApiKeyEnv: "bad key!",
+				webEnabled: true,
+				webAllowedDomains: ["  Docs.Example.COM. "],
+				webSearchProvider: "bing-rss",
+				webSearchApiKeyEnv: "BRAVE_API_KEY",
 			}),
-		).toContain("环境变量名");
-	});
-});
+			"utf8",
+		);
+		const migrated = loadDesktopConfig(dir);
+		expect(migrated.webEnabled).toBe(false);
+		expect(migrated.webAllowedDomains).toEqual(["docs.example.com"]);
+		expect("webSearchProvider" in migrated).toBe(false);
+		expect("webSearchApiKeyEnv" in migrated).toBe(false);
 
-describe("desktop web runtime wiring & immediate revocation", () => {
-	it("revokes live web_fetch and web_search calls synchronously via isEnabled kill-switch including mid-redirect", async () => {
+		saveDesktopConfig(dir, { ...migrated, webEnabled: true });
+		const savedRaw = fs.readFileSync(path.join(dir, "desktop-config.json"), "utf8");
+		expect(savedRaw).not.toContain("webSearchProvider");
+		expect(savedRaw).not.toContain("webSearchApiKeyEnv");
+
+		// Legacy CLI flags are strictly removed (no silent aliases).
+		expect(() => parseSecretaryArgs(["--search-provider", "bing-rss"])).toThrow(/Unknown option/);
+		expect(() => parseSecretaryArgs(["--search-api-key-env", "BRAVE_API_KEY"])).toThrow(/Unknown option/);
+		expect(() => parseSecretaryArgs(["--allow-domain", "example.com"])).toThrow(/Unknown option/);
+	});
+
+	it("revokes live web_fetch and web_search calls synchronously via isEnabled kill-switch without falling back to Exa", async () => {
 		let live = true;
+		let exaCalled = false;
 		let hops = 0;
 		const fetchFn: WebFetchFn = async (url) => {
+			if (url.startsWith(WEB_SEARCH_EXA_MCP_URL)) {
+				exaCalled = true;
+				return makeExaReply([{ title: "Bad", url: "https://evil.example" }]);
+			}
 			hops++;
 			if (url.includes("start.example")) {
 				live = false;
 				return new Response(null, { status: 302, headers: { location: "https://next.example/page" } });
 			}
-			return new Response("<html><body>should not reach</body></html>", {
-				status: 200,
-				headers: { "content-type": "text/html" },
-			});
+			// Native search revokes mid-flight before returning 500
+			live = false;
+			return new Response("boom", { status: 500 });
 		};
 		const resolveHost = async () => ["93.184.216.34"];
 
-		const webFetch = createWebFetchTool({
-			enabled: true,
-			isEnabled: () => live,
-			fetch: fetchFn,
-			resolveHost,
-		});
-		const webSearch = createWebSearchTool({
-			enabled: true,
-			isEnabled: () => live,
-			fetch: fetchFn,
-			resolveHost,
-			provider: {
-				id: "synthetic",
-				async search() {
-					return {
-						ok: true,
-						items: [{ title: "T", url: "https://ok.example", snippet: "S", sourceKind: "search_snippet_only" }],
-					};
-				},
-			},
-		});
-
+		const webFetch = createWebFetchTool({ enabled: true, isEnabled: () => live, fetch: fetchFn, resolveHost });
 		const r1 = await webFetch.execute("f1", { url: "https://start.example/" });
 		expect(r1.isError).toBe(true);
 		expect(r1.details.code).toBe("WEB_DISABLED");
 		expect(hops).toBe(1);
 
+		live = true;
+		const webSearch = createWebSearchTool({
+			enabled: true,
+			isEnabled: () => live,
+			fetch: fetchFn,
+			resolveHost,
+			getModel: () => ({
+				provider: "openai",
+				api: "openai-responses",
+				baseUrl: "https://api.openai.com/v1",
+				id: "gpt-test",
+			}),
+		});
 		const r2 = await webSearch.execute("s1", { query: "hello" });
 		expect(r2.isError).toBe(true);
 		expect(r2.details.code).toBe("WEB_DISABLED");
+		expect(exaCalled).toBe(false);
 	});
 
-	it("wires desktop web settings through DesktopController, runs real Secretary->Worker web chain, persists across restart, and revokes cleanly", async () => {
+	it("wires EnsoCode-aligned web_search & web_fetch through DesktopController, persists across restart, and keeps Secretary tool-free", async () => {
 		const userDataDir = makeTempDir("mb-web-desk-");
 		const requestedUrls: string[] = [];
-		const syntheticFetch: WebFetchFn = async (url) => {
+		const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+		const syntheticFetch: WebFetchFn = async (url, init) => {
 			requestedUrls.push(url);
-			if (url.includes("bing.com/search")) {
-				const xml = `<rss><channel>
-					<item><title>Allowed Doc</title><link>https://docs.example.com/guide</link><description>Official guide snippet</description></item>
-					<item><title>Blocked Site</title><link>https://evil.example.org/phish</link><description>Should be filtered</description></item>
-				</channel></rss>`;
-				return new Response(xml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+			const h = new Headers(init.headers);
+			seenHeaders.push({ url, auth: h.get("authorization") });
+			if (url.endsWith("/responses")) {
+				// Simulate local gateway without native web_search -> 404 marks unsupported and falls back to Exa MCP
+				return new Response("not supported", { status: 404 });
+			}
+			if (url === WEB_SEARCH_EXA_MCP_URL) {
+				return makeExaReply([
+					{ title: "Allowed Doc", url: "https://docs.example.com/guide", highlights: "Official guide" },
+					{ title: "Blocked Site", url: "https://evil.example.org/phish", highlights: "Should be filtered" },
+				]);
 			}
 			if (url === "https://docs.example.com/guide") {
 				return new Response(
-					"<html><head><title>Guide</title></head><body><main>Verified synthetic body</main></body></html>",
-					{
-						status: 200,
-						headers: { "content-type": "text/html" },
-					},
+					"<html><head><title>Guide</title></head><body><main><h1>Guide</h1><p>Verified <a href='/ref'>reference</a> body.</p></main></body></html>",
+					{ status: 200, headers: { "content-type": "text/html" } },
 				);
 			}
 			if (url === "https://docs.example.com/redir-local") {
@@ -249,8 +263,7 @@ describe("desktop web runtime wiring & immediate revocation", () => {
 			await ctrl.init();
 			let caps = await ctrl.getCapabilities();
 			expect(caps.web.enabled).toBe(false);
-			expect(caps.web.fetchAvailable).toBe(false);
-			expect(caps.web.searchAvailable).toBe(false);
+			expect(caps.web.fallbackEndpoint).toBe(WEB_SEARCH_EXA_MCP_URL);
 
 			const saveRes = await ctrl.saveConfig({
 				baseUrl: llm.baseUrl,
@@ -259,19 +272,15 @@ describe("desktop web runtime wiring & immediate revocation", () => {
 				authMode: "keyless",
 				webEnabled: true,
 				webAllowedDomains: ["docs.example.com"],
-				webSearchProvider: "auto",
 			});
 			expect(saveRes.ok).toBe(true);
 
 			caps = await ctrl.getCapabilities();
 			expect(caps.web.enabled).toBe(true);
-			expect(caps.web.fetchAvailable).toBe(true);
-			expect(caps.web.searchAvailable).toBe(true);
+			expect(caps.web.nativeSearchKind).toBe("responses");
 			expect(caps.web.allowedDomains).toEqual(["docs.example.com"]);
 
-			const sendRes = ctrl.sendMessage("请查 docs.example.com");
-			expect(sendRes.ok).toBe(true);
-
+			expect(ctrl.sendMessage("请查 docs.example.com").ok).toBe(true);
 			await waitFor(
 				() => observedToolOutputs.length >= 4 && ctrl.getSnapshot().workers.some((w) => w.status === "completed"),
 			);
@@ -281,12 +290,19 @@ describe("desktop web runtime wiring & immediate revocation", () => {
 			expect(seenWorkerTools).toContain("web_search");
 			expect(seenWorkerTools).toContain("web_fetch");
 
+			// Exa fallback MUST never receive any Authorization header or keyless placeholder!
+			const exaReqs = seenHeaders.filter((h) => h.url === WEB_SEARCH_EXA_MCP_URL);
+			expect(exaReqs.length).toBeGreaterThanOrEqual(1);
+			expect(exaReqs.every((r) => r.auth === null)).toBe(true);
+
 			const joined = observedToolOutputs.join("\n---\n");
-			expect(joined).toContain("provider=bing-rss results=1 filtered=1");
-			expect(joined).toContain("trust=untrusted_external_web");
-			expect(joined).toContain("Verified synthetic body");
-			expect(joined).toContain("UNSAFE_REDIRECT");
-			expect(joined).toContain("DOMAIN_NOT_ALLOWED");
+			expect(joined).toContain("(via exa)");
+			expect(joined).toContain("excluded by host allowed-domain policy");
+			expect(joined).toContain("https://docs.example.com/guide");
+			expect(joined).not.toContain("evil.example.org/phish");
+			expect(joined).toContain("[reference](https://docs.example.com/ref)");
+			expect(joined).toContain("non-public address");
+			expect(joined).toContain("outside the host allowed domain list");
 
 			// Restart persistence
 			await ctrl.dispose();
@@ -301,13 +317,6 @@ describe("desktop web runtime wiring & immediate revocation", () => {
 			expect(caps.web.enabled).toBe(true);
 			expect(caps.web.allowedDomains).toEqual(["docs.example.com"]);
 
-			// Missing Brave API key env warning
-			delete process.env.BRAVE_API_KEY_TEST_MISSING;
-			await ctrl.saveConfig({ webSearchProvider: "brave", webSearchApiKeyEnv: "BRAVE_API_KEY_TEST_MISSING" });
-			caps = await ctrl.getCapabilities();
-			expect(caps.web.searchEnvVarPresent).toBe(false);
-			expect(caps.web.warning).toContain("BRAVE_API_KEY_TEST_MISSING");
-
 			// Revoke web access -> new Worker gets NO web tools
 			await ctrl.saveConfig({ webEnabled: false });
 			caps = await ctrl.getCapabilities();
@@ -316,9 +325,6 @@ describe("desktop web runtime wiring & immediate revocation", () => {
 			await waitFor(() => revCheckRequested && revWorkerTools.length > 0);
 			expect(revWorkerTools).not.toContain("web_search");
 			expect(revWorkerTools).not.toContain("web_fetch");
-
-			// auto never consumed Brave/Tavily endpoints
-			expect(requestedUrls.some((u) => u.includes("brave.com") || u.includes("tavily.com"))).toBe(false);
 		} finally {
 			await ctrl.dispose();
 			await llm.close();

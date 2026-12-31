@@ -114,8 +114,8 @@ function buildRefTag(msg: AgentMessage, sourceKind: MessageSourceKind): string {
 		const text = extractMessageText(msg);
 		const meta = extractToolResultMeta(msg.toolName, text, msg.details);
 		const hint =
-			typeof meta.fields.finalUrl === "string"
-				? meta.fields.finalUrl
+			typeof meta.fields.url === "string"
+				? meta.fields.url
 				: typeof meta.fields.path === "string"
 					? meta.fields.path
 					: capText(text, 32);

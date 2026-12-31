@@ -10,8 +10,7 @@ import {
 	createFilePatchVersionGetter,
 	createFileReadTool,
 	createFileWriteTool,
-	createTavilySearchProvider,
-	createWebSearchTool,
+	createWebFetchTool,
 	describeFileWriteApproval,
 	isNonPublicIp,
 	sha256BufferHex,
@@ -33,7 +32,6 @@ describe("M3 independent acceptance fixes", () => {
 			sendCalls(res, [{ id: "wc_1", name: "file_write", args: { path: "cost.md", content: "# Report\n" } }], "r_1"),
 		);
 
-		// Seed a real pending approval on an owned Worker.
 		const rt1 = openRuntime({
 			dbPath,
 			models: gw.models,
@@ -92,7 +90,6 @@ describe("M3 independent acceptance fixes", () => {
 		];
 		const reqBefore = gw.requests.length;
 
-		// Conflicting, reversed, different IDs, duplicate, blank, mixed with --prompt/--ask
 		const badInvocations: string[][] = [
 			["--approve", askId, "--deny", askId],
 			["--deny", askId, "--approve", askId],
@@ -111,12 +108,10 @@ describe("M3 independent acceptance fixes", () => {
 		}
 		expect(gw.requests.length).toBe(reqBefore);
 
-		// Approval MUST still be pending after all invalid attempts!
 		const st = JSON.parse((await runNodeAsync(["src/dev/secretary.ts", "--db", dbPath, "--status"])).stdout);
 		expect(st.workers[0].pendingRequests[0]?.askId).toBe(askId);
 		expect(st.workers[0].toolExecutions).toHaveLength(0);
 
-		// Now a legitimate single --deny succeeds once and leaves no file on disk.
 		const denyRes = await runNodeAsync([...base, "--deny", askId, "--note", "defer write"]);
 		expect(denyRes.status).toBe(0);
 		expect(fs.existsSync(targetFile)).toBe(false);
@@ -193,7 +188,6 @@ describe("M3 independent acceptance fixes", () => {
 		const sec = runtime.createSession({ id: "sec_2", role: "secretary" });
 		const wrk = runtime.createSession({ id: "wrk_2", role: "worker", parentSessionId: sec.id, tools: workerTools });
 
-		// Run 1: approved file_write succeeds
 		const r1 = runtime.submit(wrk.id, "write v1");
 		const r1Wait = await runtime.waitForRun(wrk.id, r1.runId);
 		expect(
@@ -205,7 +199,6 @@ describe("M3 independent acceptance fixes", () => {
 		runtime.decideApproval(wrk.id, a1.id, { approved: true });
 		await runtime.waitForRun(wrk.id, r1.runId);
 
-		// Run 2: patch approval DENIED
 		const r2 = runtime.submit(wrk.id, "patch v2");
 		const r2Wait = await runtime.waitForRun(wrk.id, r2.runId);
 		expect(
@@ -217,7 +210,6 @@ describe("M3 independent acceptance fixes", () => {
 		runtime.decideApproval(wrk.id, a2.id, { approved: false, note: "暂缓修改" });
 		await runtime.waitForRun(wrk.id, r2.runId);
 
-		// Run 3: patch approved, then file changed externally -> blocked before execution (APPROVAL_RESOURCE_CHANGED)
 		const r3 = runtime.submit(wrk.id, "patch v3");
 		const r3Wait = await runtime.waitForRun(wrk.id, r3.runId);
 		expect(
@@ -266,7 +258,6 @@ describe("M3 independent acceptance fixes", () => {
 		expect(blkExec?.status).toBe("blocked");
 		expect(blkExec?.resultCode).toBe("APPROVAL_RESOURCE_CHANGED");
 
-		// Scoped read by runId returns only that run's approval outcome.
 		const scoped = (await readTool.tool.execute("sr2", { sessionId: wrk.id, runId: r2.runId })).details as any;
 		expect(scoped.approvalOutcomes.every((o: any) => o.runId === r2.runId)).toBe(true);
 	});
@@ -299,7 +290,6 @@ describe("M3 independent acceptance fixes", () => {
 				}
 				return sendText(res, "handled", "sr_2");
 			}
-			// Worker turn: propose file_write once, then acknowledge error on resume.
 			if (outs.length === 0) {
 				return sendCalls(
 					res,
@@ -323,7 +313,6 @@ describe("M3 independent acceptance fixes", () => {
 			"--no-api-key",
 		];
 
-		// Process 1: delegate and hit pending approval with write dir enabled.
 		const p1 = await runNodeAsync([...base, "--allow-write-dir", outDir, "--prompt", "Create removed-tool.md"]);
 		expect(p1.status).toBe(0);
 
@@ -332,12 +321,10 @@ describe("M3 independent acceptance fixes", () => {
 		const workerId = st1.workers[0]?.sessionId;
 		expect(askId).toBeTruthy();
 
-		// Process 2: approve via public CLI WITHOUT --allow-write-dir so file_write is unavailable on resume.
 		const p2 = await runNodeAsync([...base, "--approve", askId]);
 		expect(p2.status).toBe(0);
 		expect(fs.existsSync(targetFile)).toBe(false);
 
-		// Read back through Secretary's session_read tool on reopened read-only runtime.
 		const { runtime } = openRuntime({ dbPath, readOnly: true, defaultModel: gw.model });
 		onTestFinished(() => runtime.close());
 		const secTools = createSecretaryTools({
@@ -395,7 +382,6 @@ describe("M3 independent acceptance fixes", () => {
 		expect(texts.some((t) => t.includes("FROM_TEAM_A"))).toBe(true);
 		expect(texts.some((t) => t.includes("FROM_TEAM_B"))).toBe(true);
 
-		// Nested writable child inside read-only parent:
 		const roEntry = entries.find((e) => e.path === "ro-only.txt");
 		expect(roEntry?.access).toBe("read-only");
 		const dirEntry = entries.find((e) => e.kind === "dir" && e.path.includes("writable-child"));
@@ -403,7 +389,6 @@ describe("M3 independent acceptance fixes", () => {
 		const rwEntry = entries.find((e) => e.path === "draft.md");
 		expect(rwEntry?.access).toBe("read-write");
 
-		// Write permissions match file_list labels exactly!
 		expect(
 			(await writeTool.execute("w1", { path: path.join(roParent, "blocked.md"), content: "no" })).details.code,
 		).toBe("OUTSIDE_ALLOWED_ROOT");
@@ -412,7 +397,7 @@ describe("M3 independent acceptance fixes", () => {
 		).toBeFalsy();
 	});
 
-	it("Bug 4: blocks extended non-public IPv6 ranges and bounds Tavily response body reading", async () => {
+	it("Bug 4: blocks extended non-public IPv6 ranges and bounds web_fetch response body reading", async () => {
 		const blockedIps = [
 			"::",
 			"::1",
@@ -444,34 +429,34 @@ describe("M3 independent acceptance fixes", () => {
 		expect(isNonPublicIp("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
 		expect(isNonPublicIp("2001:4860:4860::8888")).toBe(false);
 
-		// Oversized Tavily response MUST stop at maxResponseBytes instead of unbounded res.json().
-		const hugePayload = JSON.stringify({
-			results: [{ title: "Big", url: "https://a.example", content: "X".repeat(10_000) }],
-		});
+		const chunk = new Uint8Array(1024 * 1024).fill(0x41);
+		let pushed = 0;
 		let cancelled = false;
 		const stream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				controller.enqueue(Buffer.from(hugePayload.slice(0, 2048)));
-				controller.enqueue(Buffer.from(hugePayload.slice(2048)));
-				controller.close();
+			pull(controller) {
+				if (pushed >= 8) {
+					controller.close();
+					return;
+				}
+				pushed++;
+				controller.enqueue(chunk);
 			},
 			cancel() {
 				cancelled = true;
 			},
 		});
 		const mockFetch: WebFetchFn = async () =>
-			new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+			new Response(stream, { status: 200, headers: { "content-type": "text/plain" } });
 
-		const tavilyTool = createWebSearchTool({
+		const fetchTool = createWebFetchTool({
 			enabled: true,
-			maxResponseBytes: 512,
-			provider: createTavilySearchProvider("TEST_TAVILY", { TEST_TAVILY: "dummy-key" }, mockFetch, 5000),
 			fetch: mockFetch,
 			resolveHost: async () => ["93.184.216.34"],
 		});
-		const res = await tavilyTool.execute("tv1", { query: "test" });
-		expect(res.isError).toBe(true);
-		expect(res.details.code).toBe("BODY_TOO_LARGE");
+		const res = await fetchTool.execute("wf1", { url: "https://a.example/huge.txt" });
+		expect(res.isError).toBeFalsy();
+		expect(res.details.bodyCut).toBe(true);
 		expect(cancelled).toBe(true);
+		expect((res.content[0] as { text: string }).text).toContain("exceeded 5 MB");
 	});
 });

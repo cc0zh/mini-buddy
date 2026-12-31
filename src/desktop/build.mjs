@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -8,6 +9,7 @@ import { build as viteBuild } from "vite";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "../..");
 const outDir = path.join(rootDir, "dist/desktop");
+const requireFromBuild = createRequire(import.meta.url);
 
 async function run() {
 	// Main process (self-contained ESM JS bundling pure-JS runtime deps so packaged app.asar needs zero pnpm symlinks).
@@ -55,6 +57,13 @@ async function run() {
 	if (fs.existsSync(srcResources)) {
 		fs.rmSync(dstResources, { recursive: true, force: true });
 		fs.cpSync(srcResources, dstResources, { recursive: true });
+	}
+	// Copy Apache-2.0 pdfjs-dist binary CMaps (+ LICENSE) so non-embedded CJK CID PDFs work offline inside packaged apps.
+	const srcCmaps = path.join(path.dirname(requireFromBuild.resolve("pdfjs-dist/package.json")), "cmaps");
+	if (fs.existsSync(srcCmaps) && fs.statSync(srcCmaps).isDirectory()) {
+		const dstCmaps = path.join(dstResources, "pdf-cmaps");
+		fs.mkdirSync(dstCmaps, { recursive: true });
+		fs.cpSync(srcCmaps, dstCmaps, { recursive: true });
 	}
 	// Bundle standalone QuickJS WASM worker + wasm asset into dist/desktop/resources/ptc/ so packaged apps
 	// run `run_code` cleanly from extraResources with zero app.asar or node_modules dependency.

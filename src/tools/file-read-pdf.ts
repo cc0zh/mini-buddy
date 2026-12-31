@@ -1,7 +1,8 @@
-import { constants as fsConstants } from "node:fs";
+import { existsSync, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentToolResult } from "../engine/index.ts";
+import { resolveBuiltinPdfCmapsDir } from "../host/resources.ts";
 import {
 	DEFAULT_MAX_FILE_BYTES,
 	fitCodePointsToUtf8Bytes,
@@ -25,6 +26,8 @@ export interface ReadPdfOptions {
 	pages?: string;
 	/** 0-based Unicode code-point offset inside the first requested page (for resuming truncated pages). */
 	pageOffset?: number;
+	/** Optional explicit local CMap directory override (tests / custom host embedding). */
+	cMapDir?: string | null;
 	maxFileBytes?: number;
 	maxOutputBytes?: number;
 	signal?: AbortSignal;
@@ -52,6 +55,8 @@ export interface PdfReadDetails {
 	truncated?: boolean;
 	truncationReason?: "max_bytes" | "page_window";
 	noTextDetected?: boolean;
+	decodeFailed?: boolean;
+	missingCmaps?: string[];
 	version?: string;
 }
 
@@ -143,6 +148,39 @@ function hasPdfMagicHeader(buf: Buffer): boolean {
 	return buf.subarray(0, limit).indexOf(Buffer.from("%PDF-", "ascii")) !== -1;
 }
 
+const BUILTIN_PDF_ENCODINGS = new Set([
+	"Identity-H",
+	"Identity-V",
+	"WinAnsiEncoding",
+	"MacRomanEncoding",
+	"MacExpertEncoding",
+	"StandardEncoding",
+	"PDFDocEncoding",
+]);
+
+/**
+ * Inspect individual PDF object dictionaries that actually declare `/Subtype /Type0`
+ * for non-Identity, non-builtin `/Encoding /<Name>` CMaps when extraction yields no text.
+ * Never flags standard single-byte encodings (e.g. Helvetica + WinAnsiEncoding) from
+ * unrelated font dictionaries as missing Chinese CMaps.
+ */
+function findMissingType0Cmaps(raw: Buffer, cmapsDir: string | undefined): string[] {
+	const latin = raw.toString("latin1");
+	const missing = new Set<string>();
+	for (const objMatch of latin.matchAll(/\b\d+\s+\d+\s+obj\b([\s\S]*?)\bendobj\b/g)) {
+		const body = objMatch[1]!;
+		if (!/\/Subtype\s*\/Type0\b/.test(body)) continue;
+		for (const encMatch of body.matchAll(/\/Encoding\s*\/([A-Za-z0-9._-]+)/g)) {
+			const enc = encMatch[1]!;
+			if (BUILTIN_PDF_ENCODINGS.has(enc)) continue;
+			if (!cmapsDir || !existsSync(path.join(cmapsDir, `${enc}.bcmap`))) {
+				missing.add(enc);
+			}
+		}
+	}
+	return Array.from(missing).sort();
+}
+
 export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<AgentToolResult<PdfReadDetails>> {
 	const maxFileBytes = opts.maxFileBytes ?? DEFAULT_MAX_PDF_FILE_BYTES;
 	const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_PDF_OUTPUT_BYTES;
@@ -213,11 +251,21 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 
 	const version = fileSize <= DEFAULT_MAX_FILE_BYTES ? sha256BufferHex(raw) : undefined;
 
+	// Resolve local Apache-2.0 binary CMaps offline (never fetches external URLs or trusts PDF-supplied paths).
+	const resolvedCmapsDir = opts.cMapDir === null ? undefined : (opts.cMapDir ?? resolveBuiltinPdfCmapsDir());
+	// pdfjs `getFactoryUrlProp` strictly requires a trailing forward slash "/" even on Windows paths.
+	const cMapUrl = resolvedCmapsDir ? `${resolvedCmapsDir.replace(/[\\/]+$/, "")}/` : undefined;
+
 	// Lazy-load unpdf only for PDF reads so text/image/startup paths stay lightweight.
 	let pdfDoc: any;
 	try {
 		const { extractText, getDocumentProxy } = await import("unpdf");
-		pdfDoc = await getDocumentProxy(new Uint8Array(raw));
+		pdfDoc = await getDocumentProxy(new Uint8Array(raw), {
+			...(cMapUrl ? { cMapUrl, cMapPacked: true } : { cMapUrl: undefined }),
+			useSystemFonts: false,
+			useWorkerFetch: false,
+			verbosity: 0,
+		});
 		const totalPages: number = pdfDoc.numPages;
 		if (!Number.isSafeInteger(totalPages) || totalPages < 1) {
 			return pdfError("INVALID_PDF", "PDF contains no readable pages.");
@@ -355,6 +403,8 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 			partialPages.length === 1 && nextPageOffset !== undefined && partialTotalChars !== undefined
 				? `${partialPages[0]}(partial ${startPageOffset}..${nextPageOffset}/${partialTotalChars})`
 				: formatPageNumbersAsRanges(pagesRead).join(",");
+		const missingCmaps = !hasAnyText ? findMissingType0Cmaps(raw, resolvedCmapsDir) : [];
+		const decodeFailed = !hasAnyText && missingCmaps.length > 0;
 		const headerParts = [
 			`[file_read] kind=pdf path=${opts.target.displayPath}`,
 			`pages=${readSpan || "none"}`,
@@ -364,12 +414,20 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 			...(unreadRanges.length > 0 ? [`unreadPages=${unreadRanges.join(",")}`] : []),
 			...(nextPages ? [`nextPages=${nextPages}`] : []),
 			...(nextPageOffset !== undefined ? [`nextPageOffset=${nextPageOffset}`] : []),
-			...(!hasAnyText ? ["noTextDetected=true"] : []),
+			...(decodeFailed
+				? [`decodeFailed=true`, `missingCmaps=${missingCmaps.join(",")}`]
+				: !hasAnyText
+					? ["noTextDetected=true"]
+					: []),
 			...(version ? [`version=${version}`] : []),
 		];
 
 		const parts: string[] = [headerParts.join(" ")];
-		if (!hasAnyText) {
+		if (decodeFailed) {
+			parts.push(
+				`（提示：该 PDF 包含文本字体编码/CMap（${missingCmaps.join("、")}），但当前本地离线 CMap 资源缺少对应映射，导致文字未能解码。这并非空白页或扫描件；请提供嵌入 Unicode/ToUnicode 的 PDF 版本，或补充对应标准 CMap 资源。）`,
+			);
+		} else if (!hasAnyText) {
 			parts.push(
 				"（提示：所选 PDF 页面未提取到可用文本，可能是空白页、扫描件或纯图片 PDF。当前未内置 OCR，无法直接读取图像中的文字；可请用户提供文本版 PDF 或在外部 OCR 后再分析。）",
 			);
@@ -407,7 +465,7 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 				bytesReturned: outputBytes,
 				truncated,
 				...(truncationReason ? { truncationReason } : {}),
-				...(!hasAnyText ? { noTextDetected: true } : {}),
+				...(decodeFailed ? { decodeFailed: true, missingCmaps } : !hasAnyText ? { noTextDetected: true } : {}),
 				...(version ? { version } : {}),
 			},
 		};

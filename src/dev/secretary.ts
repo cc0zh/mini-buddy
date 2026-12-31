@@ -7,13 +7,14 @@ import {
 	createWorkerBindingFactory,
 	DEFAULT_SECRETARY_MAX_CONCURRENT,
 	resolveChildConcurrencyCap,
+	resolveModelSearchAuth,
 } from "../host/secretary-host.ts";
 import { MemoryStore } from "../memory/index.ts";
 import { formatMissingConfigHint, type SupportedCustomApi } from "../model/index.ts";
 import { openRuntime, type Runtime } from "../runtime/index.ts";
 import { formatNotificationLine, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, deletePersonalMemory, SecretaryCoordinator } from "../secretary/index.ts";
-import { loadTrustedSkillCatalog, resolveWebSearchProvider, type WebSearchProviderKind } from "../tools/index.ts";
+import { loadTrustedSkillCatalog, nativeSearchKindFor } from "../tools/index.ts";
 
 export interface SecretaryCliOptions {
 	dbPath: string;
@@ -38,9 +39,6 @@ export interface SecretaryCliOptions {
 	schedulePauseId?: string;
 	scheduleResumeId?: string;
 	scheduleCancelId?: string;
-	allowDomains: string[];
-	searchProvider: WebSearchProviderKind;
-	searchApiKeyEnv?: string;
 	provider?: string;
 	modelId?: string;
 	baseUrl?: string;
@@ -78,8 +76,6 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 		memoryList: false,
 		scheduleList: false,
 		scheduleAdd: false,
-		allowDomains: [],
-		searchProvider: "auto",
 		api: "openai-responses",
 		apiKeyEnv: "OPENAI_API_KEY",
 		noApiKey: false,
@@ -145,20 +141,6 @@ export function parseSecretaryArgs(argv: readonly string[]): SecretaryCliOptions
 				break;
 			case "--enable-web":
 				opts.enableWeb = true;
-				break;
-			case "--allow-domain":
-				opts.allowDomains.push(takeValue(i++, arg));
-				break;
-			case "--search-provider": {
-				const sp = takeValue(i++, arg);
-				if (sp !== "auto" && sp !== "bing-rss" && sp !== "brave" && sp !== "tavily" && sp !== "none") {
-					throw new Error(`Invalid --search-provider "${sp}". Expected auto|bing-rss|brave|tavily|none.`);
-				}
-				opts.searchProvider = sp;
-				break;
-			}
-			case "--search-api-key-env":
-				opts.searchApiKeyEnv = takeValue(i++, arg);
 				break;
 			case "--enable-calculate":
 				opts.enableCalculate = true;
@@ -324,10 +306,7 @@ Options:
   --allow-dir <dir>        Grant read-only directory to Workers (repeatable; also enables calculate)
   --allow-write-dir <dir>  Grant separate writable directory for file_write/file_patch (refuses overwrite)
   --skill-dir <dir>        Register explicit host-trusted skill directory for skill_read (repeatable)
-  --enable-web             Enable read-only public web_fetch and web_search for Workers
-  --allow-domain <host>    Restrict web_fetch and web_search results to domain/subdomains (repeatable)
-  --search-provider <id>   auto (default: keyless bing-rss; never auto-consumes BRAVE/TAVILY keys) | bing-rss | brave | tavily | none
-  --search-api-key-env <n> Optional env var name for explicit --search-provider brave|tavily
+  --enable-web             Enable EnsoCode-aligned web_search (session native search -> keyless Exa MCP) and web_fetch (Markdown + offset paging) for Workers
   --enable-calculate       Enable restricted calculate tool for Workers
   --approve <askId>        User approval for a pending Worker write/patch request
   --deny <askId>           User denial for a pending Worker write/patch request
@@ -651,16 +630,13 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const skillCatalog = opts.skillDirs.length > 0 ? await loadTrustedSkillCatalog(opts.skillDirs) : [];
-	const searchProvider = opts.enableWeb
-		? resolveWebSearchProvider(opts.searchProvider, { apiKeyEnv: opts.searchApiKeyEnv })
-		: undefined;
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs: opts.allowDirs,
 		allowWriteDirs: opts.allowWriteDirs,
 		enableCalculate: opts.enableCalculate,
 		enableWeb: opts.enableWeb,
-		allowDomains: opts.allowDomains,
-		searchProvider,
+		allowDomains: [],
+		resolveSearchAuth: (target) => resolveModelSearchAuth(modelBundle, target),
 		skillCatalog,
 		model: modelBundle.model,
 		authSource: modelBundle.authSource,
@@ -713,10 +689,12 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 			hasFileWrite: opts.allowWriteDirs.length > 0,
 			hasFilePatch: opts.allowWriteDirs.length > 0,
 			hasCalculate: opts.enableCalculate,
-			hasWebSearch: opts.enableWeb && searchProvider !== undefined,
+			hasWebSearch: opts.enableWeb,
 			hasWebFetch: opts.enableWeb,
-			searchProviderId: searchProvider?.id,
-			allowedDomains: opts.allowDomains,
+			nativeSearchKind: opts.enableWeb
+				? nativeSearchKindFor(modelBundle.model.api, modelBundle.model.baseUrl)
+				: undefined,
+			allowedDomains: [],
 			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
 			writableRootLabels: opts.allowWriteDirs.map((d) => path.basename(d)),
 			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),

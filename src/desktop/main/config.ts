@@ -2,19 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
-import { isBlockedWebHostname, type WebSearchProviderKind } from "../../tools/index.ts";
+import { isBlockedWebHostname } from "../../tools/index.ts";
 import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../shared/contracts.ts";
 
 const CONFIG_FILENAME = "desktop-config.json";
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
 const SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const SEARCH_PROVIDERS = new Set<WebSearchProviderKind>(["auto", "bing-rss", "brave", "tavily", "none"]);
-
-function sanitizeSearchProvider(input: unknown, fallback: WebSearchProviderKind): WebSearchProviderKind {
-	return typeof input === "string" && SEARCH_PROVIDERS.has(input as WebSearchProviderKind)
-		? (input as WebSearchProviderKind)
-		: fallback;
-}
 
 export function sanitizeDomainList(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
@@ -46,16 +39,10 @@ export function validateWebDomainEntry(domain: string): string | undefined {
 	return undefined;
 }
 
-export function validateWebConfig(
-	config: Pick<DesktopConfig, "webAllowedDomains" | "webSearchProvider" | "webSearchApiKeyEnv">,
-): string | undefined {
+export function validateWebConfig(config: Pick<DesktopConfig, "webAllowedDomains">): string | undefined {
 	for (const domain of config.webAllowedDomains ?? []) {
 		const err = validateWebDomainEntry(domain);
 		if (err) return err;
-	}
-	const keyEnv = (config.webSearchApiKeyEnv ?? "").trim();
-	if (keyEnv && !ENV_VAR_RE.test(keyEnv)) {
-		return "搜索 API 密钥环境变量名格式无效（仅允许填写变量名如 BRAVE_API_KEY，切勿粘贴密钥原文）。";
 	}
 	return undefined;
 }
@@ -89,8 +76,6 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	mcpEnabled: {},
 	webEnabled: false,
 	webAllowedDomains: [],
-	webSearchProvider: "auto",
-	webSearchApiKeyEnv: "",
 	supportsVision: false,
 };
 
@@ -142,12 +127,6 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		raw?.webAllowedDomains !== undefined
 			? sanitizeDomainList(raw.webAllowedDomains)
 			: sanitizeDomainList(fallback.webAllowedDomains);
-	const webSearchProvider = sanitizeSearchProvider(raw?.webSearchProvider, fallback.webSearchProvider ?? "auto");
-	const rawWebKeyEnv =
-		typeof raw?.webSearchApiKeyEnv === "string" ? raw.webSearchApiKeyEnv.trim() : (fallback.webSearchApiKeyEnv ?? "");
-	// Keep raw invalid value only when passed explicitly so validateWebConfig can surface a clear error
-	// instead of silently discarding a pasted key or typo. On load from disk, sanitize safely.
-	const webSearchApiKeyEnv = rawWebKeyEnv;
 
 	const supportsVision =
 		typeof raw?.supportsVision === "boolean" ? raw.supportsVision : (fallback.supportsVision ?? false);
@@ -169,8 +148,6 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		mcpEnabled,
 		webEnabled,
 		webAllowedDomains,
-		webSearchProvider,
-		webSearchApiKeyEnv,
 		supportsVision,
 	};
 }
@@ -219,11 +196,14 @@ export function loadDesktopConfig(userDataDir: string): DesktopConfig {
 	const filePath = getConfigPath(userDataDir);
 	try {
 		const raw = fs.readFileSync(filePath, "utf8");
-		const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
-		const normalized = normalizeDesktopConfig(parsed);
-		// Never load a malformed webSearchApiKeyEnv value from disk.
-		if (normalized.webSearchApiKeyEnv && !ENV_VAR_RE.test(normalized.webSearchApiKeyEnv)) {
-			normalized.webSearchApiKeyEnv = "";
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		const normalized = normalizeDesktopConfig(parsed as Partial<DesktopConfig>);
+		// Legacy migration safety: NEVER treat consent under the old search-provider config
+		// as automatic consent to send queries to the new Exa MCP fallback service.
+		// Preserve any host domain allowlist as-is, and reset webEnabled to false until re-enabled.
+		const hasLegacyWebKeys = "webSearchProvider" in parsed || "webSearchApiKeyEnv" in parsed;
+		if (hasLegacyWebKeys && normalized.webEnabled) {
+			normalized.webEnabled = false;
 		}
 		return normalized;
 	} catch {
@@ -234,7 +214,7 @@ export function loadDesktopConfig(userDataDir: string): DesktopConfig {
 export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): void {
 	fs.mkdirSync(userDataDir, { recursive: true });
 	const filePath = getConfigPath(userDataDir);
-	// Never persist any API key value — only protocol, URL, model id, authMode, and env var name.
+	// Never persist any API key value or legacy web provider fields.
 	const payload: DesktopConfig = {
 		baseUrl: config.baseUrl,
 		modelId: config.modelId,
@@ -252,11 +232,6 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		mcpEnabled: sanitizeMcpEnabled(config.mcpEnabled),
 		webEnabled: config.webEnabled === true,
 		webAllowedDomains: sanitizeDomainList(config.webAllowedDomains),
-		webSearchProvider: sanitizeSearchProvider(config.webSearchProvider, "auto"),
-		webSearchApiKeyEnv:
-			config.webSearchApiKeyEnv && ENV_VAR_RE.test(config.webSearchApiKeyEnv.trim())
-				? config.webSearchApiKeyEnv.trim()
-				: "",
 		supportsVision: config.supportsVision === true,
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;

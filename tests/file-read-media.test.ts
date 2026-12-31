@@ -10,9 +10,10 @@ import {
 	fitCodePointsToUtf8Bytes,
 	parseImageDimensions,
 	parsePdfPageRange,
+	readPdfFileAsToolResult,
 	validatePdfPagesParam,
 } from "../src/tools/index.ts";
-import { buildSyntheticPdf } from "./helpers/synthetic-pdf.ts";
+import { buildSyntheticCidPdf, buildSyntheticPdf } from "./helpers/synthetic-pdf.ts";
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -413,5 +414,95 @@ describe("file_read PDF intra-page continuation regressions", () => {
 		expect(f2.value).toBe("🚀");
 		expect(f2.consumedCodePoints).toBe(1);
 		expect(f2.value.includes("\uFFFD")).toBe(false);
+	});
+
+	it("extracts non-embedded Type0/CID Chinese PDFs offline via local CMaps and reports missing CMaps honestly", async () => {
+		const root = makeTempDir("mb-pdf-cid-");
+		const cidLinesP1 = ["2026年第四季度预算审核：总金额 12,345.67 元。", "状态（已确认），审批编号：MB-2026-0089！"];
+		const cidLinesP2 = ["附注：跨页中文数据核对 98.5%。", "末尾锚点：已全部核验完成。"];
+		const cidPath = path.join(root, "cid-zh.pdf");
+		fs.writeFileSync(cidPath, buildSyntheticCidPdf([cidLinesP1, cidLinesP2]));
+
+		const read = createFileReadTool({ allowedRoots: [root] });
+		const ok = await read.execute("cid1", { path: "cid-zh.pdf" });
+		expect(ok.isError).toBeFalsy();
+		expect(ok.details.decodeFailed).toBeUndefined();
+		expect(ok.details.noTextDetected).toBeUndefined();
+		const text = (ok.content[0] as { text: string }).text;
+		expect(text).toContain("2026年第四季度预算审核");
+		expect(text).toContain("12,345.67");
+		expect(text).toContain("MB-2026-0089");
+		expect(text).toContain("附注：跨页中文数据核对 98.5%");
+		expect(text).toContain("末尾锚点：已全部核验完成");
+
+		// Missing CMap directory must report decodeFailed=true (NOT noTextDetected=true / scanned PDF!)
+		const missingRes = await readPdfFileAsToolResult({
+			target: { realPath: cidPath, root, displayPath: "cid-zh.pdf" },
+			cMapDir: path.join(root, "nonexistent-cmaps"),
+		});
+		expect(missingRes.isError).toBeFalsy();
+		expect(missingRes.details.decodeFailed).toBe(true);
+		expect(missingRes.details.noTextDetected).toBeUndefined();
+		expect(missingRes.details.missingCmaps).toEqual(["UniGB-UCS2-H"]);
+		const missText = (missingRes.content[0] as { text: string }).text;
+		expect(missText).toContain("UniGB-UCS2-H");
+		expect(missText).toContain("并非空白页或扫描件");
+
+		// Intra-page continuation on multi-byte CJK CID PDF stays lossless
+		const tallCidLines = Array.from(
+			{ length: 24 },
+			(_, i) => `第${i + 1}条：项目预算核对金额 ${(i + 1) * 100}.50 元，状态正常。`,
+		);
+		fs.writeFileSync(path.join(root, "cid-tall.pdf"), buildSyntheticCidPdf([tallCidLines]));
+		const smallRead = createFileReadTool({ allowedRoots: [root], limits: { maxPdfOutputBytes: 512 } });
+		let offset: number | undefined;
+		let collected = "";
+		for (let i = 0; i < 12; i++) {
+			const step = await smallRead.execute(`ct${i}`, {
+				path: "cid-tall.pdf",
+				pages: "1",
+				...(offset !== undefined ? { pageOffset: offset } : {}),
+			});
+			expect(step.isError).toBeFalsy();
+			const txt = (step.content[0] as { text: string }).text;
+			const start = txt.indexOf("\n", txt.indexOf("--- Page 1/1")) + 1;
+			const end = txt.indexOf("\n…[第 1 页未读完", start);
+			collected += end === -1 ? txt.slice(start) : txt.slice(start, end);
+			if (!step.details.nextPageOffset) break;
+			offset = step.details.nextPageOffset;
+		}
+		expect(collected).toContain("第1条：项目预算核对金额 100.50 元");
+		expect(collected).toContain("第24条：项目预算核对金额 2400.50 元");
+		expect(collected).not.toContain("\uFFFD");
+
+		// Mixed PDF with an Identity-H Type0 font AND a separate standard Helvetica + WinAnsiEncoding font
+		// MUST NOT falsely report WinAnsiEncoding as a missing Chinese CMap!
+		const winAnsiObjects = [
+			"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+			"2 0 obj\n<< /Type /Pages /Kids [5 0 R] /Count 1 >>\nendobj\n",
+			"3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /EmptyCID /Encoding /Identity-H /DescendantFonts [] >>\nendobj\n",
+			"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n",
+			"5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+			"6 0 obj\n<< /Length 0 >>\nstream\nendstream\nendobj\n",
+		];
+		let winPdfBody = "%PDF-1.4\n";
+		const winOffsets = [0];
+		for (const o of winAnsiObjects) {
+			winOffsets.push(Buffer.byteLength(winPdfBody, "latin1"));
+			winPdfBody += o;
+		}
+		const winXref = Buffer.byteLength(winPdfBody, "latin1");
+		winPdfBody += `xref\n0 ${winAnsiObjects.length + 1}\n0000000000 65535 f \n`;
+		for (let i = 1; i < winOffsets.length; i++) {
+			winPdfBody += `${String(winOffsets[i]).padStart(10, "0")} 00000 n \n`;
+		}
+		winPdfBody += `trailer\n<< /Size ${winAnsiObjects.length + 1} /Root 1 0 R >>\nstartxref\n${winXref}\n%%EOF\n`;
+		const winPdfPath = path.join(root, "mixed-winansi.pdf");
+		fs.writeFileSync(winPdfPath, Buffer.from(winPdfBody, "latin1"));
+		const winRes = await read.execute("win1", { path: "mixed-winansi.pdf" });
+		expect(winRes.isError).toBeFalsy();
+		expect(winRes.details.decodeFailed).toBeUndefined();
+		expect(winRes.details.missingCmaps).toBeUndefined();
+		expect(winRes.details.noTextDetected).toBe(true);
 	});
 });

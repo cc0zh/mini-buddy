@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const requireFromHere = createRequire(import.meta.url);
 
 /**
  * Resolve bundled read-only resources (`skills/`, `mcp-servers/`) independently of `process.cwd()`.
@@ -34,6 +36,31 @@ export function resolveBundledResourcesRoot(): string {
 export function resolveBuiltinSkillsDir(): string | undefined {
 	const dir = path.join(resolveBundledResourcesRoot(), "skills");
 	return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : undefined;
+}
+
+/**
+ * Resolve bundled Apache-2.0 binary CMap directory for offline CJK Type0/CID PDF extraction.
+ * Works independently of `process.cwd()` across packaged Electron installs, bundled dev builds,
+ * and source/vitest runs (falling back to `node_modules/pdfjs-dist/cmaps`).
+ */
+export function resolveBuiltinPdfCmapsDir(): string | undefined {
+	const candidates = [path.join(resolveBundledResourcesRoot(), "pdf-cmaps")];
+	try {
+		const pdfjsPkg = requireFromHere.resolve("pdfjs-dist/package.json");
+		candidates.push(path.join(path.dirname(pdfjsPkg), "cmaps"));
+	} catch {
+		candidates.push(path.resolve(THIS_DIR, "..", "..", "node_modules", "pdfjs-dist", "cmaps"));
+	}
+	for (const candidate of candidates) {
+		try {
+			if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+				return candidate;
+			}
+		} catch {
+			// continue checking next candidate
+		}
+	}
+	return undefined;
 }
 
 export function resolveBuiltinMcpServerScript(filename: string): string | undefined {

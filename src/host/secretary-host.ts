@@ -40,15 +40,16 @@ import {
 	DEFAULT_SUBAGENT_LIMITS,
 	describeFileWriteApproval,
 	type HostResolver,
+	isLoopbackBaseUrl,
 	loadTrustedSkillCatalog,
+	nativeSearchKindFor,
 	resolveEligibleSubagentTools,
 	resolveShellExecutable,
-	resolveWebSearchProvider,
 	type SkillEntry,
 	SubagentSemaphore,
 	type WebFetchFn,
-	type WebSearchProvider,
-	type WebSearchProviderKind,
+	type WebSearchAuth,
+	type WebSearchModel,
 } from "../tools/index.ts";
 
 export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
@@ -57,16 +58,7 @@ export function resolveChildConcurrencyCap(maxConcurrentRuns: number): number | 
 	return maxConcurrentRuns > 1 ? maxConcurrentRuns - 1 : undefined;
 }
 
-export function isLoopbackBaseUrl(rawUrl: string): boolean {
-	try {
-		const parsed = new URL(rawUrl.trim());
-		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-		const host = parsed.hostname.toLowerCase();
-		return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-	} catch {
-		return false;
-	}
-}
+export { isLoopbackBaseUrl };
 
 export interface HostModelOptions {
 	provider?: string;
@@ -136,9 +128,10 @@ export interface WorkerBindingFactoryOptions {
 	maxSubagentsPerParentRun?: number;
 	redactText?: (text: string, maxChars?: number) => string;
 	allowDomains: readonly string[];
-	searchProvider?: WebSearchProvider;
 	webFetchFn?: WebFetchFn;
 	webResolveHost?: HostResolver;
+	resolveSearchAuth?: (model: WebSearchModel) => Promise<WebSearchAuth>;
+	getSearchCandidates?: () => readonly WebSearchModel[] | undefined;
 	skillCatalog: readonly SkillEntry[];
 	extraTools?: readonly AgentTool<any, any>[] | (() => readonly AgentTool<any, any>[]);
 	model: Model<Api>;
@@ -187,6 +180,14 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools.push(createCalculateTool());
 		}
 		if (opts.enableWeb) {
+			const sessionUnsupported = new Set<string>();
+			const searchModel: WebSearchModel = {
+				provider: opts.model.provider,
+				api: opts.model.api,
+				baseUrl: opts.model.baseUrl,
+				id: opts.model.id,
+				...(opts.model.headers ? { headers: opts.model.headers } : {}),
+			};
 			tools.push(
 				createWebFetchTool({
 					enabled: true,
@@ -196,18 +197,19 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 					resolveHost: opts.webResolveHost,
 				}),
 			);
-			if (opts.searchProvider) {
-				tools.push(
-					createWebSearchTool({
-						enabled: true,
-						isEnabled: opts.isWebEnabled,
-						allowedDomains: opts.allowDomains,
-						provider: opts.searchProvider,
-						fetch: opts.webFetchFn,
-						resolveHost: opts.webResolveHost,
-					}),
-				);
-			}
+			tools.push(
+				createWebSearchTool({
+					enabled: true,
+					isEnabled: opts.isWebEnabled,
+					allowedDomains: opts.allowDomains,
+					getModel: () => searchModel,
+					getCandidates: opts.getSearchCandidates,
+					resolveAuth: opts.resolveSearchAuth,
+					unsupported: sessionUnsupported,
+					fetch: opts.webFetchFn,
+					resolveHost: opts.webResolveHost,
+				}),
+			);
 		}
 		if (opts.skillCatalog.length > 0) {
 			tools.push(createSkillReadTool(opts.skillCatalog));
@@ -300,12 +302,9 @@ export interface OpenSecretaryHostOptions {
 	maxConcurrentSubagents?: number;
 	maxSubagentsPerParentRun?: number;
 	allowDomains?: readonly string[];
-	searchProvider?: WebSearchProviderKind;
-	searchApiKeyEnv?: string;
 	/** Optional host-internal overrides (e.g. deterministic isolated tests; never exposed over IPC). */
 	webFetchFn?: WebFetchFn;
 	webResolveHost?: HostResolver;
-	webSearchProviderInstance?: WebSearchProvider;
 	disableMemory?: boolean;
 	maxConcurrentRuns?: number;
 	maxAutoRounds?: number;
@@ -331,6 +330,28 @@ export interface SecretaryHostHandle {
 	readRoots: string[];
 	writeRoots: string[];
 	close(): Promise<void>;
+}
+
+export async function resolveModelSearchAuth(
+	modelBundle: HostModelBundle,
+	target: WebSearchModel,
+): Promise<WebSearchAuth> {
+	// Never send the local keyless placeholder as a real credential to any endpoint.
+	if (modelBundle.authSource === "__MINI_BUDDY_LOCAL_KEYLESS__") {
+		return {};
+	}
+	const resolved = await modelBundle.models.getAuth(target.provider);
+	if (!resolved?.auth) return {};
+	const headers = Object.fromEntries(
+		Object.entries((resolved.auth as { headers?: Record<string, unknown> }).headers ?? {}).filter(
+			(e): e is [string, string] => typeof e[1] === "string",
+		),
+	);
+	const apiKey = (resolved.auth as { apiKey?: unknown }).apiKey;
+	return {
+		...(typeof apiKey === "string" && apiKey ? { apiKey } : {}),
+		...(Object.keys(headers).length > 0 ? { headers } : {}),
+	};
 }
 
 export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise<SecretaryHostHandle> {
@@ -386,13 +407,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 	});
 	await mcpManager.startAll();
-	const searchProvider = enableWeb
-		? (opts.webSearchProviderInstance ??
-			resolveWebSearchProvider(opts.searchProvider ?? "auto", {
-				apiKeyEnv: opts.searchApiKeyEnv,
-				fetch: opts.webFetchFn,
-			}))
-		: undefined;
+	const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
+		resolveModelSearchAuth(opts.modelBundle, target);
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs,
 		allowWriteDirs,
@@ -410,9 +426,9 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
 		allowDomains,
-		searchProvider,
 		webFetchFn: opts.webFetchFn,
 		webResolveHost: opts.webResolveHost,
+		resolveSearchAuth,
 		skillCatalog,
 		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
 		model: opts.modelBundle.model,
@@ -473,9 +489,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
 			hasRunCode: enableRunCode,
 			hasSubagent,
-			hasWebSearch: enableWeb && searchProvider !== undefined,
+			hasWebSearch: enableWeb,
 			hasWebFetch: enableWeb,
-			searchProviderId: searchProvider?.id,
+			nativeSearchKind: enableWeb
+				? nativeSearchKindFor(opts.modelBundle.model.api, opts.modelBundle.model.baseUrl)
+				: undefined,
 			allowedDomains: allowDomains,
 			allowedRootLabels: allowDirs.map((d) => path.basename(d)),
 			writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),

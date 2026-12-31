@@ -1,6 +1,5 @@
 import type { SupportedCustomApi } from "../../model/index.ts";
 import type { RunStatus } from "../../runtime/index.ts";
-import type { WebSearchProviderKind } from "../../tools/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type AuthMode = "keyless" | "env";
@@ -22,8 +21,6 @@ export interface DesktopConfig {
 	mcpEnabled?: Record<string, boolean>;
 	webEnabled?: boolean;
 	webAllowedDomains?: string[];
-	webSearchProvider?: WebSearchProviderKind;
-	webSearchApiKeyEnv?: string;
 	supportsVision?: boolean;
 }
 
@@ -58,12 +55,11 @@ export interface WebCapabilitiesView {
 	enabled: boolean;
 	fetchAvailable: boolean;
 	searchAvailable: boolean;
-	searchProvider: WebSearchProviderKind;
-	searchProviderLabel: string;
+	/** Active model's native search channel (undefined when unsupported -> Exa MCP fallback only). */
+	nativeSearchKind?: string;
+	searchModeLabel: string;
 	allowedDomains: string[];
-	searchApiKeyEnv: string;
-	searchEnvVarPresent: boolean;
-	warning?: string;
+	fallbackEndpoint: string;
 }
 
 export interface CapabilitiesView {

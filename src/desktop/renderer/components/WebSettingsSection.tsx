@@ -1,6 +1,5 @@
 import { Globe, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { WebSearchProviderKind } from "../../../tools/index.ts";
 import type { CapabilitiesView, DesktopConfig, DesktopConfigView } from "../../shared/contracts.ts";
 
 interface WebSettingsSectionProps {
@@ -9,31 +8,16 @@ interface WebSettingsSectionProps {
 	onSaveWeb: (patch: Partial<DesktopConfig>) => Promise<{ ok: boolean; error?: string }>;
 }
 
-const PROVIDER_OPTIONS: Array<{ value: WebSearchProviderKind; label: string; defaultEnv?: string }> = [
-	{ value: "auto", label: "自动（免密钥公开检索 bing-rss）" },
-	{ value: "bing-rss", label: "Bing RSS（免密钥公开检索）" },
-	{ value: "brave", label: "Brave Search（需环境变量密钥）", defaultEnv: "BRAVE_API_KEY" },
-	{ value: "tavily", label: "Tavily Search（需环境变量密钥）", defaultEnv: "TAVILY_API_KEY" },
-	{ value: "none", label: "仅网页抓取（关闭 web_search）" },
-];
-
 export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSectionProps) {
 	const [enabled, setEnabled] = useState(config.webEnabled === true);
 	const [domainsText, setDomainsText] = useState((config.webAllowedDomains ?? []).join("\n"));
-	const [provider, setProvider] = useState<WebSearchProviderKind>(config.webSearchProvider ?? "auto");
-	const [apiKeyEnv, setApiKeyEnv] = useState(config.webSearchApiKeyEnv ?? "");
 	const [busy, setBusy] = useState(false);
 	const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
 	useEffect(() => {
 		setEnabled(config.webEnabled === true);
 		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
-		setProvider(config.webSearchProvider ?? "auto");
-		setApiKeyEnv(config.webSearchApiKeyEnv ?? "");
-	}, [config.webEnabled, config.webAllowedDomains, config.webSearchProvider, config.webSearchApiKeyEnv]);
-
-	const needsKeyEnv = provider === "brave" || provider === "tavily";
-	const defaultEnvName = provider === "brave" ? "BRAVE_API_KEY" : provider === "tavily" ? "TAVILY_API_KEY" : "";
+	}, [config.webEnabled, config.webAllowedDomains]);
 
 	const parseDomains = (raw: string): string[] =>
 		raw
@@ -48,8 +32,6 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 			const res = await onSaveWeb({
 				webEnabled: nextEnabled,
 				webAllowedDomains: parseDomains(domainsText),
-				webSearchProvider: provider,
-				webSearchApiKeyEnv: needsKeyEnv ? apiKeyEnv.trim() : "",
 			});
 			if (res.ok) {
 				setFeedback({
@@ -78,9 +60,7 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 					<div className="cap-badges">
 						<strong>Worker 联网访问</strong>
 						<span className={statusPillClass}>{statusPillLabel}</span>
-						{webCaps?.enabled && webCaps.searchAvailable && (
-							<span className="pill blue">{webCaps.searchProviderLabel}</span>
-						)}
+						{webCaps?.enabled && <span className="pill blue">{webCaps.searchModeLabel}</span>}
 					</div>
 					<button
 						type="button"
@@ -97,54 +77,25 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 				</div>
 
 				<div className="field-hint">
-					默认关闭。启用后仅 Worker 可使用只读 <code>web_fetch</code> 与按需 <code>web_search</code>
-					；秘书仍无联网执行权限。仅允许公开
-					HTTP(S)，自动阻止本机/内网/保留地址并逐跳复核重定向；网页正文一律标记为不可信外部数据。
+					默认关闭。启用后仅 Worker 可调用与 EnsoCode 协议一致的只读 <code>web_search</code> 与{" "}
+					<code>web_fetch</code>；秘书仍无联网执行权限。
+				</div>
+				<div className="field-hint" style={{ marginTop: 4 }}>
+					<strong>外发范围与回退说明：</strong>
+					<code>web_search</code> 仅接受 <code>query</code> 参数，优先复用当前会话模型自带的原生搜索（仅限 OpenAI
+					Responses、Anthropic Messages、Google Generative AI 或精确 <code>api.x.ai</code> 的 Completions
+					端点，普通兼容网关不假定支持）；不可用或失败时回退至第三方免密钥 <strong>Exa MCP</strong>（
+					<code>{webCaps?.fallbackEndpoint ?? "https://mcp.exa.ai/mcp?tools=web_search_exa"}</code>
+					）。回退请求<strong>仅发送检索词 query</strong>，绝不附带模型密钥、本地文件、其他会话消息或私有配置。
+				</div>
+				<div className="field-hint" style={{ marginTop: 4 }}>
+					<code>web_fetch</code> 抓取公开 HTTP(S) 网页为 Markdown/文本并支持 <code>offset</code> 字符分页（50,000
+					字符/页，5 MB / 30 s / 5
+					跳上限），自动阻止本机/内网/保留地址并逐跳复核重定向；网页正文统一标记为不可信外部数据。
 				</div>
 
-				{webCaps?.warning && (
-					<div className="error-banner" style={{ margin: "6px 0 0" }}>
-						<span>{webCaps.warning}</span>
-					</div>
-				)}
-
 				<div className="field" style={{ marginTop: 8 }}>
-					<label htmlFor="mb-web-provider">搜索后端</label>
-					<select
-						id="mb-web-provider"
-						value={provider}
-						onChange={(e) => setProvider(e.target.value as WebSearchProviderKind)}
-					>
-						{PROVIDER_OPTIONS.map((opt) => (
-							<option key={opt.value} value={opt.value}>
-								{opt.label}
-							</option>
-						))}
-					</select>
-					<span className="field-hint">
-						「自动」模式固定使用免密钥公开检索，绝不会静默读取或消耗本机其他应用的付费搜索 API 密钥。
-					</span>
-				</div>
-
-				{needsKeyEnv && (
-					<div className="field" style={{ marginTop: 8 }}>
-						<label htmlFor="mb-web-key-env">搜索密钥环境变量名（只填变量名，切勿粘贴密钥原文）</label>
-						<input
-							id="mb-web-key-env"
-							type="text"
-							placeholder={defaultEnvName}
-							value={apiKeyEnv}
-							onChange={(e) => setApiKeyEnv(e.target.value)}
-						/>
-						<span className="field-hint">
-							留空时将使用默认变量名 <code>{defaultEnvName}</code>
-							。程序不会把密钥写入配置文件；未设置对应环境变量时 <code>web_search</code> 将明确报错。
-						</span>
-					</div>
-				)}
-
-				<div className="field" style={{ marginTop: 8 }}>
-					<label htmlFor="mb-web-domains">域名白名单（可选，每行或逗号分隔）</label>
+					<label htmlFor="mb-web-domains">宿主域名白名单（可选，每行或逗号分隔）</label>
 					<textarea
 						id="mb-web-domains"
 						rows={2}
@@ -153,7 +104,8 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 						onChange={(e) => setDomainsText(e.target.value)}
 					/>
 					<span className="field-hint">
-						留空表示允许任意公开 HTTP(S) 域名；填写后仅允许列表内域名及其子域名，跳转或搜索结果都会被严格过滤。
+						作为独立宿主权限层生效：留空允许任意公开 HTTP(S) 域名；填写后仅允许列表内域名及其子域名，
+						<code>web_fetch</code> 跳转与 <code>web_search</code> 来源结果都会被严格过滤。拒绝本机/内网/保留地址。
 					</span>
 				</div>
 
@@ -162,7 +114,7 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 				>
 					<span className="field-hint" style={{ display: "flex", alignItems: "center", gap: 4 }}>
 						<ShieldCheck size={12} />
-						关闭或变更后将立即生效，请勿通过搜索发送本地私密资料。
+						关闭或变更后立即生效，请勿在检索词中包含私密资料。
 					</span>
 					<button type="button" className="btn btn-sm" disabled={busy} onClick={() => void apply(enabled)}>
 						{busy ? "应用中…" : "保存联网设置"}

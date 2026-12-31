@@ -7,10 +7,10 @@ import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } fro
 import {
 	type HostResolver,
 	loadTrustedSkillCatalog,
+	nativeSearchKindFor,
 	resolveShellExecutable,
+	WEB_SEARCH_EXA_MCP_URL,
 	type WebFetchFn,
-	type WebSearchProvider,
-	type WebSearchProviderKind,
 } from "../../tools/index.ts";
 import {
 	readRegularFileForHashOrPatch,
@@ -69,7 +69,6 @@ export interface DesktopControllerOptions {
 	/** Optional internal test-only overrides for isolated web provider verification (never exposed over IPC). */
 	webFetchFn?: WebFetchFn;
 	webResolveHost?: HostResolver;
-	webSearchProviderInstance?: WebSearchProvider;
 }
 
 export class DesktopController {
@@ -84,7 +83,6 @@ export class DesktopController {
 	private webEnabledLive = false;
 	private readonly webFetchFn?: WebFetchFn;
 	private readonly webResolveHost?: HostResolver;
-	private readonly webSearchProviderInstance?: WebSearchProvider;
 	private host?: SecretaryHostHandle;
 	private unsubEvents?: () => void;
 	private unsubStream?: () => void;
@@ -104,7 +102,6 @@ export class DesktopController {
 		this.webEnabledLive = this.config.webEnabled === true;
 		this.webFetchFn = opts.webFetchFn;
 		this.webResolveHost = opts.webResolveHost;
-		this.webSearchProviderInstance = opts.webSearchProviderInstance;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 	}
 
@@ -171,11 +168,8 @@ export class DesktopController {
 				enableWeb: webEnabled,
 				isWebEnabled: () => !this.disposed && this.webEnabledLive,
 				allowDomains: this.config.webAllowedDomains ?? [],
-				searchProvider: this.config.webSearchProvider ?? "auto",
-				searchApiKeyEnv: this.config.webSearchApiKeyEnv?.trim() || undefined,
 				webFetchFn: this.webFetchFn,
 				webResolveHost: this.webResolveHost,
-				webSearchProviderInstance: this.webSearchProviderInstance,
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				onNotify: (event) => {
@@ -381,38 +375,20 @@ export class DesktopController {
 
 	private buildWebCapabilitiesView(): CapabilitiesView["web"] {
 		const enabled = this.config.webEnabled === true;
-		const provider: WebSearchProviderKind = this.config.webSearchProvider ?? "auto";
 		const allowedDomains = [...(this.config.webAllowedDomains ?? [])];
-		const configuredKeyEnv = this.config.webSearchApiKeyEnv?.trim() ?? "";
-		const effectiveKeyEnv =
-			provider === "brave"
-				? configuredKeyEnv || "BRAVE_API_KEY"
-				: provider === "tavily"
-					? configuredKeyEnv || "TAVILY_API_KEY"
-					: "";
-		const searchEnvVarPresent = effectiveKeyEnv ? Boolean(process.env[effectiveKeyEnv]?.trim()) : true;
-		const providerLabels: Record<WebSearchProviderKind, string> = {
-			auto: "bing-rss（自动免密钥）",
-			"bing-rss": "bing-rss（免密钥）",
-			brave: "Brave Search",
-			tavily: "Tavily Search",
-			none: "已关闭检索",
-		};
-		const searchAvailable = enabled && provider !== "none";
-		let warning: string | undefined;
-		if (enabled && (provider === "brave" || provider === "tavily") && !searchEnvVarPresent) {
-			warning = `当前进程环境未检测到搜索密钥变量 ${effectiveKeyEnv}，web_search 将明确报错（web_fetch 仍可用）。`;
-		}
+		const nativeSearchKind =
+			this.config.baseUrl && this.config.api ? nativeSearchKindFor(this.config.api, this.config.baseUrl) : undefined;
+		const searchModeLabel = nativeSearchKind
+			? `优先模型原生（${nativeSearchKind}），失败回退 Exa MCP`
+			: "免密钥 Exa MCP（当前模型无原生搜索通道）";
 		return {
 			enabled,
 			fetchAvailable: enabled,
-			searchAvailable,
-			searchProvider: provider,
-			searchProviderLabel: providerLabels[provider],
+			searchAvailable: enabled,
+			...(nativeSearchKind ? { nativeSearchKind } : {}),
+			searchModeLabel,
 			allowedDomains,
-			searchApiKeyEnv: effectiveKeyEnv,
-			searchEnvVarPresent,
-			...(warning ? { warning } : {}),
+			fallbackEndpoint: WEB_SEARCH_EXA_MCP_URL,
 		};
 	}
 

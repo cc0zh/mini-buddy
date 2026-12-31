@@ -247,38 +247,27 @@ export function extractToolResultMeta(toolName: string, text: string, details: u
 	const firstLine = text.split("\n", 1)[0] ?? "";
 
 	if (toolName === "web_fetch") {
-		const statusCode = pickNum(det, "statusCode");
-		const finalUrl = pickString(det, "finalUrl", 300) ?? parseHeaderField(firstLine, "finalUrl");
-		const requestedUrl = pickString(det, "requestedUrl", 300);
-		const fetchedAt = pickString(det, "fetchedAt", 64) ?? parseHeaderField(firstLine, "fetchedAt");
-		const contentType = pickString(det, "contentType", 80) ?? parseHeaderField(firstLine, "contentType");
-		const title = pickString(det, "title", 120) ?? parseHeaderField(firstLine, "title");
-		const textChars = pickNum(det, "textChars");
-		if (statusCode !== undefined) fields.statusCode = statusCode;
-		else {
-			const hs = parseHeaderField(firstLine, "status");
-			if (hs && /^\d+$/.test(hs)) fields.statusCode = Number(hs);
-		}
-		if (finalUrl) fields.finalUrl = capString(finalUrl, 300);
-		if (requestedUrl && requestedUrl !== finalUrl) fields.requestedUrl = requestedUrl;
-		if (fetchedAt) fields.fetchedAt = fetchedAt;
-		if (contentType) fields.contentType = capString(contentType, 80);
+		const headerMatch = /^Fetched\s+(\S+)\s+\(HTTP\s+(\d+)\)/.exec(firstLine);
+		const status = pickNum(det, "status") ?? (headerMatch ? Number(headerMatch[2]) : undefined);
+		const url = pickString(det, "url", 300) ?? headerMatch?.[1];
+		const title = pickString(det, "title", 120);
+		const totalChars = pickNum(det, "totalChars");
+		if (status !== undefined) fields.status = status;
+		if (url) fields.url = capString(url, 300);
 		if (title) fields.title = capString(title, 120);
-		if (textChars !== undefined) fields.textChars = textChars;
-		if (originalTruncated === undefined) {
-			const ht = parseHeaderField(firstLine, "truncated");
-			if (ht === "true" || ht === "false") originalTruncated = ht === "true";
+		if (totalChars !== undefined) fields.totalChars = totalChars;
+		if (
+			originalTruncated === undefined &&
+			(pickNum(det, "nextOffset") !== undefined || pickBool(det, "bodyCut") === true)
+		) {
+			originalTruncated = true;
 		}
 		contentTrust = "untrusted_external_web";
 	} else if (toolName === "web_search") {
-		const provider = pickString(det, "provider", 64) ?? parseHeaderField(firstLine, "provider");
-		const query = pickString(det, "query", 120);
-		const resultCount = pickNum(det, "resultCount");
-		const searchedAt = pickString(det, "searchedAt", 64) ?? parseHeaderField(firstLine, "searchedAt");
-		if (provider) fields.provider = provider;
-		if (query) fields.query = query;
-		if (resultCount !== undefined) fields.resultCount = resultCount;
-		if (searchedAt) fields.searchedAt = searchedAt;
+		const source = pickString(det, "source", 64);
+		const sourceCount = Array.isArray(det?.sources) ? det.sources.length : undefined;
+		if (source) fields.source = source;
+		if (sourceCount !== undefined) fields.sourceCount = sourceCount;
 		contentTrust = "untrusted_external_web";
 	} else if (toolName === "file_read") {
 		const filePath = pickString(det, "path", 200);

@@ -4,24 +4,16 @@ export const RUN_CODE_TOOL_NAME = "run_code";
  * Default strict read-only tool allowlist that `run_code` may bridge IF and ONLY IF
  * the tool is actually granted in the current Worker's binding, has `replay: "safe"`,
  * and does NOT require human approval.
- *
- * Includes future read-only search/read names (`file_grep`, `file_glob`, `grep`, `glob`,
- * `pdf_read`, `image_read`) so read-only tools from sibling branches can be shared without
- * extra config once registered in the Worker binding.
  */
 export const RUN_CODE_ALLOWED_READONLY_TOOLS: ReadonlySet<string> = new Set([
 	"file_list",
+	"glob",
+	"grep",
 	"file_read",
 	"calculate",
 	"web_search",
 	"web_fetch",
 	"skill_read",
-	"file_grep",
-	"file_glob",
-	"grep",
-	"glob",
-	"pdf_read",
-	"image_read",
 ]);
 
 /**

@@ -111,6 +111,8 @@ export interface FileReadDetails {
 	nextPageOffset?: number;
 	pageTotalChars?: number;
 	noTextDetected?: boolean;
+	decodeFailed?: boolean;
+	missingCmaps?: string[];
 	// Image fields
 	mimeType?: string;
 	bytes?: number;

@@ -973,13 +973,19 @@ describe("Worker internal subagent & 7-capability integration", () => {
 
 		let webEnabled = true;
 		let fetchCount = 0;
+		let oldParamRejected = false;
 
 		const gw = await startMockGateway((req) => {
 			if (req.systemText.includes("role=explore")) {
 				if (countToolOutputs(req, "web_fetch") === 0) {
 					return { kind: "tools", calls: [{ name: "web_fetch", args: { url: "https://example.com/1" } }] };
 				}
-				if (countToolOutputs(req, "web_fetch") === 1) {
+				if (countToolOutputs(req, "web_fetch") === 1 && countToolOutputs(req, "web_search") === 0) {
+					return { kind: "tools", calls: [{ name: "web_search", args: { query: "test", maxResults: 3 } }] };
+				}
+				if (countToolOutputs(req, "web_fetch") === 1 && countToolOutputs(req, "web_search") === 1) {
+					const wsOut = getLatestToolOutputText(req, "web_search");
+					oldParamRejected = wsOut.includes("Validation failed") || wsOut.includes("unknown");
 					webEnabled = false; // Simulate live kill-switch flipped mid-subagent!
 					return { kind: "tools", calls: [{ name: "web_fetch", args: { url: "https://example.com/2" } }] };
 				}
@@ -1029,6 +1035,7 @@ describe("Worker internal subagent & 7-capability integration", () => {
 		const r = host.runtime.submit(w.id, "CHECK_REV", { inputKind: "user" });
 		await waitFor(() => host.runtime.getRun(w.id, r.runId)?.status === "completed", 10_000, "live revoke worker");
 		expect(fetchCount).toBe(1);
+		expect(oldParamRejected).toBe(true);
 		const subRes = JSON.stringify(host.runtime.getHistory(w.id).find((m) => m.role === "toolResult")?.message);
 		expect(subRes).toContain("WEB_DISABLED");
 
