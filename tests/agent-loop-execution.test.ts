@@ -1,0 +1,1060 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import { num, obj, str } from "@earendil-works/pi-schema";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { createConversationAgent, createModelRegistry } from "../src/model/index.ts";
+import {
+	EMPTY_RESPONSE_ERROR,
+	NO_PROGRESS_ERROR,
+	OUTPUT_TRUNCATED_ERROR,
+	openRuntime,
+	PLAN_UPDATE_TOOL_NAME,
+} from "../src/runtime/index.ts";
+import { makeTempDir } from "./helpers/resources.ts";
+
+function fakeModel(overrides?: Partial<Model<"openai-completions">>): Model<"openai-completions"> {
+	return {
+		id: "fake-loop-model",
+		name: "fake-loop-model",
+		api: "openai-completions",
+		provider: "fake",
+		baseUrl: "http://127.0.0.1:1/v1",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 16_000,
+		maxTokens: 1_024,
+		...overrides,
+	};
+}
+
+function asstMsg(
+	content: AssistantMessage["content"],
+	stopReason: AssistantMessage["stopReason"] = "toolUse",
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content,
+		api: "openai-completions",
+		provider: "fake",
+		model: "fake-loop-model",
+		usage: {
+			input: 10,
+			output: 10,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 20,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason,
+		timestamp: 1803000000000,
+	};
+}
+
+function makeCapturingStream(
+	handler: (idx: number, context: { messages: readonly any[] }) => AssistantMessage | Promise<AssistantMessage>,
+) {
+	const requests: Array<{ messages: any[]; serialized: string }> = [];
+	let idx = 0;
+	const streamFn = (_model: any, context: any) => {
+		const stream = createAssistantMessageEventStream();
+		const callIdx = idx++;
+		const msgsCopy = structuredClone(context.messages ?? []);
+		requests.push({ messages: msgsCopy, serialized: JSON.stringify(msgsCopy) });
+		queueMicrotask(async () => {
+			const msg = await handler(callIdx, { messages: msgsCopy });
+			stream.push({ type: "done", reason: msg.stopReason as never, message: msg });
+		});
+		return stream;
+	};
+	return { streamFn, requests };
+}
+
+describe("Agent Loop upgrade — completion facts, on-demand planning, progress guard, unified budget", () => {
+	it("simple Q&A stays zero-overhead (no plan_update, no ephemeral views, single model call)", async () => {
+		const dir = makeTempDir("mb-al-qa-");
+		const stream = makeCapturingStream(() => asstMsg([{ type: "text", text: "今天是星期三。" }], "stop"));
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "qa.db"),
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+		});
+		onTestFinished(() => runtime.close());
+
+		const s = runtime.createSession({ id: "s_qa", systemPrompt: "You are concise." });
+		const sub = runtime.submit(s.id, "今天星期几？");
+		const run = await runtime.waitForRun(s.id, sub.runId);
+
+		expect(stream.requests).toHaveLength(1);
+		expect(stream.requests[0].serialized).not.toContain("EXECUTION_PLAN_VIEW");
+		expect(stream.requests[0].serialized).not.toContain("EXECUTION_FEEDBACK");
+		expect(stream.requests[0].serialized).not.toContain(PLAN_UPDATE_TOOL_NAME);
+		expect(run?.status).toBe("completed");
+		expect(run?.outcome).toBe("ready_for_review");
+		expect(run?.executionFacts).toMatchObject({
+			outcome: "ready_for_review",
+			stopCause: "stop",
+			hasFinalText: true,
+			deliverable: true,
+			completedToolCount: 0,
+			failedToolCount: 0,
+			truncatedTurnCount: 0,
+			openGaps: [],
+		});
+		expect(runtime.getRunPlan(s.id, sub.runId)).toBeUndefined();
+	});
+
+	it("distinguishes valid silent notice from empty user response and meta-only stop", async () => {
+		const dir = makeTempDir("mb-al-empty-");
+		let mode: "notice" | "empty_user" | "empty_after_tool" | "meta_only" = "notice";
+		let step = 0;
+		const stream = makeCapturingStream(() => {
+			const idx = step++;
+			if (mode === "notice") return asstMsg([{ type: "text", text: "" }], "stop");
+			if (mode === "empty_user") return asstMsg([{ type: "text", text: "   " }], "stop");
+			if (mode === "empty_after_tool") {
+				if (idx === 0) return asstMsg([{ type: "toolCall", id: "t1", name: "lookup", arguments: { k: "a" } }]);
+				return asstMsg([{ type: "text", text: "" }], "stop");
+			}
+			if (idx === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "p1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: { goal: "g", steps: [{ title: "step 1", status: "done" }] },
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "" }], "stop");
+		});
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "empty.db"),
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+		});
+		onTestFinished(() => runtime.close());
+
+		const lookup = {
+			name: "lookup",
+			label: "lookup",
+			description: "lookup",
+			parameters: obj({ k: str() }),
+			replay: "safe" as const,
+			execute: async () => ({ content: [{ type: "text" as const, text: "found" }], details: {} }),
+		};
+		const s = runtime.createSession({ id: "s_empty", tools: [lookup] });
+
+		mode = "notice";
+		step = 0;
+		const rNotice = await runtime.waitForRun(s.id, runtime.submit(s.id, "tick", { inputKind: "notice" }).runId);
+		expect(rNotice?.status).toBe("completed");
+		expect(rNotice?.outcome).toBe("notice_completed");
+		expect(rNotice?.executionFacts?.deliverable).toBe(true);
+
+		mode = "empty_user";
+		step = 0;
+		const rEmpty = await runtime.waitForRun(s.id, runtime.submit(s.id, "answer me").runId);
+		expect(rEmpty?.status).toBe("failed");
+		expect(rEmpty?.errorSummary).toBe(EMPTY_RESPONSE_ERROR);
+		expect(rEmpty?.outcome).toBe("failed");
+		expect(rEmpty?.executionFacts?.stopCause).toBe("empty_response");
+		expect(rEmpty?.executionFacts?.deliverable).toBe(false);
+
+		mode = "empty_after_tool";
+		step = 0;
+		const s2 = runtime.createSession({ id: "s_empty2", tools: [lookup] });
+		const rAfter = await runtime.waitForRun(s2.id, runtime.submit(s2.id, "check and report").runId);
+		expect(rAfter?.status).toBe("failed");
+		expect(rAfter?.outcome).toBe("partial");
+		expect(rAfter?.executionFacts?.completedToolCount).toBe(1);
+		expect(rAfter?.executionFacts?.deliverable).toBe(false);
+
+		mode = "meta_only";
+		step = 0;
+		const s3 = runtime.createSession({ id: "s_empty3", tools: [lookup] });
+		const rMeta = await runtime.waitForRun(s3.id, runtime.submit(s3.id, "plan only").runId);
+		expect(rMeta?.status).toBe("failed");
+		expect(rMeta?.outcome).toBe("failed");
+		expect(rMeta?.executionFacts?.completedToolCount).toBe(0);
+		expect(rMeta?.executionFacts?.deliverable).toBe(false);
+	});
+
+	it("on-demand plan_update persists, redacts secrets, replans across user steer, re-surfaces after compaction, and reports open gaps", async () => {
+		const dir = makeTempDir("mb-al-plan-");
+		const dbPath = path.join(dir, "plan.db");
+		const secret = "sk-supersecret1234567890";
+		let runtimeRef: any;
+		let runIdRef = "";
+		let steered = false;
+
+		const stream = makeCapturingStream((idx) => {
+			if (idx === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "pl_1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: `Compile report using ${secret}`,
+							facts: ["source A confirmed"],
+							steps: [
+								{ id: "s1", title: "Read source A", status: "done" },
+								{ id: "s2", title: "Export CSV", status: "in_progress" },
+							],
+						},
+					},
+				]);
+			}
+			if (idx === 1) {
+				// Trigger steer mid-run so turn 2 sees the user change + plan view
+				if (!steered) {
+					steered = true;
+					runtimeRef.steer("s_plan", "Switch output format to Markdown only, drop CSV.", runIdRef);
+				}
+				return asstMsg([{ type: "toolCall", id: "rd_1", name: "fetch_item", arguments: { id: "A" } }]);
+			}
+			if (idx === 2) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "pl_2",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Compile Markdown report",
+							facts: ["source A confirmed", "item A=42"],
+							steps: [
+								{ id: "s1", title: "Read source A", status: "done" },
+								{ id: "s2", title: "Export CSV", status: "dropped", note: "user changed to Markdown" },
+								{ id: "s3", title: "Verify footnote B", status: "pending" },
+							],
+							openGaps: ["footnote B not yet verified"],
+						},
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Markdown draft prepared; footnote B pending." }], "stop");
+		});
+
+		const { runtime } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+			redactSecrets: [secret],
+		});
+		runtimeRef = runtime;
+		const fetchItem = {
+			name: "fetch_item",
+			label: "fetch_item",
+			description: "fetch_item",
+			parameters: obj({ id: str() }),
+			replay: "safe" as const,
+			execute: async () => ({ content: [{ type: "text" as const, text: "item A=42" }], details: {} }),
+		};
+		const s = runtime.createSession({ id: "s_plan", role: "worker", tools: [fetchItem] });
+		const sub = runtime.submit(s.id, "Prepare report");
+		runIdRef = sub.runId;
+		const run = await runtime.waitForRun(s.id, sub.runId);
+
+		expect(run?.status).toBe("completed");
+		expect(run?.outcome).toBe("partial");
+		expect(run?.executionFacts?.deliverable).toBe(false);
+		expect(run?.executionFacts?.planRemainingSteps).toBe(1);
+		expect(run?.executionFacts?.openGaps.some((g) => g.includes("footnote B"))).toBe(true);
+
+		// Turn after steer carried the ephemeral plan view right after system (not persisted in DB!)
+		const steerTurnReq = stream.requests.find((r) => r.serialized.includes("EXECUTION_PLAN_VIEW"));
+		expect(steerTurnReq).toBeDefined();
+		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("EXECUTION_PLAN_VIEW");
+		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("source A confirmed");
+		expect(runtime.getHistory(s.id).some((m) => JSON.stringify(m.message).includes("EXECUTION_PLAN_VIEW"))).toBe(
+			false,
+		);
+
+		const savedPlan = runtime.getRunPlan(s.id, sub.runId);
+		expect(savedPlan?.revision).toBe(2);
+		expect(savedPlan?.facts).toEqual(["source A confirmed", "item A=42"]);
+		expect(savedPlan?.steps.find((st) => st.id === "s2")?.status).toBe("dropped");
+		expect(JSON.stringify(savedPlan)).not.toContain(secret);
+		await runtime.close();
+
+		// Reopen strictly readOnly and confirm plan + facts survived!
+		const ro = openRuntime({ dbPath, readOnly: true, defaultModel: fakeModel() }).runtime;
+		onTestFinished(() => ro.close());
+		expect(ro.getRunPlan(s.id, sub.runId)?.revision).toBe(2);
+		expect(ro.getRunFacts(s.id, sub.runId)?.outcome).toBe("partial");
+	});
+
+	it("unifies turn budget across auxiliary compaction calls and main turns (never exceeds maxTurns)", async () => {
+		const dir = makeTempDir("mb-al-budget-");
+		let summaryCalls = 0;
+		let mainCalls = 0;
+		const streamFn = (_model: any, context: any) => {
+			const raw = JSON.stringify(context.messages ?? []);
+			const isSummary =
+				(!Array.isArray(context.tools) && raw.includes("总结")) ||
+				raw.includes("摘要") ||
+				raw.includes("SUMMARY") ||
+				(context.messages?.length === 1 && raw.length > 500);
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				if (isSummary) {
+					summaryCalls++;
+					const msg = asstMsg(
+						[{ type: "text", text: "关键约束：保持报价 500 元；已读资料 msg:2；待办：继续核验。" }],
+						"stop",
+					);
+					stream.push({ type: "done", reason: "stop", message: msg });
+					return;
+				}
+				mainCalls++;
+				const msg = asstMsg(
+					[{ type: "toolCall", id: `tc_${mainCalls}`, name: "echo_big", arguments: { n: String(mainCalls) } }],
+					"toolUse",
+				);
+				stream.push({ type: "done", reason: "toolUse", message: msg });
+			});
+			return stream;
+		};
+
+		const smallModel = fakeModel({ contextWindow: 1_200, maxTokens: 512 });
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "budget.db"),
+			defaultModel: smallModel,
+			streamFn,
+		});
+		onTestFinished(() => runtime.close());
+
+		const echoBig = {
+			name: "echo_big",
+			label: "echo_big",
+			description: "echo_big",
+			parameters: obj({ n: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { n: string }) => ({
+				content: [{ type: "text" as const, text: `result-${p.n}: ${"长文本资料内容。".repeat(80)}` }],
+				details: {},
+			}),
+		};
+		const s = runtime.createSession({ id: "s_bud", tools: [echoBig], enableHistoryRead: true });
+		// Seed prior long history so turn 1 triggers budget compaction on the next run!
+		for (let i = 0; i < 4; i++) {
+			await runtime.waitForRun(
+				s.id,
+				runtime.submit(s.id, `历史约束${i}：${"背景事实与要求。".repeat(50)}`, {
+					limits: { maxTurns: 2, maxToolCalls: 4 },
+				}).runId,
+			);
+		}
+		summaryCalls = 0;
+		mainCalls = 0;
+
+		const r = await runtime.waitForRun(
+			s.id,
+			runtime.submit(s.id, `新任务：${"补充说明。".repeat(40)}`, { limits: { maxTurns: 2, maxToolCalls: 4 } }).runId,
+		);
+		expect(r?.turnsUsed).toBeLessThanOrEqual(2);
+		expect(summaryCalls + mainCalls).toBeLessThanOrEqual(2);
+		expect(r?.status).toBe("failed");
+		expect(r?.limitKind).toBe("max_turns");
+
+		// Standalone createConversationAgent (without externalBudget) still enforces maxTurns!
+		let standaloneCalls = 0;
+		const ag = createConversationAgent({
+			models: createModelRegistry(),
+			model: fakeModel(),
+			limits: { maxTurns: 1, maxToolCalls: 2 },
+			tools: [echoBig],
+			streamFn: () => {
+				standaloneCalls++;
+				const st = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					const m = asstMsg([{ type: "toolCall", id: "sc1", name: "echo_big", arguments: { n: "1" } }], "toolUse");
+					st.push({ type: "done", reason: "toolUse", message: m });
+				});
+				return st;
+			},
+		});
+		await ag.prompt("loop");
+		expect(standaloneCalls).toBe(1);
+	});
+
+	it("never lets a later normal stop mask unrecovered truncated tool calls, while allowing clean recovery and halting repeated truncation", async () => {
+		const dir = makeTempDir("mb-al-trunc-");
+		let writeCount = 0;
+		const writeTool = {
+			name: "write_doc",
+			label: "write_doc",
+			description: "write_doc",
+			parameters: obj({ path: str(), content: str() }),
+			replay: "never" as const,
+			execute: async () => {
+				writeCount++;
+				return { content: [{ type: "text" as const, text: "written" }], details: {} };
+			},
+		};
+
+		// Case A: truncated tool call -> next turn falsely says "done" without re-issuing -> MUST NOT be completed/deliverable!
+		const sA = makeCapturingStream((idx) => {
+			if (idx === 0) {
+				return asstMsg(
+					[{ type: "toolCall", id: "wt_1", name: "write_doc", arguments: { path: "a.md", content: "half" } }],
+					"length",
+				);
+			}
+			return asstMsg([{ type: "text", text: "已写入完成" }], "stop");
+		});
+		const rtA = openRuntime({
+			dbPath: path.join(dir, "ta.db"),
+			defaultModel: fakeModel(),
+			streamFn: sA.streamFn,
+		}).runtime;
+		onTestFinished(() => rtA.close());
+		const sessA = rtA.createSession({ id: "sa", tools: [writeTool] });
+		const rA = await rtA.waitForRun(sessA.id, rtA.submit(sessA.id, "write a.md").runId);
+		expect(writeCount).toBe(0);
+		expect(rA?.status).toBe("failed");
+		expect(rA?.errorSummary).toContain("OUTPUT_TRUNCATED:");
+		expect(rA?.executionFacts?.stopCause).toBe("length");
+		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(["write_doc"]);
+		expect(rA?.executionFacts?.openGaps).toEqual(["Unresolved truncated tool call(s): write_doc"]);
+		expect(rA?.executionFacts?.deliverable).toBe(false);
+		expect(sA.requests[1].serialized).toContain("stopReason=length");
+
+		// Case B: truncated tool call -> re-issued cleanly -> succeeds once and records truncatedTurnCount=1 fact!
+		const sB = makeCapturingStream((idx) => {
+			if (idx === 0) {
+				return asstMsg(
+					[{ type: "toolCall", id: "wt_b1", name: "write_doc", arguments: { path: "b.md", content: "cut" } }],
+					"length",
+				);
+			}
+			if (idx === 1) {
+				return asstMsg(
+					[{ type: "toolCall", id: "wt_b2", name: "write_doc", arguments: { path: "b.md", content: "full" } }],
+					"toolUse",
+				);
+			}
+			return asstMsg([{ type: "text", text: "b.md written cleanly" }], "stop");
+		});
+		const rtB = openRuntime({
+			dbPath: path.join(dir, "tb.db"),
+			defaultModel: fakeModel(),
+			streamFn: sB.streamFn,
+		}).runtime;
+		onTestFinished(() => rtB.close());
+		const sessB = rtB.createSession({ id: "sb", tools: [writeTool] });
+		const rB = await rtB.waitForRun(sessB.id, rtB.submit(sessB.id, "write b.md").runId);
+		expect(writeCount).toBe(1);
+		expect(rB?.status).toBe("completed");
+		expect(rB?.outcome).toBe("ready_for_review");
+		expect(rB?.executionFacts?.truncatedTurnCount).toBe(1);
+		expect(rB?.executionFacts?.unresolvedTruncatedTools).toEqual([]);
+		expect(rB?.executionFacts?.deliverable).toBe(true);
+
+		// Case C: consecutive truncated tool-call turns stop immediately instead of burning maxTurns!
+		const sC = makeCapturingStream((idx) =>
+			asstMsg(
+				[{ type: "toolCall", id: `wt_c${idx}`, name: "write_doc", arguments: { path: "c.md", content: "cut" } }],
+				"length",
+			),
+		);
+		const rtC = openRuntime({
+			dbPath: path.join(dir, "tc.db"),
+			defaultModel: fakeModel(),
+			streamFn: sC.streamFn,
+		}).runtime;
+		onTestFinished(() => rtC.close());
+		const sessC = rtC.createSession({ id: "sc", tools: [writeTool], limits: { maxTurns: 8, maxToolCalls: 8 } });
+		const rC = await rtC.waitForRun(sessC.id, rtC.submit(sessC.id, "write c.md").runId);
+		expect(writeCount).toBe(1);
+		expect(sC.requests.length).toBe(2);
+		expect(rC?.status).toBe("failed");
+		expect(rC?.errorSummary).toBe(OUTPUT_TRUNCATED_ERROR);
+		expect(rC?.executionFacts?.stopCause).toBe("length");
+	});
+
+	it("blocks repeated identical errors without banning changed args, stops hammering loops cleanly, and allows pagination/external-change/recheck", async () => {
+		const dir = makeTempDir("mb-al-prog-");
+		let probeCalls = 0;
+		const flakyTool = {
+			name: "probe_api",
+			label: "probe_api",
+			description: "probe_api",
+			parameters: obj({ target: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { target: string }) => {
+				probeCalls++;
+				if (p.target === "bad") {
+					return {
+						content: [{ type: "text" as const, text: "ERR_BAD_ENDPOINT" }],
+						details: { code: "BAD" },
+						isError: true,
+					};
+				}
+				return { content: [{ type: "text" as const, text: `OK:${p.target}` }], details: {} };
+			},
+		};
+
+		// 1. Repeat bad 3x -> 3rd blocked BEFORE executing -> pivot to target="good" succeeds!
+		const sPivot = makeCapturingStream((idx) => {
+			if (idx <= 2)
+				return asstMsg([{ type: "toolCall", id: `p_${idx}`, name: "probe_api", arguments: { target: "bad" } }]);
+			if (idx === 3)
+				return asstMsg([{ type: "toolCall", id: "p_ok", name: "probe_api", arguments: { target: "good" } }]);
+			return asstMsg([{ type: "text", text: "Recovered via good target." }], "stop");
+		});
+		const rt1 = openRuntime({
+			dbPath: path.join(dir, "p1.db"),
+			defaultModel: fakeModel(),
+			streamFn: sPivot.streamFn,
+		}).runtime;
+		onTestFinished(() => rt1.close());
+		const sess1 = rt1.createSession({ id: "sp1", tools: [flakyTool], limits: { maxTurns: 8, maxToolCalls: 12 } });
+		const r1 = await rt1.waitForRun(sess1.id, rt1.submit(sess1.id, "check").runId);
+		expect(probeCalls).toBe(3); // 2 bad + 1 good (3rd bad was blocked!)
+		expect(r1?.status).toBe("completed");
+		expect(r1?.outcome).toBe("ready_for_review");
+		expect(r1?.executionFacts?.unresolvedFailedTools).toEqual([]);
+		expect(rt1.listEvents(sess1.id, r1?.id).some((e) => e.type === "progress.blocked")).toBe(true);
+
+		// 2. Stuck hammering loop terminates cleanly as no_progress (never burns maxTurns=8)
+		probeCalls = 0;
+		const sStuck = makeCapturingStream((idx) =>
+			asstMsg([{ type: "toolCall", id: `st_${idx}`, name: "probe_api", arguments: { target: "bad" } }]),
+		);
+		const rt2 = openRuntime({
+			dbPath: path.join(dir, "p2.db"),
+			defaultModel: fakeModel(),
+			streamFn: sStuck.streamFn,
+		}).runtime;
+		onTestFinished(() => rt2.close());
+		const sess2 = rt2.createSession({ id: "sp2", tools: [flakyTool], limits: { maxTurns: 8, maxToolCalls: 12 } });
+		const r2 = await rt2.waitForRun(sess2.id, rt2.submit(sess2.id, "stuck").runId);
+		expect(probeCalls).toBe(2);
+		expect(r2?.status).toBe("failed");
+		expect(r2?.errorSummary).toBe(NO_PROGRESS_ERROR);
+		expect(r2?.outcome).toBe("blocked");
+		expect(r2?.executionFacts?.stopCause).toBe("no_progress");
+		expect(sStuck.requests.length).toBeLessThan(8);
+		expect(rt2.listEvents(sess2.id, r2?.id).some((e) => e.type === "progress.stopped")).toBe(true);
+
+		// 3. Pagination + external state change + recheck after mutation all pass cleanly!
+		let stateIdx = 0;
+		const states = ["pending", "running", "done"];
+		const pageTool = {
+			name: "fetch_page",
+			label: "fetch_page",
+			description: "fetch_page",
+			parameters: obj({ offset: num() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { offset: number }) => ({
+				content: [{ type: "text" as const, text: `page-${p.offset}` }],
+				details: {},
+			}),
+		};
+		const statusTool = {
+			name: "check_job",
+			label: "check_job",
+			description: "check_job",
+			parameters: obj({ id: str() }),
+			replay: "safe" as const,
+			execute: async () => ({
+				content: [{ type: "text" as const, text: states[Math.min(stateIdx++, states.length - 1)] }],
+				details: {},
+			}),
+		};
+		const writeStateTool = {
+			name: "touch_state",
+			label: "touch_state",
+			description: "touch_state",
+			parameters: obj({ id: str() }),
+			replay: "never" as const,
+			execute: async () => ({ content: [{ type: "text" as const, text: "updated" }], details: {} }),
+		};
+		const sGood = makeCapturingStream((idx) => {
+			if (idx === 0) return asstMsg([{ type: "toolCall", id: "pg0", name: "fetch_page", arguments: { offset: 0 } }]);
+			if (idx === 1)
+				return asstMsg([{ type: "toolCall", id: "pg1", name: "fetch_page", arguments: { offset: 100 } }]);
+			if (idx === 2)
+				return asstMsg([{ type: "toolCall", id: "pg2", name: "fetch_page", arguments: { offset: 200 } }]);
+			if (idx === 3) return asstMsg([{ type: "toolCall", id: "cj1", name: "check_job", arguments: { id: "j1" } }]);
+			if (idx === 4) return asstMsg([{ type: "toolCall", id: "cj2", name: "check_job", arguments: { id: "j1" } }]);
+			if (idx === 5) return asstMsg([{ type: "toolCall", id: "cj3", name: "check_job", arguments: { id: "j1" } }]);
+			if (idx === 6) return asstMsg([{ type: "toolCall", id: "ws1", name: "touch_state", arguments: { id: "j1" } }]);
+			if (idx === 7) return asstMsg([{ type: "toolCall", id: "cj4", name: "check_job", arguments: { id: "j1" } }]);
+			return asstMsg([{ type: "text", text: "all pagination and rechecks succeeded" }], "stop");
+		});
+		const rt3 = openRuntime({
+			dbPath: path.join(dir, "p3.db"),
+			defaultModel: fakeModel(),
+			streamFn: sGood.streamFn,
+		}).runtime;
+		onTestFinished(() => rt3.close());
+		const sess3 = rt3.createSession({
+			id: "sp3",
+			tools: [pageTool, statusTool, writeStateTool],
+			limits: { maxTurns: 12, maxToolCalls: 16 },
+		});
+		const r3 = await rt3.waitForRun(sess3.id, rt3.submit(sess3.id, "paginate and poll").runId);
+		expect(r3?.status).toBe("completed");
+		expect(r3?.outcome).toBe("ready_for_review");
+		expect(r3?.executionFacts?.completedToolCount).toBe(8);
+		expect(rt3.listEvents(sess3.id, r3?.id).filter((e) => e.type === "progress.blocked")).toHaveLength(0);
+	});
+
+	it("marks unresolved tool failures as partial/not-deliverable and unknown effects as blocked", async () => {
+		const dir = makeTempDir("mb-al-facts-");
+		const tools = [
+			{
+				name: "fetch_url",
+				label: "fetch_url",
+				description: "fetch_url",
+				parameters: obj({ url: str() }),
+				replay: "safe" as const,
+				execute: async () => ({
+					content: [{ type: "text" as const, text: "HTTP 404" }],
+					details: { code: "NOT_FOUND" },
+					isError: true,
+				}),
+			},
+			{
+				name: "ambig_write",
+				label: "ambig_write",
+				description: "ambig_write",
+				parameters: obj({ id: str() }),
+				replay: "never" as const,
+				execute: async () => ({
+					content: [{ type: "text" as const, text: "connection dropped mid-write" }],
+					details: { code: "UNKNOWN_EFFECT" },
+					isError: true,
+				}),
+			},
+		];
+
+		let mode: "fail" | "unknown" = "fail";
+		let step = 0;
+		const stream = makeCapturingStream(() => {
+			const idx = step++;
+			if (idx === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: mode === "fail" ? "f1" : "u1",
+						name: mode === "fail" ? "fetch_url" : "ambig_write",
+						arguments: mode === "fail" ? { url: "https://example.invalid/x" } : { id: "1" },
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "finished reporting status" }], "stop");
+		});
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "facts.db"),
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+		});
+		onTestFinished(() => runtime.close());
+		const s = runtime.createSession({ id: "s_facts", tools });
+
+		mode = "fail";
+		step = 0;
+		const rFail = await runtime.waitForRun(s.id, runtime.submit(s.id, "fetch x").runId);
+		expect(rFail?.status).toBe("completed");
+		expect(rFail?.outcome).toBe("partial");
+		expect(rFail?.executionFacts?.deliverable).toBe(false);
+		expect(rFail?.executionFacts?.unresolvedFailedTools).toEqual(["fetch_url"]);
+
+		mode = "unknown";
+		step = 0;
+		const rUnk = await runtime.waitForRun(s.id, runtime.submit(s.id, "write 1").runId);
+		expect(rUnk?.status).toBe("failed");
+		expect(rUnk?.outcome).toBe("blocked");
+		expect(rUnk?.executionFacts?.stopCause).toBe("unknown_effect");
+		expect(rUnk?.executionFacts?.deliverable).toBe(false);
+		expect(rUnk?.executionFacts?.unknownToolCount).toBe(1);
+	});
+
+	it("blocks identical no-new-info repeats cleanly and resets after user steer", async () => {
+		const dir = makeTempDir("mb-al-nni-");
+		let reads = 0;
+		let runtimeRef: any;
+		let runIdRef = "";
+		let steered = false;
+		const readSame = {
+			name: "read_same",
+			label: "read_same",
+			description: "read_same",
+			parameters: obj({ path: str() }),
+			replay: "safe" as const,
+			execute: async () => {
+				reads++;
+				return { content: [{ type: "text" as const, text: "STATIC_CONTENT" }], details: {} };
+			},
+		};
+		const stream = makeCapturingStream((idx) => {
+			if (idx === 0 || idx === 1 || idx === 2) {
+				return asstMsg([{ type: "toolCall", id: `rs_${idx}`, name: "read_same", arguments: { path: "a.txt" } }]);
+			}
+			if (idx === 3) {
+				if (!steered) {
+					steered = true;
+					runtimeRef.steer("s_nni", "User refreshed file externally, check again.", runIdRef);
+				}
+				return asstMsg([{ type: "toolCall", id: "rs_3", name: "read_same", arguments: { path: "other.txt" } }]);
+			}
+			if (idx === 4) {
+				return asstMsg([{ type: "toolCall", id: "rs_4", name: "read_same", arguments: { path: "a.txt" } }]);
+			}
+			return asstMsg([{ type: "text", text: "done after steer" }], "stop");
+		});
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "nni.db"),
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+		});
+		runtimeRef = runtime;
+		onTestFinished(() => runtime.close());
+		const s = runtime.createSession({ id: "s_nni", tools: [readSame], limits: { maxTurns: 8, maxToolCalls: 12 } });
+		const sub = runtime.submit(s.id, "read");
+		runIdRef = sub.runId;
+		const run = await runtime.waitForRun(s.id, sub.runId);
+		expect(run?.status).toBe("completed");
+		expect(run?.outcome).toBe("ready_for_review");
+		// Calls: #0 ok, #1 ok (warn), #2 blocked (not executed!), #3 different arg ok (+ steer resets streak!), #4 a.txt ok again!
+		expect(reads).toBe(4);
+		const blocked = runtime.listEvents(s.id, sub.runId).filter((e) => e.type === "progress.blocked");
+		expect(blocked).toHaveLength(1);
+		expect(blocked[0].payload.code).toBe("PROGRESS_NO_NEW_INFO");
+	});
+
+	it("proves compaction + main call share exact maxTurns=2 cap (never runs a 3rd request)", async () => {
+		const dir = makeTempDir("mb-al-bud-exact-");
+		let summaryCalls = 0;
+		let mainCalls = 0;
+		let overflowedOnce = false;
+		const streamFn = (_model: any, context: any) => {
+			const msgs: any[] = context.messages ?? [];
+			const raw = JSON.stringify(msgs);
+			const isSummary = raw.includes("合并为一份紧凑、准确、客观的中文结构化摘要");
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				if (isSummary) {
+					summaryCalls++;
+					stream.push({
+						type: "done",
+						reason: "stop",
+						message: asstMsg(
+							[
+								{
+									type: "text",
+									text: "关键约束：保持报价 500 元；已读前序背景资料（详见原引用），后续仅继续处理当前最新请求。",
+								},
+							],
+							"stop",
+						),
+					});
+					return;
+				}
+				mainCalls++;
+				if (!overflowedOnce && mainCalls === 1) {
+					overflowedOnce = true;
+					const err = {
+						...asstMsg([{ type: "text", text: "" }], "error"),
+						errorMessage: "Your input exceeds the context window of this model",
+					};
+					stream.push({ type: "error", reason: "error", error: err });
+					return;
+				}
+				stream.push({
+					type: "done",
+					reason: "toolUse",
+					message: asstMsg(
+						[{ type: "toolCall", id: `m_${mainCalls}`, name: "echo_x", arguments: { n: String(mainCalls) } }],
+						"toolUse",
+					),
+				});
+			});
+			return stream;
+		};
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "bud-exact.db"),
+			defaultModel: fakeModel({ contextWindow: 128_000, maxTokens: 4_096 }),
+			streamFn,
+		});
+		onTestFinished(() => runtime.close());
+		const echoX = {
+			name: "echo_x",
+			label: "echo_x",
+			description: "echo_x",
+			parameters: obj({ n: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { n: string }) => ({
+				content: [{ type: "text" as const, text: `out-${p.n}: ok` }],
+				details: {},
+			}),
+		};
+		const s = runtime.createSession({ id: "s_be", tools: [echoX], enableHistoryRead: true });
+		for (let i = 0; i < 6; i++) {
+			overflowedOnce = true;
+			await runtime.waitForRun(
+				s.id,
+				runtime.submit(s.id, `前序回合${i}：${"背景约束与事实说明。".repeat(80)}`, {
+					limits: { maxTurns: 1, maxToolCalls: 2 },
+				}).runId,
+			);
+		}
+		summaryCalls = 0;
+		mainCalls = 0;
+		overflowedOnce = false;
+		const r = await runtime.waitForRun(
+			s.id,
+			runtime.submit(s.id, `超限回合：${"新增约束。".repeat(40)}`, { limits: { maxTurns: 2, maxToolCalls: 4 } })
+				.runId,
+		);
+		expect(summaryCalls).toBe(1);
+		// Overflow retry shares the same logical turn slot; summary took 1 turn, main turn took 1 turn -> total 2/2!
+		expect(r?.turnsUsed).toBe(2);
+		expect(r?.status).toBe("failed");
+		expect(r?.limitKind).toBe("max_turns");
+	});
+
+	it("re-surfaces active execution plan right after context compaction", async () => {
+		const dir = makeTempDir("mb-al-plan-compact-");
+		let mainIdx = 0;
+		let sawPlanAfterCompact = false;
+		let compactedSeen = false;
+		let overflowNext = false;
+		const streamFn = (_model: any, context: any) => {
+			const msgs: any[] = context.messages ?? [];
+			const raw = JSON.stringify(msgs);
+			const isSummary = raw.includes("合并为一份紧凑、准确、客观的中文结构化摘要");
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				if (isSummary) {
+					compactedSeen = true;
+					stream.push({
+						type: "done",
+						reason: "stop",
+						message: asstMsg([{ type: "text", text: "摘要：保留核心目标与引用 msg:2。" }], "stop"),
+					});
+					return;
+				}
+				if (compactedSeen && raw.includes("EXECUTION_PLAN_VIEW") && raw.includes("after_compaction")) {
+					sawPlanAfterCompact = true;
+				}
+				const i = mainIdx++;
+				if (i === 0) {
+					stream.push({
+						type: "done",
+						reason: "toolUse",
+						message: asstMsg([
+							{
+								type: "toolCall",
+								id: "pc_1",
+								name: PLAN_UPDATE_TOOL_NAME,
+								arguments: {
+									goal: "Analyze large docs",
+									facts: ["doc1 verified"],
+									steps: [{ id: "s1", title: "Finish analysis", status: "in_progress" }],
+								},
+							},
+						]),
+					});
+					return;
+				}
+				if (i === 1 && overflowNext) {
+					overflowNext = false;
+					const err = {
+						...asstMsg([{ type: "text", text: "" }], "error"),
+						errorMessage: "Your input exceeds the context window of this model",
+					};
+					stream.push({ type: "error", reason: "error", error: err });
+					return;
+				}
+				if (i === 2) {
+					stream.push({
+						type: "done",
+						reason: "toolUse",
+						message: asstMsg([{ type: "toolCall", id: "rd_1", name: "read_small", arguments: { id: "1" } }]),
+					});
+					return;
+				}
+				stream.push({
+					type: "done",
+					reason: "stop",
+					message: asstMsg([{ type: "text", text: "done" }], "stop"),
+				});
+			});
+			return stream;
+		};
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "plan-compact.db"),
+			defaultModel: fakeModel({ contextWindow: 128_000, maxTokens: 4_096 }),
+			streamFn,
+		});
+		onTestFinished(() => runtime.close());
+		const readSmall = {
+			name: "read_small",
+			label: "read_small",
+			description: "read_small",
+			parameters: obj({ id: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { id: string }) => ({
+				content: [{ type: "text" as const, text: `DOC-${p.id}: ok` }],
+				details: {},
+			}),
+		};
+		const s = runtime.createSession({ id: "s_pc", role: "worker", tools: [readSmall], enableHistoryRead: true });
+		for (let i = 0; i < 4; i++) {
+			overflowNext = false;
+			await runtime.waitForRun(
+				s.id,
+				runtime.submit(s.id, `前序背景${i}：${"非可折叠约束条件。".repeat(90)}`, {
+					limits: { maxTurns: 1, maxToolCalls: 2 },
+				}).runId,
+			);
+		}
+		mainIdx = 0;
+		compactedSeen = false;
+		sawPlanAfterCompact = false;
+		overflowNext = true;
+		const r = await runtime.waitForRun(
+			s.id,
+			runtime.submit(s.id, "Analyze", { limits: { maxTurns: 8, maxToolCalls: 8 } }).runId,
+		);
+		expect(compactedSeen).toBe(true);
+		expect(sawPlanAfterCompact).toBe(true);
+		expect(r?.executionFacts?.planRevision).toBe(1);
+	});
+
+	it("upgrades a schema v5 database cleanly in place to v6", async () => {
+		const dir = makeTempDir("mb-al-mig-");
+		const dbPath = path.join(dir, "v5.db");
+		const db = new DatabaseSync(dbPath);
+		db.exec(`
+			CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO schema_meta VALUES ('schema_version', '5');
+			CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT, role TEXT, parent_session_id TEXT, origin_message_id INTEGER, origin_run_id TEXT, model_provider TEXT NOT NULL, model_id TEXT NOT NULL, model_api TEXT NOT NULL, model_base_url TEXT, active_run_id TEXT, next_seq INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+			CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL, prompt_text TEXT NOT NULL, result_text TEXT, error_summary TEXT, turns_used INTEGER NOT NULL DEFAULT 0, tool_calls_used INTEGER NOT NULL DEFAULT 0, max_turns INTEGER NOT NULL, max_tool_calls INTEGER NOT NULL, limit_kind TEXT, limit_used INTEGER, limit_max INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, source_event_id INTEGER, origin_message_id INTEGER, origin_run_id TEXT, trigger_chain_id TEXT, input_kind TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL, started_at INTEGER, updated_at INTEGER NOT NULL, finished_at INTEGER);
+			CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT, seq INTEGER NOT NULL, role TEXT NOT NULL, tool_call_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+			CREATE TABLE run_inputs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, consumed_at INTEGER, sent_at INTEGER, discarded_at INTEGER);
+			CREATE TABLE pending_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, prompt TEXT NOT NULL, options_json TEXT, tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL, args_hash TEXT, args_summary_json TEXT, resource_version TEXT, response_text TEXT, decision_note TEXT, result_message_id INTEGER, expires_at INTEGER, created_at INTEGER NOT NULL, resolved_at INTEGER, consumed_at INTEGER);
+			CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+			CREATE TABLE tool_executions (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL, args_hash TEXT NOT NULL, args_summary_json TEXT, replay_policy TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, is_error INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER, approval_id TEXT, result_message_id INTEGER, error_summary TEXT, recovery_note TEXT, retry_allowed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(run_id, tool_call_id));
+			CREATE TABLE session_summaries (session_id TEXT PRIMARY KEY, summary_text TEXT NOT NULL, covered_up_to_message_id INTEGER NOT NULL, source_model TEXT NOT NULL, covered_refs_json TEXT NOT NULL DEFAULT '[]', revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL);
+			INSERT INTO sessions (id, model_provider, model_id, model_api, next_seq, created_at, updated_at) VALUES ('old_s', 'fake', 'm', 'openai-completions', 2, 1, 1);
+			INSERT INTO runs (id, session_id, epoch, status, prompt_text, result_text, max_turns, max_tool_calls, input_kind, created_at, updated_at) VALUES ('old_r', 'old_s', 1, 'completed', 'hi', 'hello', 8, 16, 'user', 1, 1);
+		`);
+		db.close();
+
+		const { runtime } = openRuntime({ dbPath, defaultModel: fakeModel() });
+		onTestFinished(() => runtime.close());
+		expect(runtime.getRun("old_s", "old_r")?.resultText).toBe("hello");
+		expect(runtime.getRunPlan("old_s", "old_r")).toBeUndefined();
+		expect(fs.existsSync(dbPath)).toBe(true);
+	});
+
+	it("detects alternating A->B->A->B unchanged cycles (warn-only) and includes anti-persistence reminder note", async () => {
+		const dir = makeTempDir("mb-al-abab-");
+		const tools = [
+			{
+				name: "read_a",
+				label: "read_a",
+				description: "read a",
+				parameters: obj({}),
+				replay: "safe" as const,
+				execute: async () => ({ content: [{ type: "text" as const, text: "CONST_A" }], details: {} }),
+			},
+			{
+				name: "read_b",
+				label: "read_b",
+				description: "read b",
+				parameters: obj({}),
+				replay: "safe" as const,
+				execute: async () => ({ content: [{ type: "text" as const, text: "CONST_B" }], details: {} }),
+			},
+		];
+		const stream = makeCapturingStream((idx) => {
+			if (idx === 0 || idx === 2)
+				return asstMsg([{ type: "toolCall", id: `a_${idx}`, name: "read_a", arguments: {} }]);
+			if (idx === 1 || idx === 3)
+				return asstMsg([{ type: "toolCall", id: `b_${idx}`, name: "read_b", arguments: {} }]);
+			return asstMsg([{ type: "text", text: "stopped alternating and summarized" }], "stop");
+		});
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "abab.db"),
+			defaultModel: fakeModel(),
+			streamFn: stream.streamFn,
+		});
+		onTestFinished(() => runtime.close());
+		const s = runtime.createSession({ id: "s_abab", tools, limits: { maxTurns: 8, maxToolCalls: 12 } });
+		const sub = runtime.submit(s.id, "inspect");
+		const run = await runtime.waitForRun(s.id, sub.runId);
+		expect(run?.status).toBe("completed");
+		expect(run?.outcome).toBe("ready_for_review");
+		const warnings = runtime.listEvents(s.id, sub.runId).filter((e) => e.type === "progress.warning");
+		expect(warnings.some((w) => w.payload.reason === "abab_cycle")).toBe(true);
+		expect(stream.requests[4].serialized).toContain("alternating A→B→A→B cycle");
+		expect(stream.requests[4].serialized).toContain("do not save into long-term memory");
+	});
+
+	it("grants one bounded retry on empty post-tool user reply (respects maxTurns and fails on 2nd empty)", async () => {
+		const dir = makeTempDir("mb-al-empty-retry-");
+		const tool = {
+			name: "calc_item",
+			label: "calc_item",
+			description: "calc",
+			parameters: obj({ x: num() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { x: number }) => ({
+				content: [{ type: "text" as const, text: `VAL=${p.x * 2}` }],
+				details: {},
+			}),
+		};
+
+		// Case 1: recovers on the single bounded retry
+		let s1Idx = 0;
+		const sRec = makeCapturingStream(() => {
+			const i = s1Idx++;
+			if (i === 0) return asstMsg([{ type: "toolCall", id: "c1", name: "calc_item", arguments: { x: 21 } }]);
+			if (i === 1) return asstMsg([{ type: "text", text: "" }], "stop");
+			return asstMsg([{ type: "text", text: "Result is 42." }], "stop");
+		});
+		const rt1 = openRuntime({
+			dbPath: path.join(dir, "er1.db"),
+			defaultModel: fakeModel(),
+			streamFn: sRec.streamFn,
+		}).runtime;
+		onTestFinished(() => rt1.close());
+		const ss1 = rt1.createSession({ id: "ss1", tools: [tool], limits: { maxTurns: 5, maxToolCalls: 5 } });
+		const r1 = await rt1.waitForRun(ss1.id, rt1.submit(ss1.id, "double 21").runId);
+		expect(r1?.status).toBe("completed");
+		expect(r1?.outcome).toBe("ready_for_review");
+		expect(r1?.resultText).toBe("Result is 42.");
+		expect(r1?.turnsUsed).toBe(3);
+		expect(sRec.requests[2].serialized).toContain("Previous response was empty after tool execution completed");
+
+		// Case 2: maxTurns=2 leaves NO room for retry -> fails immediately without exceeding budget
+		let s2Idx = 0;
+		const sCap = makeCapturingStream(() => {
+			const i = s2Idx++;
+			if (i === 0) return asstMsg([{ type: "toolCall", id: "c2", name: "calc_item", arguments: { x: 5 } }]);
+			return asstMsg([{ type: "text", text: "" }], "stop");
+		});
+		const rt2 = openRuntime({
+			dbPath: path.join(dir, "er2.db"),
+			defaultModel: fakeModel(),
+			streamFn: sCap.streamFn,
+		}).runtime;
+		onTestFinished(() => rt2.close());
+		const ss2 = rt2.createSession({ id: "ss2", tools: [tool], limits: { maxTurns: 2, maxToolCalls: 5 } });
+		const r2 = await rt2.waitForRun(ss2.id, rt2.submit(ss2.id, "double 5").runId);
+		expect(r2?.status).toBe("failed");
+		expect(r2?.outcome).toBe("partial");
+		expect(r2?.executionFacts?.stopCause).toBe("empty_response");
+		expect(r2?.turnsUsed).toBe(2);
+		expect(sCap.requests).toHaveLength(2);
+	});
+});
