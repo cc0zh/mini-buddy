@@ -112,12 +112,14 @@ export function estimateMessageTokensDetailed(msg: AgentMessage): ConservativeTo
 		text = JSON.stringify(msg);
 	}
 	const d = estimateTextTokensDetailed(text);
-	const imageTok = imageCount * IMAGE_BLOCK_EST_TOKENS;
 	const piAiMsgTok = estimateMessageTokens(msg);
+	// pi-ai's `estimateMessageTokens` already charges ESTIMATED_IMAGE_CHARS/3.5 (~1372 tok) per image block.
+	// Count each image strictly once: compare our CJK-aware text+image estimate against pi-ai's combined estimate.
+	const textPlusImageTokens = d.tokens + imageCount * IMAGE_BLOCK_EST_TOKENS;
 	return {
 		...d,
-		piAiEstTokens: Math.max(d.piAiEstTokens, piAiMsgTok) + imageTok,
-		tokens: Math.max(d.tokens, piAiMsgTok) + imageTok + MESSAGE_FRAMING_TOKENS,
+		piAiEstTokens: Math.max(d.piAiEstTokens, piAiMsgTok),
+		tokens: Math.max(textPlusImageTokens, piAiMsgTok) + MESSAGE_FRAMING_TOKENS,
 	};
 }
 
