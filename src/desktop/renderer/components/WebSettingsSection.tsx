@@ -65,7 +65,7 @@ export function WebSettingsSection({ config, webCaps, onSaveWeb }: WebSettingsSe
 	};
 
 	const statusPillClass = webCaps?.enabled ? "pill green" : "pill";
-	const statusPillLabel = webCaps?.enabled ? "已开启" : "默认关闭";
+	const statusPillLabel = webCaps?.enabled ? "已开启" : "已关闭";
 
 	return (
 		<div className="cap-section" data-testid="web-settings-section">

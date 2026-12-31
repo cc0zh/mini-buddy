@@ -115,7 +115,14 @@ describe("MCP manager & built-in time_tools + skills", () => {
 			const skillsDir = resolveBuiltinSkillsDir();
 			expect(skillsDir).toBeDefined();
 			const skills = await loadTrustedSkillCatalog([skillsDir!]);
-			expect(skills.map((s) => s.name).sort()).toEqual(["meeting-brief", "source-fact-check"]);
+			expect(skills.map((s) => s.name).sort()).toEqual([
+				"docx",
+				"meeting-brief",
+				"pdf",
+				"pptx",
+				"source-fact-check",
+				"xlsx",
+			]);
 
 			await mgr.startAll();
 			const status = mgr.getStatuses()[0];

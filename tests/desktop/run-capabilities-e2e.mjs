@@ -7,7 +7,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { buildSyntheticPdf } from "../helpers/synthetic-pdf.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-capabilities-e2e";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-capabilities-e2e-v2";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 const MATCHING_ELECTRON_CANDIDATES = [
@@ -102,6 +102,38 @@ function lastToolOutput(inputArr, toolName) {
 	return "";
 }
 
+function extractUserText(item) {
+	if (!item) return "";
+	if (typeof item.content === "string") return item.content;
+	if (!Array.isArray(item.content)) return "";
+	return item.content
+		.map((part) => (part && typeof part === "object" && typeof part.text === "string" ? part.text : ""))
+		.join("\n");
+}
+
+function parseChildUpdateNotice(rawUserText) {
+	const marker = "[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]";
+	if (!rawUserText.includes(marker)) return undefined;
+	const jsonLine = rawUserText
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.find((l) => l.startsWith("{") && l.endsWith("}"));
+	if (!jsonLine) {
+		throw new Error(`CHILD_SESSION_UPDATE notice missing JSON line: ${rawUserText.slice(0, 300)}`);
+	}
+	const parsed = JSON.parse(jsonLine);
+	if (typeof parsed.childSessionId !== "string" || parsed.childSessionId.trim().length === 0) {
+		throw new Error(`CHILD_SESSION_UPDATE missing valid childSessionId: ${jsonLine}`);
+	}
+	if (typeof parsed.status !== "string" || parsed.status.trim().length === 0) {
+		throw new Error(`CHILD_SESSION_UPDATE missing valid status: ${jsonLine}`);
+	}
+	if (typeof parsed.eventType !== "string" || parsed.eventType.trim().length === 0) {
+		throw new Error(`CHILD_SESSION_UPDATE missing valid eventType: ${jsonLine}`);
+	}
+	return parsed;
+}
+
 const stats = {
 	secretaryToolsSeen: [],
 	workerToolsSeen: [],
@@ -112,6 +144,9 @@ const stats = {
 	subagentExploreOk: false,
 	subagentVerifierOk: false,
 	shellApproveOutput: "",
+	mockProtocolErrors: [],
+	sessionReadChecks: [],
+	waitingApprovalReplies: [],
 };
 
 const rejectCmd = [
@@ -157,20 +192,110 @@ const server = http.createServer((req, res) => {
 		if (isSec) {
 			stats.secretaryToolsSeen.push(toolNames);
 			const userMsgs = inputArr.filter((x) => x?.role === "user");
-			const lastUserText = JSON.stringify(userMsgs.slice(-1)[0]?.content ?? "");
+			const lastUserMsg = userMsgs.slice(-1)[0];
+			const lastUserText = extractUserText(lastUserMsg);
 			const last = inputArr[inputArr.length - 1];
-			const lastText = JSON.stringify(last ?? "");
 			if (lastUserText.includes("CHILD_SESSION_UPDATE")) {
-				if (last?.role === "user" && lastText.includes("CHILD_SESSION_UPDATE")) {
-					const m = /"childSessionId":"([^"]+)"/.exec(lastUserText);
-					writeSse(res, sseTool("session_read", { sessionId: m?.[1] ?? "" }));
+				let notice;
+				try {
+					notice = parseChildUpdateNotice(lastUserText);
+				} catch (err) {
+					stats.mockProtocolErrors.push(err instanceof Error ? err.message : String(err));
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: String(err) } }));
 					return;
 				}
-				if (lastText.includes("waiting_approval") || lastText.includes('"status":"waiting_approval"')) {
-					writeSse(res, sseText("后台 Worker 正在等待你确认 Shell 命令审批。"));
+				if (last?.role === "user") {
+					writeSse(res, sseTool("session_read", { sessionId: notice.childSessionId }));
 					return;
 				}
-				writeSse(res, sseText("已核对 Worker 交付与证据回执。"));
+				if (last?.type !== "function_call_output") {
+					const errMsg = `Expected session_read function_call_output after CHILD_SESSION_UPDATE, got ${last?.type}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				const readMatch = inputArr.find((x) => x?.type === "function_call" && x.call_id === last.call_id);
+				if (readMatch?.name !== "session_read") {
+					const errMsg = `Expected session_read tool call, got ${readMatch?.name ?? "missing"}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				const rawOut = String(last.output ?? "");
+				let readPayload;
+				try {
+					readPayload = JSON.parse(rawOut);
+				} catch {
+					const errMsg = `session_read returned non-JSON/validation error: ${rawOut.slice(0, 300)}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				if (readPayload.ok !== true || readPayload.sessionId !== notice.childSessionId) {
+					const errMsg = `session_read ok/sessionId mismatch: expected=${notice.childSessionId} got=${JSON.stringify({ ok: readPayload.ok, sessionId: readPayload.sessionId })}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				const matchedRun = Array.isArray(readPayload.runs)
+					? readPayload.runs.find((r) => r?.runId === notice.childRunId)
+					: undefined;
+				if (!matchedRun || typeof matchedRun.status !== "string") {
+					const errMsg = `session_read missing run ${notice.childRunId} status for ${notice.childSessionId}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				if (matchedRun.status !== notice.status) {
+					const errMsg = `session_read status mismatch for ${notice.childRunId}: notice=${notice.status} actual=${matchedRun.status}`;
+					stats.mockProtocolErrors.push(errMsg);
+					res.writeHead(500, { "Content-Type": "application/json" });
+					res.end(JSON.stringify({ error: { message: errMsg } }));
+					return;
+				}
+				stats.sessionReadChecks.push({
+					childSessionId: readPayload.sessionId,
+					childRunId: matchedRun.runId,
+					noticeStatus: notice.status,
+					actualStatus: matchedRun.status,
+					eventType: notice.eventType,
+				});
+				if (matchedRun.status === "waiting_approval") {
+					const hasPendingApproval =
+						Array.isArray(readPayload.pendingRequests) &&
+						readPayload.pendingRequests.some(
+							(p) => p?.kind === "approval" && p?.status === "pending" && p?.runId === matchedRun.runId,
+						);
+					if (!hasPendingApproval) {
+						const errMsg = `waiting_approval missing live pending approval in session_read for ${matchedRun.runId}`;
+						stats.mockProtocolErrors.push(errMsg);
+						res.writeHead(500, { "Content-Type": "application/json" });
+						res.end(JSON.stringify({ error: { message: errMsg } }));
+						return;
+					}
+					const reply = "后台 Worker 正在等待你确认 Shell 命令审批。";
+					stats.waitingApprovalReplies.push(reply);
+					writeSse(res, sseText(reply));
+					return;
+				}
+				if (matchedRun.status === "completed") {
+					writeSse(res, sseText("已核对 Worker 交付与证据回执。"));
+					return;
+				}
+				if (matchedRun.status === "cancelled") {
+					writeSse(res, sseText("已确认后台任务取消，未执行命令。"));
+					return;
+				}
+				const errMsg = `Unexpected terminal/non-terminal Worker status in mock: ${matchedRun.status}`;
+				stats.mockProtocolErrors.push(errMsg);
+				res.writeHead(500, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ error: { message: errMsg } }));
 				return;
 			}
 			// Check whether the CURRENT (latest) user turn already dispatched a Worker.
@@ -336,10 +461,15 @@ try {
 	const shellCardText = await page.getByTestId("cap-shell-card").textContent();
 	assert.ok(shellCardText?.includes("并非文件沙箱"), "Missing non-sandbox warning in Shell card");
 
+	// Verify initial Web pill shows 已关闭 (and explanatory text retains 默认关闭)
+	const webSec1 = page.getByTestId("web-settings-section");
+	const webInitialPill = await webSec1.locator(".cap-badges .pill").first().textContent();
+	assert.equal(webInitialPill?.trim(), "已关闭", `Expected Web status pill 已关闭, got: ${webInitialPill}`);
+
 	// Enable Web + domain whitelist
 	await page.locator("#mb-web-domains").fill("example.com");
-	await page.getByRole("button", { name: "启用联网" }).click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"]')?.textContent?.includes("已开启"));
+	await webSec1.getByRole("button", { name: "启用联网" }).click();
+	await page.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .cap-badges .pill')?.textContent?.trim() === "已开启");
 
 	// Enable Shell + run_code
 	await page.getByTestId("toggle-shell-btn").click();
@@ -370,6 +500,15 @@ try {
 	assert.equal(snapReloaded.config.supportsVision, true, "supportsVision did not persist");
 	assert.equal(capsReloaded.skills.length, 6, "Expected 6 bundled skills in built Electron");
 
+	// Confirm reopened Settings DOM reflects persisted Web ON + allowed domain
+	await page2.locator(".sidebar-footer button").first().click();
+	await page2.getByRole("tab", { name: "工具与技能" }).click();
+	const webSecReloaded = page2.getByTestId("web-settings-section");
+	await webSecReloaded.waitFor({ state: "visible", timeout: 8000 });
+	assert.equal((await webSecReloaded.locator(".cap-badges .pill").first().textContent())?.trim(), "已开启", "Reopened modal DOM should show Web 已开启");
+	assert.equal(await page2.locator("#mb-web-domains").inputValue(), "example.com", "Reopened modal DOM should retain example.com");
+	await page2.locator(".modal-footer").getByRole("button", { name: "关闭", exact: true }).click();
+
 	// 4. Composite task through real Electron window
 	const sendUiMessage = async (text) => {
 		const res = await page2.evaluate((t) => window.miniBuddy.sendMessage(t), text);
@@ -397,7 +536,7 @@ try {
 			await new Promise((r) => setTimeout(r, 150));
 		}
 		throw new Error(
-			`Timed out waiting for ${label}\nsec=${JSON.stringify(lastSnap?.secretary)}\nworkers=${JSON.stringify(lastSnap?.workers?.map((w) => ({ t: w.title, st: w.status, err: w.errorSummary, sum: w.summary?.slice(0, 160) })))}\npending=${lastSnap?.pendingDecisionCount}\nchatLast=${JSON.stringify(lastSnap?.chat?.slice(-3))}`,
+			`Timed out waiting for ${label}\nmockProtocolErrors=${JSON.stringify(stats.mockProtocolErrors)}\nsec=${JSON.stringify(lastSnap?.secretary)}\nworkers=${JSON.stringify(lastSnap?.workers?.map((w) => ({ t: w.title, st: w.status, err: w.errorSummary, sum: w.summary?.slice(0, 160) })))}\npending=${lastSnap?.pendingDecisionCount}\nchatLast=${JSON.stringify(lastSnap?.chat?.slice(-3))}`,
 		);
 	};
 
@@ -430,13 +569,21 @@ try {
 
 	// 5. Shell Reject (full Chinese multiline approval card, NO execution!)
 	await sendUiMessage("SHELL_REJECT_TEST");
+	// Wait until Secretary also finishes handling the waiting_approval notice so screenshot reflects settled waiting UI.
 	const snapWaitReject = await waitSnapshot(
-		(s) => s.chat.some((c) => c.kind === "decision" && c.decisionKind === "approval" && c.toolName === "shell"),
-		"shell reject approval card",
+		(s) =>
+			s.chat.some((c) => c.kind === "decision" && c.decisionKind === "approval" && c.toolName === "shell") &&
+			s.secretary.status === "idle" &&
+			stats.waitingApprovalReplies.length >= 1,
+		"shell reject approval card and waiting notice reply",
 	);
+	assert.equal(stats.mockProtocolErrors.length, 0, `Mock protocol errors: ${stats.mockProtocolErrors.join("; ")}`);
 	const rejectCard = snapWaitReject.chat.find((c) => c.kind === "decision" && c.toolName === "shell");
 	assert.ok(rejectCard.prompt.includes("来自中文多行审批的拒绝测试"), `Full multiline Chinese missing: ${rejectCard.prompt}`);
 	assert.ok(rejectCard.prompt.includes("并非文件沙箱") || rejectCard.warning?.includes("沙箱") || rejectCard.previewText?.includes("来自中文多行审批"), "Risk/preview missing");
+	const lastAssistantWhileWaiting = [...snapWaitReject.chat].reverse().find((c) => c.kind === "assistant");
+	assert.ok(lastAssistantWhileWaiting?.text.includes("等待你确认"), `Expected waiting-approval reply, got: ${lastAssistantWhileWaiting?.text}`);
+	assert.ok(!lastAssistantWhileWaiting?.text.includes("已核对") && !lastAssistantWhileWaiting?.text.includes("交付"), `Must NOT claim delivery while waiting_approval: ${lastAssistantWhileWaiting?.text}`);
 	await page2.screenshot({ path: path.join(SHOT_DIR, "04-shell-approval-multiline.png") });
 
 	const denyRes = await page2.evaluate(
@@ -484,6 +631,42 @@ try {
 
 	await page2.screenshot({ path: path.join(SHOT_DIR, "05-shell-settled.png") });
 
+	// 8. Click 关闭联网 in Settings UI -> close & reopen Electron -> assert DOM pill 已关闭 & IPC disabled
+	await page2.locator(".sidebar-footer button").first().click();
+	await page2.getByRole("tab", { name: "工具与技能" }).click();
+	const webSecDisable = page2.getByTestId("web-settings-section");
+	await webSecDisable.waitFor({ state: "visible", timeout: 8000 });
+	await webSecDisable.getByRole("button", { name: "关闭联网" }).click();
+	await page2.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .cap-badges .pill')?.textContent?.trim() === "已关闭");
+	await page2.screenshot({ path: path.join(SHOT_DIR, "06-web-disabled-after-toggle.png") });
+	await app.close();
+
+	app = await launchElectron();
+	const page3 = await app.firstWindow();
+	page3.on("pageerror", (err) => console.error("[RENDERER3 PAGEERROR]", err));
+	page3.on("console", (msg) => {
+		if (msg.type() === "error") console.error("[RENDERER3 CONSOLE ERROR]", msg.text());
+	});
+	await page3.waitForLoadState("domcontentloaded");
+	await page3.setViewportSize({ width: 1280, height: 860 });
+	await page3.locator(".sidebar-footer button").first().waitFor({ state: "visible", timeout: 10000 });
+	const capsAfterOff = await page3.evaluate(() => window.miniBuddy.getCapabilities());
+	assert.equal(capsAfterOff.web.enabled, false, "web.enabled=false did not persist across reopen");
+	assert.equal(capsAfterOff.web.fetchAvailable, false, "web.fetchAvailable must be false after reopen");
+	assert.equal(capsAfterOff.web.searchAvailable, false, "web.searchAvailable must be false after reopen");
+	await page3.locator(".sidebar-footer button").first().click();
+	await page3.getByRole("tab", { name: "工具与技能" }).click();
+	const webSecFinal = page3.getByTestId("web-settings-section");
+	await webSecFinal.waitFor({ state: "visible", timeout: 8000 });
+	assert.equal((await webSecFinal.locator(".cap-badges .pill").first().textContent())?.trim(), "已关闭", "Reopened modal DOM must show 已关闭");
+	await page3.screenshot({ path: path.join(SHOT_DIR, "07-web-disabled-after-reopen.png") });
+
+	assert.equal(stats.mockProtocolErrors.length, 0, `Mock protocol errors: ${stats.mockProtocolErrors.join("; ")}`);
+	assert.ok(stats.sessionReadChecks.length >= 4, `Expected >=4 verified session_read checks, got ${stats.sessionReadChecks.length}`);
+	for (const reply of stats.waitingApprovalReplies) {
+		assert.ok(!reply.includes("已核对") && !reply.includes("交付"), `Invalid waiting_approval reply: ${reply}`);
+	}
+
 	console.log("ELECTRON_FULL_CAPABILITIES_E2E_OK", JSON.stringify({
 		shotsDir: SHOT_DIR,
 		skillsCount: capsReloaded.skills.length,
@@ -494,6 +677,10 @@ try {
 		approveMarkerExists: fs.existsSync(approveMarker),
 		cancelMarkerExists: fs.existsSync(cancelMarker),
 		topLevelWorkersCount: afterComp.workers.length,
+		sessionReadChecks: stats.sessionReadChecks.length,
+		waitingApprovalReplies: stats.waitingApprovalReplies.length,
+		webDisabledAfterReopen: capsAfterOff.web.enabled,
+		mockProtocolErrors: stats.mockProtocolErrors.length,
 	}));
 } finally {
 	await app?.close().catch(() => {});
