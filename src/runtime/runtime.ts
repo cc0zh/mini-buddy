@@ -1907,6 +1907,7 @@ export class Runtime {
 					redactor: this.redactor,
 					now: this.now,
 					onUpdated: (plan) => {
+						ctx.progress.markPlanUpdated();
 						this.emit(
 							ctx.sessionId,
 							"plan.updated",
@@ -2496,8 +2497,31 @@ export class Runtime {
 				);
 				return { block: true, reason: gate.reason, terminate: true };
 			}
-			// Bounded progress guard: block repeated identical failing/unchanged calls BEFORE executing.
-			const progressBlock = ctx.progress.checkBeforeToolCall(toolCtx.toolCall.name, toolCtx.args);
+			// Defer tool_calls_used increment for approval requests until actually approved & executed.
+			if (approvalTools.has(toolCtx.toolCall.name)) {
+				return undefined;
+			}
+			// Hard execution budget limits ALWAYS take precedence over heuristic progress-guard blocks!
+			if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
+				ctx.limitHit = {
+					kind: "max_tool_calls",
+					limit: ctx.maxToolCalls,
+					used: ctx.toolCallsUsed,
+					hadQueuedMessages: agent.hasQueuedMessages(),
+				};
+				return {
+					block: true,
+					reason: `Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`,
+					terminate: true,
+				};
+			}
+			// Bounded progress guard: block repeated identical failing NON-SAFE calls before execution;
+			// safe read-only calls observe their 3rd attempt so externally created files are still visible.
+			const progressBlock = ctx.progress.checkBeforeToolCall(
+				toolCtx.toolCall.name,
+				toolCtx.args,
+				ctx.replayByToolName.get(toolCtx.toolCall.name) ?? "never",
+			);
 			if (progressBlock) {
 				this.store.appendMessage(
 					ctx.sessionId,
@@ -2528,23 +2552,6 @@ export class Runtime {
 					...(ctx.progress.shouldStopNoProgress() ? { terminate: true } : {}),
 				};
 			}
-			// Defer tool_calls_used increment for approval requests until actually approved & executed.
-			if (approvalTools.has(toolCtx.toolCall.name)) {
-				return undefined;
-			}
-			if (ctx.toolCallsUsed >= ctx.maxToolCalls) {
-				ctx.limitHit = {
-					kind: "max_tool_calls",
-					limit: ctx.maxToolCalls,
-					used: ctx.toolCallsUsed,
-					hadQueuedMessages: agent.hasQueuedMessages(),
-				};
-				return {
-					block: true,
-					reason: `Execution limit reached: maximum tool calls (${ctx.maxToolCalls}) exceeded.`,
-					terminate: true,
-				};
-			}
 			const origRes = await origBeforeToolCall?.(toolCtx, signal);
 			if (!origRes?.block) {
 				this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "tool_calls_used");
@@ -2553,32 +2560,32 @@ export class Runtime {
 			return origRes;
 		};
 
-		// Wrap finishTurn: suspend cleanly, halt runaway truncation / no-progress loops, detect ABAB cycles,
-		// allow one bounded recovery for empty post-tool user replies, and enforce authoritative turnsUsed.
+		// Wrap finishTurn: suspend cleanly, enforce hard limits BEFORE heuristic stops, detect ABAB cycles,
+		// allow one bounded recovery for empty post-tool user replies, and halt runaway truncation / no-progress loops.
 		const origFinishTurn = agent.finishTurn;
 		agent.finishTurn = async (turn, signal) => {
 			if (ctx.suspend) return { action: "end" };
-			if (ctx.progress.shouldStopTruncated()) return { action: "end" };
-			if (ctx.progress.shouldStopNoProgress()) return { action: "end" };
-			if (turn.toolResults.length > 0 && turn.message.stopReason !== "length") {
-				const ababWarning = ctx.progress.observeCompletedTurnBatch(
-					extractToolCalls(turn.message),
-					turn.toolResults,
-				);
-				if (ababWarning) {
-					this.emit(ctx.sessionId, "progress.warning", { reason: "abab_cycle", message: ababWarning }, ctx.runId);
-				}
-			}
-			const res = await origFinishTurn?.(turn, signal);
-			if (res?.action === "end") return res;
 			const turnCalls = extractToolCalls(turn.message);
 			const needsAnotherTurn = turn.toolResults.length > 0 || agent.hasQueuedMessages();
+			if (ctx.limitHit) {
+				return { action: "end" };
+			}
 			if (ctx.turnsUsed >= ctx.maxTurns && needsAnotherTurn) {
 				const hadQueuedMessages = agent.hasQueuedMessages();
 				if (hadQueuedMessages) agent.clearAllQueues();
 				ctx.limitHit = { kind: "max_turns", limit: ctx.maxTurns, used: ctx.turnsUsed, hadQueuedMessages };
 				return { action: "end" };
 			}
+			if (ctx.progress.shouldStopTruncated()) return { action: "end" };
+			if (ctx.progress.shouldStopNoProgress()) return { action: "end" };
+			if (turn.toolResults.length > 0 && turn.message.stopReason !== "length") {
+				const ababWarning = ctx.progress.observeCompletedTurnBatch(turnCalls, turn.toolResults);
+				if (ababWarning) {
+					this.emit(ctx.sessionId, "progress.warning", { reason: "abab_cycle", message: ababWarning }, ctx.runId);
+				}
+			}
+			const res = await origFinishTurn?.(turn, signal);
+			if (res?.action === "end") return res;
 			if (
 				!needsAnotherTurn &&
 				ctx.progress.tryScheduleEmptyPostToolRetry({

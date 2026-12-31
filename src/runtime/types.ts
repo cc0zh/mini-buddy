@@ -127,7 +127,7 @@ export interface RunExecutionFacts {
 }
 
 export interface ProgressPolicy {
-	/** Identical failing calls allowed before blocking repeats (default: 2). */
+	/** Identical failing calls before stopping (safe) or pre-blocking before the final attempt (non-safe). Default: 3. */
 	maxRepeatedErrors?: number;
 	/** Identical unchanged successful results observed before stopping cleanly (default: 3; never pre-blocks mutable reads). */
 	maxRepeatedNoNewInfo?: number;

@@ -484,7 +484,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 			label: "probe_api",
 			description: "probe_api",
 			parameters: obj({ target: str() }),
-			replay: "safe" as const,
+			replay: "never" as const,
 			execute: async (_id: string, p: { target: string }) => {
 				probeCalls++;
 				if (p.target === "bad") {
@@ -1519,5 +1519,269 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(r2?.executionFacts?.stopCause).toBe("empty_response");
 		expect(r2?.turnsUsed).toBe(2);
 		expect(sCap.requests).toHaveLength(2);
+	});
+
+	it("preserves hard max_tool_calls limit over progress guard (both 2x identical ok and 2x identical fail)", async () => {
+		const dir = makeTempDir("mb-al-limprio-");
+		let okExecs = 0;
+		let failExecs = 0;
+		const readOk = {
+			name: "read_ok",
+			label: "read_ok",
+			description: "ok",
+			parameters: obj({ p: str() }),
+			replay: "safe" as const,
+			execute: async () => {
+				okExecs++;
+				return { content: [{ type: "text" as const, text: "SAME" }], details: {} };
+			},
+		};
+		const mutFail = {
+			name: "mut_fail",
+			label: "mut_fail",
+			description: "fail",
+			parameters: obj({ p: str() }),
+			replay: "never" as const,
+			execute: async () => {
+				failExecs++;
+				return {
+					content: [{ type: "text" as const, text: "FAIL" }],
+					details: { code: "PERM" },
+					isError: true,
+				};
+			},
+		};
+
+		let iOk = 0;
+		const sOk = makeCapturingStream(() =>
+			asstMsg([{ type: "toolCall", id: `ok_${iOk++}`, name: "read_ok", arguments: { p: "x" } }]),
+		);
+		const rtOk = openRuntime({
+			dbPath: path.join(dir, "lo.db"),
+			defaultModel: fakeModel(),
+			streamFn: sOk.streamFn,
+		}).runtime;
+		onTestFinished(() => rtOk.close());
+		const so = rtOk.createSession({ id: "so", tools: [readOk], limits: { maxTurns: 8, maxToolCalls: 2 } });
+		const ro = await rtOk.waitForRun(so.id, rtOk.submit(so.id, "read thrice").runId);
+		expect(okExecs).toBe(2);
+		expect(ro?.status).toBe("failed");
+		expect(ro?.limitKind).toBe("max_tool_calls");
+		expect(ro?.limitUsed).toBe(2);
+		expect(ro?.limitMax).toBe(2);
+		expect(rtOk.listEvents(so.id, ro?.id).some((e) => e.type === "run.limit_reached")).toBe(true);
+		expect(rtOk.listEvents(so.id, ro?.id).some((e) => e.type === "progress.stopped")).toBe(false);
+
+		let iFail = 0;
+		const sFail = makeCapturingStream(() =>
+			asstMsg([{ type: "toolCall", id: `fl_${iFail++}`, name: "mut_fail", arguments: { p: "y" } }]),
+		);
+		const rtFail = openRuntime({
+			dbPath: path.join(dir, "lf.db"),
+			defaultModel: fakeModel(),
+			streamFn: sFail.streamFn,
+		}).runtime;
+		onTestFinished(() => rtFail.close());
+		const sf = rtFail.createSession({ id: "sf", tools: [mutFail], limits: { maxTurns: 8, maxToolCalls: 2 } });
+		const rf = await rtFail.waitForRun(sf.id, rtFail.submit(sf.id, "fail thrice").runId);
+		expect(failExecs).toBe(2);
+		expect(rf?.status).toBe("failed");
+		expect(rf?.limitKind).toBe("max_tool_calls");
+		expect(rf?.limitUsed).toBe(2);
+		expect(rf?.limitMax).toBe(2);
+		expect(rtFail.listEvents(sf.id, rf?.id).some((e) => e.type === "run.limit_reached")).toBe(true);
+	});
+
+	it("allows 3rd read after 2x NOT_FOUND when file is created externally, preserves same-batch failure gaps, and avoids hard-forcing partial on stale pre-steer plan", async () => {
+		const dir = makeTempDir("mb-al-inc-");
+		const lateFile = path.join(dir, "late.md");
+		const presentFile = path.join(dir, "present.md");
+		fs.writeFileSync(presentFile, "PRESENT_OK\n", "utf8");
+
+		const readReal = {
+			name: "read_real",
+			label: "read_real",
+			description: "read real file",
+			parameters: obj({ path: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { path: string }) => {
+				if (!fs.existsSync(p.path)) {
+					return {
+						content: [{ type: "text" as const, text: "ENOENT" }],
+						details: { code: "NOT_FOUND" },
+						isError: true,
+					};
+				}
+				return { content: [{ type: "text" as const, text: fs.readFileSync(p.path, "utf8") }], details: {} };
+			},
+		};
+
+		// 1. 2x NOT_FOUND -> file created externally -> 3rd read succeeds and clears gap!
+		let sLateIdx = 0;
+		const sLate = makeCapturingStream(() => {
+			const i = sLateIdx++;
+			if (i === 2) {
+				fs.writeFileSync(lateFile, "CREATED_ON_TIME\n", "utf8");
+			}
+			if (i <= 2) {
+				return asstMsg([{ type: "toolCall", id: `lt_${i}`, name: "read_real", arguments: { path: lateFile } }]);
+			}
+			return asstMsg([{ type: "text", text: "Found CREATED_ON_TIME." }], "stop");
+		});
+		const rtLate = openRuntime({
+			dbPath: path.join(dir, "late.db"),
+			defaultModel: fakeModel(),
+			streamFn: sLate.streamFn,
+		}).runtime;
+		onTestFinished(() => rtLate.close());
+		const sl = rtLate.createSession({ id: "sl", tools: [readReal], limits: { maxTurns: 8, maxToolCalls: 8 } });
+		const rl = await rtLate.waitForRun(sl.id, rtLate.submit(sl.id, "wait for late.md").runId);
+		expect(rl?.status).toBe("completed");
+		expect(rl?.outcome).toBe("ready_for_review");
+		expect(rl?.executionFacts?.unresolvedFailedTools).toEqual([]);
+		expect(sLate.requests[3].serialized).toContain("CREATED_ON_TIME");
+
+		// 2. Same-batch parallel [missing, present] keeps missing unresolved even though present succeeded in same batch!
+		let sBatchIdx = 0;
+		const missingBatch = path.join(dir, "absent.md");
+		const sBatch = makeCapturingStream(() => {
+			const i = sBatchIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{ type: "toolCall", id: "sb_m", name: "read_real", arguments: { path: missingBatch } },
+					{ type: "toolCall", id: "sb_p", name: "read_real", arguments: { path: presentFile } },
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Read present; absent missing." }], "stop");
+		});
+		const rtBatch = openRuntime({
+			dbPath: path.join(dir, "batch.db"),
+			defaultModel: fakeModel(),
+			streamFn: sBatch.streamFn,
+		}).runtime;
+		onTestFinished(() => rtBatch.close());
+		const sb = rtBatch.createSession({ id: "sb", tools: [readReal] });
+		const rb = await rtBatch.waitForRun(sb.id, rtBatch.submit(sb.id, "read both").runId);
+		expect(rb?.status).toBe("completed");
+		expect(rb?.outcome).toBe("partial");
+		expect(rb?.executionFacts?.deliverable).toBe(false);
+		expect(rb?.executionFacts?.unresolvedFailedTools).toHaveLength(1);
+		expect(rb?.executionFacts?.unresolvedFailedTools[0]).toContain("absent.md");
+
+		// 3. Stale 2-step plan after user steer drops step 2 without calling plan_update again -> ready_for_review + stale-plan note!
+		let rtStale: any;
+		let runStaleId = "";
+		let steeredStale = false;
+		let stIdx = 0;
+		const sStale = makeCapturingStream(() => {
+			const i = stIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "sp_1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Do step 1 and step 2",
+							steps: [
+								{ id: "s1", title: "Read present.md", status: "done" },
+								{ id: "s2", title: "Extra optional step", status: "pending" },
+							],
+						},
+					},
+				]);
+			}
+			if (i === 1) {
+				if (!steeredStale) {
+					steeredStale = true;
+					rtStale.steer("s_stale", "Drop step 2; finish with present.md only.", runStaleId);
+				}
+				return asstMsg([{ type: "toolCall", id: "sr_1", name: "read_real", arguments: { path: presentFile } }]);
+			}
+			return asstMsg([{ type: "text", text: "Delivered present.md per updated steer." }], "stop");
+		});
+		rtStale = openRuntime({
+			dbPath: path.join(dir, "stale.db"),
+			defaultModel: fakeModel(),
+			streamFn: sStale.streamFn,
+		}).runtime;
+		onTestFinished(() => rtStale.close());
+		const ss = rtStale.createSession({ id: "s_stale", role: "worker", tools: [readReal] });
+		const subS = rtStale.submit(ss.id, "do both");
+		runStaleId = subS.runId;
+		const rs = await rtStale.waitForRun(ss.id, subS.runId);
+		expect(rs?.status).toBe("completed");
+		expect(rs?.outcome).toBe("ready_for_review");
+		expect(rs?.executionFacts?.planRemainingSteps).toBe(1);
+		expect(rs?.executionFacts?.openGaps.some((g: string) => g.includes("predates latest user steer"))).toBe(true);
+
+		// 3b. Negative control: stale plan + ACTUAL unresolved tool failure STILL stays partial / not deliverable!
+		let rtStaleErr: any;
+		let runStaleErrId = "";
+		let steeredStaleErr = false;
+		let steIdx = 0;
+		const sStaleErr = makeCapturingStream(() => {
+			const i = steIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "spe_1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Read absent.md",
+							steps: [{ id: "s1", title: "Read absent.md", status: "pending" }],
+						},
+					},
+				]);
+			}
+			if (i === 1) {
+				if (!steeredStaleErr) {
+					steeredStaleErr = true;
+					rtStaleErr.steer("s_stale_err", "Proceed anyway with summary.", runStaleErrId);
+				}
+				return asstMsg([{ type: "toolCall", id: "sre_1", name: "read_real", arguments: { path: missingBatch } }]);
+			}
+			return asstMsg([{ type: "text", text: "absent.md failed." }], "stop");
+		});
+		rtStaleErr = openRuntime({
+			dbPath: path.join(dir, "stale-err.db"),
+			defaultModel: fakeModel(),
+			streamFn: sStaleErr.streamFn,
+		}).runtime;
+		onTestFinished(() => rtStaleErr.close());
+		const sse = rtStaleErr.createSession({ id: "s_stale_err", role: "worker", tools: [readReal] });
+		const subSE = rtStaleErr.submit(sse.id, "read absent.md");
+		runStaleErrId = subSE.runId;
+		const rse = await rtStaleErr.waitForRun(sse.id, subSE.runId);
+		expect(rse?.status).toBe("completed");
+		expect(rse?.outcome).toBe("partial");
+		expect(rse?.executionFacts?.deliverable).toBe(false);
+
+		// 4. Role & inputKind empty-reply matrix: plain user, worker, and secretary internal notice
+		const emptyStream = makeCapturingStream(() => asstMsg([{ type: "text", text: "" }], "stop"));
+		const rtRole = openRuntime({
+			dbPath: path.join(dir, "roles.db"),
+			defaultModel: fakeModel(),
+			streamFn: emptyStream.streamFn,
+		}).runtime;
+		onTestFinished(() => rtRole.close());
+		const sUser = rtRole.createSession({ id: "s_u" });
+		const sWrk = rtRole.createSession({ id: "s_w", role: "worker" });
+		const sSec = rtRole.createSession({ id: "s_sec", role: "secretary" });
+
+		const rUser = await rtRole.waitForRun(sUser.id, rtRole.submit(sUser.id, "hi", { inputKind: "user" }).runId);
+		const rWrk = await rtRole.waitForRun(sWrk.id, rtRole.submit(sWrk.id, "task", { inputKind: "user" }).runId);
+		const rSecNotice = await rtRole.waitForRun(
+			sSec.id,
+			rtRole.submit(sSec.id, "[SYSTEM_EVENT]", { inputKind: "notice" }).runId,
+		);
+		expect(rUser?.status).toBe("failed");
+		expect(rUser?.executionFacts?.stopCause).toBe("empty_response");
+		expect(rWrk?.status).toBe("failed");
+		expect(rWrk?.executionFacts?.stopCause).toBe("empty_response");
+		expect(rSecNotice?.status).toBe("completed");
+		expect(rSecNotice?.outcome).toBe("notice_completed");
+		expect(rSecNotice?.executionFacts?.deliverable).toBe(true);
 	});
 });

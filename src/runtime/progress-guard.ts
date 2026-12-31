@@ -14,7 +14,7 @@ import type {
 	ToolExecutionRecord,
 } from "./types.ts";
 
-export const DEFAULT_MAX_REPEATED_ERRORS = 2; // Allow 2 identical failing attempts (warn on 2nd), block 3rd identical attempt
+export const DEFAULT_MAX_REPEATED_ERRORS = 3; // Safe calls: observe 3rd identical failure (warn on 2nd, stop after 3rd) so externally created files recover; non-safe calls pre-block before 3rd attempt
 export const DEFAULT_MAX_REPEATED_NO_NEW_INFO = 3; // Observe up to 3 identical unchanged results (warn on 2nd, stop after 3rd) — never pre-block a mutable read!
 export const DEFAULT_MAX_CONSECUTIVE_BLOCKED = 2; // Stop cleanly if model hammers blocked repeats without changing approach
 export const DEFAULT_MAX_TRUNCATED_TOOL_TURNS = 1; // Allow 1 bounded recovery turn after a truncated tool-call message
@@ -161,6 +161,7 @@ export class RunProgressGuard {
 	private lowBudgetWarnedTurns = false;
 	private lowBudgetWarnedTools = false;
 	private emptyPostToolRetried = false;
+	private steerSinceLastPlanUpdate = false;
 	private recentTurnBatchKeys: string[] = [];
 	private activeAbabEpisode?: string;
 	private pendingFeedback: string[] = [];
@@ -235,8 +236,14 @@ export class RunProgressGuard {
 	onExternalProgress(reason: "user_steer" | "user_input" | "approval" | "mutation"): void {
 		this.resetRepeatStreaks();
 		if (reason === "user_steer") {
+			this.steerSinceLastPlanUpdate = true;
 			this.needsPlanViewReason = "user_steer";
 		}
+	}
+
+	/** Mark that the agent refreshed its working plan in the current context (clears pre-steer staleness). */
+	markPlanUpdated(): void {
+		this.steerSinceLastPlanUpdate = false;
 	}
 
 	/** Mark that the working plan should be re-shown (e.g. after context compaction). */
@@ -257,18 +264,26 @@ export class RunProgressGuard {
 	}
 
 	/**
-	 * Block ONLY repeated identical FAILING calls before execution.
-	 * Unchanged non-error reads are observed AFTER execution instead of pre-blocked so
-	 * mutable files or external states updated right after two identical reads are still visible.
+	 * Block repeated identical FAILING calls before execution ONLY for non-safe tools
+	 * (`replayPolicy !== "safe"`). Pure read-only / idempotent `safe` calls are allowed
+	 * to execute their 3rd attempt so an externally created file or cleared transient error
+	 * is observed immediately; if it fails identically a 3rd time, `recordToolResult` stops
+	 * the run cleanly as `no_progress`.
 	 */
-	checkBeforeToolCall(toolName: string, args: unknown): ProgressDecisionBlock | undefined {
+	checkBeforeToolCall(
+		toolName: string,
+		args: unknown,
+		replayPolicy: ReplayPolicy = "never",
+	): ProgressDecisionBlock | undefined {
 		if (toolName === ASK_USER_TOOL_NAME) return undefined;
+		if (replayPolicy === "safe") return undefined;
 		const argsHash = sha256Hex(canonicalJson(args));
 		const key = `${toolName}:${argsHash}`;
 		const stat = this.callStats.get(key);
 		if (!stat) return undefined;
 
-		if (stat.errorCount >= this.policy.maxRepeatedErrors) {
+		const blockThreshold = Math.max(1, this.policy.maxRepeatedErrors - 1);
+		if (stat.errorCount >= blockThreshold) {
 			this.consecutiveBlockedByGuard++;
 			this.progressInterventions++;
 			const preview = stat.lastErrorPreview ? ` Last error: ${stat.lastErrorPreview}` : "";
@@ -394,8 +409,21 @@ export class RunProgressGuard {
 
 			if (!opts?.silent && prev.errorCount >= this.policy.maxRepeatedErrors) {
 				this.progressInterventions++;
+				this.forceStopNoProgress = true;
 				const preview = prev.lastErrorPreview ? ` (${prev.lastErrorPreview})` : "";
-				const msg = `Call "${toolName}" failed identically ${prev.errorCount} times with the same arguments${preview}. Repeating it again will be blocked. Adjust parameters, use another approach, ask the user, or return partial facts with blockers.`;
+				const msg = `Call "${toolName}" failed identically ${prev.errorCount} times with the same arguments${preview}. Stopping to avoid wasted turns.`;
+				this.addFeedback(msg);
+				return { kind: "warning", message: msg };
+			}
+			const warnThreshold = Math.max(2, this.policy.maxRepeatedErrors - 1);
+			if (!opts?.silent && prev.errorCount === warnThreshold) {
+				this.progressInterventions++;
+				const preview = prev.lastErrorPreview ? ` (${prev.lastErrorPreview})` : "";
+				const nextAction =
+					replayPolicy === "safe"
+						? "If it fails identically on the next check, execution will stop."
+						: "Repeating it again will be blocked.";
+				const msg = `Call "${toolName}" failed identically ${prev.errorCount} times with the same arguments${preview}. ${nextAction} Adjust parameters, use another approach, ask the user, or return partial facts with blockers.`;
 				this.addFeedback(msg);
 				return { kind: "warning", message: msg };
 			}
@@ -606,8 +634,13 @@ export class RunProgressGuard {
 		if (params.stopCause === "no_progress" && openGaps.length === 0) {
 			openGaps.push("Stopped early due to repeated identical calls without new information.");
 		}
+		const planIsStale = this.steerSinceLastPlanUpdate && Boolean(params.plan);
 		if (planSummary.remainingTitles.length > 0) {
-			openGaps.push(`Remaining plan step(s): ${planSummary.remainingTitles.join("; ")}`);
+			openGaps.push(
+				planIsStale
+					? `Plan snapshot predates latest user steer; verify remaining step(s): ${planSummary.remainingTitles.join("; ")}`
+					: `Remaining plan step(s): ${planSummary.remainingTitles.join("; ")}`,
+			);
 		}
 
 		let outcome: RunOutcome;
@@ -655,12 +688,11 @@ export class RunProgressGuard {
 								: hasCompletedWork
 									? "partial"
 									: "failed";
-					} else if (planSummary.blockedSteps > 0 && planSummary.doneSteps === 0) {
+					} else if (!planIsStale && planSummary.blockedSteps > 0 && planSummary.doneSteps === 0) {
 						outcome = "blocked";
 					} else if (
 						unresolvedFailedTools.length > 0 ||
-						planSummary.remainingSteps > 0 ||
-						planSummary.openGaps.length > 0
+						(!planIsStale && (planSummary.remainingSteps > 0 || planSummary.openGaps.length > 0))
 					) {
 						outcome = "partial";
 					} else {
