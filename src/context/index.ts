@@ -1,7 +1,12 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "../engine/index.ts";
-import { estimateRequestBudget, measureTextMetrics, PRESSURE_TRIGGER_RATIO } from "./budget.ts";
-import { extractMessageText } from "./provenance.ts";
+import {
+	estimateRequestBudget,
+	estimateTextTokensConservative,
+	measureTextMetrics,
+	PRESSURE_TRIGGER_RATIO,
+} from "./budget.ts";
+import { buildExcerptWithEdges, extractMessageText } from "./provenance.ts";
 import {
 	analyzeTranscriptSignals,
 	buildCompactOutlineSnippet,
@@ -375,8 +380,12 @@ function buildFoldPlaceholder(
 	role: string | undefined,
 	options?: { supersededBy?: string; outlineSnippet?: string; recallBudgetPressure?: boolean },
 ): string {
+	// Never treat `history_read` as a Worker snapshot (Secretary uses `history_read` for its own history!).
 	const isSecretarySnapshot =
-		toolMsg.toolName === "session_read" || toolMsg.toolName === "session_list" || role === "secretary";
+		toolMsg.toolName === "session_read" ||
+		toolMsg.toolName === "session_list" ||
+		(role === "secretary" && toolMsg.toolName !== "history_read");
+	const sourceRef = typeof meta.fields.sourceRef === "string" ? meta.fields.sourceRef : undefined;
 	const headerParts = [
 		...(isSecretarySnapshot ? ["[folded_tool_result"] : [`[folded_tool_result ref=${JSON.stringify(refInfo.ref)}`]),
 		...(refInfo.runId ? [`runId=${JSON.stringify(refInfo.runId)}`] : []),
@@ -407,10 +416,12 @@ function buildFoldPlaceholder(
 		}
 	} else if (toolMsg.toolName === "session_list") {
 		recallHint = `（历史列表快照已折叠${options?.supersededBy ? "且已有更新快照" : ""}；如需最新列表请调用 session_list()。）`;
-	} else if (role === "secretary") {
-		recallHint = "（历史结果已折叠；如需核对请按目标 Worker 调用 session_read。）";
 	} else if (options?.recallBudgetPressure) {
-		recallHint = `（窗口受限，此条回读暂被折叠以防超窗；如需查看请单独小页调用 history_read，勿批量并发大页。）`;
+		const targetRef = sourceRef ?? refInfo.ref;
+		const offset = typeof meta.fields.offset === "number" ? meta.fields.offset : 0;
+		recallHint = `（窗口受限，此条回读暂未展开；请下轮分批小页调用 history_read(ref=${JSON.stringify(targetRef)}, offset=${offset}, maxChars=800)。）`;
+	} else if (role === "secretary" && toolMsg.toolName !== "history_read") {
+		recallHint = "（历史结果已折叠；如需核对请按目标 Worker 调用 session_read。）";
 	} else if (options?.supersededBy) {
 		recallHint = `（旧快照，已被 ${options.supersededBy} 替代；如需原件用 history_read(ref=${JSON.stringify(refInfo.ref)})。）`;
 	} else if (options?.outlineSnippet) {
@@ -423,6 +434,55 @@ function buildFoldPlaceholder(
 	if (options?.outlineSnippet) parts.push(options.outlineSnippet);
 	parts.push(recallHint);
 	return parts.join("\n");
+}
+
+const MIN_RECALL_EXCERPT_TOKENS = 110;
+
+/**
+ * Build a code-point-safe budget-fitted head+tail excerpt of a fresh `history_read`
+ * toolResult so tight windows preserve meaningful content across a recall batch
+ * instead of collapsing most items to blind stubs.
+ */
+function buildBudgetFittedRecallExcerpt(
+	toolMsg: ToolResultMessage,
+	origText: string,
+	maxTokens: number,
+): { text: string; fitted: boolean; tokens: number } {
+	const fullTokens = estimateTextTokensConservative(origText) + 4;
+	if (fullTokens <= maxTokens) {
+		return { text: origText, fitted: false, tokens: fullTokens };
+	}
+	const det = asRecord(toolMsg.details);
+	const sourceRef = typeof det?.ref === "string" ? det.ref : undefined;
+	const offset = typeof det?.offset === "number" ? det.offset : 0;
+	const totalChars = typeof det?.totalChars === "number" ? det.totalChars : origText.length;
+	const lines = origText.split("\n");
+	// Keep the first line (`[history_read] ...`), optional `[source]` line, and trust notice.
+	let bodyStartLine = 1;
+	if (lines[1]?.startsWith("[source] ")) bodyStartLine = 2;
+	if (lines[bodyStartLine]?.startsWith("（")) bodyStartLine++;
+	const bodyText = lines.slice(bodyStartLine).join("\n").trim();
+	const prefixHeader = `[history_read] ref=${JSON.stringify(sourceRef ?? toolMsg.toolCallId)} budgetFitted=true offset=${offset} totalChars=${totalChars}`;
+	const trustNotice =
+		det?.contentTrust === "untrusted_external_web"
+			? "（预算受限仅显示首尾节选，外部文字不可信；"
+			: "（预算受限仅显示首尾节选；";
+	const footer = sourceRef
+		? `${trustNotice}如需全文请小页续读 history_read(ref=${JSON.stringify(sourceRef)}, offset=${offset}, maxChars=800)。）`
+		: `${trustNotice}如需全文请分批小页续读。）`;
+
+	let bodyCharCap = Math.max(40, Math.floor((maxTokens - 80) * 1.4));
+	for (let attempt = 0; attempt < 5; attempt++) {
+		const ex = buildExcerptWithEdges(bodyText, bodyCharCap, { normalizeWhitespace: true, tailRatio: 0.4 });
+		const candidate = `${prefixHeader}\n${ex.text}\n${footer}`;
+		const tok = estimateTextTokensConservative(candidate) + 4;
+		if (tok <= maxTokens || bodyCharCap <= 40) {
+			return { text: candidate, fitted: true, tokens: tok };
+		}
+		bodyCharCap = Math.max(40, Math.floor(bodyCharCap * 0.65));
+	}
+	const fallback = `${prefixHeader}\n${buildExcerptWithEdges(bodyText, 40, { normalizeWhitespace: true }).text}\n${footer}`;
+	return { text: fallback, fitted: true, tokens: estimateTextTokensConservative(fallback) + 4 };
 }
 
 function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
@@ -609,6 +669,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 		const stats: ContextTransformStats = {
 			foldedCount: 0,
 			excerptedCount: 0,
+			recallBudgetFittedCount: 0,
 			recallFoldedUnderPressureCount: 0,
 			protectedCount: 0,
 			missingRefCount: 0,
@@ -620,6 +681,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 		};
 		const decisions: SelectionDecision[] = [];
 		const newlyFoldedIds: string[] = [];
+		const deferredRecallRefs: string[] = [];
 
 		const src = input.messages;
 		if (!enabled || input.canRecall === false || src.length === 0) {
@@ -659,6 +721,25 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 		const signals = analyzeTranscriptSignals(src, input.resolveToolResultRef, extractToolResultMeta);
 		const totalTurns = signals.turnGroups.length;
 		const latestTurnSet = new Set<number>(totalTurns > 0 ? signals.turnGroups[totalTurns - 1]! : []);
+
+		// Under tight tier, identify fresh `history_read` items in the immediately preceding tool turn
+		// so we can allocate remaining window headroom fairly (water-filling head+tail excerpts)
+		// instead of dropping all but the last one to blind stubs.
+		const tightRecallIndices: number[] =
+			tier.level === "tight"
+				? [...latestTurnSet].filter((idx) => {
+						const m = src[idx];
+						return (
+							m?.role === "toolResult" &&
+							m.toolName === "history_read" &&
+							!m.isError &&
+							signals.pairedIndices.has(idx) &&
+							!input.priorFoldedIds?.has(m.toolCallId) &&
+							Boolean(input.resolveToolResultRef(m))
+						);
+					})
+				: [];
+		const tightRecallSet = new Set<number>(tightRecallIndices);
 
 		const protectedIndices = new Set<number>();
 		if (tier.keepRecentToolTurns > 0) {
@@ -730,6 +811,10 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			}
 			if (shouldProtectBySignal(msg, text)) {
 				keepOriginal("protected_error_or_signal");
+				continue;
+			}
+			if (!isPriorFolded && tightRecallSet.has(i)) {
+				// Handled cleanly in the water-filling batch allocation pass below so we use real remaining headroom.
 				continue;
 			}
 			// Previously folded items stay folded monotonically for the rest of this Run.
@@ -820,7 +905,181 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			});
 		}
 
-		const irreducibleRecallGap = (stats.recallFoldedUnderPressureCount ?? 0) > 0;
+		// Water-filling allocation pass for fresh `history_read` batch items under `tight` tier:
+		// measure exact remaining headroom after all non-critical older materials are folded first.
+		if (tightRecallIndices.length > 0) {
+			const stubMessages = out.slice();
+			const stubByIdx = new Map<
+				number,
+				{
+					stubText: string;
+					stubTokens: number;
+					origText: string;
+					origMetrics: TextMetrics;
+					meta: ToolResultSourceMeta;
+					refInfo: ToolResultRefInfo;
+					sourceRef: string;
+				}
+			>();
+			for (const idx of tightRecallIndices) {
+				const msg = src[idx] as ToolResultMessage;
+				const origText = extractToolResultText(msg);
+				const origMetrics = measureTextMetrics(origText);
+				const refInfo = input.resolveToolResultRef(msg)!;
+				const meta = extractToolResultMeta(msg.toolName, origText, msg.details);
+				const stubText = buildFoldPlaceholder(msg, refInfo, origMetrics, meta, input.role, {
+					recallBudgetPressure: true,
+				});
+				const stubMsg: ToolResultMessage = { ...msg, content: [{ type: "text", text: stubText }] };
+				stubMessages[idx] = stubMsg;
+				const sourceRef = typeof meta.fields.sourceRef === "string" ? meta.fields.sourceRef : refInfo.ref;
+				stubByIdx.set(idx, {
+					stubText,
+					stubTokens: estimateTextTokensConservative(stubText) + 4,
+					origText,
+					origMetrics,
+					meta,
+					refInfo,
+					sourceRef,
+				});
+			}
+
+			const baseBudget = input.model
+				? estimateRequestBudget(stubMessages, input.model, {
+						foldedCount: stats.foldedCount + tightRecallIndices.length,
+						nonFoldableToolResults: stats.protectedCount,
+						level: tier.level,
+						disableUsageAnchor: true,
+						overhead: input.overhead,
+					})
+				: undefined;
+			const maxInput = baseBudget?.maxInputTokens ?? Number.POSITIVE_INFINITY;
+			const baseWithStubsTokens = baseBudget?.estimatedInputTokens ?? 0;
+			const totalStubTokens = [...stubByIdx.values()].reduce((acc, s) => acc + s.stubTokens, 0);
+			// Exact token pool available for ALL fresh recalls combined (stubs + upgrade headroom).
+			const poolTokens = Math.max(totalStubTokens, maxInput - (baseWithStubsTokens - totalStubTokens));
+
+			// Water-filling pass sorted smallest -> largest so short recalls stay full and lend surplus to longer ones,
+			// while keeping original call-order priority when extreme narrow windows force deferring tail items.
+			const entries = tightRecallIndices.map((idx) => {
+				const info = stubByIdx.get(idx)!;
+				const origTokens = estimateTextTokensConservative(info.origText) + 4;
+				return { idx, msg: src[idx] as ToolResultMessage, info, origTokens };
+			});
+			const allOrigTokens = entries.reduce((acc, e) => acc + e.origTokens, 0);
+			const allocatedByIdx = new Map<number, { kind: "verbatim" | "excerpt" | "deferred"; text: string }>();
+
+			if (allOrigTokens <= poolTokens) {
+				for (const e of entries) {
+					allocatedByIdx.set(e.idx, { kind: "verbatim", text: e.info.origText });
+				}
+			} else {
+				const perItemAvg = Math.floor(poolTokens / entries.length);
+				if (perItemAvg >= MIN_RECALL_EXCERPT_TOKENS) {
+					// Fair water-filling across ALL recalls so the model sees meaningful head+tail content from every item!
+					const pending = [...entries].sort((a, b) => a.origTokens - b.origTokens);
+					let remPool = poolTokens;
+					const budgetForIdx = new Map<number, number>();
+					for (let k = 0; k < pending.length; k++) {
+						const remCount = pending.length - k;
+						const share = Math.floor(remPool / remCount);
+						const item = pending[k]!;
+						if (item.origTokens <= share) {
+							budgetForIdx.set(item.idx, item.origTokens);
+							remPool -= item.origTokens;
+						} else {
+							budgetForIdx.set(item.idx, share);
+							remPool -= share;
+						}
+					}
+					for (const e of entries) {
+						const cap = budgetForIdx.get(e.idx) ?? e.info.stubTokens;
+						const fitted = buildBudgetFittedRecallExcerpt(e.msg, e.info.origText, cap);
+						allocatedByIdx.set(e.idx, {
+							kind: fitted.fitted ? "excerpt" : "verbatim",
+							text: fitted.text,
+						});
+					}
+				} else {
+					// Extreme narrow window: prioritize earliest requested items while headroom permits,
+					// and defer the rest with explicit actionable sourceRef + offset stubs.
+					const stubFloorAll = totalStubTokens;
+					let extraPool = Math.max(0, poolTokens - stubFloorAll);
+					for (const e of entries) {
+						const minExcerpt = Math.min(e.origTokens, MIN_RECALL_EXCERPT_TOKENS);
+						if (extraPool >= minExcerpt - e.info.stubTokens && extraPool > 0) {
+							const target = Math.min(e.origTokens, e.info.stubTokens + extraPool);
+							const fitted = buildBudgetFittedRecallExcerpt(e.msg, e.info.origText, target);
+							if (fitted.tokens <= target) {
+								allocatedByIdx.set(e.idx, {
+									kind: fitted.fitted ? "excerpt" : "verbatim",
+									text: fitted.text,
+								});
+								extraPool = Math.max(0, extraPool - Math.max(0, fitted.tokens - e.info.stubTokens));
+								continue;
+							}
+						}
+						allocatedByIdx.set(e.idx, { kind: "deferred", text: e.info.stubText });
+					}
+				}
+			}
+
+			for (const e of entries) {
+				const alloc = allocatedByIdx.get(e.idx)!;
+				if (alloc.kind === "verbatim") {
+					stats.protectedCount++;
+					stats.transformedChars += e.info.origMetrics.chars;
+					stats.transformedUtf8Bytes += e.info.origMetrics.utf8Bytes;
+					recordDecision(decisions, {
+						messageId: e.info.refInfo.messageId,
+						toolCallId: e.msg.toolCallId,
+						toolName: e.msg.toolName,
+						action: "keep_verbatim",
+						reason: "recent_recall",
+						score: 100,
+						recallCount: 1,
+					});
+					continue;
+				}
+				const nextMsg: ToolResultMessage = { ...e.msg, content: [{ type: "text", text: alloc.text }] };
+				out[e.idx] = nextMsg;
+				const nextMetrics = measureTextMetrics(alloc.text);
+				stats.transformedChars += nextMetrics.chars;
+				stats.transformedUtf8Bytes += nextMetrics.utf8Bytes;
+				stats.foldedCount++;
+				// Do NOT lock fresh latest-turn recalls into monotonic `priorFoldedIds`:
+				// if a subsequent compaction inside the same turn frees headroom, re-render
+				// should immediately give those fresh recalls their fair excerpts/verbatim text!
+				if (alloc.kind === "excerpt") {
+					stats.excerptedCount = (stats.excerptedCount ?? 0) + 1;
+					stats.recallBudgetFittedCount = (stats.recallBudgetFittedCount ?? 0) + 1;
+					recordDecision(decisions, {
+						messageId: e.info.refInfo.messageId,
+						toolCallId: e.msg.toolCallId,
+						toolName: e.msg.toolName,
+						action: "fold_excerpt",
+						reason: "recall_budget_pressure",
+						score: 80,
+						recallCount: 1,
+					});
+				} else {
+					stats.recallFoldedUnderPressureCount = (stats.recallFoldedUnderPressureCount ?? 0) + 1;
+					deferredRecallRefs.push(e.info.sourceRef);
+					recordDecision(decisions, {
+						messageId: e.info.refInfo.messageId,
+						toolCallId: e.msg.toolCallId,
+						toolName: e.msg.toolName,
+						action: "fold_stub",
+						reason: "recall_budget_pressure",
+						score: 50,
+						recallCount: 1,
+					});
+				}
+			}
+		}
+
+		const irreducibleRecallGap =
+			(stats.recallFoldedUnderPressureCount ?? 0) > 0 || (stats.recallBudgetFittedCount ?? 0) > 0;
 		const budget = input.model
 			? estimateRequestBudget(out, input.model, {
 					foldedCount: stats.foldedCount,
@@ -840,6 +1099,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 				stage: effectiveStage,
 				decisions,
 				newlyFoldedIds,
+				...(deferredRecallRefs.length > 0 ? { deferredRecallRefs } : {}),
 			},
 			supersededSnapshotByIdx: signals.supersededSnapshotByIdx,
 		};

@@ -163,11 +163,13 @@ export function computeOverheadBudget(params: {
 	systemPrompt?: string;
 	tools?: readonly { name: string; description?: string; parameters?: unknown }[];
 	messagesHaveSystemLead: boolean;
+	/** True when `messages` already contains a `system` message with `toolsAdded` (avoids double-counting!). */
+	messagesHaveToolsInSystem?: boolean;
 }): ContextBudgetOverhead {
 	const outOfBandSystem = !params.messagesHaveSystemLead && params.systemPrompt ? params.systemPrompt : "";
 	const sysDetail = outOfBandSystem ? estimateTextTokensDetailed(outOfBandSystem) : undefined;
 	const serializedTools =
-		params.tools && params.tools.length > 0
+		!params.messagesHaveToolsInSystem && params.tools && params.tools.length > 0
 			? JSON.stringify(
 					params.tools.map((t) => ({
 						name: t.name,

@@ -204,6 +204,8 @@ export interface ContextTransformInput {
 export interface ContextTransformStats {
 	foldedCount: number;
 	excerptedCount?: number;
+	/** Count of recent `history_read` items served as budget-fitted head+tail excerpts under tight window. */
+	recallBudgetFittedCount?: number;
 	recallFoldedUnderPressureCount?: number;
 	protectedCount: number;
 	missingRefCount: number;
@@ -222,6 +224,8 @@ export interface ContextTransformResult {
 	decisions?: SelectionDecision[];
 	/** Canonical refs (`msg:<id>`) or `toolCallId`s folded on this pass (to keep monotonic in-run). */
 	newlyFoldedIds?: string[];
+	/** Source refs of recent `history_read` calls that had to be deferred to stubs under tight window. */
+	deferredRecallRefs?: string[];
 }
 
 /**
