@@ -81,6 +81,8 @@ export function App() {
 	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
 	// In-memory per-conversation draft map (never persisted to SQLite/IPC logs/model context).
 	const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+	// In-memory per-decision approval remark drafts keyed by `${rootSessionId}:${sessionId}:${askId}`.
+	const [approvalNotesByKey, setApprovalNotesByKey] = useState<Record<string, string>>({});
 	const [sending, setSending] = useState(false);
 	const [recoveryBusy, setRecoveryBusy] = useState(false);
 	const [bannerError, setBannerError] = useState<string | undefined>();
@@ -198,7 +200,7 @@ export function App() {
 			return;
 		}
 		const hasPending = worker.pendingCount > 0;
-		const isNarrow = window.innerWidth < 1020;
+		const isNarrow = window.innerWidth <= 1080;
 		// Keep narrow-screen overlay panel closed when a pending decision needs immediate visibility/action in the feed.
 		if (hasPending && isNarrow) {
 			setSelectedWorkerId(null);
@@ -224,6 +226,70 @@ export function App() {
 			window.setTimeout(() => el.classList.remove("card-focus-pulse"), 1400);
 		});
 	}, [navNonce, snapshot, activeView]);
+
+	// Prune stale in-memory approval remark drafts ONLY for the active root session (or zero-pending conversations)
+	// so switching conversations never discards another conversation's unsubmitted remark.
+	useEffect(() => {
+		if (!snapshot) return;
+		const rootId = snapshot.activeSessionId;
+		const liveKeys = new Set<string>();
+		for (const item of snapshot.chat) {
+			if (item.kind === "decision" && item.decisionKind === "approval") {
+				liveKeys.add(`${rootId}:${item.sessionId}:${item.askId}`);
+			}
+		}
+		const convPendingById = new Map(snapshot.conversations.map((c) => [c.sessionId, c.pendingCount]));
+		setApprovalNotesByKey((prev) => {
+			let changed = false;
+			const next: Record<string, string> = {};
+			for (const [k, v] of Object.entries(prev)) {
+				const sep = k.indexOf(":");
+				const keyRoot = sep >= 0 ? k.slice(0, sep) : "";
+				if (keyRoot === rootId) {
+					if (liveKeys.has(k)) next[k] = v;
+					else changed = true;
+				} else if (!convPendingById.has(keyRoot) || (convPendingById.get(keyRoot) ?? 0) === 0) {
+					changed = true;
+				} else {
+					next[k] = v;
+				}
+			}
+			return changed ? next : prev;
+		});
+	}, [snapshot]);
+
+	const handleJumpToDecision = useCallback((targetSessionId: string, askId: string) => {
+		setActiveView("chat");
+		// On narrow/overlay widths collapse the panel so the decision card is completely unobstructed and clickable.
+		if (window.innerWidth <= 1080) {
+			setSelectedWorkerId(null);
+			setPanelExpanded(false);
+		}
+		window.requestAnimationFrame(() => {
+			window.requestAnimationFrame(() => {
+				const container = scrollRef.current;
+				if (!container) return;
+				const el = container.querySelector<HTMLElement>(
+					`.decision-card[data-session-id="${targetSessionId}"][data-ask-id="${askId}"]`,
+				);
+				if (!el) return;
+				stickToBottomRef.current = false;
+				el.scrollIntoView({ block: "center", behavior: "instant" });
+				const cRect = container.getBoundingClientRect();
+				const eRect = el.getBoundingClientRect();
+				// On very short viewports ensure the footer action buttons remain completely visible above the composer.
+				if (eRect.bottom > cRect.bottom - 4) {
+					const footer = el.querySelector<HTMLElement>(".decision-footer");
+					(footer ?? el).scrollIntoView({ block: "end", behavior: "instant" });
+				}
+				el.classList.remove("card-focus-pulse");
+				void el.offsetWidth;
+				el.classList.add("card-focus-pulse");
+				el.focus({ preventScroll: true });
+				window.setTimeout(() => el.classList.remove("card-focus-pulse"), 1400);
+			});
+		});
+	}, []);
 
 	const pendingWorkerRefreshKey = snapshot?.workers.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`).join("|");
 	useEffect(() => {
@@ -390,8 +456,19 @@ export function App() {
 
 	const handleDecide = async (sessionId: string, askId: string, approved: boolean, note?: string) => {
 		setBannerError(undefined);
+		const rootId = snapshot?.activeSessionId ?? "";
 		const res = await window.miniBuddy.decideApproval(sessionId, askId, approved, note);
-		if (!res.ok) setBannerError(res.error ?? "提交确认失败");
+		if (res.ok) {
+			const key = `${rootId}:${sessionId}:${askId}`;
+			setApprovalNotesByKey((prev) => {
+				if (!(key in prev)) return prev;
+				const next = { ...prev };
+				delete next[key];
+				return next;
+			});
+		} else {
+			setBannerError(res.error ?? "提交确认失败");
+		}
 	};
 
 	const handleFollowUp = async (
@@ -458,12 +535,49 @@ export function App() {
 					: "个人秘书";
 	const latestArtifactWorker = snapshot.workers.find((w) => w.artifacts.length > 0);
 
-	const taskStarters =
+	const fillDraftFromStarter = (prompt: string) => {
+		if (!snapshot?.activeSessionId) return;
+		setCurrentDraft(prompt);
+		window.requestAnimationFrame(() => {
+			const el = composerRef.current;
+			if (!el) return;
+			el.focus();
+			el.setSelectionRange(prompt.length, prompt.length);
+		});
+	};
+
+	const taskStarters: Array<{ label: string; prompt: string }> =
 		snapshot.config.readDirs.length > 0 && snapshot.config.writeDirs.length > 0
-			? ["整理资料目录里的重点，生成一份结构化 Markdown 汇总", "梳理已有纪要中的关键待办与风险，按优先级列成清单"]
+			? [
+					{
+						label: "整理资料目录的重点并起草汇总文档",
+						prompt:
+							"请查看我授权的资料目录，整理主要结论、待办事项和待确认问题，起草一份 Markdown 汇总并先给我确认。",
+					},
+					{
+						label: "梳理会议纪要的待办、负责人与日期",
+						prompt: "请阅读已有会议纪要，核对日期与负责人，按优先级列成行动清单，需要保存时先给我看改动。",
+					},
+				]
 			: snapshot.config.readDirs.length > 0
-				? ["阅读当前资料目录，帮我提炼核心结论和下一步建议"]
-				: ["帮我把今天的几件杂事排好先后顺序", "帮我起草一封简洁清晰的项目进度同步邮件"];
+				? [
+						{
+							label: "阅读当前资料目录并提炼结论与建议",
+							prompt: "请阅读当前资料目录里的文件，帮我提炼核心结论、待确认问题和下一步建议。",
+						},
+					]
+				: [
+						{
+							label: "给 3 件带截止时间的事排先后顺序",
+							prompt:
+								"请帮我把下面 3 件事按截止时间和紧急程度排先后顺序，并说明明天先做什么：1）周五 17:00 前提交下周评审大纲（约 2 小时）；2）明天 10:00 和设计确认首页文案（需今晚列 3 个问题）；3）下周二前整理上月报销票据。",
+						},
+						{
+							label: "把零散进度改写成简洁的同步邮件",
+							prompt:
+								"请把这段进度改写成一封简洁礼貌的同步邮件：已完成初稿整理，周三 16:00 前补充时间核对表，目前等行政确认最终会议室；预计周四上午发正式版。",
+						},
+					];
 
 	return (
 		<div className={shellClass}>
@@ -673,9 +787,9 @@ export function App() {
 										</div>
 										{!snapshot.configured ? (
 											<>
-												<h1 className="empty-title">把一件真实的事情交给我</h1>
+												<h1 className="empty-title">整理资料、核对细节，确认后再保存</h1>
 												<p className="empty-desc">
-													连接模型即可开始交谈；需要整理或保存文件时，再按需授权目录。
+													连接模型即可开始交谈。比如把一份会议记录交给我，我会核对时间与待办、起草简报，经你确认后再写入文件。
 												</p>
 												<div className="empty-actions">
 													<button
@@ -686,24 +800,15 @@ export function App() {
 														<span>连接模型</span>
 													</button>
 												</div>
-												<section className="empty-prep-list" aria-label="开始前需要准备">
+												<section className="empty-prep-list" aria-label="开始前说明">
 													<div className="empty-prep-item">
-														<span className="empty-prep-num">01</span>
-														<span>
-															<strong>连接模型</strong>：填写 OpenAI 兼容地址与模型名，本机回环可免密钥。
-														</span>
+														<span className="empty-prep-label">开始前</span>
+														<span>按所用服务要求填写服务地址、模型名称（及所需密钥环境变量名）。</span>
 													</div>
 													<div className="empty-prep-item">
-														<span className="empty-prep-num">02</span>
+														<span className="empty-prep-label">权限说明</span>
 														<span>
-															<strong>按需授权目录</strong>
-															：不选目录也能聊，整理文件时再添加只读或可写目录。
-														</span>
-													</div>
-													<div className="empty-prep-item">
-														<span className="empty-prep-num">03</span>
-														<span>
-															<strong>改动逐次确认</strong>：新建或修改文件前均先展示变更，确认后才落盘。
+															不选文件夹也能直接交谈；需要整理文件时再按需授权，每次新建或修改前都会请你确认。
 														</span>
 													</div>
 												</section>
@@ -737,18 +842,22 @@ export function App() {
 														<div className="starter-grid">
 															{taskStarters.map((starter) => (
 																<button
-																	key={starter}
+																	key={starter.label}
 																	type="button"
 																	className="starter-btn"
-																	onClick={() => void handleSend(starter)}
+																	title="填入输入框，可修改后再发送"
+																	onClick={() => fillDraftFromStarter(starter.prompt)}
 																>
-																	<span>{starter}</span>
-																	<ArrowUp size={13} className="starter-arrow" />
+																	<span className="starter-content">
+																		<span className="starter-label">{starter.label}</span>
+																		<span className="starter-preview">{starter.prompt}</span>
+																	</span>
+																	<span className="starter-action">填入</span>
 																</button>
 															))}
 														</div>
 														<div className="empty-context-note">
-															暂未授权目录，现在也可以直接对话或拆解待办
+															暂未授权目录也能直接交谈；点选示例只填入输入框，不会自动发送
 														</div>
 													</>
 												) : (
@@ -756,19 +865,24 @@ export function App() {
 														<div className="starter-grid">
 															{taskStarters.map((starter) => (
 																<button
-																	key={starter}
+																	key={starter.label}
 																	type="button"
 																	className="starter-btn"
-																	onClick={() => void handleSend(starter)}
+																	title="填入输入框，可修改后再发送"
+																	onClick={() => fillDraftFromStarter(starter.prompt)}
 																>
-																	<span>{starter}</span>
-																	<ArrowUp size={13} className="starter-arrow" />
+																	<span className="starter-content">
+																		<span className="starter-label">{starter.label}</span>
+																		<span className="starter-preview">{starter.prompt}</span>
+																	</span>
+																	<span className="starter-action">填入</span>
 																</button>
 															))}
 														</div>
 														<div className="empty-context-note">
 															已授权只读 {snapshot.config.readDirs.length} / 可写{" "}
-															{snapshot.config.writeDirs.length} 个目录 · 改写文件前均会请你确认
+															{snapshot.config.writeDirs.length} 个目录 ·
+															改写文件前均会请你确认；点选示例仅填入输入框
 														</div>
 													</>
 												)}
@@ -879,10 +993,30 @@ export function App() {
 										if (item.kind === "settled_decision") {
 											return <SettledDecisionRow key={item.id} item={item} />;
 										}
+										const noteKey = `${snapshot.activeSessionId}:${item.sessionId}:${item.askId}`;
 										return (
 											<DecisionCard
 												key={item.id}
 												card={item}
+												noteValue={
+													item.decisionKind === "approval"
+														? (approvalNotesByKey[noteKey] ?? "")
+														: undefined
+												}
+												onNoteChange={
+													item.decisionKind === "approval"
+														? (val) =>
+																setApprovalNotesByKey((prev) => {
+																	if (val.length === 0) {
+																		if (!(noteKey in prev)) return prev;
+																		const next = { ...prev };
+																		delete next[noteKey];
+																		return next;
+																	}
+																	return prev[noteKey] === val ? prev : { ...prev, [noteKey]: val };
+																})
+														: undefined
+												}
 												onAnswer={handleAnswer}
 												onDecide={handleDecide}
 											/>
@@ -1080,6 +1214,7 @@ export function App() {
 						setPanelExpanded(false);
 					}}
 					onStopRun={handleStop}
+					onJumpToDecision={handleJumpToDecision}
 					onFollowUp={handleFollowUp}
 				/>
 			)}

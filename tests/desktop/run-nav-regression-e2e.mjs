@@ -221,7 +221,7 @@ async function run() {
 		assert.equal(await win.locator('[data-testid^="approval-card-"]').isVisible(), true);
 		// Verify WorkerPanel accurate waiting copy (NOT 后台正在整理结果!)
 		const panelText = await win.locator(".side-panel").innerText();
-		assert.ok(panelText.includes("等待你在对话中确认文件改动"), `Wrong empty-result hint: ${panelText}`);
+		assert.ok(panelText.includes("前往确认") && panelText.includes("核对改动"), `Wrong empty-result hint: ${panelText}`);
 		assert.equal(panelText.includes("后台正在整理结果"), false);
 		await win.waitForTimeout(200);
 		await win.screenshot({ path: path.join(SHOT_DIR, "01-nav-pending-from-schedules-light.png") });
@@ -271,12 +271,88 @@ async function run() {
 		await win.getByRole("button", { name: "定时委托" }).click();
 		await win.waitForSelector(".mgmt-pane");
 		assert.equal(await app.evaluate((_e, id) => globalThis.__mbE2E.clickNotification(id), approvalNoteA.id), true);
-		await win.waitForSelector(`[data-session-id="${workerAId}"]`, { timeout: 5_000 });
+		await win.waitForSelector(`[data-testid^="approval-card-"][data-session-id="${workerAId}"]`, { timeout: 5_000 });
 		assert.equal(await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId()), sessionA);
 		assert.equal(await win.locator('[data-testid^="approval-card-"]').count(), 1);
 		assert.equal(await win.locator('[data-testid^="question-card-"]').count(), 0);
 		assert.equal(fs.existsSync(targetFile), false, "Cross-session nav must NOT auto-approve");
 		console.log("CROSS_SESSION_DISAMBIGUATION_OK");
+
+		// 5b. Approval remark draft preservation across view switch, panel open/close, and session switch!
+		const approvalNoteDraft = "备注草稿_A_不丢失";
+		await win.locator(".decision-footer .note-input").fill(approvalNoteDraft);
+		await win.getByRole("button", { name: "定时委托" }).click();
+		await win.waitForSelector(".mgmt-pane");
+		await win.locator(".sidebar-scroll").getByRole("button", { name: /任务B_预算提问/ }).click();
+		await win.waitForSelector('[data-testid^="question-card-"]');
+		await win.locator(".sidebar-scroll").getByRole("button", { name: /任务A_采购核对/ }).click();
+		await win.waitForSelector('[data-testid^="approval-card-"]');
+		assert.equal(
+			await win.locator(".decision-footer .note-input").inputValue(),
+			approvalNoteDraft,
+			"Approval remark draft must persist across view & conversation switches",
+		);
+		console.log("APPROVAL_NOTE_DRAFT_PRESERVED_OK");
+
+		// 5c. 1024px wide check: overlay mode keeps chat pane wide (>= 420px) instead of squeezing 3 columns!
+		await win.setViewportSize({ width: 1024, height: 720 });
+		await win.locator(".worker-card-btn").first().click();
+		await win.waitForSelector(".side-panel");
+		const mainPane1024 = await win.locator(".main-pane").boundingBox();
+		assert.ok(mainPane1024 && mainPane1024.width >= 420, `1024px chat pane too narrow: ${mainPane1024?.width}`);
+		await win.getByRole("button", { name: "收起预览面板" }).click();
+		console.log("WIDTH_1024_CHAT_BREATHING_ROOM_OK");
+
+		// 5d. Narrow overlay panel bounds + "前往确认" jump + real elementFromPoint hit test at 960, 820, and 720x520!
+		for (const [vw, vh] of [
+			[960, 640],
+			[820, 580],
+			[720, 520],
+		]) {
+			await win.setViewportSize({ width: vw, height: vh });
+			await win.locator(".worker-card-btn").first().click();
+			await win.waitForSelector(".side-panel");
+			const panelBox = await win.locator(".side-panel").boundingBox();
+			assert.ok(
+				panelBox && panelBox.y + panelBox.height <= vh + 1,
+				`Overlay panel overflowed bottom at ${vw}x${vh}: bottom=${panelBox ? panelBox.y + panelBox.height : "null"}`,
+			);
+			const stopBtnText = await win.locator(".panel-stop-btn").innerText();
+			assert.ok(stopBtnText.includes("停止"), `Stop button must show text label, got: ${stopBtnText}`);
+			const jumpBtn = win.locator('[data-testid="panel-pending-jump-bar"] button').first();
+			assert.ok(await jumpBtn.isVisible(), `Jump button must be visible inside panel at ${vw}x${vh}`);
+			await jumpBtn.click();
+			await win.waitForFunction(() => !document.querySelector(".side-panel"), null, { timeout: 5_000 });
+			await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+			const hitResult = await win.evaluate(() => {
+				const card = document.querySelector('[data-testid^="approval-card-"]');
+				const allow = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "允许本次");
+				const deny = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "拒绝");
+				if (!card || !allow || !deny) return { ok: false, reason: "missing" };
+				const aRect = allow.getBoundingClientRect();
+				const dRect = deny.getBoundingClientRect();
+				const aHit = document.elementFromPoint(aRect.left + aRect.width / 2, aRect.top + aRect.height / 2);
+				const dHit = document.elementFromPoint(dRect.left + dRect.width / 2, dRect.top + dRect.height / 2);
+				return {
+					ok: allow.contains(aHit) && deny.contains(dHit),
+					focusedCard: document.activeElement === card,
+					aHitTag: aHit ? `${aHit.tagName}.${aHit.className}` : "null",
+					dHitTag: dHit ? `${dHit.tagName}.${dHit.className}` : "null",
+					aTop: aRect.top,
+					aBottom: aRect.bottom,
+					vh: window.innerHeight,
+				};
+			});
+			assert.equal(hitResult.ok, true, `Approval buttons obstructed at ${vw}x${vh}: ${JSON.stringify(hitResult)}`);
+			assert.equal(hitResult.focusedCard, true, `Focus must move to target decision card on jump at ${vw}x${vh}`);
+			assert.equal(fs.existsSync(targetFile), false, `Jump at ${vw}x${vh} must NOT auto-approve`);
+		}
+		assert.equal(
+			await win.locator(".decision-footer .note-input").inputValue(),
+			approvalNoteDraft,
+			"Approval remark draft must survive opening/closing right panel and jumping",
+		);
+		console.log("NARROW_OVERLAY_JUMP_HITTEST_OK");
 
 		// 6. Narrow 860x580 dark-mode: clicking 当前任务 with pending approval MUST keep overlay panel CLOSED!
 		await win.evaluate(() => window.miniBuddy.setTheme("dark"));

@@ -296,6 +296,7 @@ export interface ResolvedDecisionView {
 	kind: "question" | "approval";
 	status: string;
 	toolName?: string;
+	targetPath?: string;
 	summary: string;
 	decisionNote?: string;
 	resolvedAt?: number;

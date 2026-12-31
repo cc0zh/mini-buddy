@@ -176,7 +176,10 @@ async function startMockGateway(writeDir) {
 				if (allText.includes("draft-denied.md") && !allText.includes("denied by user")) {
 					writeSseResponses(
 						res,
-						buildToolCallResponse("file_write", { path: "draft-denied.md", content: "# 仅用于验证拒绝不落盘\n" }),
+						buildToolCallResponse("file_write", {
+							path: "Q4 核对草稿 (未批准) draft-denied.md",
+							content: "# 仅用于验证拒绝不落盘与窄窗长文件名可读性\n",
+						}),
 					);
 					return;
 				}
@@ -426,6 +429,29 @@ async function run() {
 		console.log("MCP_TOGGLE_OK");
 		await win.getByRole("button", { name: "关闭", exact: true }).click();
 
+		// 2b. Quick chip navigation to Settings tabs + Escape closes cleanly back to editable composer
+		await win.locator(".composer-chip").first().click();
+		await win.waitForSelector('[role="dialog"]');
+		assert.equal(await win.getByRole("tab", { name: "模型与连接" }).getAttribute("aria-selected"), "true");
+		await win.keyboard.press("Escape");
+		await win.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 5_000 });
+		await win.locator(".composer-chip", { hasText: /只读 \d+ \/ 可写 \d+/ }).click();
+		await win.waitForSelector('[role="dialog"]');
+		assert.equal(await win.getByRole("tab", { name: "工作目录" }).getAttribute("aria-selected"), "true");
+		await win.keyboard.press("Escape");
+		await win.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 5_000 });
+		assert.equal(await win.locator(".composer textarea").isEnabled(), true);
+		console.log("CHIP_TAB_JUMP_AND_ESC_OK");
+
+		// 2c. Clicking a starter prompt ONLY fills the draft (never auto-sends)
+		await win.locator(".starter-btn").first().click();
+		const filledDraft = await win.locator(".composer textarea").inputValue();
+		assert.ok(filledDraft.trim().length > 10, "Starter button must fill a concrete draft");
+		await win.waitForTimeout(200);
+		assert.equal(await win.locator(".msg-user").count(), 0, "Starter click must NOT auto-send");
+		await win.locator(".composer textarea").fill("");
+		console.log("STARTER_FILL_NO_AUTOSEND_OK");
+
 		// 3. Restored IME composition test: Enter while composing MUST NOT send!
 		const composer = win.locator(".composer textarea");
 		await composer.focus();
@@ -549,6 +575,12 @@ async function run() {
 			});
 		assert.equal(statusLineCount, 1, `Status table cell wrapped onto ${statusLineCount} lines`);
 
+		// Verify GFM task-list checkboxes render cleanly without stray bullet dots
+		const taskListStyle = await win2
+			.locator(".doc-sheet ul.contains-task-list")
+			.evaluate((el) => getComputedStyle(el).listStyleType);
+		assert.equal(taskListStyle, "none", `Task list must not render bullet dots: ${taskListStyle}`);
+
 		// Capture SHOT 2: Worker Detail tab showing "本次用到的能力" + expanded raw tool names & timings!
 		await win2.getByRole("tab", { name: /任务详情/ }).click();
 		await win2.waitForSelector(".cap-used-wrap", { timeout: 5_000 });
@@ -557,13 +589,25 @@ async function run() {
 		const detailText = await win2.locator(".side-panel").innerText();
 		assert.ok(detailText.includes("跨时区与日期核对") && detailText.includes("内置参考方法"));
 		assert.ok(detailText.includes("mcp__time_tools__convert_time") && detailText.includes("skill_read"));
+		assert.ok(detailText.includes("跨时区评审会议简报.md"), "Resolved decision row must show exact target filename");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-worker-detail-capabilities.png") });
 		console.log("SHOT 02-worker-detail-capabilities.png saved");
 
 		// Restored Original Worker follow-up test: patch existing brief via right-panel follow-up box!
 		await win2.locator(".panel-followup textarea").fill("请备注伦敦同事确认截止为周四下班前");
 		await win2.locator(".panel-followup button.send-btn").click();
-		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.waitForSelector(".diff-box", { timeout: 15_000 });
+		const diffOverflow = await win2
+			.locator(".diff-box")
+			.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
+		assert.equal(diffOverflow, false, "Wrapped Chinese diff must not clip horizontally inside .diff-box");
+		const patchDenyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
+		const patchAllowBox = await win2.getByRole("button", { name: "允许本次" }).boundingBox();
+		assert.ok(patchDenyBox && patchAllowBox, "Patch approval buttons must both be visible");
+		assert.ok(
+			Math.abs(patchDenyBox.y - patchAllowBox.y) < 3,
+			`Approval buttons split across rows: deny.y=${patchDenyBox.y}, allow.y=${patchAllowBox.y}`,
+		);
 		await win2.getByRole("button", { name: "允许本次" }).click();
 		let patched = "";
 		for (let i = 0; i < 60; i++) {
@@ -604,14 +648,23 @@ async function run() {
 		console.log("MEMORY_KEY_DETAILS_OK");
 
 		// 7. Automation-only regressions (after review screenshots are already captured):
-		//    (a) Denied file_write must NOT create file on disk
+		//    (a) Narrow viewport + spaced/parenthesized long filename: reachable same-row buttons, zero overflow, denied file_write writes NO file
+		await win2.setViewportSize({ width: 820, height: 560 });
 		await win2.locator(".nav-new").click();
 		await win2.locator(".composer textarea").fill("新建未批准草稿");
 		await win2.getByRole("button", { name: "发送" }).click();
 		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		const narrowOverflow = await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+		assert.equal(narrowOverflow, false, "Narrow approval view must not overflow horizontally");
+		const nDenyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
+		const nAllowBox = await win2.getByRole("button", { name: "允许本次" }).boundingBox();
+		assert.ok(nDenyBox && nAllowBox && Math.abs(nDenyBox.y - nAllowBox.y) < 3, "Narrow approval buttons must stay on same row");
+		assert.ok(nAllowBox.x + nAllowBox.width <= 821, "Primary approval button must stay reachable inside narrow viewport");
 		await win2.getByRole("button", { name: "拒绝" }).click();
 		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
-		assert.equal(fs.existsSync(path.join(writeDir, "draft-denied.md")), false, "Denied file_write must NOT write");
+		assert.equal(fs.existsSync(path.join(writeDir, "Q4 核对草稿 (未批准) draft-denied.md")), false, "Denied file_write must NOT write");
+		assert.equal(await win2.locator(".composer textarea").isEnabled(), true, "Composer must stay usable after narrow deny");
+		await win2.setViewportSize({ width: 1320, height: 820 });
 		console.log("DENY_NO_WRITE_OK");
 
 		//    (b) Streaming preview + redaction + zero duplicate

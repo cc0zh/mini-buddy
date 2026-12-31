@@ -11,6 +11,7 @@ import {
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { extractApprovalPreview, parseUnifiedDiffLines } from "../src/desktop/main/diff.ts";
 import { deleteMemoryView, listActiveMemoriesView } from "../src/desktop/main/memory-service.ts";
+import { buildWorkerDetail } from "../src/desktop/main/projection.ts";
 import {
 	buildCronFromPreset,
 	cancelScheduleById,
@@ -80,6 +81,76 @@ describe("desktop diff & approval preview parsing", () => {
 		);
 		expect(benignBody.blocked).toBeUndefined();
 		expect(benignBody.warning).toBeUndefined();
+
+		// Filename containing spaces and parentheses must NOT truncate at the first " ("
+		const spacedName = "docs/Q4 会议汇总 (终稿) — 核对版.md";
+		const spacedPatch = extractApprovalPreview(
+			`Approve file_patch on ${spacedName} (version=1234567890ab… (matches), hunks=1):\n--- a/${spacedName}\n+++ b/${spacedName}\n@@ -1,1 +1,2 @@\n # Title\n+Line`,
+			"file_patch",
+			undefined,
+		);
+		expect(spacedPatch.targetPath).toBe(spacedName);
+		expect(spacedPatch.blocked).toBeUndefined();
+	});
+
+	it("preserves exact long filename with spaces and parentheses on ResolvedDecisionView.targetPath", async () => {
+		const longSpacedPath = "归档资料/跨部门季度评审纪要与风险核对表 (最终确认版) 2026 第四季度补充说明文档.md";
+		const { runtime } = openRuntime({
+			dbPath: ":memory:",
+			defaultModel: {
+				id: "m",
+				name: "m",
+				api: "openai-responses",
+				provider: "t",
+				baseUrl: "http://127.0.0.1:1/v1",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 128_000,
+				maxTokens: 1024,
+			},
+		});
+		try {
+			const sec = runtime.createSession({ id: "sec-p", role: "secretary", systemPrompt: "s" });
+			const wrk = runtime.createSession({
+				id: "wrk-p",
+				role: "worker",
+				parentSessionId: sec.id,
+				title: "长名核对",
+				systemPrompt: "w",
+			});
+			const longPrompt =
+				`Approve file_patch on ${longSpacedPath} (version=abcdef123456… (matches), hunks=1):\n` +
+				`${"前缀说明".repeat(80)}\n--- a/${longSpacedPath}\n+++ b/${longSpacedPath}`;
+			const run = runtime.submit(wrk.id, "patch", { inputKind: "user" });
+			const now = Date.now();
+			const askId = "ask-long-spaced-1";
+			runtime
+				.getDatabase()
+				.prepare(
+					`INSERT INTO pending_requests
+					 (id, session_id, run_id, epoch, kind, status, prompt, options_json, tool_call_id, tool_name, args_hash, args_summary_json, resource_version, decision_note, resolved_at, created_at)
+					 VALUES (?, ?, ?, 1, 'approval', 'denied', ?, NULL, 'tc-1', 'file_patch', NULL, ?, NULL, ?, ?, ?)`,
+				)
+				.run(askId, wrk.id, run.runId, longPrompt, JSON.stringify({ path: longSpacedPath }), "暂不修改", now, now);
+			const legacyPath = "Q4 汇报材料 (终稿).md";
+			const legacyPrompt = `Approve file_patch on ${legacyPath} (version=abcdef123456… (matches), hunks=1):\n--- a/${legacyPath}\n+++ b/${legacyPath}`;
+			runtime
+				.getDatabase()
+				.prepare(
+					`INSERT INTO pending_requests
+					 (id, session_id, run_id, epoch, kind, status, prompt, options_json, tool_call_id, tool_name, args_hash, args_summary_json, resource_version, decision_note, resolved_at, created_at)
+					 VALUES (?, ?, ?, 1, 'approval', 'approved', ?, NULL, 'tc-2', 'file_patch', NULL, NULL, NULL, NULL, ?, ?)`,
+				)
+				.run("ask-legacy-spaced-2", wrk.id, run.runId, legacyPrompt, now + 1, now + 1);
+			const detail = buildWorkerDetail(runtime, sec.id, wrk.id);
+			expect(detail?.resolvedDecisions).toHaveLength(2);
+			expect(detail?.resolvedDecisions[0].targetPath).toBe(longSpacedPath);
+			expect(detail?.resolvedDecisions[0].decisionNote).toBe("暂不修改");
+			expect(detail?.resolvedDecisions[1].targetPath).toBe(legacyPath);
+		} finally {
+			await runtime.close();
+		}
 	});
 });
 

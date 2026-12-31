@@ -1,7 +1,7 @@
 import type { DiffLine } from "../shared/contracts.ts";
 
 const HUNK_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
-const PATCH_HEADER_RE = /^Approve file_patch on (.+?) \(([^)]*)\):$/;
+const PATCH_HEADER_RE = /^Approve file_patch on (.+) \((VERSION MISMATCH.*|version=.*|BLOCKED:.*|WILL FAIL:.*)\):?$/;
 const WRITE_TARGET_RE = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/;
 
 export function parseUnifiedDiffLines(diffText: string): DiffLine[] {

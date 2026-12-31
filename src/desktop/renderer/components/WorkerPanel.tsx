@@ -1,10 +1,13 @@
 import {
+	AlertTriangle,
+	ArrowLeft,
 	CheckCircle2,
 	ChevronDown,
 	ChevronRight,
 	FileCode2,
 	FileDiff,
 	FileText,
+	HelpCircle,
 	Maximize2,
 	Minimize2,
 	Send,
@@ -91,14 +94,6 @@ function resolveToolLabel(toolName: string, isError = false): string {
 	return toolName;
 }
 
-function extractDecisionTargetName(summary: string): string | undefined {
-	const targetMatch = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/m.exec(summary);
-	if (targetMatch) return targetMatch[1].trim().split(/[\\/]/).pop();
-	const patchMatch = /^Approve file_patch on\s+(.+?)\s+\(/m.exec(summary);
-	if (patchMatch) return patchMatch[1].trim().split(/[\\/]/).pop();
-	return undefined;
-}
-
 function summarizeCapabilitiesUsed(tools: WorkerDetailView["tools"]): string[] {
 	const out = new Set<string>();
 	for (const t of tools) {
@@ -119,6 +114,7 @@ interface WorkerPanelProps {
 	onToggleExpand: () => void;
 	onClose: () => void;
 	onStopRun: (sessionId: string, runId: string) => Promise<void>;
+	onJumpToDecision?: (sessionId: string, askId: string) => void;
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
 }
 
@@ -129,6 +125,7 @@ export function WorkerPanel({
 	onToggleExpand,
 	onClose,
 	onStopRun,
+	onJumpToDecision,
 	onFollowUp,
 }: WorkerPanelProps) {
 	const hasArtifacts = detail.artifacts.length > 0;
@@ -223,8 +220,8 @@ export function WorkerPanel({
 	};
 
 	const emptyResultHint: Record<WorkerBadgeStatus, string> = {
-		awaiting_approval: "等待你在对话中确认文件改动，确认后会继续完成。",
-		awaiting_input: "等待你在对话中回答问题，收到回复后会继续处理。",
+		awaiting_approval: "请点击上方「前往确认」核对改动并决定是否写入，确认后会继续完成。",
+		awaiting_input: "请点击上方「前往回答」回复问题，收到回复后会继续处理。",
 		queued: "任务已排队，马上开始处理。",
 		running: "后台正在整理结果，完成后会在这里汇总。",
 		failed: "任务未能完成，可查看下方步骤详情或继续补充要求。",
@@ -264,17 +261,21 @@ export function WorkerPanel({
 						<span>任务详情</span>
 					</button>
 				</div>
-				<div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+				<div style={{ display: "flex", alignItems: "center", gap: 4 }}>
 					{canStop && (
-						<button
-							type="button"
-							className="icon-btn danger"
-							title="停止当前执行"
-							aria-label="停止当前执行"
-							onClick={() => void onStopRun(detail.sessionId, canStop.runId)}
-						>
-							<Square size={13} />
-						</button>
+						<>
+							<button
+								type="button"
+								className="panel-stop-btn"
+								title="停止当前后台执行"
+								aria-label="停止当前执行"
+								onClick={() => void onStopRun(detail.sessionId, canStop.runId)}
+							>
+								<Square size={10} fill="currentColor" />
+								<span>停止</span>
+							</button>
+							<span className="panel-header-divider" aria-hidden="true" />
+						</>
 					)}
 					<button
 						type="button"
@@ -290,6 +291,41 @@ export function WorkerPanel({
 					</button>
 				</div>
 			</div>
+
+			{detail.pendingDecisions.length > 0 && onJumpToDecision && (
+				<div className="panel-pending-bar" data-testid="panel-pending-jump-bar">
+					{detail.pendingDecisions.map((dec) => {
+						const isApproval = dec.decisionKind === "approval";
+						const targetBase = dec.targetPath ? dec.targetPath.split(/[\\/]/).pop() || dec.targetPath : undefined;
+						const label = isApproval
+							? targetBase
+								? `待确认改动：${targetBase}`
+								: "待确认文件改动"
+							: "待回答问题";
+						return (
+							<div key={dec.askId} className="panel-pending-item">
+								<div className="panel-pending-info" title={dec.targetPath ?? dec.prompt}>
+									{isApproval ? (
+										<AlertTriangle size={14} className="decision-icon-amber" style={{ flexShrink: 0 }} />
+									) : (
+										<HelpCircle size={14} className="decision-icon-blue" style={{ flexShrink: 0 }} />
+									)}
+									<span className="panel-pending-text">{label}</span>
+								</div>
+								<button
+									type="button"
+									className="btn btn-primary panel-pending-btn"
+									data-testid={`panel-jump-${dec.askId}`}
+									onClick={() => onJumpToDecision(dec.sessionId, dec.askId)}
+								>
+									<ArrowLeft size={12} />
+									<span>{isApproval ? "前往确认" : "前往回答"}</span>
+								</button>
+							</div>
+						);
+					})}
+				</div>
+			)}
 
 			{tab === "doc" && hasArtifacts ? (
 				<div className="doc-pane">
@@ -439,7 +475,10 @@ export function WorkerPanel({
 							</div>
 							<div className="tool-list">
 								{detail.resolvedDecisions.map((d) => {
-									const targetName = d.kind === "approval" ? extractDecisionTargetName(d.summary) : undefined;
+									const targetName =
+										d.kind === "approval" && d.targetPath
+											? d.targetPath.split(/[\\/]/).pop() || d.targetPath
+											: undefined;
 									return (
 										<div
 											key={d.askId}

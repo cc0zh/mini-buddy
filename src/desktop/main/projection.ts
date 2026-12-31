@@ -58,7 +58,10 @@ function extractTargetPath(req: PendingRequestRecord): string | undefined {
 	if (typeof argsObj?.path === "string") return argsObj.path;
 	const targetMatch = /^Target:\s+(.+?)(?:\s+\(\d+\s+bytes\))?$/m.exec(req.prompt);
 	if (targetMatch) return targetMatch[1].trim();
-	const patchMatch = /^Approve file_patch on\s+(.+?)\s+\(/m.exec(req.prompt);
+	const patchMatch =
+		/^Approve file_patch on\s+(.+)\s+\((?:VERSION MISMATCH.*|version=.*|BLOCKED:.*|WILL FAIL:.*)\):?$/m.exec(
+			req.prompt,
+		);
 	return patchMatch ? patchMatch[1].trim() : undefined;
 }
 
@@ -581,16 +584,20 @@ export function buildWorkerDetail(
 		};
 	});
 
-	const resolvedViews: ResolvedDecisionView[] = resolved.map((p) => ({
-		askId: p.id,
-		runId: p.runId,
-		kind: p.kind,
-		status: p.status,
-		...(p.kind === "approval" ? { toolName: p.toolName } : {}),
-		summary: redact(runtime, p.prompt, 240),
-		...(p.decisionNote ? { decisionNote: redact(runtime, p.decisionNote, 240) } : {}),
-		...(p.resolvedAt !== undefined ? { resolvedAt: p.resolvedAt } : {}),
-	}));
+	const resolvedViews: ResolvedDecisionView[] = resolved.map((p) => {
+		const rawTargetPath = p.kind === "approval" ? extractTargetPath(p) : undefined;
+		return {
+			askId: p.id,
+			runId: p.runId,
+			kind: p.kind,
+			status: p.status,
+			...(p.kind === "approval" ? { toolName: p.toolName } : {}),
+			...(rawTargetPath ? { targetPath: redact(runtime, rawTargetPath, 500) } : {}),
+			summary: redact(runtime, p.prompt, 240),
+			...(p.decisionNote ? { decisionNote: redact(runtime, p.decisionNote, 240) } : {}),
+			...(p.resolvedAt !== undefined ? { resolvedAt: p.resolvedAt } : {}),
+		};
+	});
 
 	return {
 		sessionId: w.id,

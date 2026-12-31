@@ -5,6 +5,8 @@ import { DiffView } from "./DiffView.tsx";
 
 interface DecisionCardProps {
 	card: DecisionCardView;
+	noteValue?: string;
+	onNoteChange?: (value: string) => void;
 	onAnswer: (sessionId: string, askId: string, text: string) => Promise<void>;
 	onDecide: (sessionId: string, askId: string, approved: boolean, note?: string) => Promise<void>;
 }
@@ -15,10 +17,15 @@ export function formatActionTitle(toolName?: string): string {
 	return toolName ? `执行操作` : "确认操作";
 }
 
-export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
+export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
-	const [note, setNote] = useState("");
+	const [localNote, setLocalNote] = useState("");
 	const [busy, setBusy] = useState(false);
+	const note = noteValue ?? localNote;
+	const setNote = (next: string) => {
+		if (onNoteChange) onNoteChange(next);
+		else setLocalNote(next);
+	};
 
 	if (card.decisionKind === "question") {
 		const submitAnswer = async (value: string) => {
@@ -35,6 +42,7 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 		return (
 			<section
 				className="card decision-card question"
+				tabIndex={-1}
 				data-testid={`question-card-${card.askId}`}
 				data-session-id={card.sessionId}
 				data-ask-id={card.askId}
@@ -116,6 +124,7 @@ export function DecisionCard({ card, onAnswer, onDecide }: DecisionCardProps) {
 	return (
 		<section
 			className="card decision-card approval"
+			tabIndex={-1}
 			data-testid={`approval-card-${card.askId}`}
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}

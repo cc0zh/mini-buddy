@@ -230,7 +230,7 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 
 							{authMode === "env" && (
 								<div className="field">
-									<label htmlFor="mb-env">环境变量名（不填写、不保存密钥原文）</label>
+									<label htmlFor="mb-env">环境变量名（只填名称，切勿粘贴密钥原文）</label>
 									<input
 										id="mb-env"
 										type="text"
@@ -238,7 +238,10 @@ export function SettingsModal({ config, initialTab = "model", onClose, onSave }:
 										value={apiKeyEnv}
 										onChange={(e) => setApiKeyEnv(e.target.value)}
 									/>
-									<span className="field-hint">密钥仅在主进程运行时读取，绝不回显或写入配置文件。</span>
+									<span className="field-hint">
+										只填写如 OPENAI_API_KEY
+										的变量名，不要直接粘贴密钥。程序仅在启动时从所在系统或终端环境读取该变量，不会写入配置文件；新增或修改环境变量后需重启应用生效。
+									</span>
 								</div>
 							)}
 						</>
