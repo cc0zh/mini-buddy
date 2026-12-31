@@ -258,7 +258,6 @@ export class Runtime {
 	private readonly activatedSessions = new Set<string>();
 	private readonly activeBySession = new Map<string, ActiveRunContext>();
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
-	private readonly nestedBudgetByRunId = new Map<string, number>();
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
@@ -1436,9 +1435,6 @@ export class Runtime {
 				this.defaultLimits?.maxNestedToolCalls,
 			"maxNestedToolCalls",
 		);
-		if (maxNestedToolCalls !== undefined) {
-			this.nestedBudgetByRunId.set(runId, maxNestedToolCalls);
-		}
 
 		const dependsOn = this.validateEdgeRefs(options.dependsOn, "dependsOn");
 		const supersedes = this.validateEdgeRefs(options.supersedes, "supersedes");
@@ -1465,6 +1461,7 @@ export class Runtime {
 				promptText: prompt,
 				maxTurns,
 				maxToolCalls,
+				...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
 				sourceEventId: options.sourceEventId,
 				originMessageId: options.originMessageId,
 				originRunId: options.originRunId,
@@ -1502,6 +1499,7 @@ export class Runtime {
 			promptText: prompt,
 			maxTurns,
 			maxToolCalls,
+			...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
 			sourceEventId: options.sourceEventId,
 			originMessageId: options.originMessageId,
 			originRunId: options.originRunId,
@@ -3073,12 +3071,8 @@ export class Runtime {
 							p.status === "revoked"),
 				);
 
-		const maxNestedToolCalls =
-			this.nestedBudgetByRunId.get(run.id) ??
-			resolveOptionalLimit(
-				binding.limits?.maxNestedToolCalls ?? this.defaultLimits?.maxNestedToolCalls,
-				"maxNestedToolCalls",
-			);
+		// Single source of truth: read the run's persisted budget directly from SQLite `runs.max_nested_tool_calls`.
+		const maxNestedToolCalls = run.maxNestedToolCalls;
 		const nestedToolCallsUsed = countExecutedNestedCalls(this.store.listToolExecutions(run.sessionId, run.id));
 
 		const ctx: ActiveRunContext = {
@@ -3645,10 +3639,6 @@ export class Runtime {
 				...(ctx.nestedToolCallsUsed > 0 ? { nestedToolCallsUsed: ctx.nestedToolCallsUsed } : {}),
 				...(ctx.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: ctx.maxNestedToolCalls } : {}),
 			});
-
-			if (!ctx.suspend) {
-				this.nestedBudgetByRunId.delete(ctx.runId);
-			}
 
 			if (ctx.suspend) {
 				// Preserve unconsumed `accepted` steers and waiting_* status cleanly.

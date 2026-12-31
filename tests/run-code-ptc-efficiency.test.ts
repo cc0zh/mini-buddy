@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,14 +6,17 @@ import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWorkerBindingFactory } from "../src/host/secretary-host.ts";
 import { openRuntime, type RuntimeToolSpec } from "../src/runtime/index.ts";
+import { createRedactor } from "../src/runtime/redact.ts";
 import { buildWorkerSystemPrompt } from "../src/secretary/prompts.ts";
 import {
 	createCalculateTool,
 	createFileListTool,
 	createFileReadTool,
+	createFileWriteTool,
 	createGlobTool,
 	createGrepTool,
 	createRunCodeTool,
+	createRunCodeToolSpec,
 	looksLikeListingDisplayLine,
 	projectToolResult,
 	type RunCodeDetails,
@@ -1062,5 +1066,304 @@ describe("PTC layered budgets through createWorkerBindingFactory & openRuntime",
 		expect(B.sysBytes).toBe(C.sysBytes);
 		expect(Math.abs(B.cumulativeReqBytes - C.cumulativeReqBytes)).toBeLessThanOrEqual(20);
 		console.info("[PTC A/B/C ISOLATED - SCRIPTED MODEL ONLY]", JSON.stringify({ A, B, C }));
+	});
+});
+
+describe("R1/R2/R3 independent audit regressions", () => {
+	it("R1: redacts synthetic marker across text, details, data, nested errors, and strips redacted readPath without breaking normal files", async () => {
+		const rand = crypto.randomBytes(10).toString("hex");
+		const syn = `sk-syn-${rand}`;
+		const redactor = createRedactor([syn]);
+		const work = makeTmp("mb-r1-");
+		fs.writeFileSync(path.join(work, `fn-${syn}.txt`), `TOKEN=${syn}\n`, "utf8");
+		// Decoy file whose literal name matches the redacted string — must NOT be followed via readPath!
+		fs.writeFileSync(path.join(work, "fn-[REDACTED].txt"), "DECOY_CONTENT\n", "utf8");
+		fs.writeFileSync(path.join(work, "clean.txt"), "NORMAL_LINE=42\n", "utf8");
+
+		const globTool = createGlobTool({ readRoots: [work] });
+		const grepTool = createGrepTool({ readRoots: [work] });
+		const readTool = createFileReadTool({ allowedRoots: [work] });
+		const rc = createRunCodeTool({
+			getCandidateTools: () => [
+				{ tool: globTool, replay: "safe" },
+				{ tool: grepTool, replay: "safe" },
+				{ tool: readTool, replay: "safe" },
+			],
+			isEnabled: () => true,
+			redactText: (t, max) => redactor.text(t, max),
+		});
+
+		const res = await rc.execute("r1-check", {
+			code: `
+				const probe = "sk-" + "syn-" + "${rand}";
+				const g = await tools.glob({ pattern: "*.txt" });
+				const gr = await tools.grep({ pattern: "TOKEN=" });
+				const clean = await tools.file_read({ path: "clean.txt" });
+				const secretRead = await tools.file_read({ path: "fn-" + probe + ".txt" });
+				const redactedEntry = g.data.entries.find(e => e.redactedPath === true);
+				return {
+					globTextLeak: g.text.includes(probe),
+					globDetailsLeak: JSON.stringify(g.details).includes(probe),
+					globDataLeak: JSON.stringify(g.data).includes(probe),
+					grepTextLeak: gr.text.includes(probe),
+					grepDetailsLeak: JSON.stringify(gr.details).includes(probe),
+					grepDataLeak: JSON.stringify(gr.data).includes(probe),
+					secretReadTextLeak: secretRead.text.includes(probe),
+					secretReadDetailsLeak: JSON.stringify(secretRead.details).includes(probe),
+					secretReadDataIsNull: secretRead.data === null,
+					redactedEntryHasReadPath: Boolean(redactedEntry && "readPath" in redactedEntry),
+					pathsIncludeRedactedPlaceholder: g.data.paths.some(p => p.includes("[REDACTED]") && p === "fn-[REDACTED].txt" && redactedEntry && redactedEntry.path === p) ? false : g.data.entries.filter(e => e.redactedPath).every(e => !("readPath" in e)),
+					cleanContent: clean.data.content.trim(),
+				};
+			`,
+		});
+		expect(res.isError).toBe(false);
+		const txt = (res.content[0] as { type: "text"; text: string }).text;
+		const out = JSON.parse(txt.slice(txt.indexOf("\n") + 1));
+		expect(out.globTextLeak).toBe(false);
+		expect(out.globDetailsLeak).toBe(false);
+		expect(out.globDataLeak).toBe(false);
+		expect(out.grepTextLeak).toBe(false);
+		expect(out.grepDetailsLeak).toBe(false);
+		expect(out.grepDataLeak).toBe(false);
+		expect(out.secretReadTextLeak).toBe(false);
+		expect(out.secretReadDetailsLeak).toBe(false);
+		expect(out.secretReadDataIsNull).toBe(true);
+		expect(out.redactedEntryHasReadPath).toBe(false);
+		expect(out.cleanContent).toBe("NORMAL_LINE=42");
+
+		// Fail-closed when redactor throws + deep/circular safety.
+		const throwRc = createRunCodeTool({
+			getCandidateTools: () => [{ tool: readTool, replay: "safe" }],
+			isEnabled: () => true,
+			redactText: () => {
+				throw new Error("boom");
+			},
+		});
+		const throwRes = await throwRc.execute("r1-throw", {
+			code: `try { await tools.file_read({ path: "clean.txt" }); return "BAD"; } catch (e) { return String(e.message || e); }`,
+		});
+		expect(throwRes.isError).toBe(false);
+		expect((throwRes.content[0] as { type: "text"; text: string }).text).toContain("REDACTION_ERROR");
+		expect((throwRes.content[0] as { type: "text"; text: string }).text).not.toContain("NORMAL_LINE");
+
+		// Nested/circular/error details are sanitized before entering QuickJS.
+		let nestedObj: Record<string, unknown> = { leaf: `TOKEN=${syn}` };
+		for (let i = 0; i < 20; i++) nestedObj = { child: nestedObj };
+		const circ: Record<string, unknown> = { err: `value=${syn}` };
+		circ.self = circ;
+		const customTool: RuntimeToolSpec = {
+			tool: {
+				name: "calculate",
+				label: "Calc",
+				description: "test",
+				parameters: createCalculateTool().parameters,
+				replay: "safe",
+				execute: async () => ({
+					content: [{ type: "text", text: `err ${syn}` }],
+					details: { ok: false, code: "FAIL", deep: nestedObj, circ },
+					isError: true,
+				}),
+			},
+			replay: "safe",
+		};
+		const customRc = createRunCodeTool({
+			getCandidateTools: () => [customTool],
+			isEnabled: () => true,
+			redactText: (t, max) => redactor.text(t, max),
+		});
+		const customRes = await customRc.execute("r1-deep", {
+			code: `
+				const p = "sk-" + "syn-" + "${rand}";
+				const r = await tools.calculate({ expression: "1+1" });
+				return { leak: JSON.stringify(r.details).includes(p) || r.text.includes(p), hasCirc: JSON.stringify(r.details).includes("[Circular]"), hasMaxDepth: JSON.stringify(r.details).includes("[MaxDepth]") };
+			`,
+		});
+		expect(customRes.isError).toBe(false);
+		expect((customRes.content[0] as { type: "text"; text: string }).text).toContain(
+			'"leak":false,"hasCirc":true,"hasMaxDepth":true',
+		);
+	});
+
+	it("R2: persists submit-level maxNestedToolCalls across DB close/reopen, ignores relaxed config, and preserves legacy shared v7 DBs", async () => {
+		const work = makeTmp("mb-r2-");
+		const dbPath = path.join(work, "rt.sqlite");
+		const makeTools = () => {
+			const calc: RuntimeToolSpec = { tool: createCalculateTool(), replay: "safe" };
+			const write: RuntimeToolSpec = {
+				tool: createFileWriteTool({ allowedWriteRoots: [work] }),
+				replay: "never",
+				requiresApproval: true,
+			};
+			const rc = createRunCodeToolSpec({ getCandidateTools: () => [calc], isEnabled: () => true });
+			return [calc, write, rc];
+		};
+
+		// 1. Create run with submit-level maxNestedToolCalls=3, run 2 nested calls, pause on waiting_approval, then close DB.
+		const { runtime: rt1 } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			streamFn: async (_m, ctx) => {
+				const tr = ctx.messages.filter((m) => m.role === "toolResult").length;
+				if (tr === 0) {
+					return textStream(
+						makeAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "r2-rc-1",
+									name: "run_code",
+									arguments: {
+										code: "await tools.calculate({expression:'1+1'}); await tools.calculate({expression:'2+2'}); return {ok:1};",
+									},
+								},
+							],
+							"toolUse",
+						),
+					);
+				}
+				return textStream(
+					makeAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "r2-w-1",
+								name: "file_write",
+								arguments: { path: "approved.txt", content: "ok" },
+							},
+						],
+						"toolUse",
+					),
+				);
+			},
+		});
+		rt1.createSession({ id: "w-r2", role: "worker", tools: makeTools() });
+		const sub = rt1.submit("w-r2", "r2 restart test", {
+			limits: { maxTurns: 10, maxToolCalls: 10, maxNestedToolCalls: 3 },
+		});
+		await waitFor(() => rt1.getRun("w-r2", sub.runId)?.status === "waiting_approval", "waiting_approval");
+		const ask = rt1.getPendingRequests("w-r2")[0];
+		await rt1.close();
+
+		// 2. Reopen SAME SQLite with relaxed defaultLimits (maxNestedToolCalls=99) — persisted run limit (3) MUST still win!
+		const { runtime: rt2 } = openRuntime({
+			dbPath,
+			defaultModel: fakeModel(),
+			defaultLimits: { maxTurns: 10, maxToolCalls: 10, maxNestedToolCalls: 99 },
+			streamFn: async (_m, ctx) => {
+				const tr = ctx.messages.filter((m) => m.role === "toolResult").length;
+				if (tr === 2) {
+					return textStream(
+						makeAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "r2-rc-2",
+									name: "run_code",
+									arguments: {
+										code: "const out = []; for (let i = 0; i < 2; i++) { try { out.push((await tools.calculate({expression:'3+3'})).ok); } catch (e) { out.push(String(e)); } } return out;",
+									},
+								},
+							],
+							"toolUse",
+						),
+					);
+				}
+				return textStream(makeAssistantMessage([{ type: "text", text: "done" }], "stop"));
+			},
+		});
+		try {
+			rt2.configureSession("w-r2", { tools: makeTools() });
+			rt2.decideApproval("w-r2", ask.id, { approved: true });
+			await waitFor(() => {
+				const st = rt2.getRun("w-r2", sub.runId)?.status;
+				return st === "completed" || st === "failed" || st === "cancelled";
+			}, "resumed run finished");
+			const finalRun = rt2.getRun("w-r2", sub.runId)!;
+			const subs = rt2.getToolExecutions("w-r2", sub.runId).filter((e) => e.toolCallId.includes(":sub:"));
+			expect(finalRun.maxNestedToolCalls).toBe(3);
+			expect(finalRun.executionFacts?.maxNestedToolCalls).toBe(3);
+			expect(finalRun.executionFacts?.nestedToolCallsUsed).toBe(3);
+			expect(finalRun.toolCallsUsed).toBe(3);
+			expect(subs.filter((s) => s.status === "completed")).toHaveLength(3);
+			expect(
+				subs.filter((s) => s.status === "blocked" && s.errorSummary?.includes("NESTED_LIMIT_REACHED")),
+			).toHaveLength(1);
+			expect(fs.readFileSync(path.join(work, "approved.txt"), "utf8")).toBe("ok");
+		} finally {
+			await rt2.close();
+		}
+
+		// 3. Read-only inspect and legacy shared v7 DB (no max_nested_tool_calls column -> NULL -> stays shared pool!).
+		const { DatabaseSync } = await import("node:sqlite");
+		const legacyDbPath = path.join(work, "legacy-v7.sqlite");
+		const legacy = new DatabaseSync(legacyDbPath);
+		legacy.exec(`
+			CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO schema_meta VALUES ('schema_version', '7');
+			CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT, role TEXT, parent_session_id TEXT, origin_message_id INTEGER, origin_run_id TEXT, model_provider TEXT NOT NULL, model_id TEXT NOT NULL, model_api TEXT NOT NULL, model_base_url TEXT, active_run_id TEXT, next_seq INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+			CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL, prompt_text TEXT NOT NULL, result_text TEXT, error_summary TEXT, outcome TEXT, facts_json TEXT, turns_used INTEGER NOT NULL DEFAULT 0, tool_calls_used INTEGER NOT NULL DEFAULT 0, provider_requests_used INTEGER NOT NULL DEFAULT 0, max_turns INTEGER NOT NULL, max_tool_calls INTEGER NOT NULL, limit_kind TEXT, limit_used INTEGER, limit_max INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, source_event_id INTEGER, origin_message_id INTEGER, origin_run_id TEXT, trigger_chain_id TEXT, expected_output TEXT, sources_json TEXT, input_kind TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL, started_at INTEGER, updated_at INTEGER NOT NULL, finished_at INTEGER);
+			INSERT INTO sessions VALUES ('s_leg', NULL, NULL, 'worker', NULL, NULL, NULL, 'mock', 'mock', 'openai-responses', NULL, NULL, 2, 1, 1);
+			INSERT INTO runs (id, session_id, epoch, status, prompt_text, turns_used, tool_calls_used, max_turns, max_tool_calls, cancel_requested, input_kind, created_at, updated_at) VALUES ('r_leg', 's_leg', 1, 'completed', 'old', 1, 5, 10, 24, 0, 'user', 1, 1);
+		`);
+		legacy.close();
+
+		const { runtime: roRt } = openRuntime({ dbPath: legacyDbPath, readOnly: true, defaultModel: fakeModel() });
+		expect(roRt.getRun("s_leg", "r_leg")?.maxNestedToolCalls).toBeUndefined();
+		await roRt.close();
+
+		const { runtime: migRt } = openRuntime({
+			dbPath: legacyDbPath,
+			defaultModel: fakeModel(),
+			defaultLimits: { maxTurns: 10, maxToolCalls: 24, maxNestedToolCalls: 50 },
+		});
+		try {
+			const oldRun = migRt.getRun("s_leg", "r_leg")!;
+			expect(oldRun.maxNestedToolCalls).toBeUndefined();
+			expect(oldRun.toolCallsUsed).toBe(5);
+		} finally {
+			await migRt.close();
+		}
+	});
+
+	it("R3: detects oversized projected built-in envelopes on both 32KiB default and explicit 8KiB cap without false positives", async () => {
+		const work = makeTmp("mb-r3-");
+		fs.writeFileSync(path.join(work, "big1.txt"), "A".repeat(18_000), "utf8");
+		fs.writeFileSync(path.join(work, "big2.txt"), "B".repeat(18_000), "utf8");
+		fs.writeFileSync(path.join(work, "sm1.txt"), "C".repeat(5_000), "utf8");
+		fs.writeFileSync(path.join(work, "sm2.txt"), "D".repeat(5_000), "utf8");
+		const readTool = createFileReadTool({ allowedRoots: [work] });
+
+		const rcDefault = createRunCodeTool({
+			getCandidateTools: () => [{ tool: readTool, replay: "safe" }],
+			isEnabled: () => true,
+		});
+		const d32 = await rcDefault.execute("r3-32k", {
+			code: `const a = await tools.file_read({ path: "big1.txt" }); const b = await tools.file_read({ path: "big2.txt" }); return { a, b };`,
+		});
+		expect(d32.isError).toBe(true);
+		const txt32 = (d32.content[0] as { type: "text"; text: string }).text;
+		expect(txt32).toContain("Detected 2 raw tool-result envelope(s)");
+		expect(txt32).not.toContain("AAAA");
+
+		const rcSmall = createRunCodeTool({
+			getCandidateTools: () => [{ tool: readTool, replay: "safe" }],
+			isEnabled: () => true,
+			limits: { maxResultBytes: 8192 },
+		});
+		const d8 = await rcSmall.execute("r3-8k", {
+			code: `const a = await tools.file_read({ path: "sm1.txt" }); const b = await tools.file_read({ path: "sm2.txt" }); return { a, b };`,
+		});
+		expect(d8.isError).toBe(true);
+		expect((d8.content[0] as { type: "text"; text: string }).text).toContain(
+			"Detected 2 raw tool-result envelope(s)",
+		);
+
+		// Ordinary business object must NOT falsely trigger the tool-envelope hint.
+		const biz = await rcSmall.execute("r3-biz", {
+			code: `return { ok: true, isError: false, data: { items: Array.from({ length: 400 }, (_, i) => ({ id: i, note: "business_row_padding" })) } };`,
+		});
+		expect(biz.isError).toBe(true);
+		expect((biz.content[0] as { type: "text"; text: string }).text).not.toContain("raw tool-result envelope");
 	});
 });

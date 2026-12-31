@@ -171,8 +171,82 @@ function extractTextFromContent(content: unknown): string {
 }
 
 function previewArgs(argsJson: string, redactText?: (t: string, max?: number) => string): string {
-	const raw = redactText ? redactText(argsJson, 200) : argsJson;
-	return raw.length > 200 ? `${raw.slice(0, 197)}...` : raw;
+	try {
+		const raw = redactText ? redactText(argsJson, 200) : argsJson;
+		return raw.length > 200 ? `${raw.slice(0, 197)}...` : raw;
+	} catch {
+		return "[REDACTION_ERROR]";
+	}
+}
+
+const MAX_BRIDGE_REDACT_DEPTH = 16;
+const PATH_FIELDS = new Set(["path", "readPath", "disambiguatePath"]);
+
+function sanitizeBridgeDetails(
+	input: unknown,
+	redactText: (t: string, max?: number) => string,
+	maxStringChars: number,
+): { value: unknown; changed: boolean } {
+	let changed = false;
+	const seen = new WeakSet<object>();
+	const walk = (val: unknown, depth: number): unknown => {
+		if (val === null || val === undefined || typeof val === "number" || typeof val === "boolean") {
+			return val;
+		}
+		if (typeof val === "string") {
+			const scrubbed = redactText(val, maxStringChars);
+			if (scrubbed !== val) changed = true;
+			return scrubbed;
+		}
+		if (typeof val === "bigint") {
+			changed = true;
+			return val.toString();
+		}
+		if (typeof val !== "object") {
+			changed = true;
+			return redactText(String(val), maxStringChars);
+		}
+		if (seen.has(val as object)) {
+			changed = true;
+			return "[Circular]";
+		}
+		if (depth >= MAX_BRIDGE_REDACT_DEPTH) {
+			changed = true;
+			return "[MaxDepth]";
+		}
+		seen.add(val as object);
+		if (Array.isArray(val)) {
+			return val.map((item) => walk(item, depth + 1));
+		}
+		const out: Record<string, unknown> = {};
+		let pathChanged = false;
+		for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+			const safeKey = redactText(k, maxStringChars);
+			if (safeKey !== k) changed = true;
+			if (typeof v === "string" && PATH_FIELDS.has(k)) {
+				const scrubbed = redactText(v, maxStringChars);
+				if (scrubbed !== v) {
+					changed = true;
+					pathChanged = true;
+				}
+				out[safeKey] = scrubbed;
+			} else {
+				out[safeKey] = walk(v, depth + 1);
+			}
+		}
+		// Never hand a redacted path string as a followable `readPath` / `disambiguatePath`
+		// (prevents accidentally reading a different file whose real name contains `[REDACTED]`).
+		if (pathChanged) {
+			out.redactedPath = true;
+			delete out.readPath;
+			delete out.disambiguatePath;
+		}
+		return out;
+	};
+	return {
+		value: walk(input, 0),
+		changed,
+	};
 }
 
 function formatRunCodeOutput(input: {
@@ -192,21 +266,27 @@ function formatRunCodeOutput(input: {
 	maxResultBytes: number;
 	redactText?: (t: string, max?: number) => string;
 }): string {
+	const safeRedact = (value: string, maxChars: number): string => {
+		if (!input.redactText) return value;
+		try {
+			return input.redactText(value, maxChars);
+		} catch {
+			return "[REDACTION_ERROR]";
+		}
+	};
 	const header = `[run_code ${input.ok ? "ok" : `error=${input.code ?? "FAILED"}`} calls=${input.toolCallCount}${input.deniedCallCount > 0 ? ` denied=${input.deniedCallCount}` : ""} computeMs=${input.computeMs} wallMs=${input.wallClockMs} bridgeBytes=${input.bridgeBytesUsed}]`;
 	const parts: string[] = [header];
 	if (!input.ok && input.errorMessage) {
-		const safeErr = input.redactText ? input.redactText(input.errorMessage, 2048) : input.errorMessage;
+		const safeErr = safeRedact(input.errorMessage, 2048);
 		parts.push(safeErr);
 	}
 	if (input.consoleText.length > 0) {
-		const safeConsole = input.redactText
-			? input.redactText(input.consoleText, input.maxConsoleBytes)
-			: input.consoleText;
+		const safeConsole = safeRedact(input.consoleText, input.maxConsoleBytes);
 		parts.push(`--- console${input.consoleTruncated ? " (truncated)" : ""} ---\n${safeConsole.trimEnd()}`);
 	}
 	if (input.ok) {
 		if (input.hasValue && input.valueJson !== undefined) {
-			const safeVal = input.redactText ? input.redactText(input.valueJson, input.maxResultBytes) : input.valueJson;
+			const safeVal = safeRedact(input.valueJson, input.maxResultBytes);
 			parts.push(safeVal);
 		} else if (input.consoleText.length === 0) {
 			parts.push("(no return value)");
@@ -456,19 +536,50 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 
 						const durationMs = Math.round(performance.now() - started);
 						const rawText = extractTextFromContent(callOutcome.result.content);
-						const text = opts.redactText ? opts.redactText(rawText, limits.maxBridgeMessageBytes) : rawText;
-						const isError = callOutcome.isError;
+						let text: string;
 						let detailsForBridge: unknown = callOutcome.result.details ?? null;
-						if (
-							rawText !== text &&
-							detailsForBridge &&
-							typeof detailsForBridge === "object" &&
-							"bodyStartOffset" in detailsForBridge
-						) {
-							const clone = { ...(detailsForBridge as Record<string, unknown>) };
-							delete clone.bodyStartOffset;
-							detailsForBridge = clone;
+						try {
+							if (opts.redactText) {
+								text = opts.redactText(rawText, limits.maxBridgeMessageBytes);
+								const sanitized = sanitizeBridgeDetails(
+									detailsForBridge,
+									opts.redactText,
+									limits.maxBridgeMessageBytes,
+								);
+								detailsForBridge = sanitized.value;
+								if (
+									(rawText !== text || sanitized.changed) &&
+									detailsForBridge &&
+									typeof detailsForBridge === "object" &&
+									!Array.isArray(detailsForBridge) &&
+									"bodyStartOffset" in detailsForBridge
+								) {
+									const clone = { ...(detailsForBridge as Record<string, unknown>) };
+									delete clone.bodyStartOffset;
+									detailsForBridge = clone;
+								}
+							} else {
+								text = rawText;
+							}
+						} catch (err) {
+							const msg = err instanceof Error ? err.message : String(err);
+							nestedHooks?.recordSubCallAudit({
+								subCallId,
+								toolName: name,
+								args: parsedArgs,
+								replayPolicy: "safe",
+								status: "error",
+								isError: true,
+								durationMs,
+								errorSummary: `REDACTION_ERROR: ${msg.slice(0, 180)}`,
+							});
+							return {
+								ok: false as const,
+								errorCode: "REDACTION_ERROR",
+								errorMessage: "Tool result could not be safely sanitized before entering sandbox.",
+							};
 						}
+						const isError = callOutcome.isError;
 						const payload = JSON.stringify({
 							ok: !isError,
 							isError,

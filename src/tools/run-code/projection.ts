@@ -104,6 +104,13 @@ function projectEntryList(rawEntries: unknown): {
 	if (!Array.isArray(rawEntries)) return { entries, paths, dirs };
 	for (const item of rawEntries) {
 		if (!isRecord(item)) continue;
+		if (item.redactedPath === true) {
+			const redactedEntry: Record<string, unknown> = { ...item };
+			delete redactedEntry.readPath;
+			delete redactedEntry.disambiguatePath;
+			entries.push(redactedEntry);
+			continue;
+		}
 		const readPath = readPathOf(item);
 		if (!readPath) continue;
 		const normalized: Record<string, unknown> = {
@@ -182,6 +189,13 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 		const paths: string[] = [];
 		for (const item of rawFiles) {
 			if (!isRecord(item)) continue;
+			if (item.redactedPath === true) {
+				const redactedFile: Record<string, unknown> = { ...item };
+				delete redactedFile.readPath;
+				delete redactedFile.disambiguatePath;
+				files.push(redactedFile);
+				continue;
+			}
 			const readPath = readPathOf(item);
 			if (!readPath) continue;
 			paths.push(readPath);
@@ -306,10 +320,56 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 	return base;
 }
 
+function isProjectedBuiltinEnvelope(rec: Record<string, unknown>): boolean {
+	if (typeof rec.ok !== "boolean" || typeof rec.isError !== "boolean" || rec.ok !== !rec.isError) return false;
+	if (!isRecord(rec.data)) return false;
+	const data = rec.data;
+	// file_read (text / pdf / image)
+	if (
+		(data.kind === "text" && typeof data.content === "string" && typeof data.linesReturned === "number") ||
+		(data.kind === "pdf" && typeof data.content === "string" && typeof data.totalPages === "number") ||
+		(data.kind === "image" && typeof data.imageDelivered === "boolean")
+	) {
+		return true;
+	}
+	// file_list
+	if (
+		Array.isArray(data.entries) &&
+		Array.isArray(data.paths) &&
+		Array.isArray(data.dirs) &&
+		Array.isArray(data.writableRoots)
+	) {
+		return true;
+	}
+	// glob
+	if (
+		Array.isArray(data.entries) &&
+		Array.isArray(data.paths) &&
+		Array.isArray(data.dirs) &&
+		typeof data.scanComplete === "boolean"
+	) {
+		return true;
+	}
+	// grep
+	if (
+		Array.isArray(data.files) &&
+		Array.isArray(data.paths) &&
+		typeof data.filesSearched === "number" &&
+		typeof data.filesMatched === "number"
+	) {
+		return true;
+	}
+	// calculate
+	if (typeof data.value === "number" && typeof data.expression === "string") {
+		return true;
+	}
+	return false;
+}
+
 /**
- * Count raw bridged tool-result envelopes (`{ ok, isError, text, details }`) embedded in a
- * script's return value so oversized dumps give an actionable compaction hint instead of
- * silently truncating or hiding conflicts.
+ * Count bridged tool-result envelopes (both unprojected `{ ok, isError, text, details }`
+ * and projected built-in `{ ok, isError, data }` shapes after non-enumerable deduplication)
+ * without falsely matching ordinary business objects or leaking content.
  */
 export function countRawToolEnvelopes(value: unknown, maxVisit = 200): number {
 	let count = 0;
@@ -325,12 +385,12 @@ export function countRawToolEnvelopes(value: unknown, maxVisit = 200): number {
 			return;
 		}
 		const rec = node as Record<string, unknown>;
-		if (
+		const isLegacyRaw =
 			typeof rec.ok === "boolean" &&
 			typeof rec.isError === "boolean" &&
 			typeof rec.text === "string" &&
-			"details" in rec
-		) {
+			"details" in rec;
+		if (isLegacyRaw || isProjectedBuiltinEnvelope(rec)) {
 			count++;
 			return;
 		}

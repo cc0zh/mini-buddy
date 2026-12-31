@@ -362,6 +362,8 @@ export interface RunRecord {
 	providerRequestsUsed: number;
 	maxTurns: number;
 	maxToolCalls: number;
+	/** Persisted explicit run-wide nested `run_code` budget (`undefined` = legacy shared `maxToolCalls` pool). */
+	maxNestedToolCalls?: number;
 	limitKind?: "max_turns" | "max_tool_calls";
 	limitUsed?: number;
 	limitMax?: number;
