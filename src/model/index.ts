@@ -74,6 +74,13 @@ export interface AgentLimitReached {
 	hadQueuedMessages: boolean;
 }
 
+export interface AgentExternalBudget {
+	/** Authoritative total turns already charged for the active logical run (including auxiliary calls). */
+	getTurnsUsed(): number;
+	/** Authoritative total tool calls already charged for the active logical run. */
+	getToolCallsUsed(): number;
+}
+
 export interface CreateConversationAgentOptions {
 	models: Models;
 	model: Model<Api>;
@@ -91,6 +98,13 @@ export interface CreateConversationAgentOptions {
 	fetch?: FetchFunction;
 	/** Per-run finite execution limits (defaults to maxTurns=8, maxToolCalls=16). */
 	limits?: AgentExecutionLimits;
+	/**
+	 * Optional single-source-of-truth budget reader owned by an outer coordinator (e.g. Runtime).
+	 * When provided, `createConversationAgent` enforces `limits` against these counts instead of
+	 * maintaining competing private counters (so auxiliary summary calls, approvals, and resumes
+	 * share one unified cap).
+	 */
+	externalBudget?: AgentExternalBudget;
 	/** Optional callback invoked when a run stops due to hitting an execution limit. */
 	onLimitReached?: (limit: AgentLimitReached) => void;
 	/** Optional non-secret payload hook forwarded to `Agent`. */
@@ -405,10 +419,14 @@ export function createConversationAgent(options: CreateConversationAgentOptions)
 				options.fetch ? { ...streamOptions, fetch: options.fetch } : streamOptions,
 			));
 
+	const externalBudget = options.externalBudget;
 	let turnsUsed = 0;
 	let toolCallsUsed = 0;
 	let limitHit: { kind: "max_turns" | "max_tool_calls"; limit: number; used: number } | undefined;
 	let limitNotified = false;
+
+	const currentTurnsUsed = () => (externalBudget ? externalBudget.getTurnsUsed() : turnsUsed);
+	const currentToolCallsUsed = () => (externalBudget ? externalBudget.getToolCallsUsed() : toolCallsUsed);
 
 	const resetBudget = () => {
 		turnsUsed = 0;
@@ -438,20 +456,25 @@ export function createConversationAgent(options: CreateConversationAgentOptions)
 		onResponse: options.onResponse,
 		prepareRequest: async (_request, signal) => {
 			if (signal?.aborted) return undefined;
-			turnsUsed++;
+			if (!externalBudget) {
+				turnsUsed++;
+			}
 			return undefined;
 		},
 		beforeToolCall: async (_context, signal) => {
 			if (signal?.aborted) return undefined;
-			if (toolCallsUsed >= maxToolCalls) {
-				limitHit = { kind: "max_tool_calls", limit: maxToolCalls, used: toolCallsUsed };
+			const usedTools = currentToolCallsUsed();
+			if (usedTools >= maxToolCalls) {
+				limitHit = { kind: "max_tool_calls", limit: maxToolCalls, used: usedTools };
 				return {
 					block: true,
 					reason: `Execution limit reached: maximum tool calls (${maxToolCalls}) exceeded.`,
 					terminate: true,
 				};
 			}
-			toolCallsUsed++;
+			if (!externalBudget) {
+				toolCallsUsed++;
+			}
 			return undefined;
 		},
 		finishTurn: async (turn, signal) => {
@@ -463,9 +486,10 @@ export function createConversationAgent(options: CreateConversationAgentOptions)
 				notifyLimitOnce(agent);
 				return { action: "end" };
 			}
+			const usedTurns = currentTurnsUsed();
 			const needsAnotherTurn = turn.toolResults.length > 0 || agent.hasQueuedMessages();
-			if (turnsUsed >= maxTurns && needsAnotherTurn) {
-				limitHit = { kind: "max_turns", limit: maxTurns, used: turnsUsed };
+			if (usedTurns >= maxTurns && needsAnotherTurn) {
+				limitHit = { kind: "max_turns", limit: maxTurns, used: usedTurns };
 				notifyLimitOnce(agent);
 				return { action: "end" };
 			}
