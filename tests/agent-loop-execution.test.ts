@@ -418,8 +418,8 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rA?.status).toBe("failed");
 		expect(rA?.errorSummary).toContain("OUTPUT_TRUNCATED:");
 		expect(rA?.executionFacts?.stopCause).toBe("length");
-		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(["write_doc"]);
-		expect(rA?.executionFacts?.openGaps).toEqual(["Unresolved truncated tool call(s): write_doc"]);
+		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc(path="a.md")']);
+		expect(rA?.executionFacts?.openGaps).toEqual(['Unresolved truncated tool call(s): write_doc(path="a.md")']);
 		expect(rA?.executionFacts?.deliverable).toBe(false);
 		expect(sA.requests[1].serialized).toContain("stopReason=length");
 
@@ -515,9 +515,12 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		const sess1 = rt1.createSession({ id: "sp1", tools: [flakyTool], limits: { maxTurns: 8, maxToolCalls: 12 } });
 		const r1 = await rt1.waitForRun(sess1.id, rt1.submit(sess1.id, "check").runId);
 		expect(probeCalls).toBe(3); // 2 bad + 1 good (3rd bad was blocked!)
+		// Pivot to target="good" succeeds WITHOUT globally banning probe_api,
+		// while factually preserving target="bad" as an unresolved gap for review!
 		expect(r1?.status).toBe("completed");
-		expect(r1?.outcome).toBe("ready_for_review");
-		expect(r1?.executionFacts?.unresolvedFailedTools).toEqual([]);
+		expect(r1?.outcome).toBe("partial");
+		expect(r1?.executionFacts?.deliverable).toBe(false);
+		expect(r1?.executionFacts?.unresolvedFailedTools).toEqual(['probe_api(target="bad")']);
 		expect(rt1.listEvents(sess1.id, r1?.id).some((e) => e.type === "progress.blocked")).toBe(true);
 
 		// 2. Stuck hammering loop terminates cleanly as no_progress (never burns maxTurns=8)
@@ -664,7 +667,7 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rFail?.status).toBe("completed");
 		expect(rFail?.outcome).toBe("partial");
 		expect(rFail?.executionFacts?.deliverable).toBe(false);
-		expect(rFail?.executionFacts?.unresolvedFailedTools).toEqual(["fetch_url"]);
+		expect(rFail?.executionFacts?.unresolvedFailedTools).toEqual(['fetch_url(url="https://example.invalid/x")']);
 
 		mode = "unknown";
 		step = 0;
@@ -676,57 +679,517 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rUnk?.executionFacts?.unknownToolCount).toBe(1);
 	});
 
-	it("blocks identical no-new-info repeats cleanly and resets after user steer", async () => {
-		const dir = makeTempDir("mb-al-nni-");
+	it("does NOT pre-block mutable real files updated right after 2 identical reads, while stopping pure unchanged loops and resetting on steer", async () => {
+		const dir = makeTempDir("mb-al-mutable-");
+		const statusFile = path.join(dir, "job-status.txt");
+		fs.writeFileSync(statusFile, "STATUS=PENDING\n", "utf8");
+
 		let reads = 0;
+		const readStatusFile = {
+			name: "read_status",
+			label: "read_status",
+			description: "read mutable job status file",
+			parameters: obj({ path: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { path: string }) => {
+				reads++;
+				return { content: [{ type: "text" as const, text: fs.readFileSync(p.path, "utf8") }], details: {} };
+			},
+		};
+
+		// (a) Real file changes on disk right between read #2 and read #3 -> 3rd read MUST execute and observe READY!
+		let sMutIdx = 0;
+		const sMut = makeCapturingStream(() => {
+			const i = sMutIdx++;
+			if (i === 2) {
+				fs.writeFileSync(statusFile, "STATUS=READY\n", "utf8");
+			}
+			if (i <= 2) {
+				return asstMsg([{ type: "toolCall", id: `m_${i}`, name: "read_status", arguments: { path: statusFile } }]);
+			}
+			return asstMsg([{ type: "text", text: "Observed READY on 3rd read." }], "stop");
+		});
+		const rtMut = openRuntime({
+			dbPath: path.join(dir, "mut.db"),
+			defaultModel: fakeModel(),
+			streamFn: sMut.streamFn,
+		}).runtime;
+		onTestFinished(() => rtMut.close());
+		const sm = rtMut.createSession({
+			id: "s_mut",
+			tools: [readStatusFile],
+			limits: { maxTurns: 8, maxToolCalls: 12 },
+		});
+		const rm = await rtMut.waitForRun(sm.id, rtMut.submit(sm.id, "poll file").runId);
+		expect(reads).toBe(3);
+		expect(rm?.status).toBe("completed");
+		expect(rm?.outcome).toBe("ready_for_review");
+		expect(sMut.requests[3].serialized).toContain("STATUS=READY");
+		expect(rtMut.listEvents(sm.id, rm?.id).filter((e) => e.type === "progress.blocked")).toHaveLength(0);
+
+		// (b) Pure unchanged real file -> warns on #2, stops cleanly after #3 identical observation (3 reqs / 3 execs, NOT 7!)
+		const staticFile = path.join(dir, "static.txt");
+		fs.writeFileSync(staticFile, "STATUS=FROZEN\n", "utf8");
+		reads = 0;
+		let sConstIdx = 0;
+		const sConst = makeCapturingStream(() => {
+			const i = sConstIdx++;
+			return asstMsg([{ type: "toolCall", id: `c_${i}`, name: "read_status", arguments: { path: staticFile } }]);
+		});
+		const rtConst = openRuntime({
+			dbPath: path.join(dir, "const.db"),
+			defaultModel: fakeModel(),
+			streamFn: sConst.streamFn,
+		}).runtime;
+		onTestFinished(() => rtConst.close());
+		const sc = rtConst.createSession({
+			id: "s_const",
+			tools: [readStatusFile],
+			limits: { maxTurns: 7, maxToolCalls: 14 },
+		});
+		const rc = await rtConst.waitForRun(sc.id, rtConst.submit(sc.id, "poll static").runId);
+		expect(reads).toBe(3);
+		expect(sConst.requests).toHaveLength(3);
+		expect(rc?.status).toBe("failed");
+		expect(rc?.executionFacts?.stopCause).toBe("no_progress");
+		expect(rc?.executionFacts?.openGaps.length).toBeGreaterThan(0);
+
+		// (c) User steer after 2 identical reads resets the streak cleanly so read #3 does not stop
+		reads = 0;
 		let runtimeRef: any;
 		let runIdRef = "";
 		let steered = false;
-		const readSame = {
-			name: "read_same",
-			label: "read_same",
-			description: "read_same",
-			parameters: obj({ path: str() }),
+		let sSteerIdx = 0;
+		const sSteer = makeCapturingStream(() => {
+			const i = sSteerIdx++;
+			if (i === 1 && !steered) {
+				steered = true;
+				runtimeRef.steer("s_st", "Please re-read after my manual edit.", runIdRef);
+			}
+			if (i <= 2) {
+				return asstMsg([{ type: "toolCall", id: `st_${i}`, name: "read_status", arguments: { path: staticFile } }]);
+			}
+			return asstMsg([{ type: "text", text: "Completed after steer." }], "stop");
+		});
+		const rtSteer = openRuntime({
+			dbPath: path.join(dir, "steer.db"),
+			defaultModel: fakeModel(),
+			streamFn: sSteer.streamFn,
+		}).runtime;
+		runtimeRef = rtSteer;
+		onTestFinished(() => rtSteer.close());
+		const sst = rtSteer.createSession({
+			id: "s_st",
+			tools: [readStatusFile],
+			limits: { maxTurns: 7, maxToolCalls: 12 },
+		});
+		const sub = rtSteer.submit(sst.id, "check");
+		runIdRef = sub.runId;
+		const rst = await rtSteer.waitForRun(sst.id, sub.runId);
+		expect(rst?.status).toBe("completed");
+		expect(rst?.outcome).toBe("ready_for_review");
+		expect(reads).toBe(3);
+	});
+
+	it("preserves per-target unresolved gaps (object B success never erases object A failure or truncation)", async () => {
+		const dir = makeTempDir("mb-al-targets-");
+		const tools = [
+			{
+				name: "read_doc",
+				label: "read_doc",
+				description: "read doc by path",
+				parameters: obj({ path: str() }),
+				replay: "safe" as const,
+				execute: async (_id: string, p: { path: string }) => {
+					if (p.path === "missing.md") {
+						return {
+							content: [{ type: "text" as const, text: "NOT_FOUND" }],
+							details: { code: "NOT_FOUND" },
+							isError: true,
+						};
+					}
+					return { content: [{ type: "text" as const, text: `OK:${p.path}` }], details: {} };
+				},
+			},
+			{
+				name: "write_doc",
+				label: "write_doc",
+				description: "write doc by path",
+				parameters: obj({ path: str(), content: str() }),
+				replay: "never" as const,
+				execute: async (_id: string, p: { path: string }) => ({
+					content: [{ type: "text" as const, text: `WROTE:${p.path}` }],
+					details: {},
+				}),
+			},
+		];
+
+		// Fail on missing.md, succeed on other.md -> missing.md MUST stay unresolved!
+		let idxA = 0;
+		const sA = makeCapturingStream(() => {
+			const i = idxA++;
+			if (i === 0)
+				return asstMsg([{ type: "toolCall", id: "r1", name: "read_doc", arguments: { path: "missing.md" } }]);
+			if (i === 1)
+				return asstMsg([{ type: "toolCall", id: "r2", name: "read_doc", arguments: { path: "other.md" } }]);
+			return asstMsg([{ type: "text", text: "Read other.md." }], "stop");
+		});
+		const rtA = openRuntime({
+			dbPath: path.join(dir, "ta.db"),
+			defaultModel: fakeModel(),
+			streamFn: sA.streamFn,
+		}).runtime;
+		onTestFinished(() => rtA.close());
+		const sa = rtA.createSession({ id: "sa", tools });
+		const ra = await rtA.waitForRun(sa.id, rtA.submit(sa.id, "read both").runId);
+		expect(ra?.status).toBe("completed");
+		expect(ra?.outcome).toBe("partial");
+		expect(ra?.executionFacts?.deliverable).toBe(false);
+		expect(ra?.executionFacts?.unresolvedFailedTools).toEqual(['read_doc(path="missing.md")']);
+
+		// Truncated write on a.md, complete write on b.md -> a.md MUST stay unresolved!
+		let idxB = 0;
+		const sB = makeCapturingStream(() => {
+			const i = idxB++;
+			if (i === 0) {
+				return asstMsg(
+					[{ type: "toolCall", id: "w1", name: "write_doc", arguments: { path: "a.md", content: "cut" } }],
+					"length",
+				);
+			}
+			if (i === 1) {
+				return asstMsg([
+					{ type: "toolCall", id: "w2", name: "write_doc", arguments: { path: "b.md", content: "ok" } },
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Wrote b.md." }], "stop");
+		});
+		const rtB = openRuntime({
+			dbPath: path.join(dir, "tb.db"),
+			defaultModel: fakeModel(),
+			streamFn: sB.streamFn,
+		}).runtime;
+		onTestFinished(() => rtB.close());
+		const sb = rtB.createSession({ id: "sb", tools });
+		const rb = await rtB.waitForRun(sb.id, rtB.submit(sb.id, "write both").runId);
+		expect(rb?.status).toBe("failed");
+		expect(rb?.executionFacts?.stopCause).toBe("length");
+		expect(rb?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc(path="a.md")']);
+		expect(rb?.executionFacts?.deliverable).toBe(false);
+	});
+
+	it("reports exact physical providerRequestsUsed alongside logical turnsUsed across maxTurns=1/2/3 and cross-process resume", async () => {
+		const dir = makeTempDir("mb-al-bill-");
+		const ping = {
+			name: "ping",
+			label: "ping",
+			description: "ping",
+			parameters: obj({ n: str() }),
 			replay: "safe" as const,
-			execute: async () => {
-				reads++;
-				return { content: [{ type: "text" as const, text: "STATIC_CONTENT" }], details: {} };
+			execute: async () => ({ content: [{ type: "text" as const, text: "pong" }], details: {} }),
+		};
+
+		const runBudgetCase = async (maxTurns: number, finishOnRetry: boolean) => {
+			let physicalReqs = 0;
+			let summaryReqs = 0;
+			let overflowedOnce = false;
+			const streamFn = (_m: any, ctx: any) => {
+				physicalReqs++;
+				const raw = JSON.stringify(ctx.messages ?? []);
+				const isSummary = raw.includes("合并为一份紧凑、准确、客观的中文结构化摘要");
+				const st = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					if (isSummary) {
+						summaryReqs++;
+						st.push({
+							type: "done",
+							reason: "stop",
+							message: asstMsg([{ type: "text", text: "摘要：保留前序预算约束与引用。" }], "stop"),
+						});
+						return;
+					}
+					if (!overflowedOnce) {
+						overflowedOnce = true;
+						st.push({
+							type: "error",
+							reason: "error",
+							error: {
+								...asstMsg([{ type: "text", text: "" }], "error"),
+								errorMessage: "Your input exceeds the context window of this model",
+							},
+						});
+						return;
+					}
+					if (finishOnRetry && physicalReqs >= 4) {
+						st.push({
+							type: "done",
+							reason: "stop",
+							message: asstMsg([{ type: "text", text: "recovered" }], "stop"),
+						});
+						return;
+					}
+					st.push({
+						type: "done",
+						reason: "toolUse",
+						message: asstMsg([
+							{
+								type: "toolCall",
+								id: `p_${physicalReqs}`,
+								name: "ping",
+								arguments: { n: String(physicalReqs) },
+							},
+						]),
+					});
+				});
+				return st;
+			};
+			const dbPath = path.join(dir, `b_${maxTurns}.db`);
+			const { runtime } = openRuntime({ dbPath, defaultModel: fakeModel(), streamFn });
+			const s = runtime.createSession({ id: `s_${maxTurns}`, tools: [ping], enableHistoryRead: true });
+			for (let i = 0; i < 6; i++) {
+				overflowedOnce = true;
+				await runtime.waitForRun(
+					s.id,
+					runtime.submit(s.id, `前序记录${i}：${"背景事实与约束。".repeat(80)}`, {
+						limits: { maxTurns: 1, maxToolCalls: 2 },
+					}).runId,
+				);
+			}
+			physicalReqs = 0;
+			summaryReqs = 0;
+			overflowedOnce = false;
+			const r = await runtime.waitForRun(
+				s.id,
+				runtime.submit(s.id, `最终请求：${"补充。".repeat(40)}`, { limits: { maxTurns, maxToolCalls: 4 } }).runId,
+			);
+			await runtime.close();
+			return { r: r!, physicalReqs, summaryReqs };
+		};
+
+		// maxTurns=1: overflow on main#1 (turn 1), summary skipped (no turn budget left), no reduction -> no retry!
+		// So turns=1/1 AND physical=1!
+		const c1 = await runBudgetCase(1, false);
+		expect(c1.summaryReqs).toBe(0);
+		expect(c1.r.turnsUsed).toBe(1);
+		expect(c1.r.providerRequestsUsed).toBe(c1.physicalReqs);
+		expect(c1.physicalReqs).toBe(1);
+		expect(c1.r.executionFacts?.providerRequestsUsed).toBe(1);
+		expect(c1.r.status).toBe("failed");
+		expect(c1.r.errorSummary).toContain("CONTEXT_OVERFLOW:");
+
+		// maxTurns=2: main#1 overflow (turn 1) + summary (turn 2) + 1x overflow retry (exempted) -> stops at max_turns, turns=2/2, physical=3
+		const c2 = await runBudgetCase(2, false);
+		expect(c2.summaryReqs).toBe(1);
+		expect(c2.r.turnsUsed).toBe(2);
+		expect(c2.r.providerRequestsUsed).toBe(c2.physicalReqs);
+		expect(c2.physicalReqs).toBe(3);
+		expect(c2.r.status).toBe("failed");
+		expect(c2.r.limitKind).toBe("max_turns");
+
+		// maxTurns=3: main#1 overflow (turn 1) + summary (turn 2) + 1x retry(toolUse) + main#2(stop, turn 3) -> completes cleanly!
+		const c3 = await runBudgetCase(3, true);
+		expect(c3.summaryReqs).toBe(1);
+		expect(c3.r.turnsUsed).toBe(3);
+		expect(c3.r.providerRequestsUsed).toBe(c3.physicalReqs);
+		expect(c3.physicalReqs).toBe(4);
+		expect(c3.r.status).toBe("completed");
+		expect(c3.r.outcome).toBe("ready_for_review");
+
+		// Cross-process reopen after waiting_input preserves both turnsUsed and providerRequestsUsed
+		const xDb = path.join(dir, "xproc.db");
+		const xStream = (stepBox: { n: number }) => () => {
+			stepBox.n++;
+			const st = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				if (stepBox.n === 1) {
+					st.push({
+						type: "done",
+						reason: "toolUse",
+						message: asstMsg([
+							{ type: "toolCall", id: "ak", name: "ask_user", arguments: { question: "which?" } },
+						]),
+					});
+					return;
+				}
+				st.push({ type: "done", reason: "stop", message: asstMsg([{ type: "text", text: "confirmed" }], "stop") });
+			});
+			return st;
+		};
+		const box = { n: 0 };
+		const rtX1 = openRuntime({ dbPath: xDb, defaultModel: fakeModel(), streamFn: xStream(box) }).runtime;
+		const sx = rtX1.createSession({ id: "sx", tools: [ping], limits: { maxTurns: 4, maxToolCalls: 4 } });
+		const subX = rtX1.submit(sx.id, "ask then finish");
+		const wX = await rtX1.waitForRun(sx.id, subX.runId);
+		expect(wX?.status).toBe("waiting_input");
+		expect(wX?.turnsUsed).toBe(1);
+		expect(wX?.providerRequestsUsed).toBe(1);
+		await rtX1.close();
+
+		const rtX2 = openRuntime({ dbPath: xDb, defaultModel: fakeModel(), streamFn: xStream(box) }).runtime;
+		onTestFinished(() => rtX2.close());
+		const ask = rtX2.getPendingRequests(sx.id)[0];
+		rtX2.answer(sx.id, ask.id, "option-B");
+		const doneX = await rtX2.waitForRun(sx.id, subX.runId);
+		expect(doneX?.status).toBe("completed");
+		expect(doneX?.turnsUsed).toBe(2);
+		expect(doneX?.providerRequestsUsed).toBe(2);
+		expect(doneX?.executionFacts?.providerRequestsUsed).toBe(2);
+	});
+
+	it("public-entry complex delegation example: plan creation -> steer replan preserving facts (positive) vs plan claiming done without tool (negative)", async () => {
+		const dir = makeTempDir("mb-al-complex-");
+		let checkedPrices = false;
+		const fetchPrices = {
+			name: "fetch_prices",
+			label: "fetch_prices",
+			description: "fetch vendor prices",
+			parameters: obj({ vendor: str() }),
+			replay: "safe" as const,
+			execute: async (_id: string, p: { vendor: string }) => {
+				checkedPrices = true;
+				return { content: [{ type: "text" as const, text: `${p.vendor}=120` }], details: {} };
 			},
 		};
-		const stream = makeCapturingStream((idx) => {
-			if (idx === 0 || idx === 1 || idx === 2) {
-				return asstMsg([{ type: "toolCall", id: `rs_${idx}`, name: "read_same", arguments: { path: "a.txt" } }]);
+		const saveBrief = {
+			name: "save_brief",
+			label: "save_brief",
+			description: "save final brief",
+			parameters: obj({ path: str(), body: str() }),
+			replay: "never" as const,
+			execute: async (_id: string, p: { path: string }) => ({
+				content: [{ type: "text" as const, text: `SAVED:${p.path}` }],
+				details: {},
+			}),
+		};
+
+		// Positive: stub models scripted replanning after user steer; Runtime enforces persistence, steer view, and factual completion.
+		let rtPos: any;
+		let runPosId = "";
+		let steeredPos = false;
+		let posIdx = 0;
+		const sPos = makeCapturingStream(() => {
+			const i = posIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "p1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Compare vendor A and export PDF + HTML",
+							steps: [
+								{ id: "s1", title: "Fetch vendor A price", status: "in_progress" },
+								{ id: "s2", title: "Export PDF", status: "pending" },
+								{ id: "s3", title: "Save HTML brief", status: "pending" },
+							],
+						},
+					},
+				]);
 			}
-			if (idx === 3) {
-				if (!steered) {
-					steered = true;
-					runtimeRef.steer("s_nni", "User refreshed file externally, check again.", runIdRef);
+			if (i === 1) {
+				if (!steeredPos) {
+					steeredPos = true;
+					rtPos.steer("s_pos", "Drop PDF export; only save brief.md.", runPosId);
 				}
-				return asstMsg([{ type: "toolCall", id: "rs_3", name: "read_same", arguments: { path: "other.txt" } }]);
+				return asstMsg([{ type: "toolCall", id: "fp1", name: "fetch_prices", arguments: { vendor: "A" } }]);
 			}
-			if (idx === 4) {
-				return asstMsg([{ type: "toolCall", id: "rs_4", name: "read_same", arguments: { path: "a.txt" } }]);
+			if (i === 2) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "p2",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Fetch vendor A price and save brief.md",
+							facts: ["vendor A=120"],
+							steps: [
+								{ id: "s1", title: "Fetch vendor A price", status: "done" },
+								{ id: "s2", title: "Export PDF", status: "dropped", note: "removed by user steer" },
+								{ id: "s3", title: "Save brief.md", status: "in_progress" },
+							],
+						},
+					},
+				]);
 			}
-			return asstMsg([{ type: "text", text: "done after steer" }], "stop");
+			if (i === 3) {
+				return asstMsg([
+					{ type: "toolCall", id: "sb1", name: "save_brief", arguments: { path: "brief.md", body: "A=120" } },
+				]);
+			}
+			if (i === 4) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "p3",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Fetch vendor A price and save brief.md",
+							facts: ["vendor A=120", "brief.md saved"],
+							steps: [
+								{ id: "s1", title: "Fetch vendor A price", status: "done" },
+								{ id: "s2", title: "Export PDF", status: "dropped", note: "removed by user steer" },
+								{ id: "s3", title: "Save brief.md", status: "done" },
+							],
+						},
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "Vendor A is 120; brief.md saved; PDF skipped per request." }], "stop");
 		});
-		const { runtime } = openRuntime({
-			dbPath: path.join(dir, "nni.db"),
+		rtPos = openRuntime({
+			dbPath: path.join(dir, "pos.db"),
 			defaultModel: fakeModel(),
-			streamFn: stream.streamFn,
+			streamFn: sPos.streamFn,
+		}).runtime;
+		onTestFinished(() => rtPos.close());
+		const sp = rtPos.createSession({
+			id: "s_pos",
+			role: "worker",
+			tools: [fetchPrices, saveBrief],
+			limits: { maxTurns: 8, maxToolCalls: 10 },
 		});
-		runtimeRef = runtime;
-		onTestFinished(() => runtime.close());
-		const s = runtime.createSession({ id: "s_nni", tools: [readSame], limits: { maxTurns: 8, maxToolCalls: 12 } });
-		const sub = runtime.submit(s.id, "read");
-		runIdRef = sub.runId;
-		const run = await runtime.waitForRun(s.id, sub.runId);
-		expect(run?.status).toBe("completed");
-		expect(run?.outcome).toBe("ready_for_review");
-		// Calls: #0 ok, #1 ok (warn), #2 blocked (not executed!), #3 different arg ok (+ steer resets streak!), #4 a.txt ok again!
-		expect(reads).toBe(4);
-		const blocked = runtime.listEvents(s.id, sub.runId).filter((e) => e.type === "progress.blocked");
-		expect(blocked).toHaveLength(1);
-		expect(blocked[0].payload.code).toBe("PROGRESS_NO_NEW_INFO");
+		const subP = rtPos.submit(sp.id, "Compare vendor A and export PDF + HTML");
+		runPosId = subP.runId;
+		const rPos = await rtPos.waitForRun(sp.id, subP.runId);
+		expect(checkedPrices).toBe(true);
+		expect(rPos?.status).toBe("completed");
+		expect(rPos?.outcome).toBe("ready_for_review");
+		expect(rPos?.executionFacts?.deliverable).toBe(true);
+		expect(rPos?.executionFacts?.completedToolCount).toBe(2);
+		expect(rtPos.getRunPlan(sp.id, subP.runId)?.facts).toEqual(["vendor A=120", "brief.md saved"]);
+		expect(rtPos.getRunPlan(sp.id, subP.runId)?.steps.find((st: any) => st.id === "s2")?.status).toBe("dropped");
+
+		// Negative control: stub ONLY marks plan "done" with NO business tool executed and empty text -> Runtime rejects as failed!
+		let negIdx = 0;
+		const sNeg = makeCapturingStream(() => {
+			const i = negIdx++;
+			if (i === 0) {
+				return asstMsg([
+					{
+						type: "toolCall",
+						id: "np1",
+						name: PLAN_UPDATE_TOOL_NAME,
+						arguments: {
+							goal: "Save brief.md",
+							steps: [{ id: "s1", title: "Save brief.md", status: "done" }],
+						},
+					},
+				]);
+			}
+			return asstMsg([{ type: "text", text: "" }], "stop");
+		});
+		const rtNeg = openRuntime({
+			dbPath: path.join(dir, "neg.db"),
+			defaultModel: fakeModel(),
+			streamFn: sNeg.streamFn,
+		}).runtime;
+		onTestFinished(() => rtNeg.close());
+		const sn = rtNeg.createSession({ id: "s_neg", role: "worker", tools: [fetchPrices, saveBrief] });
+		const rNeg = await rtNeg.waitForRun(sn.id, rtNeg.submit(sn.id, "Save brief.md").runId);
+		expect(rNeg?.status).toBe("failed");
+		expect(rNeg?.outcome).toBe("failed");
+		expect(rNeg?.executionFacts?.completedToolCount).toBe(0);
+		expect(rNeg?.executionFacts?.deliverable).toBe(false);
 	});
 
 	it("proves compaction + main call share exact maxTurns=2 cap (never runs a 3rd request)", async () => {

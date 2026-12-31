@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import type http from "node:http";
 import { PassThrough } from "node:stream";
 import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
@@ -339,14 +338,8 @@ describe("M1-B minimal dev chat entry (src/dev/chat.ts)", () => {
 		expect(agentRef?.state.messages).toHaveLength(2);
 	});
 
-	it("regression: runs documented pnpm 10 README commands without standalone --", () => {
-		const readme = readFileSync("README.md", "utf8");
-		const docCommands = readme.split(/\r?\n/).filter((line) => line.trim().startsWith("pnpm run dev:chat"));
-		expect(docCommands.length).toBeGreaterThanOrEqual(4);
-		for (const cmd of docCommands) {
-			expect(cmd).not.toContain(" -- ");
-		}
-
+	it("regression: runs pnpm 10 dev:chat CLI flags directly without standalone -- and never leaks secrets", () => {
+		// Verifies the real external CLI contract (not README prose layout).
 		const helpOut = runPnpmDevChat(["--help"]);
 		expect(helpOut).toContain("pnpm run dev:chat [options]");
 		expect(helpOut).not.toContain("pnpm run dev:chat -- ");
