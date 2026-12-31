@@ -9,14 +9,14 @@ import {
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import {
 	applySummaryToMessages,
-	attachAnchorLedgerToSummary,
 	type ContextStrategy,
 	computeContentHash,
 	computeOverheadBudget,
 	DEFAULT_KEEP_RECENT_MESSAGES,
 	DEFAULT_MAX_CHUNK_INPUT_CHARS,
 	DEFAULT_MAX_SUMMARY_CHARS,
-	parseSummaryStateText,
+	DEFAULT_MIN_COMPACTION_SLICE_CHARS,
+	type MessageSourceInfo,
 	planIncrementalCompaction,
 	type SessionSummaryState,
 	type ToolResultRefInfo,
@@ -41,11 +41,8 @@ export interface ContextHookDeps {
 	contextStrategy: ContextStrategy;
 	canRecall: boolean;
 	resolveRef: (message: AgentMessage) => ToolResultRefInfo | undefined;
-	/**
-	 * Optional explicit message source lookup (`user` vs `notice`) for integration callers.
-	 * When omitted, structural envelope detection is used as fallback.
-	 */
-	resolveMessageSource?: (message: AgentMessage) => import("../context/index.ts").MessageSourceInfo | undefined;
+	/** Authoritative host-recorded source metadata (`user`, `steer`, `notice`, `scheduled`, etc.). */
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	getInjectedViewMessages?: () => readonly AgentMessage[];
 	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage;
 	getSummary: () => SessionSummaryState | undefined;
@@ -105,7 +102,7 @@ export function insertAfterSystem(
 }
 
 /**
- * Minimal hook used when M4 folding/compaction is disabled (`contextStrategy: false`)
+ * Minimal hook used when folding/compaction is disabled (`contextStrategy: false`)
  * so ephemeral view providers (such as Memory) continue working independently.
  */
 export function attachViewOnlyContextHook(
@@ -130,9 +127,14 @@ interface AnchorFingerprint {
 }
 
 /**
- * Attach adaptive Context transforms (summary view + provenance ledger + progressive read-only folding),
- * request overhead & stale-usage-anchor tracking, bounded multi-chunk incremental compaction
- * (no tools, charged against unified `turns_used` via `chargeBudgetTurn`), and single controlled overflow retry.
+ * Attach adaptive Context transforms:
+ * - Structured summary view (tagged strictly via WeakMap as `context_summary`)
+ * - Ephemeral view messages (tagged strictly via WeakMap as `ephemeral_view`)
+ * - Monotonic per-Run `priorFoldedIds` (no fold <-> unfold prefix thrashing)
+ * - Out-of-band overhead & stale-usage-anchor invalidation
+ * - Meaningful-slice gated incremental compaction charged against unified `turns_used`
+ * - Honest `context.recall_budget_pressure` event when tight windows force folding recent recalls
+ * - Pre-redaction single controlled overflow retry
  */
 export function attachContextHooks(deps: ContextHookDeps): void {
 	const {
@@ -157,28 +159,39 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	const maxCompactions = deps.maxCompactionCallsPerRun ?? DEFAULT_MAX_COMPACTION_CALLS_PER_RUN;
 	const baseStreamFn = agent.streamFunction;
 	let compactionCallsUsed = 0;
+	let compactionHaltedForRun = false;
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
-	// Track exact view fingerprint observed on the last successful assistant turn so any change
-	// to summary, ephemeral view messages, tool schemas, or message projections invalidates stale usage!
 	let lastAnchorFp: AnchorFingerprint | undefined;
+	const priorFoldedIds = new Set<string>();
+	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
 	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
 		if (!projectMessageForView) {
-			return { messages: msgs, refFn: resolveRef, projectedChanged: false };
+			return {
+				messages: msgs,
+				refFn: resolveRef,
+				sourceFn: (m: AgentMessage) => ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m),
+				projectedChanged: false,
+			};
 		}
 		const projectedRefMap = new WeakMap<AgentMessage, ToolResultRefInfo>();
+		const projectedSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 		let projectedChanged = false;
 		const projected = msgs.map((m) => {
 			const next = projectMessageForView(m, purpose);
 			if (next !== m) projectedChanged = true;
 			const ref = resolveRef(m);
 			if (ref) projectedRefMap.set(next, ref);
+			const src = ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m);
+			if (src) projectedSourceMap.set(next, src);
 			return next;
 		});
 		return {
 			messages: projected,
 			refFn: (m: AgentMessage) => projectedRefMap.get(m) ?? resolveRef(m),
+			sourceFn: (m: AgentMessage) =>
+				projectedSourceMap.get(m) ?? ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m),
 			projectedChanged,
 		};
 	};
@@ -198,9 +211,14 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 
 	const renderView = (rawMessages: readonly AgentMessage[], pressureOverride?: "pressure" | "tight") => {
 		const summary = getSummary();
-		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary);
-		const { messages: projected, refFn, projectedChanged } = projectSlice(withSummary, "view");
+		const withSummary = applySummaryToMessages(rawMessages, resolveRef, summary, (sm) => {
+			ephemeralSourceMap.set(sm, { sourceKind: "context_summary" });
+		});
+		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
+		for (const vm of viewMsgs) {
+			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
+		}
 		const withView = viewMsgs.length > 0 ? insertAfterSystem(projected, viewMsgs) : projected;
 		const messagesHaveSystemLead = withView[0]?.role === "system";
 		const overhead = computeOverheadBudget({
@@ -230,12 +248,24 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			messages: withView,
 			model: modelBudgetInfo,
 			pressureOverride,
+			priorFoldedIds,
 			canRecall,
 			overhead,
 			prefixInvalidationReason,
-			resolveMessageSource,
+			resolveMessageSource: sourceFn,
 			resolveToolResultRef: refFn,
 		});
+		for (const id of result.newlyFoldedIds ?? []) {
+			priorFoldedIds.add(id);
+		}
+		if ((result.stats.recallFoldedUnderPressureCount ?? 0) > 0) {
+			emit("context.recall_budget_pressure", {
+				count: result.stats.recallFoldedUnderPressureCount,
+				level: result.budget?.level ?? "tight",
+				maxInputTokens: result.budget?.maxInputTokens,
+				estimatedInputTokens: result.budget?.estimatedInputTokens,
+			});
+		}
 		return { result, currentFp };
 	};
 
@@ -244,6 +274,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		model: Model<any>,
 		signal: AbortSignal | undefined,
 		trigger: "budget" | "overflow",
+		prevRenderedSize?: { chars: number; utf8Bytes: number },
 	): Promise<{ compacted: boolean; reason: string; summary?: SessionSummaryState }> => {
 		if (signal?.aborted || isCancelled() || !isCurrentEpoch()) {
 			return { compacted: false, reason: "cancelled_or_stale" };
@@ -259,44 +290,57 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			typeof modelBudgetInfo.maxTokens === "number" && modelBudgetInfo.maxTokens > 0
 				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, modelBudgetInfo.maxTokens)
 				: DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS;
-		// Keep summary input bounded well under the model window (never send overflowing full history!).
 		const maxChunkInputChars =
 			typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
-		const { messages: compactMsgs, refFn: compactRefFn } = projectSlice(rawMessages, "compaction");
-		// On actual overflow, relax keepRecentMessages down to 1 (still strictly protecting
-		// the latest genuine user turn) so even a 2-turn conversation with a giant earlier
-		// message can recover via compaction.
+		const {
+			messages: compactMsgs,
+			refFn: compactRefFn,
+			sourceFn: compactSourceFn,
+		} = projectSlice(rawMessages, "compaction");
 		const keepRecentMessages = trigger === "overflow" ? 1 : DEFAULT_KEEP_RECENT_MESSAGES;
+		// Proactive budget compaction requires a meaningfully large new slice to prevent
+		// re-compacting tiny 300-char deltas on every single turn across tight windows.
+		const minSliceChars =
+			trigger === "overflow"
+				? DEFAULT_MIN_COMPACTION_SLICE_CHARS
+				: Math.max(
+						600,
+						typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
+							? Math.min(2_400, Math.floor(modelBudgetInfo.contextWindow * 0.2))
+							: 800,
+					);
+
 		let plan = planIncrementalCompaction({
 			messages: compactMsgs,
 			resolveRef: compactRefFn,
-			resolveMessageSource,
+			resolveMessageSource: compactSourceFn,
 			previousSummary: prev,
 			keepRecentMessages,
 			maxChunkInputChars,
+			minSliceChars,
 		});
 		if (!plan) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			return { compacted: false, reason: "no_compressible_slice" };
 		}
 
 		let summaryContext = normalizeContext({
 			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
 		});
-		// Reuse pi-ai's own output-budget clamp so we never burn a turn/request on a summary call
-		// whose effective max_output_tokens is too small to produce a usable summary.
 		let effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
 			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
 			const shrunkPlan = planIncrementalCompaction({
 				messages: compactMsgs,
 				resolveRef: compactRefFn,
-				resolveMessageSource,
+				resolveMessageSource: compactSourceFn,
 				previousSummary: prev,
 				keepRecentMessages,
 				maxChunkInputChars: shrunkChunkChars,
+				minSliceChars,
 			});
 			if (shrunkPlan) {
 				const shrunkContext = normalizeContext({
@@ -313,6 +357,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			}
 		}
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			emit("context.compaction_skipped", {
 				trigger,
 				reason: "summary_budget_insufficient",
@@ -322,7 +367,6 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			return { compacted: false, reason: "summary_budget_insufficient" };
 		}
 
-		// Charge against Run's existing maxTurns budget before dispatching the auxiliary summary request.
 		chargeBudgetTurn();
 		compactionCallsUsed++;
 		let resultMsg: AssistantMessage;
@@ -361,27 +405,18 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			maxSummaryChars: DEFAULT_MAX_SUMMARY_CHARS,
 		});
 		if (!validated.ok) {
+			if (trigger === "budget") compactionHaltedForRun = true;
 			emit("context.compaction_skipped", { trigger, reason: validated.reason });
 			return { compacted: false, reason: validated.reason };
 		}
 
-		// Append program-maintained provenance ledger when anchors exceed coveredRefs capacity
-		// or notices/omissions need tracking, staying inside SQLite column cap & saving budget.
-		const hasPreviousLedger = prev ? parseSummaryStateText(prev.summaryText).userAnchors.length > 0 : false;
-		const combinedSummaryText = attachAnchorLedgerToSummary({
-			summaryBody: validated.summaryText,
-			userAnchors: plan.userAnchors,
-			omittedUserCount: plan.omittedUserCount,
-			noticeCount: plan.noticeCount,
-			coveredSliceChars: plan.coveredSliceChars,
-			hasPreviousLedger,
-		});
-
 		const nextState: SessionSummaryState = {
-			summaryText: combinedSummaryText,
+			summaryText: validated.summaryText,
 			coveredUpToMessageId: plan.coveredUpToMessageId,
 			sourceModel: `${model.provider}/${model.id}`,
-			coveredRefs: plan.coveredRefs,
+			inputAnchors: plan.inputAnchors,
+			evidenceRefs: plan.evidenceRefs,
+			meta: plan.meta,
 			revision: plan.previousRevision + 1,
 			updatedAt: now(),
 		};
@@ -390,6 +425,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			emit("context.compaction_skipped", { trigger, reason: "persist_rejected" });
 			return { compacted: false, reason: "persist_rejected" };
 		}
+		const afterRendered = prevRenderedSize ? renderView(rawMessages).result : undefined;
+		const afterSize = afterRendered ? serializedSize(afterRendered.messages) : undefined;
 		emit("context.compacted", {
 			trigger,
 			revision: nextState.revision,
@@ -399,8 +436,16 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			summaryChars: nextState.summaryText.length,
 			summaryInputChars: plan.summaryPrompt.length,
 			excerptedMessageCount: plan.excerptedMessageCount,
-			userAnchorCount: plan.userAnchors.length,
-			noticeCount: plan.noticeCount,
+			userAnchorCount: nextState.inputAnchors.length,
+			evidenceRefCount: nextState.evidenceRefs.length,
+			noticeCount: nextState.meta.noticeCount ?? 0,
+			scheduledCount: nextState.meta.scheduledCount ?? 0,
+			...(prevRenderedSize && afterSize
+				? {
+						netSavedChars: prevRenderedSize.chars - afterSize.chars,
+						netSavedBytes: prevRenderedSize.utf8Bytes - afterSize.utf8Bytes,
+					}
+				: {}),
 			compactionCallsUsed,
 		});
 		return { compacted: true, reason: "ok", summary: nextState };
@@ -410,9 +455,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		if (signal?.aborted) return messages;
 		lastRawMessages = messages;
 		let rendered = renderView(messages);
-		// Bounded multi-chunk pre-flight compaction loop (capped strictly by maxCompactions,
-		// unified turnsUsed budget, and monotonic boundary progress).
 		while (
+			!compactionHaltedForRun &&
 			rendered.result.budget?.level === "over_budget_irreducible" &&
 			rendered.result.budget.overBudget &&
 			compactionCallsUsed < maxCompactions &&
@@ -420,16 +464,22 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			!isCancelled() &&
 			isCurrentEpoch()
 		) {
+			const beforeSize = serializedSize(rendered.result.messages);
 			const beforeCovered = getSummary()?.coveredUpToMessageId ?? 0;
-			const compacted = await tryCompact(messages, agent.state.model, signal, "budget");
+			const compacted = await tryCompact(messages, agent.state.model, signal, "budget", beforeSize);
 			if (!compacted.compacted) break;
 			const afterCovered = compacted.summary?.coveredUpToMessageId ?? beforeCovered;
 			if (afterCovered <= beforeCovered) break;
-			rendered = renderView(messages);
+			const nextRendered = renderView(messages);
+			const afterSize = serializedSize(nextRendered.result.messages);
+			rendered = nextRendered;
+			// Stop looping if compaction didn't materially shrink the outbound request.
+			if (beforeSize.chars - afterSize.chars < 150) {
+				compactionHaltedForRun = true;
+				break;
+			}
 		}
 		lastSentMessages = rendered.result.messages;
-		// Record the view fingerprint only if it actually represents the prefix sent on this turn
-		// (when folding occurred, future turns still invalidate cleanly via foldedCount > 0).
 		lastAnchorFp = rendered.result.stats.foldedCount === 0 ? rendered.currentFp : undefined;
 		return rendered.result.messages;
 	};
@@ -481,7 +531,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 						let strategyUsed: "fold" | "compaction" = "fold";
 
 						if (savedChars < minSaving || savedChars <= 0) {
-							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow");
+							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow", prevSize);
 							if (comp.compacted) {
 								rendered = renderView(lastRawMessages, "tight");
 								candidate = rendered.result;

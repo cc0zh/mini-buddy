@@ -63,6 +63,8 @@ export interface ToolResultRecallView {
 	returnedChars: number;
 	nextOffset?: number;
 	hasMore: boolean;
+	/** True only when the document contains genuine headings / JSON keys / distinct section headers. */
+	hasUsefulStructure?: boolean;
 	/** Structural outline anchors with exact code-point offsets when `mode === "outline"`. */
 	anchors?: OutlineAnchor[];
 	text: string;
@@ -173,14 +175,19 @@ export function buildToolResultRecallView(
 
 	if (mode === "outline") {
 		const outline = buildStructuralOutline(safeText, DEFAULT_OUTLINE_MAX_ANCHORS);
-		const edgePreview = buildExcerptWithEdges(safeText, Math.min(600, paging.maxChars ?? 600), {
+		const lines = outline.hasUsefulStructure
+			? [
+					`[outline lines=${outline.totalLines} codePoints=${outline.totalCodePoints}]`,
+					...outline.anchors.map((a) => `- offset=${a.offset}: ${a.label}`),
+				]
+			: [
+					`[outline unstructured=true lines=${outline.totalLines} codePoints=${outline.totalCodePoints}]`,
+					'（原文无明显标题/JSON键结构，不生成伪目录；请直接用 mode="page" 从 offset=0 分页回读。）',
+				];
+		const edgePreview = buildExcerptWithEdges(safeText, Math.min(480, paging.maxChars ?? 480), {
 			normalizeWhitespace: true,
 			tailRatio: 0.4,
 		});
-		const lines = [
-			`[outline lines=${outline.totalLines} codePoints=${outline.totalCodePoints}]`,
-			...outline.anchors.map((a) => `- offset=${a.offset}: ${a.label}`),
-		];
 		if (edgePreview.text) {
 			lines.push(`[edges] ${edgePreview.text}`);
 		}
@@ -205,6 +212,7 @@ export function buildToolResultRecallView(
 			offset: 0,
 			returnedChars: Array.from(outlineText).length,
 			hasMore: outline.totalCodePoints > 0,
+			hasUsefulStructure: outline.hasUsefulStructure,
 			anchors: outline.anchors,
 			text: outlineText,
 		};
@@ -276,9 +284,15 @@ function formatHistoryReadText(view: ToolResultRecallView): string {
 	lines.push(notice);
 	lines.push(view.text);
 	if (view.mode === "outline") {
-		lines.push(
-			`\n…[use history_read(ref=${JSON.stringify(view.ref)}, mode="page", offset=<anchorOffset>, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS}) to jump directly to a section]`,
-		);
+		if (view.hasUsefulStructure) {
+			lines.push(
+				`\n…[use history_read(ref=${JSON.stringify(view.ref)}, mode="page", offset=<anchorOffset>, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS}) to jump directly to a section]`,
+			);
+		} else {
+			lines.push(
+				`\n…[no headings/keys; use history_read(ref=${JSON.stringify(view.ref)}, mode="page", offset=0, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS})]`,
+			);
+		}
 	} else if (view.hasMore && view.nextOffset !== undefined) {
 		lines.push(
 			`\n…[hasMore=true; continue with history_read(ref=${JSON.stringify(view.ref)}, offset=${view.nextOffset}, maxChars=${DEFAULT_HISTORY_READ_MAX_CHARS})]`,
@@ -311,7 +325,7 @@ export function createHistoryReadTool(options: {
 		ref: str({ minLength: 1, description: '稳定引用 "msg:<id>"（取自折叠占位符或摘要索引）。' }),
 		mode: opt(
 			union([lit("page"), lit("outline")], {
-				description: '"page"（默认）按偏移分页回读原文；"outline" 返回结构目录与码点偏移以便直跳。',
+				description: '"page"（默认，推荐）按偏移分页回读原文；"outline" 仅适合多章节/JSON结构化长文定位偏移。',
 			}),
 		),
 		offset: opt(int({ minimum: 0, description: "码点偏移（默认 0）。" })),
@@ -329,7 +343,7 @@ export function createHistoryReadTool(options: {
 		tool: {
 			name: HISTORY_READ_TOOL_NAME,
 			label: "Read Own History Result",
-			description: '按 ref="msg:<id>" 分页回读或用 mode="outline" 定位本会话已脱敏的历史消息/工具结果。',
+			description: '按 ref="msg:<id>" 分页回读本会话已脱敏的历史消息/工具结果（默认 mode="page"）。',
 			parameters,
 			execute: async (_toolCallId, params) => {
 				const res = options.readToolResult(
@@ -361,6 +375,7 @@ export function createHistoryReadTool(options: {
 						returnedChars: v.returnedChars,
 						...(v.nextOffset !== undefined ? { nextOffset: v.nextOffset } : {}),
 						hasMore: v.hasMore,
+						...(v.hasUsefulStructure !== undefined ? { hasUsefulStructure: v.hasUsefulStructure } : {}),
 						...(v.anchors ? { anchors: v.anchors } : {}),
 					},
 				};
