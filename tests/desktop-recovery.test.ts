@@ -126,10 +126,7 @@ async function startControlledGateway(
 		req.on("end", () => {
 			const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 			const inputItems = Array.isArray(body.input) ? body.input : [];
-			const nonTimeItems = inputItems.filter(
-				(it: any) => !(it?.role === "user" && JSON.stringify(it).includes("CURRENT_TIME_VIEW")),
-			);
-			const last = nonTimeItems[nonTimeItems.length - 1];
+			const last = inputItems[inputItems.length - 1];
 			const lastText = JSON.stringify(last ?? "");
 			const toolNames: string[] = (body.tools ?? []).map((t: { name?: string }) => t.name).filter(Boolean);
 			const isSecretary = toolNames.includes("session_create");

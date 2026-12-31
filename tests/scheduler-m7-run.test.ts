@@ -130,13 +130,8 @@ function getLastUserText(body: any): string {
 	for (let i = items.length - 1; i >= 0; i--) {
 		const it = items[i];
 		if (it?.role === "user") {
-			const text =
-				typeof it.content === "string"
-					? it.content
-					: Array.isArray(it.content)
-						? it.content.map((c: any) => c.text ?? "").join("")
-						: "";
-			if (!text.startsWith("[CURRENT_TIME_VIEW · 非用户消息]")) return text;
+			if (typeof it.content === "string") return it.content;
+			if (Array.isArray(it.content)) return it.content.map((c: any) => c.text ?? "").join("");
 		}
 	}
 	return "";

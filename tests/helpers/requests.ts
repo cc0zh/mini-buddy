@@ -1,15 +1,3 @@
-import { TIME_CONTEXT_VIEW_PREFIX } from "../../src/scheduler/index.ts";
-
-function extractWireText(item: Record<string, any>): string {
-	if (typeof item.content === "string") return item.content;
-	if (Array.isArray(item.content)) return item.content.map((c: any) => c.text ?? "").join("");
-	return "";
-}
-
-function isEphemeralTimeViewItem(item: Record<string, any> | undefined): boolean {
-	return Boolean(item && item.role === "user" && extractWireText(item).startsWith(TIME_CONTEXT_VIEW_PREFIX));
-}
-
 export function getItems(body: Record<string, any>): any[] {
 	return Array.isArray(body.input) ? body.input : [];
 }
@@ -26,8 +14,9 @@ export function getLastUserText(body: Record<string, any>): string {
 	const items = getItems(body);
 	for (let i = items.length - 1; i >= 0; i--) {
 		const x = items[i];
-		if (x.role === "user" && !isEphemeralTimeViewItem(x)) {
-			return extractWireText(x);
+		if (x.role === "user") {
+			if (typeof x.content === "string") return x.content;
+			if (Array.isArray(x.content)) return x.content.map((c: any) => c.text ?? "").join("");
 		}
 	}
 	return "";
@@ -58,7 +47,7 @@ export function getTurnOutputs(
 ): Array<{ call_id: string; output: string }> {
 	const items = getItems(body);
 	return items
-		.slice(items.findLastIndex((item) => item.role === "user" && !isEphemeralTimeViewItem(item)) + 1)
+		.slice(items.findLastIndex((item) => item.role === "user") + 1)
 		.filter((x) => x.type === "function_call_output")
 		.map((x) => ({ call_id: String(x.call_id), output: stringify(x.output) }));
 }

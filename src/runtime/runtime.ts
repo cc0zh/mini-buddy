@@ -247,6 +247,7 @@ export class Runtime {
 	private readonly activeBySession = new Map<string, ActiveRunContext>();
 	private readonly activeByRun = new Map<string, ActiveRunContext>();
 	private readonly foldedRefsBySession = new Map<string, Set<string>>();
+	private readonly maxTrackedFoldedSessions = 256;
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
@@ -1255,6 +1256,20 @@ export class Runtime {
 			});
 		}
 		return formatUpstreamContextView(snapshots);
+	}
+
+	private pruneFoldedRefs(sessionId: string, coveredUpToMessageId: number): void {
+		const refs = this.foldedRefsBySession.get(sessionId);
+		if (!refs) return;
+		for (const ref of refs) {
+			const match = /^msg:([1-9]\d*)$/.exec(ref);
+			if (match && Number(match[1]) <= coveredUpToMessageId) {
+				refs.delete(ref);
+			}
+		}
+		if (refs.size === 0) {
+			this.foldedRefsBySession.delete(sessionId);
+		}
 	}
 
 	private getNextEligibleQueuedRun(sessionId: string): RunRecord | undefined {
@@ -2360,6 +2375,7 @@ export class Runtime {
 			if (state.timer) clearTimeout(state.timer);
 		}
 		this.streamStates.clear();
+		this.foldedRefsBySession.clear();
 
 		const inFlightRuns = Array.from(this.activeByRun.values());
 		for (const ctx of inFlightRuns) {
@@ -3148,15 +3164,22 @@ export class Runtime {
 			wrappedTools.some((t) => t.name === HISTORY_READ_TOOL_NAME) ||
 			(session.role === "secretary" && wrappedTools.some((t) => t.name === "session_read"));
 		if (contextStrategy) {
-			const sessionFoldedRefs =
-				run.triggerChainId === undefined
-					? (this.foldedRefsBySession.get(ctx.sessionId) ??
-						(() => {
-							const s = new Set<string>();
-							this.foldedRefsBySession.set(ctx.sessionId, s);
-							return s;
-						})())
-					: undefined;
+			let sessionFoldedRefs: Set<string> | undefined;
+			if (run.triggerChainId === undefined) {
+				const existingSummary = this.store.getSessionSummary(ctx.sessionId);
+				if (existingSummary) {
+					this.pruneFoldedRefs(ctx.sessionId, existingSummary.coveredUpToMessageId);
+				}
+				sessionFoldedRefs = this.foldedRefsBySession.get(ctx.sessionId);
+				if (!sessionFoldedRefs) {
+					if (this.foldedRefsBySession.size >= this.maxTrackedFoldedSessions) {
+						const oldestKey = this.foldedRefsBySession.keys().next().value;
+						if (oldestKey !== undefined) this.foldedRefsBySession.delete(oldestKey);
+					}
+					sessionFoldedRefs = new Set<string>();
+					this.foldedRefsBySession.set(ctx.sessionId, sessionFoldedRefs);
+				}
+			}
 			attachContextHooks({
 				agent,
 				sessionId: ctx.sessionId,
@@ -3194,20 +3217,15 @@ export class Runtime {
 						ctx.progress.markPlanViewNeeded("after_compaction");
 						const covered =
 							typeof payload.coveredUpToMessageId === "number" ? payload.coveredUpToMessageId : undefined;
-						if (covered !== undefined && sessionFoldedRefs) {
-							for (const ref of sessionFoldedRefs) {
-								const match = /^msg:([1-9]\d*)$/.exec(ref);
-								if (match && Number(match[1]) <= covered) {
-									sessionFoldedRefs.delete(ref);
-								}
-							}
+						if (covered !== undefined && run.triggerChainId === undefined) {
+							this.pruneFoldedRefs(ctx.sessionId, covered);
 						}
 					}
 					this.emit(ctx.sessionId, type, payload, ctx.runId);
 				},
 			});
 		} else {
-			attachViewOnlyContextHook(agent, combinedViewProvider, viewProjector);
+			attachViewOnlyContextHook(agent, combinedViewProvider, viewProjector, (msg) => sourceByMessageObj.get(msg));
 		}
 
 		// Reset per-turn latched ephemeral parts and check low-budget warnings right BEFORE context hooks run.

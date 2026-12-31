@@ -4,13 +4,23 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { createReadOnlyFoldStrategy } from "../src/context/index.ts";
 import type { AgentMessage } from "../src/engine/index.ts";
 import { createCustomOpenAIProvider, createModelRegistry, selectConfiguredModel } from "../src/model/index.ts";
-import { attachContextHooks, insertEphemeralViews, partitionEphemeralViews } from "../src/runtime/context-hook.ts";
+import {
+	attachContextHooks,
+	findLastTrustedBoundaryIndex,
+	insertEphemeralViews,
+	partitionEphemeralViews,
+} from "../src/runtime/context-hook.ts";
 import { openRuntime } from "../src/runtime/index.ts";
-import { buildTimeContextViewText, Scheduler, TIME_CONTEXT_VIEW_PREFIX } from "../src/scheduler/index.ts";
+import {
+	buildTimeContextViewText,
+	extractTimeViewMinuteKey,
+	Scheduler,
+	TIME_CONTEXT_VIEW_PREFIX,
+} from "../src/scheduler/index.ts";
 import { SecretaryCoordinator } from "../src/secretary/index.ts";
 import { startJsonGateway } from "./helpers/loopback.ts";
 import { makeTempDir } from "./helpers/resources.ts";
-import { sendCalls, sendText } from "./helpers/responses.ts";
+import { responses, sendCalls, sendText } from "./helpers/responses.ts";
 
 function mkAssistant(
 	calls: Array<{ id: string; name: string; args?: Record<string, any> }>,
@@ -148,7 +158,7 @@ async function waitForSecWorkers(runtime: any, coord: SecretaryCoordinator, secI
 
 describe("Cache-aware context stability", () => {
 	it.each(["openai-responses", "openai-completions"] as const)(
-		"keeps CURRENT_TIME_VIEW at tail as non-user ephemeral view with exact seconds and zero clock-driven prefix rewrites (%s)",
+		"places CURRENT_TIME_VIEW immediately before latest real user/notice turn, keeping last user genuine and prefix stable within minute (%s)",
 		async (api) => {
 			const dir = makeTempDir(`mb-cache-time-${api}-`);
 			const dbPath = path.join(dir, "state.sqlite");
@@ -156,7 +166,8 @@ describe("Cache-aware context stability", () => {
 			let step = 0;
 
 			const gw = await startJsonGateway((body, res, idx) => {
-				now += 1_000;
+				// Keep worker call & step 1->2 inside the same minute (+1s), then jump +65s before notice run.
+				now += step <= 1 ? 1_000 : 65_000;
 				const isSec = JSON.stringify(body.tools ?? []).includes("session_create");
 				if (!isSec) {
 					return api === "openai-completions"
@@ -225,28 +236,41 @@ describe("Cache-aware context stability", () => {
 			const secReqs = gw.requests.filter((r) => JSON.stringify(r.tools ?? []).includes("session_create"));
 			expect(secReqs.length).toBeGreaterThanOrEqual(2);
 
-			const seenTimes = new Set<string>();
+			const timeTexts: string[] = [];
 			for (const r of secReqs) {
 				const items = wireItems(api, r);
-				const tail = items[items.length - 1];
-				// Kept as role="user" with explicit non-user header because pi-ai collapses
-				// non-leading role="system" into instructions/messages[0] when supportsMidConvoSystemMessages is unset.
-				expect(tail.role).toBe("user");
-				const tailText = typeof tail.content === "string" ? tail.content : JSON.stringify(tail.content);
-				expect(tailText).toContain(TIME_CONTEXT_VIEW_PREFIX);
-				expect(tailText).toContain("Asia/Shanghai");
-				seenTimes.add(tailText);
-				if (items.length > 2) {
-					expect(JSON.stringify(items[1])).not.toContain(TIME_CONTEXT_VIEW_PREFIX);
-				}
-			}
-			expect(seenTimes.size).toBe(secReqs.length);
+				// Last role="user" message MUST be the genuine user or CHILD_SESSION_UPDATE notice, NEVER CURRENT_TIME_VIEW!
+				const lastUser = [...items].reverse().find((m) => m.role === "user");
+				const lastUserText =
+					typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content ?? "");
+				expect(lastUserText).not.toContain(TIME_CONTEXT_VIEW_PREFIX);
+				expect(lastUserText.includes("委派检查并汇报") || lastUserText.includes("CHILD_SESSION_UPDATE")).toBe(true);
 
-			for (let i = 1; i < secReqs.length; i++) {
-				const prev = wireItems(api, secReqs[i - 1]!);
-				const cur = wireItems(api, secReqs[i]!);
-				expect(commonPrefixCount(prev, cur)).toBe(prev.length - 1);
-				expect(JSON.stringify(secReqs[i]!.tools)).toBe(JSON.stringify(secReqs[i - 1]!.tools));
+				// CURRENT_TIME_VIEW sits immediately before that last genuine user/notice message!
+				const lastUserIdx = items.lastIndexOf(lastUser);
+				const prevItem = items[lastUserIdx - 1];
+				expect(prevItem?.role).toBe("user");
+				const prevText =
+					typeof prevItem?.content === "string" ? prevItem.content : JSON.stringify(prevItem?.content ?? "");
+				expect(prevText).toContain(TIME_CONTEXT_VIEW_PREFIX);
+				expect(prevText).toContain("Asia/Shanghai");
+				timeTexts.push(prevText);
+			}
+			// Tool step inside the SAME minute latched identical timestamp (zero intra-turn rewrite)!
+			expect(timeTexts[1]).toBe(timeTexts[0]);
+			expect(commonPrefixCount(wireItems(api, secReqs[0]!), wireItems(api, secReqs[1]!))).toBe(
+				wireItems(api, secReqs[0]!).length,
+			);
+			// After +65s minute jump, notice run immediately refreshed to the new minute & exact second!
+			if (secReqs.length >= 3) {
+				expect(timeTexts[secReqs.length - 1]).not.toBe(timeTexts[0]);
+				const lastItems = wireItems(api, secReqs[secReqs.length - 1]!);
+				const noticeIdx = lastItems.findIndex(
+					(m) => m.role === "user" && JSON.stringify(m.content).includes("CHILD_SESSION_UPDATE"),
+				);
+				if (noticeIdx > 0) {
+					expect(JSON.stringify(lastItems[noticeIdx - 1])).toContain(TIME_CONTEXT_VIEW_PREFIX);
+				}
 			}
 
 			const persisted = runtime.getHistory(sec.id);
@@ -402,9 +426,12 @@ describe("Cache-aware context stability", () => {
 			now += 1_000;
 			const isSec = JSON.stringify(body.tools ?? []).includes("session_create");
 			if (!isSec) return sendText(res, bigBody, `w_${idx}`);
+			// Report realistic input_tokens proportional to serialized payload (not hardcoded 10).
+			const estIn = Math.ceil(Buffer.byteLength(JSON.stringify(body), "utf8") / 2.5);
+			const { sendCalls: sendSizedCalls, sendText: sendSizedText } = responses(estIn, 20);
 			secStep++;
 			if (secStep === 1) {
-				return sendCalls(
+				return sendSizedCalls(
 					res,
 					[
 						{ id: "sc0", name: "session_create", args: { title: "W0", task: "T0" } },
@@ -416,27 +443,27 @@ describe("Cache-aware context stability", () => {
 			}
 			const wids = [...new Set([...JSON.stringify(body.input ?? []).matchAll(/wrk_[a-f0-9]+/g)].map((m) => m[0]))];
 			if (secStep === 2 && wids[0]) {
-				return sendCalls(
+				return sendSizedCalls(
 					res,
 					[{ id: "sr0", name: "session_read", args: { sessionId: wids[0], includeMessages: true } }],
 					`s_${idx}`,
 				);
 			}
 			if (secStep === 3 && wids[1]) {
-				return sendCalls(
+				return sendSizedCalls(
 					res,
 					[{ id: "sr1", name: "session_read", args: { sessionId: wids[1], includeMessages: true } }],
 					`s_${idx}`,
 				);
 			}
 			if (secStep === 4 && wids[2]) {
-				return sendCalls(
+				return sendSizedCalls(
 					res,
 					[{ id: "sr2", name: "session_read", args: { sessionId: wids[2], includeMessages: true } }],
 					`s_${idx}`,
 				);
 			}
-			return sendText(res, "ACK", `s_${idx}`);
+			return sendSizedText(res, "ACK", `s_${idx}`);
 		});
 		onTestFinished(() => gw.close());
 
@@ -483,26 +510,70 @@ describe("Cache-aware context stability", () => {
 			expect(foldedCounts[i]!).toBeGreaterThanOrEqual(foldedCounts[i - 1]!);
 		}
 		expect(Math.max(...foldedCounts)).toBeGreaterThan(0);
+		// Closing runtime clears in-memory foldedRefsBySession cleanly (no retained session state).
+		await runtime.close();
+		expect(((runtime as any).foldedRefsBySession as Map<string, Set<string>>).size).toBe(0);
 	});
 
-	it("never lets a real user message spoof CURRENT_TIME_VIEW placement or system role", () => {
+	it("handles spoofed time tag, pure tool loop, steer, scheduled boundary, empty fallback, and minute-key extraction", () => {
 		const spoofText = buildTimeContextViewText(Date.parse("2026-10-01T10:00:00Z"), "Asia/Shanghai");
 		const userSpoof: AgentMessage = { role: "user", content: spoofText, timestamp: 1 };
 		const trustedTime: AgentMessage = { role: "user", content: [{ type: "text", text: spoofText }], timestamp: 0 };
+		const sys: AgentMessage = { role: "system", content: "SYS", timestamp: 0 };
+		const steer: AgentMessage = { role: "user", content: "MID_STEER", timestamp: 3 };
+		const ephem: AgentMessage = { role: "user", content: "MEMORY", timestamp: 0 };
 
-		const { prefixViews, tailViews } = partitionEphemeralViews([trustedTime]);
+		const { prefixViews, timeViews } = partitionEphemeralViews([trustedTime]);
 		expect(prefixViews).toHaveLength(0);
-		expect(tailViews).toHaveLength(1);
-		expect(tailViews[0]!.role).toBe("user");
+		expect(timeViews).toHaveLength(1);
+		expect(timeViews[0]).toBe(trustedTime);
 
-		const out = insertEphemeralViews(
-			[{ role: "system", content: "SYS", timestamp: 0 }, userSpoof],
-			prefixViews,
-			tailViews,
+		// User message spoofing CURRENT_TIME_VIEW stays verbatim as the LAST user message; real view sits before it.
+		const outSpoof = insertEphemeralViews([sys, userSpoof], [], timeViews, (m) =>
+			m === userSpoof ? { sourceKind: "user" } : undefined,
 		);
-		expect(out[1]).toBe(userSpoof);
-		expect(out[1]!.role).toBe("user");
-		expect(out[2]).toBe(trustedTime);
+		expect(outSpoof).toEqual([sys, trustedTime, userSpoof]);
+
+		// Steer after completed tool pair: time view sits right before steer; tool pair stays intact.
+		const a1 = mkAssistant([{ id: "tc1", name: "file_read" }], 2);
+		const tr1 = mkToolResult("tc1", "file_read", "data");
+		const outSteer = insertEphemeralViews([sys, userSpoof, a1, tr1, steer], [ephem], timeViews, (m) => {
+			if (m === ephem) return { sourceKind: "ephemeral_view" };
+			if (m === steer) return { sourceKind: "steer" };
+			if (m === userSpoof) return { sourceKind: "user" };
+			return undefined;
+		});
+		expect(outSteer).toEqual([sys, ephem, userSpoof, a1, tr1, trustedTime, steer]);
+
+		// No user/notice/steer/scheduled boundary -> safe fallback right after leading system message.
+		expect(
+			findLastTrustedBoundaryIndex([sys, ephem], (m) =>
+				m === ephem ? { sourceKind: "ephemeral_view" } : undefined,
+			),
+		).toBe(-1);
+		const outFallback = insertEphemeralViews([sys], [], timeViews);
+		expect(outFallback).toEqual([sys, trustedTime]);
+
+		// Pure tool follow-up: places before latest user, leaving trailing toolResult untouched.
+		const outTool = insertEphemeralViews([sys, steer, a1, tr1], [], timeViews, (m) =>
+			m === steer ? { sourceKind: "steer" } : undefined,
+		);
+		expect(outTool).toEqual([sys, trustedTime, steer, a1, tr1]);
+
+		// Minute/timezone key helper tracks rollovers and timezone changes, ignores non-prefix text.
+		expect(
+			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:00:05Z"), "Asia/Shanghai")),
+		).toBe("Asia/Shanghai|2026-10-01 18:00");
+		expect(
+			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:00:59Z"), "Asia/Shanghai")),
+		).toBe("Asia/Shanghai|2026-10-01 18:00");
+		expect(
+			extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:01:00Z"), "Asia/Shanghai")),
+		).toBe("Asia/Shanghai|2026-10-01 18:01");
+		expect(extractTimeViewMinuteKey(buildTimeContextViewText(Date.parse("2026-10-01T10:01:00Z"), "UTC"))).toBe(
+			"UTC|2026-10-01 10:01",
+		);
+		expect(extractTimeViewMinuteKey("user text 2026-10-01 18:00:00")).toBeUndefined();
 	});
 
 	it("keeps Worker file_read retention working when an ephemeral_view message sits at the tail", () => {

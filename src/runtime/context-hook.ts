@@ -26,7 +26,7 @@ import {
 } from "../context/index.ts";
 import type { Agent, AgentMessage, StreamFn } from "../engine/index.ts";
 import { SAFE_CONTEXT_OVERFLOW_ERRORS } from "../model/index.ts";
-import { TIME_CONTEXT_VIEW_PREFIX } from "../scheduler/scheduler.ts";
+import { extractTimeViewMinuteKey, TIME_CONTEXT_VIEW_PREFIX } from "../scheduler/scheduler.ts";
 import type { Redactor } from "./redact.ts";
 import type { RuntimeEventType } from "./types.ts";
 
@@ -113,14 +113,14 @@ function isTimeContextViewMessage(msg: AgentMessage): boolean {
 /**
  * Partition trusted runtime-injected view messages (never raw user input or tool output)
  * into prefix views (`PERSONAL_MEMORY_VIEW`, `UPSTREAM_DELIVERABLES`, `EXECUTION_PLAN_VIEW`,
- * `EXECUTION_FEEDBACK`) and the volatile tail clock view (`CURRENT_TIME_VIEW`).
+ * `EXECUTION_FEEDBACK`) and the clock view (`CURRENT_TIME_VIEW`).
  * Keeps `CURRENT_TIME_VIEW` as `role: "user"` (with explicit non-user header and
  * `sourceKind: "ephemeral_view"`) because `pi-ai` collapses non-leading `role: "system"`
  * messages into `messages[0]` / `instructions` when `supportsMidConvoSystemMessages` is unset.
  */
 export function partitionEphemeralViews(prefixCandidates: readonly AgentMessage[]): {
 	prefixViews: AgentMessage[];
-	tailViews: AgentMessage[];
+	timeViews: AgentMessage[];
 } {
 	const prefixViews: AgentMessage[] = [];
 	const timeViews: AgentMessage[] = [];
@@ -131,23 +131,64 @@ export function partitionEphemeralViews(prefixCandidates: readonly AgentMessage[
 			prefixViews.push(vm);
 		}
 	}
-	return { prefixViews, tailViews: timeViews };
+	return { prefixViews, timeViews };
 }
 
 /**
- * Place run-stable ephemeral views right after the leading `system` message and
- * volatile ephemeral views at the tail after all real conversation messages.
+ * Find the index of the latest authoritative user/steer/notice/scheduled boundary message.
+ * Never parses message body text: relies strictly on host-recorded `sourceKind` when present
+ * (skipping `ephemeral_view` and `context_summary`), and treats an unlabelled `role === "user"`
+ * (e.g. an in-flight steer not yet persisted) as a boundary. Returns `-1` when none exists.
+ */
+export function findLastTrustedBoundaryIndex(
+	messages: readonly AgentMessage[],
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
+): number {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i]!;
+		const info = resolveMessageSource?.(msg);
+		if (info) {
+			if (
+				info.sourceKind === "user" ||
+				info.sourceKind === "steer" ||
+				info.sourceKind === "notice" ||
+				info.sourceKind === "scheduled" ||
+				info.sourceKind === "unknown"
+			) {
+				return i;
+			}
+			continue;
+		}
+		if (msg.role === "user") {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/**
+ * Place prefix ephemeral views right after the leading `system` message, and place
+ * `CURRENT_TIME_VIEW` immediately BEFORE the latest real user/steer/notice/scheduled
+ * boundary so: (1) the last `role: "user"` message on the wire is always the genuine
+ * latest input, (2) `assistant -> toolResult` pairs stay intact, and (3) prior runs'
+ * prefixes stay untouched. Falls back to `insertAfterSystem` if no boundary exists.
  */
 export function insertEphemeralViews(
 	messages: readonly AgentMessage[],
 	prefixViews: readonly AgentMessage[],
-	tailViews: readonly AgentMessage[],
+	timeViews: readonly AgentMessage[],
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
 ): AgentMessage[] {
-	const withPrefix = prefixViews.length > 0 ? insertAfterSystem(messages, prefixViews) : messages.slice();
-	if (tailViews.length > 0) {
-		withPrefix.push(...tailViews);
+	const out = prefixViews.length > 0 ? insertAfterSystem(messages, prefixViews) : messages.slice();
+	if (timeViews.length > 0) {
+		const boundaryIdx = findLastTrustedBoundaryIndex(out, resolveMessageSource);
+		if (boundaryIdx >= 0) {
+			out.splice(boundaryIdx, 0, ...timeViews);
+		} else {
+			return insertAfterSystem(out, timeViews);
+		}
 	}
-	return withPrefix;
+	return out;
 }
 
 /**
@@ -207,13 +248,20 @@ export function attachViewOnlyContextHook(
 	agent: Agent,
 	getInjectedViewMessages?: () => readonly AgentMessage[],
 	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage,
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
 ): void {
+	const viewSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
 		const stripped = stripHistoricalToolImages(messages).messages;
 		const base = projectMessageForView ? stripped.map((m) => projectMessageForView(m, "view")) : stripped;
-		const { prefixViews, tailViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		return prefixViews.length > 0 || tailViews.length > 0 ? insertEphemeralViews(base, prefixViews, tailViews) : base;
+		const { prefixViews, timeViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
+		for (const vm of prefixViews) viewSourceMap.set(vm, { sourceKind: "ephemeral_view" });
+		for (const vm of timeViews) viewSourceMap.set(vm, { sourceKind: "ephemeral_view" });
+		const sourceFn = (m: AgentMessage) => viewSourceMap.get(m) ?? resolveMessageSource?.(m);
+		return prefixViews.length > 0 || timeViews.length > 0
+			? insertEphemeralViews(base, prefixViews, timeViews, sourceFn)
+			: base;
 	};
 }
 
@@ -264,6 +312,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastAnchorFp: AnchorFingerprint | undefined;
 	const priorFoldedIds = deps.priorFoldedIds ?? new Set<string>();
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
+	let latchedTimeView: { boundaryKey: string; minuteKey: string; msg: AgentMessage } | undefined;
 
 	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
 		if (!projectMessageForView) {
@@ -325,14 +374,32 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
-		const { prefixViews, tailViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		const viewMsgs = [...prefixViews, ...tailViews];
+		const { prefixViews, timeViews: rawTimeViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
+		let timeViews = rawTimeViews;
+		if (rawTimeViews.length === 1) {
+			const bIdx = findLastTrustedBoundaryIndex(projected, finalSourceFn);
+			const bMsg = bIdx >= 0 ? projected[bIdx] : undefined;
+			const boundaryKey = bMsg ? (finalRefFn(bMsg)?.ref ?? `idx:${bIdx}`) : "none";
+			const rawText = extractMessageText(rawTimeViews[0]!);
+			const minuteKey = extractTimeViewMinuteKey(rawText);
+			if (
+				minuteKey !== undefined &&
+				latchedTimeView &&
+				latchedTimeView.boundaryKey === boundaryKey &&
+				latchedTimeView.minuteKey === minuteKey
+			) {
+				timeViews = [latchedTimeView.msg];
+			} else if (minuteKey !== undefined) {
+				latchedTimeView = { boundaryKey, minuteKey, msg: rawTimeViews[0]! };
+			}
+		}
+		const viewMsgs = [...prefixViews, ...timeViews];
 		for (const vm of viewMsgs) {
 			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
 		}
 		const withView =
-			prefixViews.length > 0 || tailViews.length > 0
-				? insertEphemeralViews(projected, prefixViews, tailViews)
+			prefixViews.length > 0 || timeViews.length > 0
+				? insertEphemeralViews(projected, prefixViews, timeViews, finalSourceFn)
 				: projected;
 		const messagesHaveSystemLead = withView[0]?.role === "system";
 		const messagesHaveToolsInSystem = withView.some(
