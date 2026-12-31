@@ -1,5 +1,5 @@
 import type { Api, FetchFunction, Model, Models } from "@earendil-works/pi-ai";
-import type { ContextStrategy, MessageSourceKind } from "../context/index.ts";
+import type { ContextStrategy, MessageSourceInfo, MessageSourceKind } from "../context/index.ts";
 import type { AgentMessage, AgentTool, AgentToolResult, StreamFn } from "../engine/index.ts";
 import type { AgentExecutionLimits } from "../model/index.ts";
 
@@ -504,7 +504,9 @@ export interface SessionExecutionBinding {
 	 * (e.g. replacing stale `memory_search` hits with non-leaking stubs without mutating SQLite history).
 	 * Pass `false` to clear any previous projector.
 	 */
-	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
+	projectMessageForView?:
+		| ((message: AgentMessage, purpose?: "view" | "compaction", sourceInfo?: MessageSourceInfo) => AgentMessage)
+		| false;
 	/**
 	 * Optional whole-run history filter applied when building outbound model context for `activeRun`.
 	 * Raw SQLite messages stay intact; filtering at run granularity preserves tool call/result pairing.

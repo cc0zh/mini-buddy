@@ -44,7 +44,11 @@ export interface ContextHookDeps {
 	/** Authoritative host-recorded source metadata (`user`, `steer`, `notice`, `scheduled`, etc.). */
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	getInjectedViewMessages?: () => readonly AgentMessage[];
-	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage;
+	projectMessageForView?: (
+		message: AgentMessage,
+		purpose?: "view" | "compaction",
+		sourceInfo?: MessageSourceInfo,
+	) => AgentMessage;
 	getSummary: () => SessionSummaryState | undefined;
 	saveSummary: (summary: SessionSummaryState) => boolean;
 	redactor: Redactor;
@@ -157,12 +161,19 @@ export function stripHistoricalToolImages(messages: readonly AgentMessage[]): {
 export function attachViewOnlyContextHook(
 	agent: Agent,
 	getInjectedViewMessages?: () => readonly AgentMessage[],
-	projectMessageForView?: (message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage,
+	projectMessageForView?: (
+		message: AgentMessage,
+		purpose?: "view" | "compaction",
+		sourceInfo?: MessageSourceInfo,
+	) => AgentMessage,
+	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
 ): void {
 	agent.transformContext = async (messages, signal) => {
 		if (signal?.aborted) return messages;
-		const stripped = stripHistoricalToolImages(messages).messages;
-		const base = projectMessageForView ? stripped.map((m) => projectMessageForView(m, "view")) : stripped;
+		const { messages: stripped, replacedFrom } = stripHistoricalToolImages(messages);
+		const base = projectMessageForView
+			? stripped.map((m) => projectMessageForView(m, "view", resolveMessageSource?.(replacedFrom.get(m) ?? m)))
+			: stripped;
 		const viewMsgs = getInjectedViewMessages?.() ?? [];
 		return viewMsgs.length > 0 ? insertAfterSystem(base, viewMsgs) : base;
 	};
@@ -216,12 +227,17 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	const priorFoldedIds = new Set<string>();
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
-	const projectSlice = (msgs: readonly AgentMessage[], purpose: "view" | "compaction") => {
+	const projectSlice = (
+		msgs: readonly AgentMessage[],
+		purpose: "view" | "compaction",
+		srcResolver?: (message: AgentMessage) => MessageSourceInfo | undefined,
+	) => {
+		const effectiveResolveSource = srcResolver ?? resolveMessageSource;
 		if (!projectMessageForView) {
 			return {
 				messages: msgs,
 				refFn: resolveRef,
-				sourceFn: (m: AgentMessage) => ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m),
+				sourceFn: (m: AgentMessage) => ephemeralSourceMap.get(m) ?? effectiveResolveSource?.(m),
 				projectedChanged: false,
 			};
 		}
@@ -229,11 +245,11 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const projectedSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 		let projectedChanged = false;
 		const projected = msgs.map((m) => {
-			const next = projectMessageForView(m, purpose);
+			const src = ephemeralSourceMap.get(m) ?? effectiveResolveSource?.(m);
+			const next = projectMessageForView(m, purpose, src);
 			if (next !== m) projectedChanged = true;
 			const ref = resolveRef(m);
 			if (ref) projectedRefMap.set(next, ref);
-			const src = ephemeralSourceMap.get(m) ?? resolveMessageSource?.(m);
 			if (src) projectedSourceMap.set(next, src);
 			return next;
 		});
@@ -273,7 +289,12 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const withSummary = applySummaryToMessages(stripped.messages, safeResolveRef, summary, (sm) => {
 			ephemeralSourceMap.set(sm, { sourceKind: "context_summary" });
 		});
-		const { messages: projected, refFn, sourceFn, projectedChanged } = projectSlice(withSummary, "view");
+		const {
+			messages: projected,
+			refFn,
+			sourceFn,
+			projectedChanged,
+		} = projectSlice(withSummary, "view", safeResolveSource);
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
 		const viewMsgs = getInjectedViewMessages?.() ?? [];

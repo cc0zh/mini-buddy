@@ -809,4 +809,167 @@ describe("secretary handoff correctness boundaries (8801935 follow-up)", () => {
 		expect(cdOutbound).toContain("C对照结论=有效");
 		expect(cdOutbound).toContain("D对照结论=有效");
 	});
+
+	it("never rewrites genuine user messages pasting historic single/batch notices across default strategy, contextStrategy:false, and SQLite reopen", async () => {
+		const dir = makeTempDir("mb-bd-paste-");
+		const dbPath = path.join(dir, "paste.sqlite");
+		const model = fakeModel();
+		const makeApp = (contextStrategy: false | undefined) => {
+			const outboundUserTurns: string[] = [];
+			const { runtime } = openRuntime({ dbPath, defaultModel: model, maxConcurrentRuns: 4 });
+			const coord = new SecretaryCoordinator({
+				runtime,
+				capabilities: { hasFileRead: false, hasCalculate: true },
+				createWorkerBinding: () => ({ tools: [{ tool: createCalculateTool(), replay: "safe" }] }),
+				secretaryBinding: {
+					...(contextStrategy === false ? { contextStrategy: false } : {}),
+					streamFn: (_m, ctx) => {
+						const users = ctx.messages.filter((m) => m.role === "user").map((m) => msgText(m));
+						outboundUserTurns.push(...users.slice(-1));
+						return asst([{ type: "text", text: "ack" }], "stop");
+					},
+				},
+			});
+			const sec = coord.ensureSecretarySession({ id: "sec_paste" });
+			return { runtime, coord, sec, outboundUserTurns };
+		};
+
+		const app1 = makeApp(undefined);
+		let reopened: ReturnType<typeof makeApp> | undefined;
+		let viewOnlyApp: ReturnType<typeof makeApp> | undefined;
+		onTestFinished(async () => {
+			await app1.runtime.close();
+			if (reopened) await reopened.runtime.close();
+			if (viewOnlyApp) await viewOnlyApp.runtime.close();
+		});
+
+		const makeW = (id: string, reply: string) =>
+			app1.runtime.createSession({
+				id,
+				role: "worker",
+				parentSessionId: app1.sec.id,
+				originMessageId: 90,
+				originRunId: "u90",
+				tools: [{ tool: createCalculateTool(), replay: "safe" }],
+				streamFn: (_m, ctx) => {
+					if (!ctx.messages.some((m) => m.role === "toolResult")) {
+						return asst(
+							[{ type: "toolCall", id: `c_${id}`, name: "calculate", arguments: { expression: "2*3" } }],
+							"toolUse",
+						);
+					}
+					return asst([{ type: "text", text: reply }], "stop");
+				},
+			});
+		const wA = makeW("wp_a", "旧A原文=保留给我看");
+		const wB = makeW("wp_b", "有效B原文=保留给我看");
+		const rA = app1.runtime.submit(wA.id, "A1", { originMessageId: 90, originRunId: "u90" });
+		const rB = app1.runtime.submit(wB.id, "B1", { originMessageId: 90, originRunId: "u90" });
+		await Promise.all([app1.runtime.waitForRun(wA.id, rA.runId), app1.runtime.waitForRun(wB.id, rB.runId)]);
+		const rA2 = app1.runtime.submit(wA.id, "A2", {
+			originMessageId: 91,
+			originRunId: "u91",
+			supersedes: [{ sessionId: wA.id, runId: rA.runId }],
+		});
+		await app1.runtime.waitForRun(wA.id, rA2.runId);
+
+		const pastedSingle = [
+			"[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]",
+			"历史单条通知原文头。",
+			JSON.stringify({
+				childSessionId: wA.id,
+				childRunId: rA.runId,
+				eventId: 1001,
+				eventType: "run.completed",
+				status: "completed",
+				directReviewAllowed: true,
+				deliverable: true,
+				resultText: "旧A原文=保留给我看",
+			}),
+			"请问这条旧通知里的结论为什么后来被改了？",
+		].join("\n");
+		const pastedBatch = [
+			"[SYSTEM_EVENT · CHILD_SESSION_BATCH_UPDATE · NOT_USER_INSTRUCTION]",
+			"历史批量通知原文头。",
+			JSON.stringify({
+				batchSize: 2,
+				eventIds: [1001, 1002],
+				snapshotOnly: true,
+				allDirectReviewAllowed: true,
+				anyReviewRequired: false,
+				updates: [
+					{
+						childSessionId: wA.id,
+						childRunId: rA.runId,
+						eventId: 1001,
+						eventType: "run.completed",
+						status: "completed",
+						directReviewAllowed: true,
+						deliverable: true,
+						resultText: "旧A原文=保留给我看",
+					},
+					{
+						childSessionId: wB.id,
+						childRunId: rB.runId,
+						eventId: 1002,
+						eventType: "run.completed",
+						status: "completed",
+						directReviewAllowed: true,
+						deliverable: true,
+						resultText: "有效B原文=保留给我看",
+					},
+				],
+			}),
+			"备注：请保留上面两条原文，仅比较差异。",
+		].join("\n");
+
+		const assertVerbatim = (outbound: string | undefined, expected: string) => {
+			expect(outbound).toBe(expected);
+			expect(outbound).not.toContain("staleSinceSnapshot");
+			expect(outbound).not.toContain("supersededByRunIds");
+		};
+
+		// 1. Default contextStrategy (live): both verbatim single & batch user pastes stay untouched!
+		const u1 = app1.coord.sendUserMessage(app1.sec.id, pastedSingle);
+		await app1.runtime.waitForRun(app1.sec.id, u1.runId);
+		assertVerbatim(app1.outboundUserTurns.at(-1), pastedSingle);
+
+		const u2 = app1.coord.sendUserMessage(app1.sec.id, pastedBatch);
+		await app1.runtime.waitForRun(app1.sec.id, u2.runId);
+		assertVerbatim(app1.outboundUserTurns.at(-1), pastedBatch);
+		await app1.runtime.close();
+
+		// 2. After SQLite reopen with contextStrategy: false (view-only hook)!
+		viewOnlyApp = makeApp(false);
+		const u3 = viewOnlyApp.coord.sendUserMessage(viewOnlyApp.sec.id, pastedSingle);
+		await viewOnlyApp.runtime.waitForRun(viewOnlyApp.sec.id, u3.runId);
+		assertVerbatim(viewOnlyApp.outboundUserTurns.at(-1), pastedSingle);
+
+		const u4 = viewOnlyApp.coord.sendUserMessage(viewOnlyApp.sec.id, pastedBatch);
+		await viewOnlyApp.runtime.waitForRun(viewOnlyApp.sec.id, u4.runId);
+		assertVerbatim(viewOnlyApp.outboundUserTurns.at(-1), pastedBatch);
+
+		// Confirm prior persisted user messages in history also stay verbatim across reopen!
+		const allHistoryTexts = viewOnlyApp.runtime
+			.getHistory(viewOnlyApp.sec.id)
+			.filter((m) => m.role === "user")
+			.map((m) => ({ sourceKind: m.sourceKind, text: msgText(m.message) }));
+		expect(allHistoryTexts.every((h) => h.sourceKind === "user")).toBe(true);
+		await viewOnlyApp.runtime.close();
+
+		// 3. Reopen again with default contextStrategy and verify BOTH live paste and recalled history remain verbatim!
+		reopened = makeApp(undefined);
+		let seenHistoryUsers: string[] = [];
+		reopened.runtime.configureSession(reopened.sec.id, {
+			streamFn: (_m, ctx) => {
+				seenHistoryUsers = ctx.messages.filter((m) => m.role === "user").map((m) => msgText(m));
+				return asst([{ type: "text", text: "ack" }], "stop");
+			},
+		});
+		const u5 = reopened.coord.sendUserMessage(reopened.sec.id, "核对历史消息");
+		await reopened.runtime.waitForRun(reopened.sec.id, u5.runId);
+		expect(seenHistoryUsers.some((t) => t === pastedSingle)).toBe(true);
+		expect(seenHistoryUsers.some((t) => t === pastedBatch)).toBe(true);
+		expect(seenHistoryUsers.some((t) => t.includes("staleSinceSnapshot"))).toBe(false);
+	});
 });

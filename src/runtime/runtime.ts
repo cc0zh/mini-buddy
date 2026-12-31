@@ -115,7 +115,9 @@ interface ResolvedBinding {
 	progressPolicy?: ProgressPolicy;
 	contextStrategy?: ContextStrategy | false;
 	getContextViewMessages?: (() => readonly AgentMessage[]) | false;
-	projectMessageForView?: ((message: AgentMessage, purpose?: "view" | "compaction") => AgentMessage) | false;
+	projectMessageForView?:
+		| ((message: AgentMessage, purpose?: "view" | "compaction", sourceInfo?: MessageSourceInfo) => AgentMessage)
+		| false;
 	includeHistoryRun?: ((candidateRun: RunRecord, activeRun: RunRecord) => boolean) | false;
 }
 
@@ -3217,7 +3219,7 @@ export class Runtime {
 				},
 			});
 		} else {
-			attachViewOnlyContextHook(agent, combinedViewProvider, viewProjector);
+			attachViewOnlyContextHook(agent, combinedViewProvider, viewProjector, (msg) => sourceByMessageObj.get(msg));
 		}
 
 		// Reset per-turn latched ephemeral parts and check low-budget warnings right BEFORE context hooks run.

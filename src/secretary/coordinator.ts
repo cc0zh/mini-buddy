@@ -444,8 +444,12 @@ export class SecretaryCoordinator {
 						return out;
 					}
 				: false;
-		const viewProjector = (msg: import("../engine/index.ts").AgentMessage, purpose?: "view" | "compaction") => {
-			let next = this.projectChildNoticeForView(session.id, msg);
+		const viewProjector = (
+			msg: import("../engine/index.ts").AgentMessage,
+			purpose?: "view" | "compaction",
+			sourceInfo?: import("../context/index.ts").MessageSourceInfo,
+		) => {
+			let next = this.projectChildNoticeForView(session.id, msg, sourceInfo);
 			if (this.memory) {
 				if (next.role === "system" && purpose !== "compaction" && typeof next.content === "string") {
 					const synced = syncSecretaryMemoryPrompt(next.content, memoryEnabled);
@@ -488,8 +492,21 @@ export class SecretaryCoordinator {
 	private projectChildNoticeForView(
 		secretarySessionId: string,
 		msg: import("../engine/index.ts").AgentMessage,
+		sourceInfo?: import("../context/index.ts").MessageSourceInfo,
 	): import("../engine/index.ts").AgentMessage {
 		if (msg.role !== "user") return msg;
+		// Fail-closed: only project genuine host-recorded child notices for this secretary session.
+		// User/steer/unknown/missing sources must never be parsed or rewritten by text tags alone.
+		const isTrustedHostNotice =
+			sourceInfo?.sourceKind === "notice" ||
+			(sourceInfo?.sourceKind === "scheduled" &&
+				sourceInfo.ref?.runId !== undefined &&
+				(() => {
+					const run = this.runtime.getRun(secretarySessionId, sourceInfo.ref!.runId!);
+					return run?.inputKind === "notice" && run.sourceEventId !== undefined;
+				})());
+		if (!isTrustedHostNotice) return msg;
+
 		const rawText =
 			typeof msg.content === "string"
 				? msg.content
