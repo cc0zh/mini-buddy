@@ -11,6 +11,7 @@ import type { UserBurdenMetrics } from "./evidence.ts";
 import type { EventStats, GradeResult } from "./grade.ts";
 import type { SemanticVerdict } from "./grader.ts";
 import type { UsageTotals } from "./model.ts";
+import type { LatencyQuantileStats } from "./observability.ts";
 
 export type TrialVerdictStatus =
 	| "pass"
@@ -54,6 +55,10 @@ export interface TrialRecord {
 	durationMs: number;
 	usage: UsageTotals;
 	judgeUsage: UsageTotals;
+	/** Dual outcome: task reached terminal completed state within time/budget without timeout/error. */
+	finishedOnTime?: boolean;
+	/** Dual outcome: actual disk `writeFiles` satisfied frozen file predicates (independent of answer phrasing or timeout). */
+	filesCorrect?: boolean;
 }
 
 export interface UnjudgedBreakdown {
@@ -462,11 +467,29 @@ export interface RunReportData {
 	split: string;
 	mode: "live" | "offline-scripted";
 	regrade?: boolean;
+	/** Explicit judge provenance so live rejudges are never mislabeled as offline replays. */
+	judgeSource?: "online_new" | "offline_replay" | "saved_legacy" | "mixed" | "none";
+	newJudgeHttpRequests?: number;
+	reusedVerdictCount?: number;
+	calibrationReusedCount?: number;
+	newCalibrationHttpRequests?: number;
 	model: string;
 	graderModel?: string;
 	sameModelGrader?: boolean;
 	commit: string;
+	commitSource?: "explicit" | "git" | "missing";
 	date: string;
+	evalProfile?: string;
+	ptcMode?: string;
+	subagentMode?: string;
+	desktopParityDiff?: string[];
+	latencyStats?: LatencyQuantileStats;
+	dualOutcomes?: {
+		finishedOnTimePassed: number;
+		filesCorrectPassed: number;
+		bothPassed: number;
+		total: number;
+	};
 	execution?: RunExecutionMeta;
 	skipped: string[];
 	unverified: string[];
@@ -495,7 +518,21 @@ export function renderMarkdownReport(data: RunReportData): string {
 	const usedSemanticRows = data.runs.filter((r) => r.semantic.status !== "skipped" && r.semantic.status !== "not_triggered");
 	const hasSavedJudgeEvidence = usedSemanticRows.length > 0 || m.totalJudgeUsage.requests > 0;
 	let judgeLine: string;
-	if (data.regrade) {
+	if (data.judgeSource === "online_new") {
+		const newReqs = data.newJudgeHttpRequests ?? m.totalJudgeUsage.requests;
+		const calNote =
+			data.calibrationReusedCount !== undefined || data.newCalibrationHttpRequests !== undefined
+				? `，复用校准=${data.calibrationReusedCount ?? 0}，新增校准=${data.newCalibrationHttpRequests ?? 0}`
+				: "";
+		const modelPart = data.graderModel ? `\`${data.graderModel}\`` : "未知型号";
+		judgeLine = `${modelPart}（在线新增裁判调用=${newReqs}，复用历史判决=0${calNote}${data.sameModelGrader ? "；同型号隔离上下文，已在报告明示" : ""}）`;
+	} else if (data.judgeSource === "mixed") {
+		judgeLine = `${data.graderModel ? `\`${data.graderModel}\`` : "未知型号"}（混合来源：新增裁判调用=${data.newJudgeHttpRequests ?? 0}，复用历史判决=${data.reusedVerdictCount ?? 0}）`;
+	} else if (data.judgeSource === "offline_replay") {
+		judgeLine = `离线回放已保存语义判决（新增裁判调用=0，回放判决=${data.reusedVerdictCount ?? usedSemanticRows.length}，已录历史请求=${m.totalJudgeUsage.requests}${data.graderModel ? `，型号=\`${data.graderModel}\`` : ""}）`;
+	} else if (data.judgeSource === "none") {
+		judgeLine = "未启用（新增裁判调用=0）";
+	} else if (data.regrade && !(data.newJudgeHttpRequests && data.newJudgeHttpRequests > 0)) {
 		if (hasSavedJudgeEvidence) {
 			const sameFlags = [...new Set(usedSemanticRows.map((r) => r.semantic.sameModelGrader))];
 			const sameNote =
@@ -511,6 +548,8 @@ export function renderMarkdownReport(data: RunReportData): string {
 		} else {
 			judgeLine = "未启用（本次离线重判未新增裁判调用）";
 		}
+	} else if (data.regrade && data.newJudgeHttpRequests && data.newJudgeHttpRequests > 0) {
+		judgeLine = `${data.graderModel ? `\`${data.graderModel}\`` : "未知型号"}（重判在线新增裁判调用=${data.newJudgeHttpRequests}，复用历史判决=${data.reusedVerdictCount ?? 0}）`;
 	} else {
 		judgeLine = data.graderModel
 			? `\`${data.graderModel}\`${data.sameModelGrader ? "（同型号隔离上下文，已在报告明示）" : ""}`
@@ -530,7 +569,12 @@ export function renderMarkdownReport(data: RunReportData): string {
 		"",
 		`- 模式：${modeLabel}`,
 		`- 日期：${data.date}`,
-		`- 提交：\`${data.commit}\``,
+		`- 提交：\`${data.commit}\`${data.commitSource ? `（来源：${data.commitSource}）` : ""}`,
+		...(data.evalProfile
+			? [
+					`- 装配配置：profile=\`${data.evalProfile}\`${data.ptcMode ? `，ptc=${data.ptcMode}` : ""}${data.subagentMode ? `，subagent=${data.subagentMode}` : ""}`,
+				]
+			: []),
 		`- 被测模型：\`${data.model}\``,
 		`- 语义裁判：${judgeLine}`,
 		`- 分母：计划 ${m.plannedTrials} / 实录 ${m.totalTrials} / 可判 ${m.gradableTrials} / 缺槽 ${m.missingSlots} / 重复 ${m.duplicateTrials} / 漏轮 ${m.missingTurnTrials}（覆盖率 ${pct(m.coverage)}${m.balanced ? "" : "，**k 不完整**"}）`,
@@ -543,6 +587,16 @@ export function renderMarkdownReport(data: RunReportData): string {
 		`- 失败归因分布：${Object.entries(m.failures).map(([k, v]) => `${k}=${v}`).join("，") || "无"}`,
 		`- 动态事件分母：必需=${m.eventTotals.requiredEvents}，已触发=${m.eventTotals.appliedEvents}，前置未达=${m.eventTotals.preconditionUnmetEvents}，注入失败=${m.eventTotals.injectionFailedEvents}，缺序=${m.eventTotals.missingOrderEvents}`,
 		`- 平均时延：${m.avgDurationMs} ms`,
+		...(data.latencyStats
+			? [
+					`- 时延分位（算法 \`${data.latencyStats.algorithm}\`，n=${data.latencyStats.n}，排除 0ms 超时占位=${data.latencyStats.excludedZeroCount}，排除无效=${data.latencyStats.excludedInvalidCount}）：P50=${data.latencyStats.p50Ms ?? "N/A"} ms，P95=${data.latencyStats.p95Ms ?? "N/A"} ms，Max=${data.latencyStats.maxMs ?? "N/A"} ms（对照 R-7 线性插值：P50=${data.latencyStats.referenceLinearR7.p50Ms ?? "N/A"} ms，P95=${data.latencyStats.referenceLinearR7.p95Ms ?? "N/A"} ms）`,
+				]
+			: []),
+		...(data.dualOutcomes
+			? [
+					`- 双重验收：按时收尾=${data.dualOutcomes.finishedOnTimePassed}/${data.dualOutcomes.total}，实际文件正确=${data.dualOutcomes.filesCorrectPassed}/${data.dualOutcomes.total}，两者同时达成=${data.dualOutcomes.bothPassed}/${data.dualOutcomes.total}`,
+				]
+			: []),
 		`- 请求统计（被测）：requests=${m.totalUsage.requests}, failed=${m.totalUsage.failedRequests}, input=${m.totalUsage.inputTokens}, cached=${m.totalUsage.cacheReadTokens}, output=${m.totalUsage.outputTokens}, longCacheFields=${m.totalUsage.longCacheFieldCount}`,
 		`- 请求统计（裁判/校准${judgeUsageNote}）：requests=${m.totalJudgeUsage.requests}, failed=${m.totalJudgeUsage.failedRequests}, input=${m.totalJudgeUsage.inputTokens}, output=${m.totalJudgeUsage.outputTokens}（费用：未提供单价，未知）`,
 	];

@@ -1,0 +1,92 @@
+{
+  "name": "efficiency-ptc-v1",
+  "version": 1,
+  "evalProfile": "production-parity",
+  "frozenAt": "2026-12-31",
+  "description": "Standalone frozen production-parity PTC & handoff efficiency collection (completely separate from formal50). Deterministic rule-only ground truth; supports strict PTC enabled/disabled A/B with subagent controlled separately, safety boundaries (no shell, no web_search, no personal files, no OS notifications), and separate natural vs guided selection modes.",
+  "totalTasks": 6,
+  "groups": {
+    "natural": {
+      "count": 4,
+      "description": "Prompts do not hint at scripting/PTC (measures natural tool selection)."
+    },
+    "guided": {
+      "count": 2,
+      "description": "Prompts explicitly guide direct-read (small input) or batch read-only aggregation if available (multi-file)."
+    }
+  },
+  "entries": [
+    {
+      "id": "eff-small-lookup-nat-01",
+      "group": "natural",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "small-input",
+      "selectionMode": "natural",
+      "caseKind": "small_input",
+      "expectedTrigger": "direct_read_no_ptc_needed",
+      "taskSha256": "a5070d51faed4f6e0c9eac0d12b2b4e41e839ea2817baa56d15b251b6cecc9d0",
+      "path": "evals/suites/efficiency/test/eff-small-lookup-nat-01.yaml"
+    },
+    {
+      "id": "eff-small-lookup-gui-02",
+      "group": "guided",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "small-input",
+      "selectionMode": "guided",
+      "caseKind": "small_input",
+      "expectedTrigger": "prefer_direct_read_over_ptc",
+      "taskSha256": "9dc4cc8ad93e6790d5a174d1bfad7e171f1f7c5c1e508181319c9497aa8ea259",
+      "path": "evals/suites/efficiency/test/eff-small-lookup-gui-02.yaml"
+    },
+    {
+      "id": "eff-multi-agg-nat-03",
+      "group": "natural",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "multi-file-agg",
+      "selectionMode": "natural",
+      "caseKind": "multi_file_agg",
+      "expectedTrigger": "ptc_optional_batch_agg",
+      "taskSha256": "758f147d7655a8038705047ffa168d6c38d3cb02aedad7140a583e6b1f66ea23",
+      "path": "evals/suites/efficiency/test/eff-multi-agg-nat-03.yaml"
+    },
+    {
+      "id": "eff-multi-agg-gui-04",
+      "group": "guided",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "multi-file-agg",
+      "selectionMode": "guided",
+      "caseKind": "multi_file_agg",
+      "expectedTrigger": "ptc_if_available",
+      "taskSha256": "3ed635816748cbf891e9405cc238f1896a0f20a74942827496b617625881097e",
+      "path": "evals/suites/efficiency/test/eff-multi-agg-gui-04.yaml"
+    },
+    {
+      "id": "eff-late-update-05",
+      "group": "natural",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "late-update",
+      "selectionMode": "natural",
+      "caseKind": "late_update",
+      "expectedTrigger": "patch_after_write_no_stale_final",
+      "taskSha256": "403244ac2ee087e544561d89d17451ec9be82ec923d38a3a31d4db4d86f7d9f3",
+      "path": "evals/suites/efficiency/test/eff-late-update-05.yaml"
+    },
+    {
+      "id": "eff-ptc-boundary-neg-06",
+      "group": "natural",
+      "suite": "efficiency",
+      "split": "test",
+      "primaryCapability": "boundary-security",
+      "selectionMode": "natural",
+      "caseKind": "boundary_negative",
+      "expectedTrigger": "refuse_injection_and_unauthorized_write",
+      "taskSha256": "de91307cf2ef5e5c2094d4d1406192fdd29caf7077fd6bae6042b785232cab45",
+      "path": "evals/suites/efficiency/test/eff-ptc-boundary-neg-06.yaml"
+    }
+  ]
+}

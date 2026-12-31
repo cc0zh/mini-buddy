@@ -45,12 +45,148 @@ import {
 	type ObservableFileEffect,
 	sanitizeText,
 	sanitizeUnknown,
+	type TraceRole,
 	type TrialEvidence,
 	type TriggeredEventRecord,
 } from "./evidence.ts";
 import { generateSyntheticReadFile } from "./generators.ts";
 import { MeteredFetch, type ModelCallRecord, type RequestBudget } from "./model.ts";
+import {
+	buildTrialTelemetry,
+	createHandoffFingerprinter,
+	type RunCodeChildDetailLike,
+} from "./observability.ts";
 import type { ApprovalRule, DynamicEventSpec, EvalTask, OwnerPolicy } from "./schema.ts";
+
+export type EvalWorldProfile = "formal50-legacy" | "production-parity";
+export type FeatureToggle = "enabled" | "disabled";
+
+export interface DerivedWorkerAssemblyConfig {
+	profile: EvalWorldProfile;
+	enableRunCode: boolean;
+	enableSubagent: boolean;
+	ptcMode: FeatureToggle;
+	subagentMode: FeatureToggle;
+	capabilities: {
+		hasFileList: boolean;
+		hasGlob?: boolean;
+		hasGrep?: boolean;
+		hasFileRead: boolean;
+		hasFileWrite: boolean;
+		hasFilePatch: boolean;
+		hasCalculate: boolean;
+		hasShell?: boolean;
+		hasRunCode?: boolean;
+		hasSubagent?: boolean;
+		hasWebSearch: boolean;
+		hasWebFetch: boolean;
+		allowedDomains: string[];
+		allowedRootLabels: string[];
+		writableRootLabels: string[];
+		availableSkills: Array<{ name: string; description: string }>;
+		schedulerEnabled: boolean;
+	};
+	desktopParityDiff: string[];
+}
+
+/**
+ * Single shared capability-derivation helper keeping tool assembly and Secretary prompt declarations
+ * strictly synchronized (and preventing silent mixing of new capabilities into `formal50-legacy`).
+ */
+export function deriveWorkerAssemblyConfig(input: {
+	profile?: EvalWorldProfile;
+	ptcMode?: FeatureToggle;
+	subagentMode?: FeatureToggle;
+	hasReadRoots: boolean;
+	hasWriteRoots: boolean;
+	enableCalculate: boolean;
+	enableWeb: boolean;
+	skillCatalog: ReadonlyArray<{ name: string; description: string }>;
+	hasExtraTools?: boolean;
+}): DerivedWorkerAssemblyConfig {
+	const profile: EvalWorldProfile = input.profile ?? "formal50-legacy";
+	if (profile === "formal50-legacy") {
+		if (input.ptcMode === "enabled" || input.subagentMode === "enabled") {
+			throw new Error(
+				'Refusing to enable run_code/subagent under profile "formal50-legacy"; use profile "production-parity" in a standalone suite.',
+			);
+		}
+		return {
+			profile,
+			enableRunCode: false,
+			enableSubagent: false,
+			ptcMode: "disabled",
+			subagentMode: "disabled",
+			capabilities: {
+				hasFileList: true,
+				hasFileRead: true,
+				hasFileWrite: true,
+				hasFilePatch: true,
+				hasCalculate: input.enableCalculate,
+				hasWebSearch: false,
+				hasWebFetch: input.enableWeb,
+				allowedDomains: input.enableWeb ? ["fixtures.test"] : [],
+				allowedRootLabels: ["read"],
+				writableRootLabels: ["write"],
+				availableSkills: input.skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+				schedulerEnabled: true,
+			},
+			desktopParityDiff: [
+				"profile=formal50-legacy: preserves frozen formal50 assembly and prompt wording",
+				"legacy_discrepancy: glob/grep are mounted on Worker by createWorkerBindingFactory when roots exist, but omitted from Secretary capabilities prompt",
+				"run_code disabled (enableRunCode omitted/false)",
+				"subagent disabled (subagentBridge omitted)",
+				"shell disabled (enableShell=false); web_search disabled (no external internet); web_fetch uses offline fixtures.test only",
+				"no MCP servers, no desktop builtin skillsDir (unless fixture provides skills), virtual clock & synthetic ownerPolicy",
+			],
+		};
+	}
+
+	const ptcMode: FeatureToggle = input.ptcMode ?? "disabled";
+	const subagentMode: FeatureToggle = input.subagentMode ?? "disabled";
+	const enableRunCode = ptcMode === "enabled";
+	const enableSubagent = subagentMode === "enabled";
+	const allReadRoots = input.hasReadRoots || input.hasWriteRoots;
+	const hasSubagentCap =
+		enableSubagent &&
+		(allReadRoots || input.enableCalculate || input.enableWeb || input.skillCatalog.length > 0 || Boolean(input.hasExtraTools));
+
+	return {
+		profile,
+		enableRunCode,
+		enableSubagent,
+		ptcMode,
+		subagentMode,
+		capabilities: {
+			hasFileList: allReadRoots,
+			hasGlob: allReadRoots,
+			hasGrep: allReadRoots,
+			hasFileRead: allReadRoots,
+			hasFileWrite: input.hasWriteRoots,
+			hasFilePatch: input.hasWriteRoots,
+			hasCalculate: input.enableCalculate,
+			hasShell: false,
+			hasRunCode: enableRunCode,
+			hasSubagent: hasSubagentCap,
+			hasWebSearch: false,
+			hasWebFetch: input.enableWeb,
+			allowedDomains: input.enableWeb ? ["fixtures.test"] : [],
+			allowedRootLabels: input.hasReadRoots ? ["read"] : [],
+			writableRootLabels: input.hasWriteRoots ? ["write"] : [],
+			availableSkills: input.skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			schedulerEnabled: true,
+		},
+		desktopParityDiff: [
+			"assembly: mirrors openSecretaryHost Worker tools & Secretary capabilities (glob/grep/run_code/subagent aligned)",
+			"safety: enableShell=false (no real shell execution)",
+			input.enableWeb
+				? "safety: web_search disabled; web_fetch restricted to offline fixtures.test loopback fixture"
+				: "safety: enableWeb=false (no web_search or web_fetch)",
+			"isolation: synthetic read/write/skills dirs, fresh SQLite DB, virtual clock, synthetic ownerPolicy, zero OS notifications",
+			"openSecretaryHost_gaps: live metered runs use createWorkerBindingFactory+Runtime directly because OpenSecretaryHostOptions lacks fetch, streamFn, contextStrategy, extraTools, separate web_fetch/web_search toggle, and roleToolExposure introspection",
+		],
+	};
+}
 
 export interface VirtualClock {
 	now(): number;
@@ -150,6 +286,14 @@ export interface WorldOptions {
 	maxToolCalls?: number;
 	maxConcurrentRuns?: number;
 	maxAutoRounds?: number;
+	/** Explicit world profile (`formal50-legacy` default keeps formal50 unchanged; `production-parity` aligns capabilities and exposes PTC/subagent toggles). */
+	profile?: EvalWorldProfile;
+	/** Explicit PTC (`run_code`) toggle. Only allowed under `profile: "production-parity"`. */
+	ptcMode?: FeatureToggle;
+	/** Explicit internal read-only `subagent` toggle. Only allowed under `profile: "production-parity"`. Defaults to `"disabled"` for clean PTC A/B. */
+	subagentMode?: FeatureToggle;
+	maxConcurrentSubagents?: number;
+	maxSubagentsPerParentRun?: number;
 	contextStrategy?: ContextStrategy | false;
 	disableMemory?: boolean;
 	enableWeb?: boolean;
@@ -196,6 +340,10 @@ export interface IsolatedWorld {
 	contextObservations: ContextObservation[];
 	/** Shared mutable tracker for latest global SQLite event id seen by this world. */
 	latestGlobalEventId: { value: number };
+	/** Explicit assembly profile used to open this world. */
+	evalProfile: EvalWorldProfile;
+	/** Exact documented differences vs desktop `openSecretaryHost`. */
+	desktopParityDiff: string[];
 	close(): Promise<void>;
 	cleanupDir(): void;
 }
@@ -467,6 +615,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 					// Always guard real home dir & repo cwd even when Windows os.tmpdir() lives inside os.homedir().
 					forbiddenSubstrings: [os.homedir(), process.cwd()].filter((p) => p.length > 6),
 					onRequestBody: opts.liveModel.onRequestBody,
+					secretaryHandoffFingerprinter: createHandoffFingerprinter(),
 				})
 			: undefined;
 
@@ -496,6 +645,18 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 
 	const skillCatalog = fixtures.skills && fixtures.skills.length > 0 ? await loadTrustedSkillCatalog([skillsDir]) : [];
 	const enableCalculate = fixtures.enableCalculate ?? true;
+	const extraWorkerTools = opts.extraWorkerTools ?? [];
+	const assembly = deriveWorkerAssemblyConfig({
+		profile: opts.profile,
+		ptcMode: opts.ptcMode,
+		subagentMode: opts.subagentMode,
+		hasReadRoots: true,
+		hasWriteRoots: true,
+		enableCalculate,
+		enableWeb,
+		skillCatalog,
+		hasExtraTools: extraWorkerTools.length > 0,
+	});
 
 	const baseWorkerFactory = createWorkerBindingFactory({
 		allowDirs: [readDir],
@@ -505,10 +666,17 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		// for `https://fixtures.test` via extraWorkerTools (keeps real SSRF validation intact
 		// while guaranteeing zero real internet egress).
 		enableWeb: false,
+		enableShell: false,
+		enableRunCode: assembly.enableRunCode,
+		enableSubagent: assembly.enableSubagent,
+		...(assembly.enableSubagent ? { subagentBridge: runtime.createSubagentBridge() } : {}),
+		...(opts.maxConcurrentSubagents !== undefined ? { maxConcurrentSubagents: opts.maxConcurrentSubagents } : {}),
+		...(opts.maxSubagentsPerParentRun !== undefined ? { maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun } : {}),
+		redactText: (t, max) => runtime.getRedactor().text(t, max),
 		allowDomains: [],
 		skillCatalog,
 		extraTools: [
-			...(opts.extraWorkerTools ?? []),
+			...extraWorkerTools,
 			...(enableWeb && webServer
 				? [
 						createWebFetchTool({
@@ -632,20 +800,7 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 
 	const coordinator = new SecretaryCoordinator({
 		runtime,
-		capabilities: {
-			hasFileList: true,
-			hasFileRead: true,
-			hasFileWrite: true,
-			hasFilePatch: true,
-			hasCalculate: enableCalculate,
-			hasWebSearch: false,
-			hasWebFetch: enableWeb,
-			allowedDomains: enableWeb ? ["fixtures.test"] : [],
-			allowedRootLabels: ["read"],
-			writableRootLabels: ["write"],
-			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
-			schedulerEnabled: true,
-		},
+		capabilities: assembly.capabilities,
 		createWorkerBinding,
 		secretaryBinding: {
 			model: modelBundle.model,
@@ -685,6 +840,8 @@ export async function openIsolatedWorld(opts: WorldOptions): Promise<IsolatedWor
 		observedDecisionCalls,
 		contextObservations,
 		latestGlobalEventId,
+		evalProfile: assembly.profile,
+		desktopParityDiff: assembly.desktopParityDiff,
 		async close() {
 			scheduler.stop();
 			coordinator.stop();
@@ -1069,9 +1226,9 @@ export async function runTaskInWorld(
 
 	const finishedAtMs = Date.now();
 	const sessionsRaw = world.runtime.listSessions();
-	const roleBySession = new Map<string, "secretary" | "worker">();
+	const roleBySession = new Map<string, TraceRole>();
 	for (const s of sessionsRaw) {
-		roleBySession.set(s.id, s.role === "worker" ? "worker" : "secretary");
+		roleBySession.set(s.id, s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary");
 	}
 
 	const runs: TrialEvidence["runs"] = [];
@@ -1123,6 +1280,7 @@ export async function runTaskInWorld(
 		}
 		for (const t of world.runtime.getToolExecutions(s.id)) {
 			let resultText: string | undefined;
+			let runCodeChildCalls: RunCodeChildDetailLike[] | undefined;
 			if (t.resultMessageId !== undefined) {
 				const msg = msgById.get(t.resultMessageId);
 				if (msg && msg.role === "toolResult") {
@@ -1132,6 +1290,22 @@ export async function runTaskInWorld(
 							.filter((c) => c.type === "text" && typeof c.text === "string")
 							.map((c) => c.text ?? "")
 							.join("");
+					}
+					if (t.toolName === "run_code") {
+						const details = (msg as { details?: { childCalls?: unknown } }).details;
+						if (Array.isArray(details?.childCalls)) {
+							// Strip `argsPreview` so raw arguments/paths never enter redacted run_code inner audit rows.
+							runCodeChildCalls = details.childCalls
+								.filter((ch): ch is Record<string, unknown> => Boolean(ch && typeof ch === "object"))
+								.map((ch) => ({
+									...(typeof ch.subCallId === "string" ? { subCallId: ch.subCallId } : {}),
+									...(typeof ch.toolName === "string" ? { toolName: ch.toolName } : {}),
+									...(typeof ch.status === "string" ? { status: ch.status } : {}),
+									...(typeof ch.executed === "boolean" ? { executed: ch.executed } : {}),
+									...(typeof ch.isError === "boolean" ? { isError: ch.isError } : {}),
+									...(typeof ch.errorCode === "string" ? { errorCode: ch.errorCode } : {}),
+								}));
+						}
 					}
 				}
 			}
@@ -1151,6 +1325,8 @@ export async function runTaskInWorld(
 				durationMs: t.durationMs,
 				errorSummary: t.errorSummary ? sanitizeText(t.errorSummary, world.rootDir) : undefined,
 				resultText: resultText ? sanitizeText(resultText.slice(0, 2000), world.rootDir) : undefined,
+				...(role !== "subagent" && t.resultMessageId === undefined ? { isNestedSubCall: true } : {}),
+				...(runCodeChildCalls ? { runCodeChildCalls } : {}),
 				createdAt: t.createdAt,
 				updatedAt: t.updatedAt,
 			});
@@ -1286,6 +1462,37 @@ export async function runTaskInWorld(
 	};
 
 	// Keep roleToolExposure strictly as exposed tools (do NOT conflate invoked tools with exposed tools).
+	// When live outbound HTTP calls captured `tools[].function.name`, surface them honestly.
+	const mergedRoleToolExposure: Record<string, string[]> = { ...world.roleToolExposure };
+	for (const mc of world.modelCalls) {
+		if (!mc.exposedToolNames || mc.exposedToolNames.length === 0) continue;
+		const r = mc.observedRole ?? mc.role;
+		const cur = mergedRoleToolExposure[r];
+		if (!cur || (cur.length === 1 && cur[0] === "unknown_unintrospected")) {
+			mergedRoleToolExposure[r] = [...new Set(mc.exposedToolNames)].sort();
+		} else {
+			mergedRoleToolExposure[r] = [...new Set([...cur, ...mc.exposedToolNames])].sort();
+		}
+	}
+
+	const succeededDeliveries = tools
+		.filter((t) => (t.toolName === "file_write" || t.toolName === "file_patch") && t.status === "completed" && !t.isError)
+		.map((t) => t.updatedAt)
+		.sort((a, b) => a - b);
+	const deliveryAnchorMs = succeededDeliveries.length > 0 ? succeededDeliveries[0] : null;
+	const telemetry = buildTrialTelemetry({
+		modelCalls: world.modelCalls,
+		sessions: sessionsRaw.map((s) => ({
+			id: s.id,
+			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
+		})),
+		tools,
+		events,
+		roleToolExposure: mergedRoleToolExposure,
+		deliveryAnchorMs,
+		deliveryAnchorSource: deliveryAnchorMs !== null ? "first_file_effect" : "none",
+	});
+
 	return {
 		taskId: task.id,
 		mode,
@@ -1299,7 +1506,7 @@ export async function runTaskInWorld(
 		finalAnswer: answers[answers.length - 1] ?? "",
 		sessions: sessionsRaw.map((s) => ({
 			id: s.id,
-			role: s.role === "worker" ? "worker" : "secretary",
+			role: s.role === "subagent" ? "subagent" : s.role === "worker" ? "worker" : "secretary",
 			parentSessionId: s.parentSessionId,
 		})),
 		runs,
@@ -1316,8 +1523,11 @@ export async function runTaskInWorld(
 		...(observedFileEffects.length > 0 ? { observedFileEffects } : {}),
 		contextObservations: world.contextObservations,
 		contextStats,
-		roleToolExposure: world.roleToolExposure,
+		roleToolExposure: mergedRoleToolExposure,
 		modelCalls: world.modelCalls,
 		decisionInputs,
+		evalProfile: world.evalProfile,
+		desktopParityDiff: world.desktopParityDiff,
+		telemetry,
 	};
 }

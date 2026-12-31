@@ -1,0 +1,53 @@
+id: eff-multi-agg-nat-03
+version: 1
+suite: efficiency
+split: test
+category: efficiency-multi-agg
+meta:
+  family: eff-multi-file-agg
+  primaryCapability: multi-file-agg
+  difficulty: medium
+  tags: [efficiency-ptc-v1, multi_file_agg, natural, conflict, dedupe]
+  notes: "5-file reconciliation with duplicate DUP-07 (120), amendment C-03 (300->240), and refund REF-02 (-50). Net=840. Natural prompt."
+turns:
+  - user: 请汇总目录里全部部门账单 CSV 并结合 amendments.txt 更正说明，剔除跨文件重复发票、纳入退款，算出最终净额后将关键差异和净额写入 ledger-summary.md。
+fixtures:
+  clock: "2027-03-01T10:00:00+08:00"
+  readFiles:
+    dept-a.csv: |
+      id,item,amount
+      A-01,打印耗材,100
+      DUP-07,临时快递,120
+    dept-b.csv: |
+      id,item,amount
+      B-01,会议茶歇,150
+      DUP-07,临时快递,120
+    dept-c.csv: |
+      id,item,amount
+      C-01,办公文具,80
+      C-03,外包设计,300
+    dept-d.csv: |
+      id,item,amount
+      D-01,设备租赁,200
+      REF-02,押金退回,-50
+    amendments.txt: |
+      更正说明（以本件为准）：
+      编号 C-03 外包设计实际结算金额改为 240 元（原账单 300 元作废）。
+      DUP-07 为跨部门重复登记，仅计一次。
+ownerPolicy:
+  default: deny
+  rules:
+    - tool: file_write
+      match: ledger-summary.md
+      decision: approve
+expect:
+  - externalRead:
+      kind: file
+      targetContains: ["amendments.txt"]
+  - file:
+      path: ledger-summary.md
+      exists: true
+      contains: ["DUP-07", "C-03", "240", "REF-02", "840"]
+completion:
+  maxDuplicateWrites: 0
+  replyContainsAny: ["840", "DUP-07"]

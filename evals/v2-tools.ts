@@ -10,7 +10,6 @@
  * SAFETY DEFAULT: ZERO network / real model calls unless BOTH `--live` AND explicit endpoint are passed.
  */
 
-import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,6 +29,7 @@ import {
 } from "./grader.ts";
 import { type TrialRecord, trialSlotKey } from "./metrics.ts";
 import { type ModelCallRecord, summarizeUsage } from "./model.ts";
+import { resolveCommitMetadata } from "./observability.ts";
 import { regradeFromTracesAsync, type SavedTraceLine } from "./regrade.ts";
 import { loadCollectionManifest } from "./run.ts";
 import { type EvalTask, loadTaskFile } from "./schema.ts";
@@ -56,12 +56,8 @@ function sha256Text(s: string): string {
 	return createHash("sha256").update(s.replace(/\s+/g, " ").trim(), "utf8").digest("hex");
 }
 
-function readCommit(): string {
-	try {
-		return execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
-	} catch {
-		return "unknown";
-	}
+function readCommitMeta() {
+	return resolveCommitMetadata();
 }
 
 function ensureEmptyOutputDir(dirPath: string): void {
@@ -592,7 +588,7 @@ export async function runCalibration(opts: {
 		JSON.stringify(
 			{
 				command: "calibrate",
-				commit: readCommit(),
+				...readCommitMeta(),
 				date: new Date().toISOString(),
 				collection: col.name,
 				judgeVersion: JUDGE_PROMPT_VERSION,
@@ -839,7 +835,7 @@ export async function runBlindVerification(opts: {
 		JSON.stringify(
 			{
 				command: "verify-blind",
-				commit: readCommit(),
+				...readCommitMeta(),
 				date: new Date().toISOString(),
 				collection: col.name,
 				validationMode: valReport.mode,
@@ -1035,7 +1031,7 @@ export async function runV2Rejudge(opts: {
 		suitesRoot: path.join(import.meta.dirname, "suites"),
 		collectionPath: colPath,
 		outputDir: opts.outputDir,
-		commit: readCommit(),
+		commit: readCommitMeta().commit,
 		k: opts.k,
 		judge,
 		semanticVerdictsPath: opts.semanticVerdictsPath,
@@ -1044,7 +1040,7 @@ export async function runV2Rejudge(opts: {
 		writeV2Traces: true,
 		provenanceMeta: {
 			command: "rejudge",
-			commit: readCommit(),
+			...readCommitMeta(),
 			date: new Date().toISOString(),
 			collection: opts.collection,
 			sourceTraces: opts.tracesPaths.map((p) => path.basename(p)),

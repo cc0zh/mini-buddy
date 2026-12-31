@@ -9,10 +9,18 @@
  */
 
 import type { FetchFunction } from "@earendil-works/pi-ai";
+import {
+	extractOutboundToolNames,
+	type HandoffFingerprinter,
+	inferObservedRole,
+	type SecretaryHandoffObservation,
+} from "./observability.ts";
 
 export interface ModelCallRecord {
 	seq: number;
 	role: string;
+	/** Observed role refined from non-stored request markers (e.g. distinguishes `subagent` from `worker`). */
+	observedRole?: string;
 	purpose: "agent" | "judge" | "calibration" | "probe";
 	requestedModel?: string;
 	returnedModel?: string;
@@ -20,6 +28,7 @@ export interface ModelCallRecord {
 	status?: number;
 	ok: boolean;
 	error?: string;
+	faultKind?: "http_error" | "aborted" | "timeout" | "privacy_blocked" | "network_or_other";
 	durationMs: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -27,8 +36,17 @@ export interface ModelCallRecord {
 	cacheWriteTokens: number;
 	totalTokens: number;
 	usageKnown: boolean;
+	/** Per-field server presence flags so omitted fields are never confused with an explicit `0`. */
+	inputKnown?: boolean;
+	outputKnown?: boolean;
+	cacheReadKnown?: boolean;
+	cacheWriteKnown?: boolean;
 	hasLongCacheField: boolean;
 	requestBytes: number;
+	/** Tool names declared on the outbound request (`tools[].function.name`). */
+	exposedToolNames?: string[];
+	/** Redacted per-trial irreversible Secretary handoff observation (zero raw text/secrets/paths). */
+	handoffObservation?: SecretaryHandoffObservation;
 	/** Snapshot of tool names & message roles visible BEFORE the model decided. */
 	visibleToolResultCount: number;
 	visibleToolResults: Array<{ toolName: string; isError: boolean; preview: string }>;
@@ -183,6 +201,10 @@ function parseSseOrJsonSummary(rawText: string, contentType: string): {
 	cacheWriteTokens: number;
 	totalTokens: number;
 	usageKnown: boolean;
+	inputKnown: boolean;
+	outputKnown: boolean;
+	cacheReadKnown: boolean;
+	cacheWriteKnown: boolean;
 	toolCalls: Array<{ name: string; argsPreview: string }>;
 	hasText: boolean;
 } {
@@ -194,6 +216,10 @@ function parseSseOrJsonSummary(rawText: string, contentType: string): {
 		cacheWriteTokens: 0,
 		totalTokens: 0,
 		usageKnown: false,
+		inputKnown: false,
+		outputKnown: false,
+		cacheReadKnown: false,
+		cacheWriteKnown: false,
 		toolCalls: [] as Array<{ name: string; argsPreview: string }>,
 		hasText: false,
 	};
@@ -210,11 +236,35 @@ function parseSseOrJsonSummary(rawText: string, contentType: string): {
 			const ct = typeof u.completion_tokens === "number" ? u.completion_tokens : typeof u.output_tokens === "number" ? u.output_tokens : undefined;
 			if (pt !== undefined || ct !== undefined) {
 				summary.usageKnown = true;
-				summary.inputTokens = pt ?? 0;
-				summary.outputTokens = ct ?? 0;
+				if (pt !== undefined) {
+					summary.inputKnown = true;
+					summary.inputTokens = pt;
+				}
+				if (ct !== undefined) {
+					summary.outputKnown = true;
+					summary.outputTokens = ct;
+				}
 				const details = (u.prompt_tokens_details ?? u.input_tokens_details) as Record<string, unknown> | undefined;
-				const cached = typeof details?.cached_tokens === "number" ? details.cached_tokens : 0;
-				summary.cacheReadTokens = cached;
+				const rawCached =
+					typeof details?.cached_tokens === "number"
+						? details.cached_tokens
+						: typeof u.cache_read_input_tokens === "number"
+							? u.cache_read_input_tokens
+							: undefined;
+				if (rawCached !== undefined) {
+					summary.cacheReadKnown = true;
+					summary.cacheReadTokens = rawCached;
+				}
+				const rawCacheWrite =
+					typeof u.cache_creation_input_tokens === "number"
+						? u.cache_creation_input_tokens
+						: typeof details?.cache_write_tokens === "number"
+							? details.cache_write_tokens
+							: undefined;
+				if (rawCacheWrite !== undefined) {
+					summary.cacheWriteKnown = true;
+					summary.cacheWriteTokens = rawCacheWrite;
+				}
 				summary.totalTokens =
 					typeof u.total_tokens === "number" ? u.total_tokens : summary.inputTokens + summary.outputTokens;
 			}
@@ -278,6 +328,8 @@ export interface MeteredFetchOptions {
 	forbiddenSubstrings?: readonly string[];
 	/** Capture raw parsed outbound bodies for offline protocol inspection (never stored in final reports). */
 	onRequestBody?: (body: unknown, url: string) => void;
+	/** Optional per-trial irreversible fingerprinter for Secretary outbound handoff telemetry. */
+	secretaryHandoffFingerprinter?: HandoffFingerprinter;
 }
 
 export class MeteredFetch {
@@ -288,6 +340,7 @@ export class MeteredFetch {
 	private readonly defaultPurpose: ModelCallRecord["purpose"];
 	private readonly forbiddenSubstrings: readonly string[];
 	private readonly onRequestBody?: (body: unknown, url: string) => void;
+	private readonly secretaryHandoffFingerprinter?: HandoffFingerprinter;
 	private seq = 0;
 
 	constructor(options: MeteredFetchOptions) {
@@ -297,6 +350,7 @@ export class MeteredFetch {
 		this.defaultPurpose = options.purpose ?? "agent";
 		this.forbiddenSubstrings = options.forbiddenSubstrings ?? [];
 		this.onRequestBody = options.onRequestBody;
+		this.secretaryHandoffFingerprinter = options.secretaryHandoffFingerprinter;
 	}
 
 	asFetch(overrides?: { role?: string; purpose?: ModelCallRecord["purpose"]; onCall?: (record: ModelCallRecord) => void }): FetchFunction {
@@ -327,7 +381,37 @@ export class MeteredFetch {
 				];
 				for (const v of variants) {
 					if (v && rawBodyLower.includes(v.toLowerCase())) {
-						throw new Error("Outbound privacy guard blocked request containing forbidden marker.");
+						const blockedMsg = "Outbound privacy guard blocked request containing forbidden marker.";
+						const blockedRecord: ModelCallRecord = {
+							seq,
+							role,
+							purpose,
+							url: url.replace(/\?.*$/, ""),
+							ok: false,
+							error: `Error: ${blockedMsg}`,
+							faultKind: "privacy_blocked",
+							durationMs: Date.now() - startMs,
+							inputTokens: 0,
+							outputTokens: 0,
+							cacheReadTokens: 0,
+							cacheWriteTokens: 0,
+							totalTokens: 0,
+							usageKnown: false,
+							inputKnown: false,
+							outputKnown: false,
+							cacheReadKnown: false,
+							cacheWriteKnown: false,
+							hasLongCacheField: false,
+							requestBytes,
+							visibleToolResultCount: 0,
+							visibleToolResults: [],
+							responseToolCalls: [],
+							responseHasText: false,
+							timestampMs: startMs,
+						};
+						this.calls.push(blockedRecord);
+						onCall?.(blockedRecord);
+						throw new Error(blockedMsg);
 					}
 				}
 			}
@@ -335,6 +419,9 @@ export class MeteredFetch {
 			let parsedBody: unknown;
 			let requestedModel: string | undefined;
 			let hasLongCacheField = false;
+			let exposedToolNames: string[] = [];
+			let observedRole = role;
+			let handoffObservation: SecretaryHandoffObservation | undefined;
 			let visibleToolResults: ModelCallRecord["visibleToolResults"] = [];
 			if (rawBody) {
 				try {
@@ -342,6 +429,11 @@ export class MeteredFetch {
 					if (parsedBody && typeof parsedBody === "object") {
 						const m = (parsedBody as { model?: unknown }).model;
 						if (typeof m === "string") requestedModel = m;
+					}
+					exposedToolNames = extractOutboundToolNames(parsedBody);
+					observedRole = inferObservedRole(role, parsedBody, exposedToolNames);
+					if (observedRole === "secretary" && this.secretaryHandoffFingerprinter) {
+						handoffObservation = this.secretaryHandoffFingerprinter.observe(parsedBody);
 					}
 					hasLongCacheField = detectLongCacheField(parsedBody);
 					visibleToolResults = extractVisibleToolResults(parsedBody);
@@ -354,6 +446,7 @@ export class MeteredFetch {
 			const record: ModelCallRecord = {
 				seq,
 				role,
+				...(observedRole !== role ? { observedRole } : {}),
 				purpose,
 				requestedModel,
 				url: url.replace(/\?.*$/, ""),
@@ -365,8 +458,14 @@ export class MeteredFetch {
 				cacheWriteTokens: 0,
 				totalTokens: 0,
 				usageKnown: false,
+				inputKnown: false,
+				outputKnown: false,
+				cacheReadKnown: false,
+				cacheWriteKnown: false,
 				hasLongCacheField,
 				requestBytes,
+				...(exposedToolNames.length > 0 ? { exposedToolNames } : {}),
+				...(handoffObservation ? { handoffObservation } : {}),
 				visibleToolResultCount: visibleToolResults.length,
 				visibleToolResults,
 				responseToolCalls: [],
@@ -385,6 +484,7 @@ export class MeteredFetch {
 				record.durationMs = Date.now() - startMs;
 				if (!response.ok) {
 					record.error = `HTTP ${response.status}: ${bodyText.slice(0, 200)}`;
+					record.faultKind = "http_error";
 				} else {
 					const parsed = parseSseOrJsonSummary(bodyText, contentType);
 					record.returnedModel = parsed.returnedModel;
@@ -394,6 +494,10 @@ export class MeteredFetch {
 					record.cacheWriteTokens = parsed.cacheWriteTokens;
 					record.totalTokens = parsed.totalTokens;
 					record.usageKnown = parsed.usageKnown;
+					record.inputKnown = parsed.inputKnown;
+					record.outputKnown = parsed.outputKnown;
+					record.cacheReadKnown = parsed.cacheReadKnown;
+					record.cacheWriteKnown = parsed.cacheWriteKnown;
 					record.responseToolCalls = parsed.toolCalls;
 					record.responseHasText = parsed.hasText;
 				}
@@ -403,6 +507,11 @@ export class MeteredFetch {
 			} catch (err) {
 				record.durationMs = Date.now() - startMs;
 				record.error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+				const errText = record.error;
+				if (/privacy guard/i.test(errText)) record.faultKind = "privacy_blocked";
+				else if (/timeout|timed out/i.test(errText)) record.faultKind = "timeout";
+				else if (/AbortError|aborted|cancel/i.test(errText)) record.faultKind = "aborted";
+				else record.faultKind = "network_or_other";
 				this.calls.push(record);
 				onCall?.(record);
 				throw err;

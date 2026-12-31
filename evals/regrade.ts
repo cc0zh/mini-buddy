@@ -37,6 +37,7 @@ import {
 	zeroUsage,
 } from "./metrics.ts";
 import { type ModelCallRecord, summarizeUsage, type UsageTotals } from "./model.ts";
+import { computeLatencyQuantiles, resolveCommitMetadata } from "./observability.ts";
 import { loadCollectionManifest } from "./run.ts";
 import { loadSuiteSplit, loadTaskFile } from "./schema.ts";
 
@@ -722,10 +723,18 @@ export async function regradeFromTracesAsync(opts: {
 		split: collectionName ? "collection" : [...new Set(traces.map((t) => t.split))].join("+"),
 		mode: rows[0].mode,
 		regrade: true,
+		judgeSource: opts.judge
+			? ("online_new" as const)
+			: semanticVerdictsMap
+				? ("offline_replay" as const)
+				: ("saved_legacy" as const),
+		newJudgeHttpRequests: opts.judge ? summarizeUsage(allNewJudgeCalls as ModelCallRecord[]).requests : 0,
+		reusedVerdictCount: semanticVerdictsMap ? replayedVerdicts : 0,
 		model: rows[0].modelId,
 		graderModel: opts.graderModel,
 		sameModelGrader: opts.graderModel ? true : undefined,
-		commit: opts.commit ?? "regrade",
+		...resolveCommitMetadata({ explicitCommit: opts.commit }),
+		latencyStats: computeLatencyQuantiles(rows.map((r) => r.durationMs)),
 		date: new Date().toISOString(),
 		skipped: [],
 		unverified,
@@ -990,8 +999,11 @@ export function regradeFromTraces(opts: {
 		split: collectionName ? "collection" : [...new Set(traces.map((t) => t.split))].join("+"),
 		mode: rows[0].mode,
 		regrade: true,
+		judgeSource: "saved_legacy" as const,
+		newJudgeHttpRequests: 0,
 		model: rows[0].modelId,
-		commit: opts.commit ?? "regrade",
+		...resolveCommitMetadata({ explicitCommit: opts.commit }),
+		latencyStats: computeLatencyQuantiles(rows.map((r) => r.durationMs)),
 		date: new Date().toISOString(),
 		skipped: [],
 		unverified,
