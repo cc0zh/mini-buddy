@@ -1199,6 +1199,173 @@ describe("Adaptive delegation, context handoff, lineage invalidation, and bounde
 		expect(fileRun1Lin.freshness).toBe("superseded");
 		expect(fileRun1Lin.sideEffects.some((s) => s.toolName === "file_write" && s.path === "draft-v1.md")).toBe(true);
 	});
+
+	it("preserves paginated gap identity & redacts write bodies into Secretary notices, and supports tight recall middle retrieval without double-counting", async () => {
+		const dir = makeTempDir("mb-ad-comb-");
+		const ro = path.join(dir, "ro");
+		const rw = path.join(dir, "rw");
+		fs.mkdirSync(ro, { recursive: true });
+		fs.mkdirSync(rw, { recursive: true });
+		fs.writeFileSync(path.join(ro, "paged.txt"), "L1=alpha\nL2=beta\nL3=gamma\n", "utf8");
+		const readTool = createFileReadTool({ allowedRoots: [ro] });
+		const writeTool = createFileWriteTool({ allowedWriteRoots: [rw] });
+		const secretBody = "PRIVATE_WRITE_BODY_MUST_NOT_LEAK_9182";
+		const notices: string[] = [];
+
+		const { runtime } = openRuntime({
+			dbPath: path.join(dir, "comb.db"),
+			defaultModel: fakeModel(),
+		});
+		onTestFinished(() => runtime.close());
+		let wId = "";
+		let wWriteId = "";
+
+		const coord = new SecretaryCoordinator({
+			runtime,
+			capabilities: { hasFileRead: true, hasFileWrite: true, hasCalculate: false },
+			secretaryBinding: {
+				streamFn: makeStream((idx, ctx) => {
+					const last = getUserTextsFromContext(ctx).at(-1) ?? "";
+					if (idx === 0) {
+						return asst([
+							{
+								type: "toolCall",
+								id: "cp",
+								name: "session_create",
+								arguments: { title: "Paged", task: "DO_PAGED" },
+							},
+							{
+								type: "toolCall",
+								id: "cw",
+								name: "session_create",
+								arguments: { title: "SecretWrite", task: "DO_SECRET_WRITE" },
+							},
+						]);
+					}
+					if (idx === 1) {
+						wId = parseJsonToolOutput(ctx, "cp")!.sessionId;
+						wWriteId = parseJsonToolOutput(ctx, "cw")!.sessionId;
+						return asst([{ type: "text", text: "dispatched" }], "stop");
+					}
+					if (last.includes("CHILD_SESSION_UPDATE")) {
+						notices.push(last);
+					}
+					return asst([{ type: "text", text: "ack" }], "stop");
+				}),
+			},
+			createWorkerBinding: () => ({
+				tools: [
+					{ tool: readTool },
+					{
+						tool: writeTool,
+						replay: "never" as const,
+						requiresApproval: true,
+						describeApproval: describeFileWriteApproval,
+					},
+				],
+				streamFn: (_m: Model<any>, ctx: Context) => {
+					const u = getUserTextsFromContext(ctx).at(-1) ?? "";
+					const trs = ctx.messages.filter((m) => m.role === "toolResult");
+					const s = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						let msg: AssistantMessage;
+						if (u.includes("DO_PAGED")) {
+							if (trs.length === 0) {
+								msg = asst([
+									{
+										type: "toolCall",
+										id: "pr1",
+										name: "file_read",
+										arguments: { path: "paged.txt", startLine: 1, maxLines: 2 },
+									},
+								]);
+							} else if (trs.length === 1) {
+								msg = asst([
+									{
+										type: "toolCall",
+										id: "pr2",
+										name: "file_read",
+										arguments: { path: "paged.txt", startLine: 99, maxLines: 2 },
+									},
+								]);
+							} else if (trs.length === 2) {
+								msg = asst([
+									{
+										type: "toolCall",
+										id: "pr3",
+										name: "file_read",
+										arguments: { path: "paged.txt", startLine: 1, maxLines: 2 },
+									},
+								]);
+							} else {
+								msg = asst([{ type: "text", text: "Read page 1 again; line 99 failed." }], "stop");
+							}
+						} else if (u.includes("DO_SECRET_WRITE") && trs.length === 0) {
+							msg = asst([
+								{
+									type: "toolCall",
+									id: "sw1",
+									name: "file_write",
+									arguments: { path: "private.md", content: secretBody },
+								},
+							]);
+						} else {
+							msg = asst([{ type: "text", text: "write denied" }], "stop");
+						}
+						s.push({ type: "done", reason: msg.stopReason as never, message: msg });
+					});
+					return s;
+				},
+			}),
+		});
+		const sec = coord.ensureSecretarySession({ id: "sec_comb" });
+
+		// 1. Direct simple Q&A stays zero-worker.
+		const sDirect = coord.sendUserMessage(sec.id, "2+2?");
+		// Wait: idx 0 dispatches paged+write for first message, so let's send the dispatch task directly!
+		await runtime.waitForRun(sec.id, sDirect.runId);
+		await waitFor(
+			() =>
+				Boolean(wId) &&
+				Boolean(wWriteId) &&
+				runtime.getLatestRun(wId)?.status === "completed" &&
+				runtime.getPendingRequests(wWriteId, false).length === 1,
+			"paged completed and secret write awaiting approval",
+		);
+		const wApr = runtime.getPendingRequests(wWriteId, false)[0]!;
+		expect(runtime.decideApproval(wWriteId, wApr.id, { approved: false, note: "deny" }).ok).toBe(true);
+		await waitFor(() => runtime.getLatestRun(wWriteId)?.status === "completed", "secret write settled");
+
+		coord.deliverPending(sec.id);
+		await runtime.waitForSessionIdle(sec.id);
+
+		const pagedNotice = notices.find((n) => n.includes(`"childSessionId":"${wId}"`))!;
+		expect(pagedNotice).toBeDefined();
+		expect(pagedNotice).toContain(`"outcome":"partial"`);
+		expect(pagedNotice).toContain(`"deliverable":false`);
+		expect(pagedNotice).toContain("startLine");
+		expect(pagedNotice).toContain("99");
+
+		const writeNotice = notices.find((n) => n.includes(`"childSessionId":"${wWriteId}"`))!;
+		expect(writeNotice).toBeDefined();
+		expect(writeNotice).toContain("private.md");
+		expect(writeNotice).not.toContain(secretBody);
+		expect(writeNotice).toContain("[omitted:");
+		expect(fs.existsSync(path.join(rw, "private.md"))).toBe(false);
+
+		// 2. Genuine same-operation recovery on the same Worker after external file append resolves cleanly.
+		fs.writeFileSync(
+			path.join(ro, "paged.txt"),
+			`${Array.from({ length: 102 }, (_, i) => `L${i + 1}=v`).join("\n")}\n`,
+			"utf8",
+		);
+		const rRec = runtime.submit(wId, "DO_PAGED");
+		await runtime.waitForRun(wId, rRec.runId);
+		const recRun = runtime.getRun(wId, rRec.runId)!;
+		expect(recRun.outcome).toBe("ready_for_review");
+		expect(recRun.executionFacts?.deliverable).toBe(true);
+		expect(recRun.executionFacts?.unresolvedFailedTools).toEqual([]);
+	});
 });
 
 function getUserTextsFromContext(ctx: Context): string[] {

@@ -56,6 +56,37 @@ export type RecoveryKeyResolver = (toolName: string, args: unknown) => string | 
  *   that non-empty key scoped to `toolName` so a corrected/complete retry can resolve its
  *   own prior failed/truncated attempt without hardcoding business field names in Runtime.
  */
+const REDACTED_ARG_FIELDS = new Set([
+	"content",
+	"patch",
+	"text",
+	"body",
+	"message",
+	"answer",
+	"userQuote",
+	"newText",
+	"oldText",
+	"prompt",
+	"background",
+]);
+
+function summarizeArgsForLabel(args: unknown): string {
+	if (typeof args !== "object" || args === null || Array.isArray(args)) {
+		return canonicalJson(args);
+	}
+	const out: Record<string, unknown> = {};
+	for (const k of Object.keys(args as Record<string, unknown>).sort()) {
+		const v = (args as Record<string, unknown>)[k];
+		if (v === undefined) continue;
+		if (REDACTED_ARG_FIELDS.has(k) && typeof v === "string") {
+			out[k] = `[omitted:${v.length}chars]`;
+		} else {
+			out[k] = v;
+		}
+	}
+	return JSON.stringify(out);
+}
+
 function describeOperation(
 	toolName: string,
 	args: unknown,
@@ -84,7 +115,10 @@ function describeOperation(
 		return { key: toolName, label: toolName };
 	}
 	const hash = sha256Hex(canonical);
-	return { key: `${toolName}:${hash}`, label: `${toolName}(${safeFormat(canonical, 200)})` };
+	const display = summarizeArgsForLabel(args);
+	const labelBody =
+		display.length > 200 ? `${safeFormat(display, 180)}#${hash.slice(0, 8)}` : safeFormat(display, 200);
+	return { key: `${toolName}:${hash}`, label: `${toolName}(${labelBody})` };
 }
 
 function extractResultText(msg: ToolResultMessage): string {

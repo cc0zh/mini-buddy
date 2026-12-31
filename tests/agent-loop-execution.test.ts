@@ -416,9 +416,11 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(rA?.status).toBe("failed");
 		expect(rA?.errorSummary).toContain("OUTPUT_TRUNCATED:");
 		expect(rA?.executionFacts?.stopCause).toBe("length");
-		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc({"content":"half","path":"a.md"})']);
+		expect(rA?.executionFacts?.unresolvedTruncatedTools).toEqual([
+			'write_doc({"content":"[omitted:4chars]","path":"a.md"})',
+		]);
 		expect(rA?.executionFacts?.openGaps).toEqual([
-			'Unresolved truncated tool call(s): write_doc({"content":"half","path":"a.md"})',
+			'Unresolved truncated tool call(s): write_doc({"content":"[omitted:4chars]","path":"a.md"})',
 		]);
 		expect(rA?.executionFacts?.deliverable).toBe(false);
 		expect(sA.requests[1].serialized).toContain("stopReason=length");
@@ -877,7 +879,9 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		const rb = await rtB.waitForRun(sb.id, rtB.submit(sb.id, "write both").runId);
 		expect(rb?.status).toBe("failed");
 		expect(rb?.executionFacts?.stopCause).toBe("length");
-		expect(rb?.executionFacts?.unresolvedTruncatedTools).toEqual(['write_doc({"content":"cut","path":"a.md"})']);
+		expect(rb?.executionFacts?.unresolvedTruncatedTools).toEqual([
+			'write_doc({"content":"[omitted:3chars]","path":"a.md"})',
+		]);
 		expect(rb?.executionFacts?.deliverable).toBe(false);
 	});
 
