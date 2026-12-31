@@ -89,7 +89,14 @@ export function App() {
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
 	const [activeView, setActiveView] = useState<"chat" | "schedules" | "memory">("chat");
-	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 780);
+	const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 760);
+	const autoCollapsedSidebarRef = useRef(false);
+	const sidebarOpenRef = useRef(sidebarOpen);
+	sidebarOpenRef.current = sidebarOpen;
+	const toggleSidebar = useCallback((open: boolean) => {
+		autoCollapsedSidebarRef.current = false;
+		setSidebarOpen(open);
+	}, []);
 	const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
 	const [openDocNonce, setOpenDocNonce] = useState(0);
 	const [panelExpanded, setPanelExpanded] = useState(false);
@@ -201,10 +208,14 @@ export function App() {
 		}
 		const hasPending = worker.pendingCount > 0;
 		const isNarrow = window.innerWidth <= 1080;
-		// Keep narrow-screen overlay panel closed when a pending decision needs immediate visibility/action in the feed.
+		// Keep narrow-screen overlay panels closed when a pending decision needs immediate visibility/action in the feed.
 		if (hasPending && isNarrow) {
 			setSelectedWorkerId(null);
 			setPanelExpanded(false);
+			if (window.innerWidth <= 760 && sidebarOpenRef.current) {
+				autoCollapsedSidebarRef.current = true;
+				setSidebarOpen(false);
+			}
 		} else {
 			setSelectedWorkerId(worker.sessionId);
 		}
@@ -260,10 +271,14 @@ export function App() {
 
 	const handleJumpToDecision = useCallback((targetSessionId: string, askId: string) => {
 		setActiveView("chat");
-		// On narrow/overlay widths collapse the panel so the decision card is completely unobstructed and clickable.
+		// On narrow/overlay widths collapse blocking overlays so the full decision card is completely unobstructed.
 		if (window.innerWidth <= 1080) {
 			setSelectedWorkerId(null);
 			setPanelExpanded(false);
+		}
+		if (window.innerWidth <= 760 && sidebarOpenRef.current) {
+			autoCollapsedSidebarRef.current = true;
+			setSidebarOpen(false);
 		}
 		window.requestAnimationFrame(() => {
 			window.requestAnimationFrame(() => {
@@ -307,6 +322,23 @@ export function App() {
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
+
+	// Automatically collapse the overlay sidebar when shrinking to <=760px, and restore it when widening back.
+	useEffect(() => {
+		const onResize = () => {
+			if (window.innerWidth <= 760) {
+				if (sidebarOpenRef.current) {
+					autoCollapsedSidebarRef.current = true;
+					setSidebarOpen(false);
+				}
+			} else if (autoCollapsedSidebarRef.current) {
+				autoCollapsedSidebarRef.current = false;
+				setSidebarOpen(true);
+			}
+		};
+		window.addEventListener("resize", onResize);
+		return () => window.removeEventListener("resize", onResize);
 	}, []);
 
 	const onFeedScroll = () => {
@@ -589,12 +621,7 @@ export function App() {
 							<BrandMark size={20} />
 							<span>mini-buddy</span>
 						</div>
-						<button
-							type="button"
-							className="icon-btn"
-							onClick={() => setSidebarOpen(false)}
-							aria-label="收起侧栏"
-						>
+						<button type="button" className="icon-btn" onClick={() => toggleSidebar(false)} aria-label="收起侧栏">
 							<PanelLeft size={15} />
 						</button>
 					</div>
@@ -709,7 +736,7 @@ export function App() {
 							<button
 								type="button"
 								className="icon-btn"
-								onClick={() => setSidebarOpen(true)}
+								onClick={() => toggleSidebar(true)}
 								aria-label="展开侧栏"
 							>
 								<PanelLeft size={15} />
@@ -1043,10 +1070,12 @@ export function App() {
 						{/* Floating Composer */}
 						<div className="composer-wrap">
 							{showScrollBottom && (
-								<button type="button" className="scroll-bottom-btn" onClick={scrollToBottom}>
-									<ArrowDown size={13} />
-									<span>回到底部</span>
-								</button>
+								<div className="scroll-bottom-row">
+									<button type="button" className="scroll-bottom-btn" onClick={scrollToBottom}>
+										<ArrowDown size={13} />
+										<span>回到底部</span>
+									</button>
+								</div>
 							)}
 							{blockingRun && (
 								<output className="recovery-banner" data-testid="interrupted-recovery-banner">

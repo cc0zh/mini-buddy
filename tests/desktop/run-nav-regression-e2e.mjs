@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-nav-shots-9fc185b1";
+const SHOT_DIR = process.env.NAV_SHOT_DIR || "C:\\tmp\\mini-buddy-m8-nav-shots-9fc185b1";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -65,6 +65,7 @@ function toolEv(name, argsObj) {
 }
 
 const LONG_FILENAME = "装修_采购核对表_2026_最终确认版.md";
+const LONG_CONFLICT_FILE = "2026Q4 续约合同附件 (淘汰草稿) 绝不落盘.md";
 
 async function startMockGateway() {
 	const server = http.createServer((req, res) => {
@@ -99,6 +100,15 @@ async function startMockGateway() {
 					writeSseResponses(res, toolEv("session_create", { title: "确认_预算上限", task: "先向用户确认预算上限" }));
 					return;
 				}
+				if (last?.role === "user" && lastText.includes("任务C_长名审批")) {
+					writeSseResponses(res, toolEv("session_create", { title: "任务C_淘汰草稿", task: `写入 ${LONG_CONFLICT_FILE}` }));
+					return;
+				}
+				if (last?.role === "user" && lastText.includes("长回复_撑开滚动")) {
+					const lines = Array.from({ length: 24 }, (_, i) => `- 核对记录第 ${i + 1} 条：用于确保审批卡处于非底部可滚动中部位置。`).join("\n");
+					writeSseResponses(res, textEv(lines));
+					return;
+				}
 				writeSseResponses(res, textEv("收到。"));
 				return;
 			}
@@ -118,6 +128,15 @@ async function startMockGateway() {
 						}),
 					);
 				}, 350);
+				return;
+			}
+			if (allText.includes(LONG_CONFLICT_FILE)) {
+				if (lastText.includes("APPROVAL_DENIED") || lastText.includes("denied by user")) {
+					writeSseResponses(res, textEv("已收到拒绝，未写入淘汰草稿。"));
+					return;
+				}
+				const body = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 条：2026Q4 续约合同附件中的提前解约通知期、阶梯违约金与迁移保障要点草稿。`).join("\n");
+				writeSseResponses(res, toolEv("file_write", { path: LONG_CONFLICT_FILE, content: `# 淘汰草稿\n\n${body}\n` }));
 				return;
 			}
 			if (allText.includes("预算上限")) {
@@ -422,6 +441,100 @@ async function run() {
 		const countAfterReusedNew = await win.locator(".sidebar-scroll button.nav-row", { hasText: /^新对话$/ }).count();
 		assert.equal(countAfterReusedNew, countAfterFirstNew, `Blank conversations piled up: ${countAfterFirstNew} -> ${countAfterReusedNew}`);
 		console.log("BLANK_CONV_REUSE_OK", countAfterReusedNew);
+
+		// 10. Exact 720x520 reproduction: wide -> narrow, sidebar expanded, TWO pending items (approval + question)
+		//     plus long chat messages so target approval card is genuinely non-bottom in the scroll container!
+		await win.evaluate(() => window.miniBuddy.setTheme("light"));
+		await win.setViewportSize({ width: 1280, height: 800 });
+		assert.equal(await win.locator(".sidebar").isVisible(), true, "Wide window must show left sidebar");
+		await win.locator(".composer textarea").fill("任务C_长名审批");
+		await win.getByRole("button", { name: "发送" }).click();
+		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		const note720 = "保留此备注_720";
+		await win.locator(".decision-footer .note-input").fill(note720);
+		await win.locator(".composer textarea").fill("任务B_预算提问");
+		await win.getByRole("button", { name: "发送" }).click();
+		await win.waitForSelector('[data-testid^="question-card-"]', { timeout: 15_000 });
+		await win.locator(".composer textarea").fill("长回复_撑开滚动");
+		await win.getByRole("button", { name: "发送" }).click();
+		await win.waitForFunction(() => document.body.innerText.includes("核对记录第 24 条"), null, { timeout: 10_000 });
+
+		// Shrink wide -> narrow <= 760px (minimum 720x520), open right panel on approval worker, click "前往确认"
+		await win.setViewportSize({ width: 720, height: 520 });
+		await win.locator(".worker-card-btn", { hasText: "任务C_淘汰草稿" }).scrollIntoViewIfNeeded();
+		await win.locator(".worker-card-btn", { hasText: "任务C_淘汰草稿" }).click();
+		await win.waitForSelector('[data-testid="panel-pending-jump-bar"]', { timeout: 5_000 });
+		await win.locator('[data-testid="panel-pending-jump-bar"] button').first().click();
+		await win.waitForFunction(() => !document.querySelector(".side-panel"), null, { timeout: 5_000 });
+		await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+		await win.waitForTimeout(200);
+		await win.screenshot({ path: path.join(SHOT_DIR, "04-narrow-720x520-after-jump-fixed.png") });
+
+		const narrowCheck = await win.evaluate(() => {
+			const sidebar = document.querySelector(".sidebar");
+			const card = document.querySelector('[data-testid^="approval-card-"]');
+			const target = card?.querySelector(".decision-target");
+			const note = card?.querySelector(".note-input");
+			const allow = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "允许本次");
+			const deny = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "拒绝");
+			const scrollBtn = document.querySelector(".scroll-bottom-btn");
+			const hit = (el) => {
+				if (!el) return { ok: false, tag: "missing" };
+				const r = el.getBoundingClientRect();
+				const hMid = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+				const hLeft = document.elementFromPoint(r.left + Math.min(12, r.width / 2), r.top + r.height / 2);
+				return {
+					ok:
+						el.contains(hMid) &&
+						el.contains(hLeft) &&
+						r.left >= 0 &&
+						r.right <= window.innerWidth + 1 &&
+						r.top >= 0 &&
+						r.bottom <= window.innerHeight + 1,
+					tag: hMid ? `${hMid.tagName}.${hMid.className}` : "null",
+					rect: { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) },
+				};
+			};
+			return {
+				sidebarVisible: Boolean(sidebar && sidebar.getBoundingClientRect().width > 0),
+				scrollBtnVisible: Boolean(scrollBtn && scrollBtn.getBoundingClientRect().height > 0),
+				target: hit(target),
+				note: hit(note),
+				deny: hit(deny),
+				allow: hit(allow),
+				noteValue: note?.value ?? "",
+			};
+		});
+		assert.equal(narrowCheck.sidebarVisible, false, `Left sidebar overlay must close at 720x520 after jump: ${JSON.stringify(narrowCheck)}`);
+		assert.equal(narrowCheck.scrollBtnVisible, true, "Scroll-bottom button must stay available when jumped mid-feed");
+		assert.equal(narrowCheck.target.ok, true, `Full target path obstructed at 720x520: ${JSON.stringify(narrowCheck.target)}`);
+		assert.equal(narrowCheck.note.ok, true, `Note input obstructed at 720x520: ${JSON.stringify(narrowCheck.note)}`);
+		assert.equal(narrowCheck.deny.ok, true, `Deny button obstructed at 720x520: ${JSON.stringify(narrowCheck.deny)}`);
+		assert.equal(narrowCheck.allow.ok, true, `Allow button obstructed at 720x520: ${JSON.stringify(narrowCheck.allow)}`);
+		assert.equal(narrowCheck.noteValue, note720, "Remark draft must survive wide->narrow jump");
+
+		// Real mouse click on Deny must work without hitting scroll-bottom-btn and write NO file
+		await win.getByRole("button", { name: "拒绝" }).click();
+		await win.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
+		assert.equal(fs.existsSync(path.join(writeDir, LONG_CONFLICT_FILE)), false, "Denied file must NOT be created");
+
+		// Scroll-bottom button still scrolls smoothly back to bottom where unanswered question card lives
+		await win.locator(".scroll-bottom-btn").click();
+		await win.waitForSelector('[data-testid^="question-card-"]', { timeout: 5_000 });
+		assert.equal(await win.locator('[data-testid^="question-card-"]').isVisible(), true);
+
+		// Boundary check 760 vs 761 & widening back to 1280 restores sidebar cleanly!
+		await win.setViewportSize({ width: 760, height: 560 });
+		await win.waitForTimeout(150);
+		assert.equal(await win.locator(".sidebar").count(), 0, "Sidebar should auto-collapse at 760px");
+		await win.setViewportSize({ width: 761, height: 560 });
+		await win.waitForTimeout(150);
+		assert.equal(await win.locator(".sidebar").isVisible(), true, "Sidebar should restore at 761px");
+		await win.setViewportSize({ width: 1280, height: 800 });
+		await win.waitForTimeout(150);
+		assert.equal(await win.locator(".sidebar").isVisible(), true, "Widening back to 1280px must restore sidebar");
+		await win.screenshot({ path: path.join(SHOT_DIR, "05-wide-1280x800-restored-sidebar.png") });
+		console.log("NARROW_720_MULTIPENDING_JUMP_OK");
 
 		await app.evaluate(() => globalThis.__mbE2E.quitApp());
 		await app.close().catch(() => {});
