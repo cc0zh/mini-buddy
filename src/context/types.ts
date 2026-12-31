@@ -91,7 +91,8 @@ export type SelectionReason =
 	| "recall_budget_pressure"
 	| "superseded_snapshot"
 	| "aged_out"
-	| "secretary_live_snapshot";
+	| "secretary_live_snapshot"
+	| "cache_stable_normal";
 
 export interface SelectionDecision {
 	messageId?: number;

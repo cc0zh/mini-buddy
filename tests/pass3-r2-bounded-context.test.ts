@@ -254,9 +254,13 @@ describe("Bounded low-pressure Worker file_read retention", () => {
 			{ role: "user", content: "u", timestamp: 1 },
 			...Array.from({ length: 4 }, (_, i) => mkTurn(`s${i}`, "session_read", "wrk_1", "x".repeat(6_000))).flat(),
 		];
-		expect(run(bounded, { role: "secretary", messages: secReads }).stats.foldedCount).toBe(
-			run(strict, { role: "secretary", messages: secReads }).stats.foldedCount,
-		);
+		// Under low-pressure normal tier, default adaptive strategy keeps session_read stable
+		// to preserve prompt-cache prefixes; explicit policy & pressure/tight tiers still fold.
+		expect(run(bounded, { role: "secretary", messages: secReads }).stats.foldedCount).toBe(0);
+		expect(run(strict, { role: "secretary", messages: secReads }).stats.foldedCount).toBe(2);
+		expect(
+			run(bounded, { role: "secretary", messages: secReads, pressureOverride: "pressure" }).stats.foldedCount,
+		).toBe(run(strict, { role: "secretary", messages: secReads, pressureOverride: "pressure" }).stats.foldedCount);
 		const webReads: AgentMessage[] = [
 			{ role: "system", content: "s", timestamp: 1 },
 			{ role: "user", content: "u", timestamp: 1 },

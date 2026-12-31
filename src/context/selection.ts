@@ -105,7 +105,18 @@ function resourceKeyForSnapshot(
 		const text = extractMessageText(msg);
 		const meta = extractMeta("session_read", text, msg.details);
 		const sid = typeof meta.fields.sessionId === "string" ? meta.fields.sessionId : undefined;
-		return sid ? `session_read:${sid}` : undefined;
+		if (!sid) return undefined;
+		if (meta.fields.mode === "recall") {
+			const ref = typeof meta.fields.ref === "string" ? meta.fields.ref : undefined;
+			if (!ref) return undefined;
+			const recallMode = typeof meta.fields.recallMode === "string" ? meta.fields.recallMode : "page";
+			const offset = typeof meta.fields.offset === "number" ? meta.fields.offset : 0;
+			return `session_read:${sid}:recall:${ref}:${recallMode}:${offset}`;
+		}
+		if (meta.fields.mode === "overview") {
+			return `session_read:${sid}:overview`;
+		}
+		return `session_read:${sid}`;
 	}
 	if (msg.toolName === "session_list") {
 		return "session_list:all";
