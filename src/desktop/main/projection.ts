@@ -402,6 +402,63 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 	return out;
 }
 
+function isZeroUsageSynthesizedAssistant(message: StoredMessageRecord["message"]): boolean {
+	if (message.role !== "assistant") return false;
+	const usage = (message as { usage?: { input?: number; output?: number; totalTokens?: number } }).usage;
+	if (!usage) return false;
+	return usage.input === 0 && usage.output === 0 && usage.totalTokens === 0;
+}
+
+function buildExpectedDispatchedTokenList(
+	runtime: Runtime,
+	secretarySessionId: string,
+	runId: string,
+): string[] | null {
+	const execs = runtime.getToolExecutions(secretarySessionId, runId);
+	if (execs.length === 0) return null;
+	const history = runtime.getHistory(secretarySessionId);
+	const dispatched: string[] = [];
+	for (const ex of execs) {
+		if (ex.toolName !== "session_create" && ex.toolName !== "session_send") return null;
+		if (ex.status !== "completed" || ex.isError) return null;
+		const trRow = history.find((r) => r.role === "toolResult" && r.toolCallId === ex.toolCallId && r.runId === runId);
+		if (!trRow) return null;
+		const tr = trRow.message as ToolResultMessage;
+		const det = tr.details && typeof tr.details === "object" ? (tr.details as Record<string, unknown>) : undefined;
+		if (det?.ok !== true) return null;
+		const st = typeof det.status === "string" ? det.status : "";
+		if (st !== "queued" && st !== "running" && st !== "accepted") return null;
+		const sid = typeof det.sessionId === "string" ? det.sessionId : "worker";
+		const rid = typeof det.runId === "string" ? det.runId : "";
+		dispatched.push(rid ? `${sid}:${rid}` : sid);
+	}
+	return dispatched;
+}
+
+/**
+ * Identify ONLY the kernel-synthesized zero-token `shouldEndAfterToolBatch` acceptance receipt
+ * (`coordinator.ts:528`), verified against the exact run's real `session_create`/`session_send`
+ * tool receipts. NEVER matches real user messages, real LLM replies (non-zero usage), or arbitrary text.
+ */
+function matchKernelAutoAcceptanceReceipt(
+	runtime: Runtime,
+	secretarySessionId: string,
+	row: StoredMessageRecord,
+	text: string,
+): { dispatchedSessionIds: string[]; humanFallback: string } | null {
+	if (row.role !== "assistant" || !row.runId) return null;
+	if (!isZeroUsageSynthesizedAssistant(row.message)) return null;
+	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId);
+	if (!tokens || tokens.length === 0) return null;
+	const exact = `已受理并交办后台执行（${tokens.join("、")}），完成后汇报；当前尚未交付。`;
+	if (text.trim() !== exact) return null;
+	const dispatchedSessionIds = tokens.map((tok) => tok.split(":", 1)[0] || tok);
+	return {
+		dispatchedSessionIds,
+		humanFallback: "已交办后台处理，完成后会向你汇报。",
+	};
+}
+
 export function buildDesktopSnapshot(opts: {
 	runtime: Runtime;
 	secretarySessionId: string;
@@ -505,6 +562,7 @@ export function buildDesktopSnapshot(opts: {
 	});
 
 	const timeline: Array<{ item: ChatItem; sortAt: number; seq: number }> = [];
+	const visibleWorkerIds = new Set(workers.map((w) => w.sessionId));
 
 	// Strictly project ONLY user-facing Secretary conversation (no system, no notice, no quiet scheduled runs, no toolResult/thinking).
 	for (const row of secHistory) {
@@ -534,6 +592,24 @@ export function buildDesktopSnapshot(opts: {
 				},
 			});
 		} else if (row.role === "assistant") {
+			const autoReceipt = matchKernelAutoAcceptanceReceipt(runtime, secretarySessionId, row, text);
+			if (autoReceipt) {
+				const supersededByWorkerCard = autoReceipt.dispatchedSessionIds.every((id) => visibleWorkerIds.has(id));
+				if (supersededByWorkerCard) continue;
+				timeline.push({
+					sortAt: row.createdAt,
+					seq: row.id,
+					item: {
+						kind: "assistant",
+						id: `msg_${row.id}`,
+						runId: row.runId,
+						text: autoReceipt.humanFallback,
+						createdAt: row.createdAt,
+						...(run ? { status: run.status } : {}),
+					},
+				});
+				continue;
+			}
 			timeline.push({
 				sortAt: row.createdAt,
 				seq: row.id,

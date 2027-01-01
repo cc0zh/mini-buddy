@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-7eb088e-v5";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-97266ff-v6";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -112,6 +112,7 @@ async function startMockGateway(dirA, dirB) {
 						callResp("session_create", {
 							title: "双目录会议简报整理",
 							task: "在 dirA 与 dirB 各创建一份 notes.md",
+							endTurn: true,
 						}),
 					);
 					return;
@@ -464,6 +465,9 @@ async function run() {
 		assert.ok((await win2.locator(".mb-row.is-user").count()) >= 1, "Chat must display user bubble");
 		assert.ok((await win2.locator(".mb-file-card-main").count()) === 2, "Chat must display 2 deliverable cards");
 		assert.equal(await win2.locator('[data-testid^="approval-card-"]').count(), 0, "No pending approval card may remain after both approved");
+		assert.equal(await win2.locator('[data-testid="task-drawer"]').count(), 0, "Drawer must be closed for clean full chat delivery shot");
+		const chatText = await win2.locator(".mb-chat-column").innerText();
+		assert.equal(chatText.includes("已受理并交办后台执行（wrk_"), false, "Superseded kernel auto-acceptance receipt with internal wrk_ ID must NOT remain in main chat");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-completed-light.png") });
 		console.log("SHOT 02-chat-completed-light.png saved");
 		// Verify direct preview + continue-edit directly from chat deliverable card
