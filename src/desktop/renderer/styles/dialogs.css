@@ -1,0 +1,183 @@
+/*
+ * Dialogs: Kettu CommandPalette (Ctrl/Cmd+K) and ScheduleFormDialog.
+ */
+.mb-modal-scrim {
+	position: fixed;
+	inset: 0;
+	z-index: 60;
+	display: flex;
+	align-items: flex-start;
+	justify-content: center;
+	padding: 64px 16px 24px;
+}
+
+.mb-modal-backdrop {
+	position: fixed;
+	inset: 0;
+	background: var(--overlay-scrim);
+	cursor: default;
+}
+
+.mb-command-palette {
+	position: relative;
+	z-index: 61;
+	width: 100%;
+	max-width: 560px;
+	max-height: min(520px, calc(100vh - 108px));
+	display: flex;
+	flex-direction: column;
+	background: var(--bg-surface);
+	border: var(--border-width) solid var(--border-strong);
+	border-radius: var(--radius-lg);
+	box-shadow: var(--shadow-popover);
+	overflow: hidden;
+}
+
+.mb-search-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border-bottom: var(--border-width) solid var(--border-hairline);
+}
+
+.mb-search-input {
+	flex: 1;
+	min-width: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--text-strong);
+	font-size: calc(var(--ui-px) + 0.5px);
+}
+
+.mb-search-tabs {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 7px 12px;
+	border-bottom: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-subtle);
+}
+
+.mb-search-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.mb-search-section-label {
+	padding: 5px 8px 3px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-muted);
+}
+
+.mb-search-row {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	padding: 7px 9px;
+	border-radius: var(--radius-sm);
+	text-align: left;
+	color: var(--text-primary);
+}
+
+.mb-search-row:hover,
+.mb-search-row.is-active {
+	background: var(--bg-hover);
+}
+
+.mb-search-row-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.mb-search-row-title {
+	font-weight: 500;
+	color: var(--text-strong);
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.mb-search-role {
+	font-size: 11px;
+	font-weight: 400;
+	color: var(--text-muted);
+}
+
+.mb-search-row-sub {
+	font-size: 11.5px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.mb-search-time {
+	font-size: 11px;
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+	flex-shrink: 0;
+}
+
+/* Form modal (ScheduleFormDialog) */
+.mb-form-modal {
+	position: relative;
+	z-index: 61;
+	width: 100%;
+	max-width: 500px;
+	max-height: calc(100vh - 96px);
+	display: flex;
+	flex-direction: column;
+	background: var(--bg-surface);
+	border: var(--border-width) solid var(--border-strong);
+	border-radius: var(--radius-lg);
+	box-shadow: var(--shadow-popover);
+	overflow: hidden;
+}
+
+.mb-modal-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 12px 14px;
+	border-bottom: var(--border-width) solid var(--border-hairline);
+}
+
+.mb-modal-head h2 {
+	margin: 0;
+	font-size: calc(var(--ui-px) + 2px);
+	font-weight: 600;
+	color: var(--text-strong);
+}
+
+.mb-modal-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 11px;
+}
+
+.mb-modal-foot {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 14px;
+	border-top: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-subtle);
+}

@@ -1,22 +1,20 @@
 import {
-	AlertTriangle,
-	Check,
-	CheckCircle2,
-	ChevronRight,
-	Clock,
-	Code2,
-	FileText,
-	HelpCircle,
-	ShieldAlert,
-	ShieldCheck,
-	Terminal,
-	XCircle,
-} from "lucide-react";
+	Alert02Icon,
+	ArrowRight01Icon,
+	CancelCircleIcon,
+	CheckmarkCircle02Icon,
+	Clock01Icon,
+	CodeIcon,
+	CommandLineIcon,
+	HelpCircleIcon,
+	LinkSquare02Icon,
+	Tick01Icon,
+} from "@hugeicons/core-free-icons";
 import { useState } from "react";
-import type { DecisionCardView, SettledDecisionChatItem } from "../../../shared/contracts.ts";
+import type { DecisionCardView, DiffLine, SettledDecisionChatItem } from "../../../shared/contracts.ts";
 import { basenameOf, dirnameOf, formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
-import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
+import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
 
 interface DecisionCardProps {
@@ -31,9 +29,18 @@ interface DecisionCardProps {
 		note?: string,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker?: (workerSessionId: string) => void;
+	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
 }
 
-export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide, onOpenWorker }: DecisionCardProps) {
+export function DecisionCard({
+	card,
+	noteValue,
+	onNoteChange,
+	onAnswer,
+	onDecide,
+	onOpenWorker,
+	onOpenDiff,
+}: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
@@ -62,10 +69,11 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 			>
 				<div className="mb-decision-head">
 					<div className="mb-decision-head-left">
-						<HelpCircle size={15} className="mb-tone-info" />
+						<span className="mb-dot is-attention" aria-hidden="true" />
+						<AppIcon icon={HelpCircleIcon} size={15} className="mb-tone-secondary mb-shrink-0" />
 						<span>{card.workerTitle ? `想跟你确认 · ${card.workerTitle}` : "想先跟你确认一下"}</span>
 					</div>
-					<span className="mb-badge is-info">提问</span>
+					<span className="mb-badge is-neutral">提问</span>
 				</div>
 				<div className="mb-decision-body">
 					<div className="mb-decision-prompt">{card.prompt}</div>
@@ -108,7 +116,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 							disabled={busy || !answerText.trim()}
 							onClick={() => void submitAnswer(answerText)}
 						>
-							<Check size={14} />
+							<AppIcon icon={Tick01Icon} size={14} />
 							<span>提交回答</span>
 						</button>
 					</div>
@@ -157,25 +165,15 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 		>
 			<div className="mb-approval-main">
 				<div className="mb-approval-top">
-					<div className="mb-approval-icon-wrap" aria-hidden="true">
-						{isShell ? (
-							<span className="mb-approval-shell-badge">
-								<Terminal size={15} strokeWidth={1.85} />
-							</span>
-						) : targetName ? (
-							<FileTypeIcon filename={targetName} size={28} />
-						) : (
-							<span className="mb-approval-shell-badge">
-								<FileText size={15} strokeWidth={1.85} />
-							</span>
-						)}
-					</div>
+					<span className="mb-deliverable-icon" aria-hidden="true">
+						<AppIcon icon={isShell ? CommandLineIcon : fileIconForName(targetName || "file")} size={15} />
+					</span>
 					<div className="mb-approval-heading-col">
 						<div className="mb-approval-heading">
+							<span className="mb-dot is-attention" aria-hidden="true" />
 							<span className="mb-approval-action">{actionLabel}</span>
-							<span className={`mb-approval-risk${card.blocked || isShell ? " is-danger" : " is-warn"}`}>
-								{card.blocked || isShell ? <ShieldAlert size={11.5} /> : <ShieldCheck size={11.5} />}
-								<span>{riskLabel}</span>
+							<span className={`mb-badge ${card.blocked || isShell ? "is-danger" : "is-warn"}`}>
+								{riskLabel}
 							</span>
 							{card.workerTitle &&
 								(card.ownerKind === "worker" && onOpenWorker ? (
@@ -198,22 +196,35 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 							</div>
 						)}
 					</div>
-					{isMarkdownPreview && (
-						<button
-							type="button"
-							className="mb-approval-view-toggle"
-							title={showRaw ? "切换为排版预览" : "查看原始源码"}
-							onClick={() => setShowRaw((v) => !v)}
-						>
-							<Code2 size={12.5} />
-							<span>{showRaw ? "排版" : "源码"}</span>
-						</button>
-					)}
+					<div className="mb-pane-head-actions">
+						{card.diffLines && card.diffLines.length > 0 && onOpenDiff && (
+							<button
+								type="button"
+								className="mb-approval-view-toggle"
+								title="在右侧面板查看差异"
+								onClick={() => onOpenDiff(targetName || actionLabel, card.diffLines!, card.targetPath)}
+							>
+								<AppIcon icon={LinkSquare02Icon} size={12} />
+								<span>侧栏查看</span>
+							</button>
+						)}
+						{isMarkdownPreview && (
+							<button
+								type="button"
+								className="mb-approval-view-toggle"
+								title={showRaw ? "切换为排版预览" : "查看原始源码"}
+								onClick={() => setShowRaw((v) => !v)}
+							>
+								<AppIcon icon={CodeIcon} size={12.5} />
+								<span>{showRaw ? "排版" : "源码"}</span>
+							</button>
+						)}
+					</div>
 				</div>
 
 				{card.warning && (
 					<div className={`mb-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
-						<AlertTriangle size={14} className="mb-shrink-0" />
+						<AppIcon icon={Alert02Icon} size={14} className="mb-shrink-0" />
 						<span>{card.warning}</span>
 					</div>
 				)}
@@ -221,7 +232,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className={`mb-approval-preview-wrap${isMarkdownPreview && !showRaw ? " is-paper" : ""}`}>
+					<div className="mb-approval-preview-wrap">
 						{isMarkdownPreview && !showRaw ? (
 							<div className="mb-approval-preview is-prose">
 								<SafeMarkdown text={card.previewText} />
@@ -237,7 +248,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 				{(card.targetPath || card.isTruncated) && (
 					<details className="mb-approval-tech">
 						<summary>
-							<ChevronRight size={13} className="mb-approval-tech-chevron" aria-hidden="true" />
+							<AppIcon icon={ArrowRight01Icon} size={12.5} />
 							<span>技术详情{card.isTruncated ? "（已截断展示）" : ""}</span>
 						</summary>
 						<div className="mb-approval-tech-body">
@@ -319,7 +330,7 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 	if (pendingExec) {
 		return (
 			<div className="mb-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">
-				<Clock size={13.5} className="mb-tone-muted mb-shrink-0" />
+				<AppIcon icon={Clock01Icon} size={13.5} className="mb-tone-muted mb-shrink-0" />
 				<span className="mb-settled-badge">正在保存…</span>
 				<span className="mb-settled-text" title={fullWhat}>
 					{shortTarget || fullWhat}
@@ -328,7 +339,7 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 		);
 	}
 
-	const Icon = ok ? CheckCircle2 : XCircle;
+	const statusIcon = ok ? CheckmarkCircle02Icon : CancelCircleIcon;
 	const label =
 		item.status === "approved"
 			? item.outcome === "succeeded"
@@ -342,7 +353,7 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 		return (
 			<details className="mb-settled-details" data-testid={`settled-decision-${item.askId}`}>
 				<summary className="mb-settled-chip" title={fullWhat}>
-					<Icon size={12.5} className="mb-tone-accent mb-shrink-0" />
+					<AppIcon icon={statusIcon} size={13} className="mb-tone-success mb-shrink-0" />
 					<span className="mb-settled-badge">{label}</span>
 					<span className="mb-settled-text">{compactWhat}</span>
 					{item.decisionNote && <span className="mb-settled-note">备注：{item.decisionNote}</span>}
@@ -357,7 +368,11 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 			className={`mb-settled-row${failedOutcome ? " is-failed" : deniedOutcome ? " is-denied" : ""}`}
 			data-testid={`settled-decision-${item.askId}`}
 		>
-			<Icon size={13.5} className={failedOutcome ? "mb-tone-danger" : ok ? "mb-tone-accent" : "mb-tone-muted"} />
+			<AppIcon
+				icon={statusIcon}
+				size={13.5}
+				className={failedOutcome ? "mb-tone-danger" : ok ? "mb-tone-success" : "mb-tone-muted"}
+			/>
 			<span className="mb-settled-badge">{label}</span>
 			<span className="mb-settled-text" title={fullWhat}>
 				{fullWhat}

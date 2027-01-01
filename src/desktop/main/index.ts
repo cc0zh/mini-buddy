@@ -18,7 +18,7 @@ let quitFinalized = false;
 
 function getWindowBackground(theme: ThemeMode): string {
 	const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
-	return isDark ? "#111113" : "#f3f3f5";
+	return isDark ? "#141416" : "#f4f4f5";
 }
 
 function showAndFocusWindow(target?: { sessionId?: string; workerSessionId?: string }): void {

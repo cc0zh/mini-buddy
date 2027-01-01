@@ -1,7 +1,8 @@
-import { Check, Copy } from "lucide-react";
+import { Copy01Icon, Tick01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { AppIcon } from "./Icon.tsx";
 
 function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
 	const [copied, setCopied] = useState(false);
@@ -18,7 +19,7 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 			<div className="mb-code-head">
 				<span>{lang || "代码"}</span>
 				<button type="button" className="mb-code-copy" onClick={handleCopy} aria-label="复制代码">
-					{copied ? <Check size={12} /> : <Copy size={12} />}
+					<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={12.5} />
 					<span>{copied ? "已复制" : "复制"}</span>
 				</button>
 			</div>
@@ -42,7 +43,7 @@ export function SafeMarkdown({ text }: { text: string }) {
 							{children}
 						</span>
 					),
-					img: ({ alt }) => <span className="mb-pill">[图片：{alt || "未加载"}]</span>,
+					img: ({ alt }) => <span className="mb-badge is-neutral">[图片：{alt || "未加载"}]</span>,
 					pre: ({ children }) => <>{children}</>,
 					code: ({ className, children }) => {
 						const content = String(children ?? "");

@@ -200,7 +200,7 @@ function writeDesktopConfig(ud, baseUrl, readDir, writeDir) {
 
 async function launchApp(userDataDir, mainEntry) {
 	const app = await electron.launch({
-		args: [mainEntry, `--user-data-dir=${userDataDir}`],
+		args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 		env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 	});
 	const win = await app.firstWindow();

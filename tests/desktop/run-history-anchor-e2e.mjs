@@ -99,7 +99,11 @@ async function run() {
 	let app;
 	try {
 		app = await electron.launch({
-			args: [path.resolve("dist/desktop/main.mjs"), `--user-data-dir=${ud}`],
+			args: [
+				...(process.platform === "linux" ? ["--no-sandbox"] : []),
+				path.resolve("dist/desktop/main.mjs"),
+				`--user-data-dir=${ud}`,
+			],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();

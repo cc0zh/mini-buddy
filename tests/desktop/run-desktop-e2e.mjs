@@ -551,14 +551,14 @@ async function run() {
 		await win2.waitForFunction(() => document.body.innerText.includes("已完成整理并保存"), null, { timeout: 10_000 });
 		await win2.waitForSelector(".mb-deliverable-name", { timeout: 10_000 });
 		await win2.locator(".mb-deliverable-name").first().click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"] table', { timeout: 10_000 });
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"] table', { timeout: 10_000 });
 		await win2.waitForTimeout(250);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-meeting-brief-artifact-light.png") });
 		console.log("SHOT 03-meeting-brief-artifact-light.png saved");
 
 		// Verify table status cell "已核对" rendered on a single visual line (via text Range rects, not row height!)
 		const statusLineCount = await win2
-			.locator('[data-testid="artifact-preview-modal"] table tbody tr')
+			.locator('[data-testid="artifact-preview-pane"] table tbody tr')
 			.first()
 			.locator("td")
 			.nth(1)
@@ -571,7 +571,7 @@ async function run() {
 
 		// Verify GFM task-list checkboxes render cleanly without stray bullet dots
 		const taskListStyle = await win2
-			.locator('[data-testid="artifact-preview-modal"] ul.contains-task-list')
+			.locator('[data-testid="artifact-preview-pane"] ul.contains-task-list')
 			.evaluate((el) => getComputedStyle(el).listStyleType);
 		assert.equal(taskListStyle, "none", `Task list must not render bullet dots: ${taskListStyle}`);
 		await win2.keyboard.press("Escape");

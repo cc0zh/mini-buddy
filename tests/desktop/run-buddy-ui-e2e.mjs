@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-97266ff-v6";
+const SHOT_DIR = process.env.MINI_BUDDY_E2E_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-ui-kettu-full");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -326,7 +326,7 @@ async function launchApp(userDataDir, cwd) {
 	const env = { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" };
 	delete env.ELECTRON_RUN_AS_NODE;
 	const app = await electron.launch({
-		args: [mainEntry, `--user-data-dir=${userDataDir}`],
+		args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 		cwd,
 		env,
 	});
@@ -389,23 +389,23 @@ async function run() {
 		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
 		await win2.waitForTimeout(350);
 
-		// 2. Measure OPC-calibrated geometry on configured welcome view
+		// 2. Measure Kettu Desk & Sheets geometry on configured welcome view
 		const geom = await win2.evaluate(() => {
-			const rail = document.querySelector(".mb-rail")?.getBoundingClientRect();
-			const titlebar = document.querySelector(".mb-titlebar")?.getBoundingClientRect();
+			const sidebar = document.querySelector('[data-testid="sidebar"]')?.getBoundingClientRect();
+			const topbar = document.querySelector('[data-testid="topbar"]')?.getBoundingClientRect();
 			const composer = document.querySelector(".mb-composer-card")?.getBoundingClientRect();
 			return {
-				railW: rail?.width ?? 0,
-				titleH: titlebar?.height ?? 0,
+				sidebarW: sidebar?.width ?? 0,
+				titleH: topbar?.height ?? 0,
 				composerW: composer?.width ?? 0,
 				overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
 			};
 		});
-		assert.equal(Math.round(geom.railW), 64, "NavRail must be 64px wide");
-		assert.equal(Math.round(geom.titleH), 44, "TitleBar must be 44px tall");
-		assert.equal(Math.round(geom.composerW), 760, `Composer width ${geom.composerW} must match exact OPC 760px`);
+		assert.ok(geom.sidebarW >= 236 && geom.sidebarW <= 244, `Classic Sidebar width ${geom.sidebarW} must be ~240px`);
+		assert.equal(Math.round(geom.titleH), 44, "TopBar must be 44px tall");
+		assert.ok(geom.composerW >= 500 && geom.composerW <= 761, `Composer width ${geom.composerW} must fit centered column <=760px`);
 		assert.equal(geom.overflowX, false, "Welcome view must have zero horizontal overflow");
-		console.log("GEOMETRY_760_OK", geom);
+		console.log("GEOMETRY_KETTU_OK", geom);
 
 		// 3. Test Chinese IME composition guard + streaming + same-name dual-directory writes
 		const composer = win2.locator('[data-testid="composer-input"]');
@@ -483,17 +483,16 @@ async function run() {
 		assert.ok(drawerCardH > 36 && drawerCardH < 100, `TaskDrawer file card must stay compact (<100px), got ${drawerCardH}px`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-task-drawer-compact-card.png") });
 		await win2.getByTestId("task-drawer").locator(".mb-file-card", { hasText: dirBTag }).getByRole("button", { name: /预览/ }).click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
-		const modalSub = await win2.locator('[data-testid="artifact-preview-modal"] .mb-preview-sub').innerText();
-		assert.ok(modalSub.includes(dirBTag), `ArtifactPreviewModal subtitle must display ${dirBTag}, got: ${modalSub}`);
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
+		const modalSub = await win2.locator('[data-testid="artifact-preview-pane"] .mb-preview-sub').innerText();
+		assert.ok(modalSub.includes(dirBTag), `ArtifactPreviewPane subtitle must display ${dirBTag}, got: ${modalSub}`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-same-name-preview-light.png") });
 		await win2.keyboard.press("Escape");
-		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
-		await win2.getByRole("button", { name: "关闭任务详情" }).click();
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
 		await win2.locator(".mb-deliverable-name").first().click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win2.keyboard.press("Escape");
-		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
 		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must be written after Allow");
 		assert.equal(fs.existsSync(gw.briefB), true, "dirB/notes.md must be written after Allow");
 		assert.ok(fs.readFileSync(gw.briefA, "utf8").includes("目录 A"));
@@ -506,8 +505,8 @@ async function run() {
 		await win2.waitForTimeout(300);
 		const libRows = await win2.locator(".mb-library-row").count();
 		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
-		const libWidth = await win2.locator(".mb-page-container.is-library").evaluate((el) => el.getBoundingClientRect().width);
-		assert.ok(libWidth <= 781, `Library width ${libWidth} must match narrow OPC <=780px`);
+		const libWidth = await win2.locator(".mb-page-container").evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(libWidth <= 961, `Library width ${libWidth} must stay bounded <=960px`);
 		// Both items are 'created' (0 patched), so empty category tabs must stay hidden!
 		assert.equal(await win2.locator(".mb-pill-tabs").count(), 0, "Library must hide empty category tabs when only one file kind exists");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
@@ -515,9 +514,9 @@ async function run() {
 
 		// Preview dirB/notes.md and assert exact content B
 		await win2.locator(".mb-library-row").filter({ hasText: dirBTag }).locator(".mb-library-row-btn").click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win2.waitForFunction(
-			() => document.querySelector('[data-testid="artifact-preview-modal"]')?.innerText.includes("目录 B 内容独立保存"),
+			() => document.querySelector('[data-testid="artifact-preview-pane"]')?.innerText.includes("目录 B 内容独立保存"),
 			null,
 			{ timeout: 10_000 },
 		);
@@ -595,8 +594,7 @@ async function run() {
 		assert.equal(settingsNavText.includes("远程"), false, "No fake remote entry");
 		assert.equal(settingsNavText.includes("语音"), false, "No fake voice entry");
 		assert.equal(settingsNavText.includes("桌宠"), false, "No fake pet entry");
-		const firstThemeW = await win2.locator(".mb-theme-card").first().evaluate((el) => el.getBoundingClientRect().width);
-		assert.ok(firstThemeW >= 120 && firstThemeW <= 145, `Theme preview card width ${firstThemeW} must stay compact ~132px`);
+		assert.equal(await win2.locator('[data-testid="theme-btn-light"]').getAttribute("aria-pressed"), "true");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "05-settings-light.png") });
 		console.log("SHOT 05-settings-light.png saved");
 

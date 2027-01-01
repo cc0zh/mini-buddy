@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = process.env.MINI_BUDDY_E2E_SHOT_DIR || "C:\\tmp\\mini-buddy-ui-antislop-v7";
+const SHOT_DIR = process.env.MINI_BUDDY_E2E_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-ui-kettu");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 const ELECTRON_CANDIDATES = [
@@ -177,7 +177,11 @@ async function run() {
 
 		app = await electron.launch({
 			...(executablePath ? { executablePath } : {}),
-			args: [path.resolve("dist/desktop/main.mjs"), `--user-data-dir=${userDataDir}`],
+			args: [
+				...(process.platform === "linux" ? ["--no-sandbox"] : []),
+				path.resolve("dist/desktop/main.mjs"),
+				`--user-data-dir=${userDataDir}`,
+			],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();
@@ -254,30 +258,38 @@ async function run() {
 		await win.waitForFunction(() => document.body.innerText.includes("已准备好周报草稿，等你确认写入。"), null, { timeout: 5_000 });
 		console.log("SEARCH_LOCATE_AUTO_EXPAND_OK");
 
-		// 6. Modal Tab / Shift+Tab focus trap & Escape focus return
+		// 6. SidePanelArea artifact preview & Escape dismiss + CommandPalette modal Tab/Shift+Tab focus trap
 		await win.locator(".mb-deliverable-name").first().click();
-		await win.waitForSelector('[data-testid="artifact-preview-modal"]');
-		const trapped = await win.evaluate(() => {
-			const modal = document.querySelector('[data-testid="artifact-preview-modal"]');
-			return Boolean(modal && modal.contains(document.activeElement));
+		await win.waitForSelector('[data-testid="artifact-preview-pane"]');
+		const landed = await win.evaluate(() => {
+			const panel = document.querySelector('[data-testid="side-panel"]');
+			return Boolean(panel && panel.contains(document.activeElement));
 		});
-		assert.equal(trapped, true, "Initial focus must land inside preview modal");
+		assert.equal(landed, true, "Initial focus must land inside side panel preview");
+		await win.screenshot({ path: path.join(SHOT_DIR, "03b-side-panel-preview-light.png") });
+		await win.keyboard.press("Escape");
+		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
+
+		// Modal focus trap check on CommandPalette
+		await win.keyboard.press("Control+k");
+		await win.waitForSelector('[data-testid="search-history-modal"]');
 		for (let i = 0; i < 12; i++) await win.keyboard.press("Tab");
 		assert.equal(
-			await win.evaluate(() => Boolean(document.querySelector('[data-testid="artifact-preview-modal"]')?.contains(document.activeElement))),
+			await win.evaluate(() => Boolean(document.querySelector('[data-testid="search-history-modal"]')?.contains(document.activeElement))),
 			true,
-			"Tab MUST NOT escape preview modal",
+			"Tab MUST NOT escape CommandPalette modal",
 		);
 		await win.keyboard.press("Shift+Tab");
 		await win.keyboard.press("Shift+Tab");
 		assert.equal(
-			await win.evaluate(() => Boolean(document.querySelector('[data-testid="artifact-preview-modal"]')?.contains(document.activeElement))),
+			await win.evaluate(() => Boolean(document.querySelector('[data-testid="search-history-modal"]')?.contains(document.activeElement))),
 			true,
-			"Shift+Tab MUST NOT escape preview modal",
+			"Shift+Tab MUST NOT escape CommandPalette modal",
 		);
+		await win.screenshot({ path: path.join(SHOT_DIR, "03c-command-palette-light.png") });
 		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
-		console.log("MODAL_FOCUS_TRAP_AND_ESC_OK");
+		await win.waitForFunction(() => !document.querySelector('[data-testid="search-history-modal"]'));
+		console.log("SIDE_PANEL_AND_PALETTE_FOCUS_OK");
 
 		// 7. Capture Library (1 item -> no count broadcast, no empty category tabs!), Schedules, Settings
 		await win.getByTestId("nav-library").click();

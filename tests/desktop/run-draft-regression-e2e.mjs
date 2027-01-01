@@ -173,7 +173,7 @@ async function run() {
 	let app;
 	try {
 		app = await electron.launch({
-			args: [mainEntry, `--user-data-dir=${userDataDir}`],
+			args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();
@@ -339,10 +339,10 @@ async function run() {
 		assert.ok(summaryText.includes("__init__.py"), `Double underscore in __init__.py corrupted: ${summaryText}`);
 		await win.getByRole("button", { name: "关闭任务详情" }).click();
 
-		// Click deliverable card -> opens preview modal showing content
+		// Click deliverable card -> opens preview pane showing content
 		await win.locator(".mb-deliverable-name").first().click();
-		await win.waitForSelector('[data-testid="artifact-preview-modal"]', { timeout: 5_000 });
-		assert.ok((await win.getByTestId("artifact-preview-modal").innerText()).includes("2026 双下划线核对草稿"));
+		await win.waitForSelector('[data-testid="artifact-preview-pane"]', { timeout: 5_000 });
+		assert.ok((await win.getByTestId("artifact-preview-pane").innerText()).includes("2026 双下划线核对草稿"));
 		console.log("DOUBLE_UNDERSCORE_AND_DOC_TAB_OK");
 
 		await app.evaluate(() => globalThis.__mbE2E.quitApp());

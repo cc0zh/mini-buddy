@@ -198,7 +198,7 @@ async function run() {
 	let app;
 	try {
 		app = await electron.launch({
-			args: [mainEntry, `--user-data-dir=${userDataDir}`],
+			args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();
@@ -432,9 +432,9 @@ async function run() {
 		// 8. Preview modal & clean dismiss via Escape on wide screen
 		await win.setViewportSize({ width: 1280, height: 800 });
 		await win.locator(".mb-deliverable-name").first().click();
-		await win.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
+		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
 		console.log("ARTIFACT_PREVIEW_ESC_OK");
 
 		// 9. Empty conversation reuse: creating new chat while already blank reuses the same sessionId!
