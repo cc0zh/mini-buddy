@@ -557,6 +557,12 @@ export function App() {
 		[snapshot?.activeSessionId],
 	);
 
+	useEffect(() => {
+		if (!locateTarget) return undefined;
+		const timer = window.setTimeout(() => setLocateTarget(null), 900);
+		return () => window.clearTimeout(timer);
+	}, [locateTarget]);
+
 	const handleSaveConfig = useCallback(
 		async (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
 			const res = await window.miniBuddy.saveConfig(patch, restartConfirm);

@@ -2,12 +2,13 @@ import {
 	AlertTriangle,
 	Check,
 	CheckCircle2,
-	ChevronDown,
 	ChevronRight,
 	Clock,
+	Code2,
 	FileText,
 	HelpCircle,
 	ShieldAlert,
+	ShieldCheck,
 	Terminal,
 	XCircle,
 } from "lucide-react";
@@ -15,6 +16,8 @@ import { useState } from "react";
 import type { DecisionCardView, SettledDecisionChatItem } from "../../../shared/contracts.ts";
 import { basenameOf, dirnameOf, formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
+import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
+import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
 
 interface DecisionCardProps {
 	card: DecisionCardView;
@@ -33,7 +36,7 @@ interface DecisionCardProps {
 export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide, onOpenWorker }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [showFullPreview, setShowFullPreview] = useState(false);
+	const [showRaw, setShowRaw] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>();
 
 	if (card.decisionKind === "question") {
@@ -116,24 +119,17 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 
 	const isShell = card.toolName === "shell";
 	const actionLabel = formatActionTitle(card.toolName);
-	const ActionIcon = isShell ? Terminal : ShieldAlert;
-	const previewLines = card.previewText ? card.previewText.split("\n") : [];
-	const longPreview = previewLines.length > 14;
-	const shownPreview = longPreview && !showFullPreview ? previewLines.slice(0, 14).join("\n") : card.previewText;
 	const targetDir = card.targetPath ? dirnameOf(card.targetPath) : "";
 	const targetName = card.targetPath ? basenameOf(card.targetPath) : "";
 	const parentSegment = targetDir ? basenameOf(targetDir) : "";
 	const grandParentSegment = targetDir && dirnameOf(targetDir) ? basenameOf(dirnameOf(targetDir)) : "";
 	const shortDirLabel = grandParentSegment && parentSegment ? `${grandParentSegment}/${parentSegment}` : targetDir;
-	const consequenceText = card.blocked
-		? card.toolName === "file_patch"
-			? `未写入 ${targetName || "目标文件"}，原件未被本次改动覆盖。请先拒绝后重新读取再修改。`
-			: "目标校验未通过，未执行写入或命令。请先拒绝后核对路径与权限。"
-		: isShell
-			? "仅允许本次执行此命令；命令以当前系统用户权限运行。"
-			: card.toolName === "file_patch"
-				? "仅允许本次修改上方目标文件；修改前请核对变更内容。"
-				: "仅允许本次新建上方目标文件；确认前不会落盘。";
+	const isMarkdownPreview =
+		!isShell &&
+		Boolean(card.previewText) &&
+		(!card.diffLines || card.diffLines.length === 0) &&
+		/\.(md|markdown)$/i.test(targetName);
+	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 仅本次" : "仅本次写入";
 
 	const handleDecision = async (approved: boolean) => {
 		if (busy) return;
@@ -159,74 +155,112 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
 		>
-			<div className="mb-approval-top">
-				<div className="mb-approval-heading">
-					<ActionIcon size={15} className={card.blocked ? "mb-tone-danger" : "mb-tone-warn"} />
-					<span className="mb-approval-action">{actionLabel}</span>
-					{card.workerTitle &&
-						(card.ownerKind === "worker" && onOpenWorker ? (
-							<button
-								type="button"
-								className="mb-approval-origin is-link"
-								title="查看该任务详情与步骤"
-								onClick={() => onOpenWorker(card.sessionId)}
-							>
-								{card.workerTitle}
-							</button>
+			<div className="mb-approval-main">
+				<div className="mb-approval-top">
+					<div className="mb-approval-icon-wrap" aria-hidden="true">
+						{isShell ? (
+							<span className="mb-approval-shell-badge">
+								<Terminal size={15} strokeWidth={1.85} />
+							</span>
+						) : targetName ? (
+							<FileTypeIcon filename={targetName} size={28} />
 						) : (
-							<span className="mb-approval-origin">{card.workerTitle}</span>
-						))}
-				</div>
-				{card.blocked && <span className="mb-badge is-danger">已冲突</span>}
-			</div>
-			<div className="mb-approval-body">
-				{card.targetPath && (
-					<div className="mb-approval-target-block">
-						<div className="mb-approval-target" title={card.targetPath}>
-							<FileText size={14} className="mb-tone-muted mb-shrink-0" />
-							<div className="mb-approval-target-text">
+							<span className="mb-approval-shell-badge">
+								<FileText size={15} strokeWidth={1.85} />
+							</span>
+						)}
+					</div>
+					<div className="mb-approval-heading-col">
+						<div className="mb-approval-heading">
+							<span className="mb-approval-action">{actionLabel}</span>
+							<span className={`mb-approval-risk${card.blocked || isShell ? " is-danger" : " is-warn"}`}>
+								{card.blocked || isShell ? <ShieldAlert size={11.5} /> : <ShieldCheck size={11.5} />}
+								<span>{riskLabel}</span>
+							</span>
+							{card.workerTitle &&
+								(card.ownerKind === "worker" && onOpenWorker ? (
+									<button
+										type="button"
+										className="mb-approval-origin is-link"
+										title="查看该任务详情与步骤"
+										onClick={() => onOpenWorker(card.sessionId)}
+									>
+										{card.workerTitle}
+									</button>
+								) : (
+									<span className="mb-approval-origin">{card.workerTitle}</span>
+								))}
+						</div>
+						{card.targetPath && (
+							<div className="mb-approval-target" title={card.targetPath}>
 								<span className="mb-approval-filename">{targetName || card.targetPath}</span>
 								{shortDirLabel && <span className="mb-approval-dir">{shortDirLabel}</span>}
 							</div>
-						</div>
-						{card.targetPath.length > 36 && (
-							<details className="mb-approval-fullpath">
-								<summary>完整路径</summary>
-								<code>{card.targetPath}</code>
-							</details>
 						)}
 					</div>
-				)}
-				<div className="mb-approval-consequence">{consequenceText}</div>
+					{isMarkdownPreview && (
+						<button
+							type="button"
+							className="mb-approval-view-toggle"
+							title={showRaw ? "切换为排版预览" : "查看原始源码"}
+							onClick={() => setShowRaw((v) => !v)}
+						>
+							<Code2 size={12.5} />
+							<span>{showRaw ? "排版" : "源码"}</span>
+						</button>
+					)}
+				</div>
+
 				{card.warning && (
 					<div className={`mb-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
 						<AlertTriangle size={14} className="mb-shrink-0" />
 						<span>{card.warning}</span>
 					</div>
 				)}
+
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className="mb-approval-preview-wrap">
-						<pre className="mb-approval-preview">{shownPreview}</pre>
-						{longPreview && (
-							<button type="button" className="mb-preview-expand" onClick={() => setShowFullPreview((v) => !v)}>
-								{showFullPreview ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-								<span>{showFullPreview ? "收起内容" : `展开其余 ${previewLines.length - 14} 行`}</span>
-							</button>
+					<div className={`mb-approval-preview-wrap${isMarkdownPreview && !showRaw ? " is-paper" : ""}`}>
+						{isMarkdownPreview && !showRaw ? (
+							<div className="mb-approval-preview is-prose">
+								<SafeMarkdown text={card.previewText} />
+							</div>
+						) : (
+							<pre className="mb-approval-preview">{card.previewText}</pre>
 						)}
 					</div>
 				) : (
 					<div className="mb-decision-prompt">{card.prompt}</div>
 				)}
-				{card.isTruncated && <div className="mb-hint">内容较长已按上限截断展示，确认前请核对上方路径与改动。</div>}
+
+				{(card.targetPath || card.isTruncated) && (
+					<details className="mb-approval-tech">
+						<summary>
+							<ChevronRight size={13} className="mb-approval-tech-chevron" aria-hidden="true" />
+							<span>技术详情{card.isTruncated ? "（已截断展示）" : ""}</span>
+						</summary>
+						<div className="mb-approval-tech-body">
+							{card.targetPath && <code>{card.targetPath}</code>}
+							<p>
+								{card.blocked
+									? "目标校验未通过，未执行写入或命令。请先拒绝后核对路径与权限。"
+									: isShell
+										? "以当前系统用户权限仅执行本次命令。"
+										: "仅允许本次写入上方目标文件；确认前不会落盘。"}
+							</p>
+						</div>
+					</details>
+				)}
+
 				{actionError && <div className="mb-alert-strip is-danger">{actionError}</div>}
 			</div>
+
 			<div className="mb-approval-bar">
 				<input
 					type="text"
-					className="mb-input mb-approval-note"
-					placeholder="可选备注（例如拒绝原因）"
+					className="mb-approval-note"
+					placeholder="可选备注（如拒绝原因）…"
 					value={noteValue}
 					disabled={busy}
 					onChange={(e) => onNoteChange(e.target.value)}
@@ -239,7 +273,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 				<div className="mb-decision-btns">
 					<button
 						type="button"
-						className="mb-btn is-sm is-danger-outline"
+						className="mb-btn is-sm"
 						disabled={busy}
 						onClick={() => void handleDecision(false)}
 					>
@@ -282,7 +316,6 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 	const shortTarget = item.targetPath ? basenameOf(item.targetPath) : "";
 	const compactWhat = `${formatActionTitle(item.toolName)}${shortTarget ? ` ${shortTarget}` : ""}`;
 
-	// Neutral in-place state BEFORE real disk receipt arrives: NO green check, NO preview/edit, NO duplicate submit!
 	if (pendingExec) {
 		return (
 			<div className="mb-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">

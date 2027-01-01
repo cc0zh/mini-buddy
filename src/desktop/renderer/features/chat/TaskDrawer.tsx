@@ -136,7 +136,7 @@ export function TaskDrawer({
 						<div className="mb-drawer-artifacts">
 							{detail.artifacts.map((art) => (
 								<div key={art.id} className="mb-file-card is-compact">
-									<FileTypeIcon filename={art.label} size={16} />
+									<FileTypeIcon filename={art.label} size={26} />
 									<div className="mb-file-card-meta">
 										<div className="mb-file-card-name" title={art.fullPath ?? art.path}>
 											{art.label}

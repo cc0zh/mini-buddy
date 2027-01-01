@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, History, Maximize2, Minus, Search, Square,
 import { useEffect, useRef, useState } from "react";
 import type { ConversationSummaryView, DesktopSnapshot, WorkerSummaryView } from "../../../shared/contracts.ts";
 import { WORKER_STATUS_LABEL } from "../../lib/format.ts";
+import { StatusOrb, type StatusOrbTone } from "../../ui/StatusOrb.tsx";
 
 interface TitleBarProps {
 	floating: boolean;
@@ -14,10 +15,8 @@ interface TitleBarProps {
 	onJumpPending: () => void;
 }
 
-type CapsuleTone = "offline" | "idle" | "working" | "waiting" | "error";
-
 function resolveStatus(snapshot: DesktopSnapshot | null): {
-	tone: CapsuleTone;
+	tone: StatusOrbTone;
 	label: string;
 } {
 	if (!snapshot || !snapshot.configured) {
@@ -44,7 +43,7 @@ function resolveStatus(snapshot: DesktopSnapshot | null): {
 	if (snapshot.secretary.status === "running") {
 		return {
 			tone: "working",
-			label: runningWorkers > 0 ? `Mini Buddy · 协作处理中` : "Mini Buddy · 正在回复",
+			label: runningWorkers > 0 ? "Mini Buddy · 协作处理中" : "Mini Buddy · 正在回复",
 		};
 	}
 	if (runningWorkers > 0) {
@@ -124,7 +123,7 @@ export function TitleBar({
 						}}
 						title={hasPopoverContent ? "查看当前进行中与待处理事项" : "点击切换历史对话"}
 					>
-						<span className={`mb-status-dot is-${status.tone}`} aria-hidden="true" />
+						<StatusOrb tone={status.tone} size={18} />
 						<span className="mb-status-label">{status.label}</span>
 					</button>
 
@@ -206,40 +205,43 @@ export function TitleBar({
 
 			<div className="mb-titlebar-right">
 				{!floating && (
-					<div className="mb-titlebar-actions">
-						<button
-							type="button"
-							data-testid="btn-new-chat"
-							className="mb-header-btn"
-							disabled={!canNewChat || !hasMessages}
-							title="新对话（Ctrl+N）"
-							aria-label="新对话"
-							onClick={onNewChat}
-						>
-							<SquarePen size={15} strokeWidth={1.8} />
-						</button>
-						<button
-							type="button"
-							data-testid="btn-history"
-							className="mb-header-btn"
-							title="历史对话"
-							aria-label="历史对话"
-							onClick={() => onOpenSearch("sessions")}
-						>
-							<History size={15} strokeWidth={1.8} />
-							{otherPendingCount > 0 && <span className="mb-header-dot" aria-hidden="true" />}
-						</button>
-						<button
-							type="button"
-							data-testid="btn-search"
-							className="mb-header-btn"
-							title="搜索消息（Ctrl+K）"
-							aria-label="搜索消息"
-							onClick={() => onOpenSearch("messages")}
-						>
-							<Search size={15} strokeWidth={1.8} />
-						</button>
-					</div>
+					<>
+						<div className="mb-titlebar-actions">
+							<button
+								type="button"
+								data-testid="btn-new-chat"
+								className="mb-header-btn"
+								disabled={!canNewChat || !hasMessages}
+								title="新对话（Ctrl+N）"
+								aria-label="新对话"
+								onClick={onNewChat}
+							>
+								<SquarePen size={15} strokeWidth={1.65} />
+							</button>
+							<button
+								type="button"
+								data-testid="btn-history"
+								className="mb-header-btn"
+								title="历史对话"
+								aria-label="历史对话"
+								onClick={() => onOpenSearch("sessions")}
+							>
+								<History size={15} strokeWidth={1.65} />
+								{otherPendingCount > 0 && <span className="mb-header-dot" aria-hidden="true" />}
+							</button>
+							<button
+								type="button"
+								data-testid="btn-search"
+								className="mb-header-btn"
+								title="搜索消息（Ctrl+K）"
+								aria-label="搜索消息"
+								onClick={() => onOpenSearch("messages")}
+							>
+								<Search size={15} strokeWidth={1.65} />
+							</button>
+						</div>
+						<span className="mb-titlebar-sep" aria-hidden="true" />
+					</>
 				)}
 
 				<div className={`mb-win-controls${floating ? " is-floating" : ""}`}>
@@ -249,7 +251,7 @@ export function TitleBar({
 						aria-label="最小化"
 						onClick={() => void window.miniBuddy.windowControl("minimize")}
 					>
-						<Minus size={14} strokeWidth={1.6} />
+						<Minus size={14} strokeWidth={1.65} />
 					</button>
 					<button
 						type="button"
@@ -257,7 +259,7 @@ export function TitleBar({
 						aria-label={maximized ? "还原窗口" : "最大化"}
 						onClick={() => void window.miniBuddy.windowControl("maximize")}
 					>
-						{maximized ? <Square size={11} strokeWidth={1.7} /> : <Maximize2 size={12.5} strokeWidth={1.6} />}
+						{maximized ? <Square size={11} strokeWidth={1.65} /> : <Maximize2 size={12.5} strokeWidth={1.65} />}
 					</button>
 					<button
 						type="button"
@@ -265,7 +267,7 @@ export function TitleBar({
 						aria-label="关闭窗口"
 						onClick={() => void window.miniBuddy.windowControl("close")}
 					>
-						<X size={15} strokeWidth={1.7} />
+						<X size={15} strokeWidth={1.65} />
 					</button>
 				</div>
 			</div>

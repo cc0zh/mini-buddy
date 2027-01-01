@@ -4,16 +4,20 @@ import {
 	ArrowRight,
 	ArrowUp,
 	Bell,
+	CalendarClock,
 	Check,
 	ChevronDown,
 	ChevronRight,
 	Copy,
+	Eye,
 	FileText,
 	FolderOpen,
+	FolderSearch,
 	Paperclip,
+	PenLine,
 	Reply,
 	Settings,
-	Sparkles,
+	SlidersHorizontal,
 	Square,
 	X,
 } from "lucide-react";
@@ -28,6 +32,7 @@ import type {
 	WorkerBadgeStatus,
 } from "../../../shared/contracts.ts";
 import {
+	basenameOf,
 	cleanPlainSummary,
 	formatActionTitle,
 	formatFileSize,
@@ -94,21 +99,29 @@ interface ChatViewProps {
 
 const STARTERS = [
 	{
+		key: "brief",
+		icon: FileText,
 		title: "整理一份会议简报",
 		desc: "提炼关键决定、待确认项与行动负责人",
 		prompt: "帮我整理最近会议纪要里的关键结论、风险和行动项，并生成一份简洁的 Markdown 简报草稿。",
 	},
 	{
+		key: "schedule",
+		icon: CalendarClock,
 		title: "安排一条定时提醒",
 		desc: "按天、工作日或指定时间安静提醒",
 		prompt: "帮我创建一个工作日 18:00 的提醒：核对今天已完成事项与明天优先级。",
 	},
 	{
+		key: "files",
+		icon: FolderSearch,
 		title: "核对目录里的资料",
 		desc: "对比说明差异，列出证据与待核实项",
 		prompt: "先看看我授权目录里有哪些文档，总结一下它们各自的内容。",
 	},
 	{
+		key: "prefs",
+		icon: SlidersHorizontal,
 		title: "记住我的偏好习惯",
 		desc: "以后起草文档与汇报自动按你的风格来",
 		prompt: "记住我的汇报偏好：结论放最前面，条款简洁，避免空泛套话。",
@@ -156,15 +169,11 @@ function DeliverableRow({
 	onContinueEdit: (art: ArtifactRef) => void;
 }) {
 	const dirLabel = art.displayRoot || art.rootLabel || "";
-	const metaParts = [
-		dirLabel,
-		art.bytes !== undefined ? formatFileSize(art.bytes) : "",
-		art.updatedAt ? formatShortTime(art.updatedAt) : "",
-	].filter(Boolean);
+	const metaParts = [dirLabel, art.bytes !== undefined ? formatFileSize(art.bytes) : ""].filter(Boolean);
 	return (
 		<div className="mb-deliverable-row" data-artifact-id={art.id} data-artifact-worker={art.workerSessionId}>
 			<div className="mb-deliverable-main">
-				<FileTypeIcon filename={art.label} size={18} />
+				<FileTypeIcon filename={art.label} size={28} />
 				<div className="mb-deliverable-info">
 					<button
 						type="button"
@@ -182,11 +191,17 @@ function DeliverableRow({
 				</div>
 			</div>
 			<div className="mb-deliverable-actions">
-				<button type="button" className="mb-btn is-sm" onClick={() => onPreview(art)}>
-					预览
+				<button type="button" className="mb-icon-btn" title="预览" aria-label="预览" onClick={() => onPreview(art)}>
+					<Eye size={14.5} strokeWidth={1.75} />
 				</button>
-				<button type="button" className="mb-btn is-sm" onClick={() => onContinueEdit(art)}>
-					继续修改
+				<button
+					type="button"
+					className="mb-icon-btn"
+					title="继续修改"
+					aria-label="继续修改"
+					onClick={() => onContinueEdit(art)}
+				>
+					<PenLine size={14} strokeWidth={1.75} />
 				</button>
 				<button
 					type="button"
@@ -195,7 +210,7 @@ function DeliverableRow({
 					aria-label={`定位 ${art.label}`}
 					onClick={() => onReveal(art)}
 				>
-					<FolderOpen size={15} />
+					<FolderOpen size={14.5} strokeWidth={1.75} />
 				</button>
 			</div>
 		</div>
@@ -242,13 +257,13 @@ function DeliveryRecordsDrawer({
 						) : (
 							<div key={rec.id} className="mb-record-entry is-approval" data-record-id={rec.id}>
 								<span className="mb-record-time">{formatShortTime(rec.createdAt)}</span>
-								<span className="mb-record-text">
+								<span className="mb-record-text" title={rec.targetPath ?? undefined}>
 									{rec.status === "approved" && rec.outcome === "succeeded"
 										? `已写入 · ${formatActionTitle(rec.toolName)}`
 										: rec.status === "answered"
 											? "已回答问题"
 											: rec.status}
-									{rec.targetPath ? `：${rec.targetPath}` : ""}
+									{rec.targetPath ? `：${basenameOf(rec.targetPath)}` : ""}
 									{rec.decisionNote ? `（备注：${rec.decisionNote}）` : ""}
 								</span>
 							</div>
@@ -313,6 +328,7 @@ export function ChatView({
 	} | null>(null);
 	const prevSessionRef = useRef(snapshot.activeSessionId);
 	const prevChatLenRef = useRef(snapshot.chat.length);
+	const handledLocateNonceRef = useRef<number | null>(null);
 
 	// Reset scroll & unread state strictly on conversation switch.
 	useEffect(() => {
@@ -409,9 +425,11 @@ export function ChatView({
 		onNavigateToScrollTargetRef.current = jumpToDecision;
 	});
 
-	// Auto-expand collapsed "查看记录" and scroll when locating a search hit.
+	// Auto-expand collapsed "查看记录" and scroll ONCE per locate nonce.
 	useEffect(() => {
 		if (!locateTarget || locateTarget.sessionId !== snapshot.activeSessionId) return;
+		if (handledLocateNonceRef.current === locateTarget.nonce) return;
+		handledLocateNonceRef.current = locateTarget.nonce;
 		const targetId = locateTarget.messageId;
 		let foundRecordKey: string | undefined;
 		for (const item of snapshot.chat) {
@@ -555,11 +573,15 @@ export function ChatView({
 
 	const renderItem = (item: ChatItem) => {
 		if (item.kind === "user") {
+			const hasStatusBadge =
+				item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
 			return (
 				<div key={item.id} className="mb-row is-user" data-message-id={item.id}>
-					<div className="mb-user-bubble">
-						<div className="mb-user-text">{item.text}</div>
-						<div className="mb-user-meta">
+					<div className="mb-user-stack">
+						<div className="mb-user-bubble">
+							<div className="mb-user-text">{item.text}</div>
+						</div>
+						<div className={`mb-user-foot${hasStatusBadge ? " is-visible" : ""}`}>
 							{item.status === "queued" && <span className="mb-badge is-neutral">排队中</span>}
 							{item.status === "interrupted" && <span className="mb-badge is-danger">已中断</span>}
 							{item.status === "cancelled" && <span className="mb-badge is-neutral">已停止</span>}
@@ -574,13 +596,6 @@ export function ChatView({
 			const snippet = cleanPlainSummary(item.text).slice(0, 140);
 			return (
 				<div key={item.id} className="mb-row is-assistant" data-message-id={item.id}>
-					<div className="mb-assistant-head">
-						<span className="mb-assistant-avatar" aria-hidden="true">
-							<BrandMark size={20} />
-						</span>
-						<span className="mb-assistant-name">Mini Buddy</span>
-						<span className="mb-msg-time">{formatShortTime(item.createdAt)}</span>
-					</div>
 					<div className={`mb-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
 						<SafeMarkdown text={item.text} />
 					</div>
@@ -601,6 +616,7 @@ export function ChatView({
 						>
 							<Reply size={13.5} />
 						</button>
+						<span className="mb-msg-time">{formatShortTime(item.createdAt)}</span>
 					</div>
 				</div>
 			);
@@ -726,11 +742,12 @@ export function ChatView({
 						<div className="mb-welcome">
 							<div className="mb-welcome-hero">
 								<div className="mb-welcome-mark-wrap">
-									<BrandMark size={44} />
+									<span className="mb-welcome-halo" aria-hidden="true" />
+									<BrandMark size={48} />
 								</div>
 								<span className={`mb-welcome-status${snapshot.configured ? " is-online" : ""}`}>
 									<span className="mb-dot" aria-hidden="true" />
-									{snapshot.configured ? "准备就绪" : "首次使用"}
+									{snapshot.configured ? "在线" : "首次使用"}
 								</span>
 								<h1 className="mb-welcome-title">
 									{snapshot.configured ? "你好，今天有什么想让我先处理的？" : "欢迎使用 Mini Buddy"}
@@ -743,28 +760,34 @@ export function ChatView({
 							</div>
 
 							{snapshot.configured ? (
-								<section className="mb-starter-grid" aria-label="起步建议">
-									{STARTERS.map((s) => (
-										<button
-											key={s.title}
-											type="button"
-											className="mb-starter-card"
-											onClick={() => {
-												onDraftChange(s.prompt);
-												composerRef.current?.focus();
-											}}
-										>
-											<span className="mb-starter-icon" aria-hidden="true">
-												<Sparkles size={15} />
-											</span>
-											<span className="mb-starter-text">
-												<span className="mb-starter-title">{s.title}</span>
-												<span className="mb-starter-desc">{s.desc}</span>
-											</span>
-											<ArrowRight size={14} className="mb-starter-arrow" aria-hidden="true" />
-										</button>
-									))}
-								</section>
+								<div className="mb-starter-wrap">
+									<div className="mb-starter-eyebrow">试试从这些开始</div>
+									<section className="mb-starter-grid" aria-label="起步建议">
+										{STARTERS.map((s) => {
+											const Icon = s.icon;
+											return (
+												<button
+													key={s.key}
+													type="button"
+													className="mb-starter-card"
+													onClick={() => {
+														onDraftChange(s.prompt);
+														composerRef.current?.focus();
+													}}
+												>
+													<span className="mb-starter-icon" aria-hidden="true">
+														<Icon size={16} strokeWidth={1.75} />
+													</span>
+													<span className="mb-starter-text">
+														<span className="mb-starter-title">{s.title}</span>
+														<span className="mb-starter-desc">{s.desc}</span>
+													</span>
+													<ArrowRight size={14} className="mb-starter-arrow" aria-hidden="true" />
+												</button>
+											);
+										})}
+									</section>
+								</div>
 							) : (
 								<div className="mb-onboarding-card">
 									<div className="mb-onboarding-row">
@@ -837,15 +860,9 @@ export function ChatView({
 
 							{streaming && (
 								<div className="mb-row is-assistant is-streaming" data-testid="streaming-preview">
-									<div className="mb-assistant-head">
-										<span className="mb-assistant-avatar" aria-hidden="true">
-											<BrandMark size={20} />
-										</span>
-										<span className="mb-assistant-name">Mini Buddy</span>
-										<span className="mb-badge is-accent">回复中</span>
-									</div>
 									<div className="mb-assistant-body">
 										<SafeMarkdown text={streaming.text || "正在思考…"} />
+										<span className="mb-stream-cursor" aria-hidden="true" />
 									</div>
 								</div>
 							)}

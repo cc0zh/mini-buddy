@@ -1,4 +1,4 @@
-import { CalendarClock, LayoutGrid, MessageCircle, Settings } from "lucide-react";
+import { CalendarClock, LayoutGrid, MessageCircle, Settings, User } from "lucide-react";
 import { BrandMark } from "../../ui/BrandMark.tsx";
 
 export type AppRoute = "chat" | "schedules" | "library" | "settings";
@@ -41,7 +41,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						title="对话（Ctrl+1）"
 						onClick={() => onNavigate("chat")}
 					>
-						<MessageCircle size={20} strokeWidth={1.65} />
+						<MessageCircle size={19} strokeWidth={1.75} />
 						{totalPendingCount > 0 ? (
 							<span className="mb-rail-dot is-warn" aria-hidden="true" />
 						) : hasRunningTask ? (
@@ -58,7 +58,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						title="日程（Ctrl+2）"
 						onClick={() => onNavigate("schedules")}
 					>
-						<CalendarClock size={20} strokeWidth={1.6} />
+						<CalendarClock size={18} strokeWidth={1.75} />
 					</button>
 
 					<button
@@ -70,7 +70,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						title="成果库（Ctrl+3）"
 						onClick={() => onNavigate("library")}
 					>
-						<LayoutGrid size={20} strokeWidth={1.6} />
+						<LayoutGrid size={18} strokeWidth={1.75} />
 					</button>
 				</nav>
 			</div>
@@ -85,7 +85,16 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 					title="设置（Ctrl+,）"
 					onClick={() => onNavigate("settings")}
 				>
-					<Settings size={20} strokeWidth={1.6} />
+					<Settings size={18} strokeWidth={1.75} />
+				</button>
+				<button
+					type="button"
+					className="mb-rail-avatar"
+					aria-label="外观与偏好"
+					title="外观与偏好"
+					onClick={() => onNavigate("settings")}
+				>
+					<User size={15} strokeWidth={1.8} />
 				</button>
 			</div>
 		</aside>

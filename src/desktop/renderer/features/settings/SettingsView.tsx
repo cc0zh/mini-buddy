@@ -66,7 +66,7 @@ const NAV_GROUPS: Array<{
 	{
 		id: "general",
 		label: "通用",
-		color: "#71717a",
+		color: "#8E8E93",
 		icon: Settings2,
 		pages: [
 			{ id: "appearance", label: "外观与界面" },
@@ -76,14 +76,14 @@ const NAV_GROUPS: Array<{
 	{
 		id: "model",
 		label: "模型",
-		color: "#7c3aed",
+		color: "#7A4CE0",
 		icon: Cpu,
 		pages: [{ id: "model", label: "模型连接" }],
 	},
 	{
 		id: "permissions",
 		label: "权限与安全",
-		color: "#168352",
+		color: "#22B560",
 		icon: ShieldCheck,
 		pages: [
 			{ id: "folders", label: "文件目录权限" },
@@ -94,14 +94,14 @@ const NAV_GROUPS: Array<{
 	{
 		id: "memory",
 		label: "记忆",
-		color: "#db2777",
+		color: "#FF375F",
 		icon: Brain,
 		pages: [{ id: "memory", label: "个人记忆" }],
 	},
 	{
 		id: "tools",
 		label: "工具与技能",
-		color: "#2563eb",
+		color: "#0A84FF",
 		icon: Wrench,
 		pages: [
 			{ id: "tools", label: "技能与扩展" },
@@ -427,17 +427,19 @@ export function SettingsView({
 				<div className="mb-settings-groups">
 					{NAV_GROUPS.map((g) => {
 						const Icon = g.icon;
+						const inGroup = g.pages.some((p) => p.id === page);
 						return (
 							<div key={g.id} className="mb-settings-group">
-								<div className="mb-settings-group-label">
-									<span
-										className="mb-settings-group-icon"
-										style={{ color: g.color, background: `${g.color}18` }}
-										aria-hidden="true"
-									>
-										<Icon size={13} strokeWidth={2} />
+								<div className={`mb-settings-group-label${inGroup ? " is-active-group" : ""}`}>
+									<span className="mb-settings-group-icon" style={{ background: g.color }} aria-hidden="true">
+										<Icon size={12} strokeWidth={2.2} />
 									</span>
-									<span>{g.label}</span>
+									<span className="mb-settings-group-name">{g.label}</span>
+									{g.pages.length > 1 && (
+										<span className="mb-settings-group-chevron" aria-hidden="true">
+											›
+										</span>
+									)}
 								</div>
 								<div className="mb-settings-group-pages">
 									{g.pages.map((p) => (
@@ -460,7 +462,13 @@ export function SettingsView({
 
 			<div className="mb-settings-content">
 				<div className="mb-settings-inner">
-					<div className="mb-breadcrumb">{meta.group}</div>
+					<div className="mb-breadcrumb">
+						<span>{meta.group}</span>
+						<span className="mb-breadcrumb-sep" aria-hidden="true">
+							›
+						</span>
+						<span>{meta.title}</span>
+					</div>
 					<h1 className="mb-settings-title">{meta.title}</h1>
 					<p className="mb-settings-subtitle">{meta.subtitle}</p>
 
@@ -506,42 +514,49 @@ export function SettingsView({
 
 					{page === "appearance" && (
 						<div className="mb-settings-sections">
-							<section className="mb-card-section is-compact">
-								<div className="mb-card-section-title">外观</div>
-								<div className="mb-theme-grid" style={{ marginTop: 12 }}>
-									{(
-										[
-											["system", "跟随系统"],
-											["light", "浅色"],
-											["dark", "深色"],
-										] as const
-									).map(([val, label]) => {
-										const active = config.theme === val;
-										return (
-											<button
-												key={val}
-												type="button"
-												data-testid={`theme-btn-${val}`}
-												className={`mb-theme-card${active ? " is-active" : ""}`}
-												onClick={() => void onSetTheme(val)}
-											>
-												<ThemeMiniPreview mode={val} />
-												<div className="mb-theme-card-foot">
-													{active ? (
-														<span className="mb-theme-check" aria-hidden="true">
-															<Check size={10} strokeWidth={3} />
-														</span>
-													) : (
-														<span className="mb-theme-radio" aria-hidden="true" />
-													)}
-													<span>{label}</span>
-												</div>
-											</button>
-										);
-									})}
+							<section className="mb-card-section is-opc-section">
+								<div className="mb-section-head">
+									<div className="mb-card-section-title">外观</div>
+									<div className="mb-card-section-desc">即时应用到整个桌面窗口，无需重启。</div>
 								</div>
-								<div className="mb-divider" />
-								<div className="mb-setting-row">
+								<div className="mb-section-block">
+									<div className="mb-theme-grid">
+										{(
+											[
+												["system", "跟随系统"],
+												["light", "浅色"],
+												["dark", "深色"],
+											] as const
+										).map(([val, label]) => {
+											const active = config.theme === val;
+											return (
+												<button
+													key={val}
+													type="button"
+													data-testid={`theme-btn-${val}`}
+													className={`mb-theme-card${active ? " is-active" : ""}`}
+													aria-pressed={active}
+													onClick={() => void onSetTheme(val)}
+												>
+													<div className="mb-theme-ring">
+														<ThemeMiniPreview mode={val} />
+													</div>
+													<div className="mb-theme-card-foot">
+														{active ? (
+															<span className="mb-theme-check" aria-hidden="true">
+																<Check size={9.5} strokeWidth={3} />
+															</span>
+														) : (
+															<span className="mb-theme-radio" aria-hidden="true" />
+														)}
+														<span>{label}</span>
+													</div>
+												</button>
+											);
+										})}
+									</div>
+								</div>
+								<div className="mb-section-row">
 									<div>
 										<div className="mb-setting-label">界面缩放</div>
 										<div className="mb-setting-desc">按比例调整全应用文字与控件尺寸。</div>
@@ -702,7 +717,7 @@ export function SettingsView({
 										<button
 											type="button"
 											data-testid="btn-save-model"
-											className="mb-btn is-primary"
+											className="mb-btn is-accent"
 											disabled={saving}
 											onClick={() => void saveModel()}
 										>
@@ -848,7 +863,7 @@ export function SettingsView({
 									<span className="mb-hint">关闭后立即撤销后台联网权限。</span>
 									<button
 										type="button"
-										className="mb-btn is-sm is-primary"
+										className="mb-btn is-sm is-accent"
 										disabled={saving}
 										onClick={() => void saveWeb(webEnabled)}
 									>

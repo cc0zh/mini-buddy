@@ -6,13 +6,21 @@ import {
 	Pencil,
 	Plus,
 	RefreshCw,
+	Repeat2,
 	Search,
+	Sparkles,
 	Trash2,
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationSummaryView, ScheduleFormInput, ScheduleItemView } from "../../../shared/contracts.ts";
-import { describeScheduleTiming, formatCountdown, formatFriendlyScheduleTime } from "../../lib/format.ts";
+import {
+	describeScheduleTiming,
+	formatCountdown,
+	formatFriendlyScheduleTime,
+	formatShortTime,
+} from "../../lib/format.ts";
+import { BrandMark } from "../../ui/BrandMark.tsx";
 import { Switch } from "../../ui/Switch.tsx";
 import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
@@ -25,6 +33,46 @@ interface SchedulesViewProps {
 }
 
 type FilterKey = "all" | "active" | "paused" | "ended";
+
+const QUICK_TEMPLATES: Array<{
+	id: string;
+	title: string;
+	ruleBadge: string;
+	desc: string;
+	preset: ScheduleFormInput["preset"];
+	timeOfDay: string;
+	dayOfWeek?: number;
+	action: "notify" | "run";
+}> = [
+	{
+		id: "morning-brief",
+		title: "每日晨间简报",
+		ruleBadge: "每天 · 09:00",
+		desc: "梳理今天的关键事项与待跟进文件，简洁列出前三项优先级。",
+		preset: "daily",
+		timeOfDay: "09:00",
+		action: "run",
+	},
+	{
+		id: "workday-wrap",
+		title: "工作日收尾核对",
+		ruleBadge: "工作日 · 18:00",
+		desc: "提醒核对今天已完成的交付成果与明天需要推进的事项。",
+		preset: "weekdays",
+		timeOfDay: "18:00",
+		action: "notify",
+	},
+	{
+		id: "weekly-risk",
+		title: "每周一风险回顾",
+		ruleBadge: "每周一 · 09:30",
+		desc: "回顾本周待确认项与潜在阻塞，提前准备需要的材料。",
+		preset: "weekly",
+		timeOfDay: "09:30",
+		dayOfWeek: 1,
+		action: "run",
+	},
+];
 
 const PRESET_OPTIONS: Array<{ key: ScheduleFormInput["preset"]; label: string }> = [
 	{ key: "once_after", label: "几分钟后一次" },
@@ -70,11 +118,13 @@ export function SchedulesView({
 	const [cron, setCron] = useState("0 9 * * *");
 	const [saving, setSaving] = useState(false);
 	const [formError, setFormError] = useState<string | undefined>();
+	const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
 
 	const load = useCallback(async () => {
 		const res = await window.miniBuddy.listSchedules();
 		setDefaultTz(res.defaultTimezone);
 		setItems(res.items);
+		setSyncedAtMs(Date.now());
 	}, []);
 
 	useEffect(() => {
@@ -124,20 +174,22 @@ export function SchedulesView({
 	}, [items, filter, query]);
 
 	const liveVisible = filtered.filter((s) => s.state === "active" || s.state === "paused");
+	const runningVisible = liveVisible.filter((s) => s.state === "active");
+	const pausedVisible = liveVisible.filter((s) => s.state === "paused");
 	const endedVisible = filtered.filter((s) => s.state === "completed" || s.state === "cancelled");
 	const selected = items.find((s) => s.id === selectedId) ?? null;
 
-	const openCreate = () => {
+	const openCreate = (tpl?: (typeof QUICK_TEMPLATES)[number]) => {
 		setEditing(null);
 		setOwnerSessionId(activeSessionId);
-		setName("");
-		setMessage("");
-		setAction("notify");
-		setPreset("daily");
+		setName(tpl?.title ?? "");
+		setMessage(tpl?.desc ?? "");
+		setAction(tpl?.action ?? "notify");
+		setPreset(tpl?.preset ?? "daily");
 		setAfterMinutes(15);
 		setAt("");
-		setTimeOfDay("09:00");
-		setDayOfWeek(1);
+		setTimeOfDay(tpl?.timeOfDay ?? "09:00");
+		setDayOfWeek(tpl?.dayOfWeek ?? 1);
 		setCron("0 9 * * *");
 		setFormError(undefined);
 		setModalOpen(true);
@@ -249,24 +301,35 @@ export function SchedulesView({
 					<div className="mb-schedule-head">
 						<span className={`mb-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
 						<span className="mb-schedule-title">{s.name}</span>
-						<span className="mb-schedule-rule">{describeScheduleTiming(s)}</span>
+						<span className="mb-schedule-rule-pill">
+							{s.kind === "once" ? <CalendarClock size={11} /> : <Repeat2 size={11} />}
+							<span>{describeScheduleTiming(s)}</span>
+						</span>
 						<span className="mb-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
 						{hasFailedLatest && <span className="mb-badge is-danger">上次失败</span>}
 					</div>
 					<p className="mb-schedule-desc">{s.message}</p>
 					<div className="mb-schedule-foot">
 						<span title={isActive && s.nextRunAtLocal ? `${s.nextRunAtLocal}（${s.timezone}）` : undefined}>
-							{isActive && s.nextRunAtLocal
-								? `下次运行 · ${formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)} · ${formatCountdown(s.nextRunAtMs)}`
-								: isPaused
-									? "已暂停"
-									: s.state === "completed"
-										? "已完成"
-										: "已取消"}
+							{isActive && s.nextRunAtLocal ? (
+								<>
+									<span className="mb-tone-muted">下次运行 · </span>
+									<strong className="mb-schedule-next-val">
+										{formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)}
+									</strong>
+									<span className="mb-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
+								</>
+							) : isPaused ? (
+								"已暂停"
+							) : s.state === "completed" ? (
+								"已完成"
+							) : (
+								"已取消"
+							)}
 						</span>
 						<span>
-							归属：{s.ownerTitle}
-							{s.recentRuns.length > 0 ? ` · 近 ${s.recentRuns.length} 次记录` : ""}
+							{s.ownerTitle}
+							{s.recentRuns.length > 0 ? ` · 近 ${s.recentRuns.length} 次` : ""}
 						</span>
 					</div>
 				</button>
@@ -286,29 +349,31 @@ export function SchedulesView({
 
 	return (
 		<div className="mb-page-scroll is-schedules-bg" data-testid="schedules-view">
+			<div className="mb-sched-ambient" aria-hidden="true" />
 			<div className="mb-page-container is-schedules">
 				<div className="mb-page-header">
 					<div>
 						<h1 className="mb-page-title">日程</h1>
-						<p className="mb-page-subtitle">按时提醒或定时检查；应用需保持运行。</p>
+						<p className="mb-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
 					</div>
 					<div className="mb-page-actions">
 						<button
 							type="button"
-							className="mb-circle-btn"
+							className="mb-sync-pill"
 							onClick={() => void load()}
 							aria-label="刷新日程状态"
-							title="刷新日程状态"
+							title="同步日程状态"
 						>
-							<RefreshCw size={15} />
+							<RefreshCw size={13} />
+							<span>已同步 {formatShortTime(syncedAtMs)}</span>
 						</button>
 						<button
 							ref={newBtnRef}
 							type="button"
-							className="mb-btn is-primary"
+							className="mb-btn is-primary is-pill"
 							data-testid="btn-new-schedule"
 							disabled={!configured}
-							onClick={openCreate}
+							onClick={() => openCreate()}
 						>
 							<Plus size={15} />
 							<span>新建日程</span>
@@ -389,24 +454,97 @@ export function SchedulesView({
 				)}
 
 				{!configured ? (
-					<div className="mb-empty-card">
-						<p>先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
-						<button type="button" className="mb-btn is-primary" onClick={onOpenSettings}>
+					<div className="mb-sched-empty-surface">
+						<BrandMark size={40} />
+						<h2 className="mb-empty-title">连接模型后即可安排日程</h2>
+						<p className="mb-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
+						<button type="button" className="mb-btn is-primary is-pill" onClick={onOpenSettings}>
 							前往设置
 						</button>
 					</div>
 				) : filtered.length === 0 ? (
-					<div className="mb-empty-card">
-						<CalendarClock size={22} className="mb-tone-muted" />
-						<p>
-							{items.length === 0
-								? "还没有日程安排。点击右上角「新建日程」或在对话里直接告诉我。"
-								: "没有匹配的日程。"}
-						</p>
-					</div>
+					items.length === 0 ? (
+						<div className="mb-sched-empty-surface">
+							<div className="mb-sched-empty-hero">
+								<BrandMark size={40} />
+								<h2 className="mb-empty-title">还没有日程安排</h2>
+								<p className="mb-empty-desc">
+									把周期性汇报、提醒或资料核对交给 Mini Buddy，也可以直接从下方常用模板开始。
+								</p>
+								<button type="button" className="mb-btn is-primary is-pill" onClick={() => openCreate()}>
+									<Plus size={14} />
+									<span>新建日程</span>
+								</button>
+							</div>
+							<div className="mb-sched-templates">
+								<div className="mb-sched-templates-head">
+									<Sparkles size={13} className="mb-tone-accent" />
+									<span>快速开始</span>
+								</div>
+								<div className="mb-sched-template-grid">
+									{QUICK_TEMPLATES.map((tpl) => (
+										<button
+											key={tpl.id}
+											type="button"
+											className="mb-sched-template-card"
+											onClick={() => openCreate(tpl)}
+										>
+											<span className="mb-sched-template-title">{tpl.title}</span>
+											<span className="mb-sched-template-pill">{tpl.ruleBadge}</span>
+											<p className="mb-sched-template-desc">{tpl.desc}</p>
+										</button>
+									))}
+								</div>
+							</div>
+						</div>
+					) : (
+						<div className="mb-sched-empty-surface is-compact">
+							<span className="mb-empty-circle">
+								<CalendarClock size={18} />
+							</span>
+							<p className="mb-empty-desc">没有匹配的日程。</p>
+							<button
+								type="button"
+								className="mb-btn is-sm is-pill"
+								onClick={() => {
+									setFilter("all");
+									setQuery("");
+								}}
+							>
+								重置筛选
+							</button>
+						</div>
+					)
 				) : (
 					<div className="mb-schedule-groups">
-						{liveVisible.length > 0 && <div className="mb-schedule-list">{liveVisible.map(renderCard)}</div>}
+						{filter === "all" ? (
+							<>
+								{runningVisible.length > 0 && (
+									<div className="mb-sched-group">
+										<div className="mb-sched-group-head is-active">
+											<span className="mb-dot is-accent" aria-hidden="true" />
+											<span>进行中</span>
+											<span className="mb-sched-group-count">{runningVisible.length}</span>
+											<span className="mb-sched-group-line" aria-hidden="true" />
+										</div>
+										<div className="mb-schedule-list">{runningVisible.map(renderCard)}</div>
+									</div>
+								)}
+								{pausedVisible.length > 0 && (
+									<div className="mb-sched-group">
+										<div className="mb-sched-group-head is-paused">
+											<span className="mb-dot is-warn" aria-hidden="true" />
+											<span>已暂停</span>
+											<span className="mb-sched-group-count">{pausedVisible.length}</span>
+											<span className="mb-sched-group-line" aria-hidden="true" />
+										</div>
+										<div className="mb-schedule-list">{pausedVisible.map(renderCard)}</div>
+									</div>
+								)}
+							</>
+						) : (
+							liveVisible.length > 0 && <div className="mb-schedule-list">{liveVisible.map(renderCard)}</div>
+						)}
 						{endedVisible.length > 0 && (
 							<div className="mb-ended-section">
 								<button
@@ -418,6 +556,7 @@ export function SchedulesView({
 									<span className="mb-dot is-muted" aria-hidden="true" />
 									<span>已结束日程</span>
 									<span className="mb-seg-count">{endedVisible.length}</span>
+									<span className="mb-sched-group-line" aria-hidden="true" />
 									{filter === "ended" || endedExpanded ? (
 										<ChevronDown size={14} />
 									) : (

@@ -77,7 +77,7 @@ export function ArtifactPreviewModal({
 				data-testid="artifact-preview-modal"
 			>
 				<div className="mb-preview-head">
-					<FileTypeIcon filename={artifact.label} size={18} />
+					<FileTypeIcon filename={artifact.label} size={28} />
 					<div className="mb-preview-head-meta">
 						<div className="mb-preview-title">{artifact.label}</div>
 						<div className="mb-preview-sub" title={displayPath}>

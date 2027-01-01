@@ -1,4 +1,16 @@
-import { Copy, Eye, FolderOpen, MoreVertical, Quote, RefreshCw, Search, X } from "lucide-react";
+import {
+	ArrowUpDown,
+	Check,
+	Copy,
+	Eye,
+	FolderOpen,
+	MoreHorizontal,
+	MoreVertical,
+	Quote,
+	RefreshCw,
+	Search,
+	X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryArtifactView } from "../../../shared/contracts.ts";
 import { formatFileSize, formatRelativeTime, shouldShowOwnerTitle } from "../../lib/format.ts";
@@ -13,6 +25,7 @@ interface LibraryViewProps {
 }
 
 type LibraryTab = "all" | "created" | "patched";
+type SortMode = "recent" | "name";
 
 function RowMenu({
 	item,
@@ -48,7 +61,7 @@ function RowMenu({
 		<div className="mb-row-menu-wrap" ref={ref}>
 			<button
 				type="button"
-				className="mb-icon-btn"
+				className="mb-icon-btn is-round"
 				aria-label={`更多操作：${item.label}`}
 				aria-expanded={open}
 				onClick={(e) => {
@@ -56,7 +69,7 @@ function RowMenu({
 					setOpen((v) => !v);
 				}}
 			>
-				<MoreVertical size={16} />
+				<MoreVertical size={16} strokeWidth={1.8} />
 			</button>
 			{open && (
 				<div
@@ -124,10 +137,13 @@ function RowMenu({
 export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, onOpenSettings }: LibraryViewProps) {
 	const [items, setItems] = useState<LibraryArtifactView[]>([]);
 	const [tab, setTab] = useState<LibraryTab>("all");
+	const [sortMode, setSortMode] = useState<SortMode>("recent");
 	const [query, setQuery] = useState("");
 	const [searchOpen, setSearchOpen] = useState(false);
+	const [optionsOpen, setOptionsOpen] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const searchRef = useRef<HTMLInputElement>(null);
+	const optionsRef = useRef<HTMLDivElement>(null);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -147,6 +163,22 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 		if (searchOpen) searchRef.current?.focus();
 	}, [searchOpen]);
 
+	useEffect(() => {
+		if (!optionsOpen) return;
+		const onDown = (e: PointerEvent) => {
+			if (!optionsRef.current?.contains(e.target as Node)) setOptionsOpen(false);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setOptionsOpen(false);
+		};
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [optionsOpen]);
+
 	const counts = useMemo(
 		() => ({
 			all: items.length,
@@ -158,14 +190,18 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 
 	const visible = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		return items.filter((item) => {
+		const filtered = items.filter((item) => {
 			if (tab !== "all" && item.kind !== tab) return false;
 			if (!q) return true;
 			const hay =
 				`${item.label} ${item.path} ${item.rootLabel ?? ""} ${item.ownerTitle} ${item.workerTitle}`.toLowerCase();
 			return hay.includes(q);
 		});
-	}, [items, tab, query]);
+		if (sortMode === "name") {
+			return [...filtered].sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+		}
+		return filtered;
+	}, [items, tab, query, sortMode]);
 	const showCategoryTabs = items.length > 1 && counts.created > 0 && counts.patched > 0;
 	const showSearchBtn = items.length > 1 || Boolean(query);
 
@@ -191,23 +227,73 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 									});
 								}}
 							>
-								<Search size={15} />
+								<Search size={15} strokeWidth={1.85} />
 							</button>
 						)}
-						<button
-							type="button"
-							className="mb-circle-btn"
-							aria-label="刷新成果库"
-							title="刷新"
-							onClick={() => void load()}
-						>
-							<RefreshCw size={15} />
-						</button>
+						<div className="mb-row-menu-wrap" ref={optionsRef}>
+							<button
+								type="button"
+								className={`mb-circle-btn${optionsOpen ? " is-active" : ""}`}
+								aria-label="更多选项"
+								aria-expanded={optionsOpen}
+								title="更多选项"
+								onClick={() => setOptionsOpen((v) => !v)}
+							>
+								<MoreHorizontal size={16} strokeWidth={1.85} />
+							</button>
+							{optionsOpen && (
+								<div className="mb-menu-pop" role="menu" aria-label="成果库选项">
+									<button
+										type="button"
+										role="menuitem"
+										className="mb-menu-item is-split"
+										onClick={() => {
+											setSortMode("recent");
+											setOptionsOpen(false);
+										}}
+									>
+										<span className="mb-menu-item-left">
+											<ArrowUpDown size={14} />
+											<span>按最近更新</span>
+										</span>
+										{sortMode === "recent" && <Check size={14} />}
+									</button>
+									<button
+										type="button"
+										role="menuitem"
+										className="mb-menu-item is-split"
+										onClick={() => {
+											setSortMode("name");
+											setOptionsOpen(false);
+										}}
+									>
+										<span className="mb-menu-item-left">
+											<ArrowUpDown size={14} />
+											<span>按文件名排序</span>
+										</span>
+										{sortMode === "name" && <Check size={14} />}
+									</button>
+									<div className="mb-menu-divider" />
+									<button
+										type="button"
+										role="menuitem"
+										className="mb-menu-item"
+										onClick={() => {
+											setOptionsOpen(false);
+											void load();
+										}}
+									>
+										<RefreshCw size={14} />
+										<span>刷新列表</span>
+									</button>
+								</div>
+							)}
+						</div>
 					</div>
 				</div>
 
 				{searchOpen && (
-					<div className="mb-inline-search">
+					<div className="mb-inline-search is-pill">
 						<Search size={14} className="mb-tone-muted" />
 						<input
 							ref={searchRef}
@@ -257,25 +343,33 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 				)}
 
 				{!configured ? (
-					<div className="mb-empty-card">
-						<p>尚未完成模型与目录连接，连接后即可查看跨对话的真实产出文件。</p>
-						<button type="button" className="mb-btn is-primary" onClick={onOpenSettings}>
+					<div className="mb-library-empty">
+						<span className="mb-empty-circle is-lg">
+							<FolderOpen size={22} strokeWidth={1.6} />
+						</span>
+						<h2 className="mb-empty-title">连接模型后查看产出文件</h2>
+						<p className="mb-empty-desc">完成模型与目录连接后，跨对话确认落盘的文件会汇总在这里。</p>
+						<button type="button" className="mb-btn is-primary is-pill" onClick={onOpenSettings}>
 							前往设置
 						</button>
 					</div>
 				) : loading ? (
 					<div className="mb-empty-inline">正在加载成果库…</div>
 				) : visible.length === 0 ? (
-					<div className="mb-empty-card">
-						<p>
+					<div className="mb-library-empty">
+						<span className="mb-empty-circle is-lg">
+							<FolderOpen size={22} strokeWidth={1.6} />
+						</span>
+						<h2 className="mb-empty-title">{items.length === 0 ? "还没有已落盘的文件" : "没有匹配的文件"}</h2>
+						<p className="mb-empty-desc">
 							{items.length === 0
-								? "还没有已确认落盘的文件。在对话中让 Mini Buddy 整理文档并允许写入后，会出现在这里。"
-								: "没有匹配当前筛选条件的产出文件。"}
+								? "在对话中让 Mini Buddy 整理文档并确认写入后，会自动收录到这里。"
+								: "换一个关键词或清空筛选条件试试。"}
 						</p>
 						{items.length > 0 && (query || tab !== "all") && (
 							<button
 								type="button"
-								className="mb-btn is-sm"
+								className="mb-btn is-sm is-pill"
 								onClick={() => {
 									setQuery("");
 									setTab("all");
@@ -287,37 +381,41 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 					</div>
 				) : (
 					<ul className="mb-library-list">
-						{visible.map((item) => (
-							<li key={item.id} className="mb-library-row">
-								<button type="button" className="mb-library-row-btn" onClick={() => onPreview(item)}>
-									<FileTypeIcon filename={item.label} size={19} />
-									<div className="mb-library-meta">
-										<div className="mb-library-name-row">
-											<span className="mb-library-name">{item.label}</span>
-											{(item.displayRoot || item.rootLabel) && (
-												<span className="mb-root-tag">{item.displayRoot ?? item.rootLabel}</span>
-											)}
-											{!item.exists && <span className="mb-badge is-neutral">已移走或未授权</span>}
+						{visible.map((item) => {
+							const rootTag = item.displayRoot || item.rootLabel || "";
+							const originLabel = `${item.workerTitle}${
+								shouldShowOwnerTitle(item.workerTitle, item.ownerTitle) ? `（${item.ownerTitle}）` : ""
+							}`;
+							const subParts = [
+								rootTag,
+								originLabel,
+								item.kind === "created" ? "新建" : "修订",
+								item.bytes !== undefined ? formatFileSize(item.bytes) : "",
+								item.updatedAt ? formatRelativeTime(item.updatedAt) : "",
+							].filter(Boolean);
+							return (
+								<li key={item.id} className="mb-library-row">
+									<button type="button" className="mb-library-row-btn" onClick={() => onPreview(item)}>
+										<FileTypeIcon filename={item.label} size={36} />
+										<div className="mb-library-meta">
+											<div className="mb-library-name-row">
+												<span className="mb-library-name">{item.label}</span>
+												{!item.exists && <span className="mb-badge is-neutral">已移走或未授权</span>}
+											</div>
+											<div className="mb-library-sub" title={item.fullPath ?? item.path}>
+												{subParts.join(" · ")}
+											</div>
 										</div>
-										<div className="mb-library-sub" title={item.fullPath ?? item.path}>
-											{item.workerTitle}
-											{shouldShowOwnerTitle(item.workerTitle, item.ownerTitle)
-												? `（${item.ownerTitle}）`
-												: ""}
-											{item.kind === "created" ? " · 新建" : " · 修订"}
-											{item.bytes !== undefined ? ` · ${formatFileSize(item.bytes)}` : ""}
-											{item.updatedAt ? ` · ${formatRelativeTime(item.updatedAt)}` : ""}
-										</div>
-									</div>
-								</button>
-								<RowMenu
-									item={item}
-									onPreview={() => onPreview(item)}
-									onReveal={() => onReveal(item)}
-									onContinueEdit={() => onContinueEdit(item)}
-								/>
-							</li>
-						))}
+									</button>
+									<RowMenu
+										item={item}
+										onPreview={() => onPreview(item)}
+										onReveal={() => onReveal(item)}
+										onContinueEdit={() => onContinueEdit(item)}
+									/>
+								</li>
+							);
+						})}
 					</ul>
 				)}
 			</div>
