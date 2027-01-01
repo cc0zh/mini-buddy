@@ -166,6 +166,8 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 			return hay.includes(q);
 		});
 	}, [items, tab, query]);
+	const showCategoryTabs = items.length > 1 && counts.created > 0 && counts.patched > 0;
+	const showSearchBtn = items.length > 1 || Boolean(query);
 
 	return (
 		<div className="mb-page-scroll" data-testid="library-view">
@@ -173,25 +175,25 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 				<div className="mb-page-header">
 					<div>
 						<h1 className="mb-page-title">成果库</h1>
-						<p className="mb-page-subtitle">
-							{items.length > 0 ? `共 ${items.length} 份已确认产出` : "任务生成或修订的文件会汇总在这里"}
-						</p>
+						{items.length > 1 && <p className="mb-page-subtitle">{items.length} 份已落盘文件</p>}
 					</div>
 					<div className="mb-page-actions">
-						<button
-							type="button"
-							className={`mb-circle-btn${searchOpen ? " is-active" : ""}`}
-							aria-label="搜索产出文件"
-							title="搜索产出文件"
-							onClick={() => {
-								setSearchOpen((v) => {
-									if (v) setQuery("");
-									return !v;
-								});
-							}}
-						>
-							<Search size={15} />
-						</button>
+						{showSearchBtn && (
+							<button
+								type="button"
+								className={`mb-circle-btn${searchOpen ? " is-active" : ""}`}
+								aria-label="搜索产出文件"
+								title="搜索产出文件"
+								onClick={() => {
+									setSearchOpen((v) => {
+										if (v) setQuery("");
+										return !v;
+									});
+								}}
+							>
+								<Search size={15} />
+							</button>
+						)}
 						<button
 							type="button"
 							className="mb-circle-btn"
@@ -222,35 +224,37 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 					</div>
 				)}
 
-				<div className="mb-pill-tabs" role="tablist" aria-label="产出分类">
-					<button
-						type="button"
-						role="tab"
-						aria-selected={tab === "all"}
-						className={`mb-pill-tab${tab === "all" ? " is-active" : ""}`}
-						onClick={() => setTab("all")}
-					>
-						全部 <span className="mb-tab-count">{counts.all}</span>
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={tab === "created"}
-						className={`mb-pill-tab${tab === "created" ? " is-active" : ""}`}
-						onClick={() => setTab("created")}
-					>
-						新建 <span className="mb-tab-count">{counts.created}</span>
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={tab === "patched"}
-						className={`mb-pill-tab${tab === "patched" ? " is-active" : ""}`}
-						onClick={() => setTab("patched")}
-					>
-						已修订 <span className="mb-tab-count">{counts.patched}</span>
-					</button>
-				</div>
+				{showCategoryTabs && (
+					<div className="mb-pill-tabs" role="tablist" aria-label="产出分类">
+						<button
+							type="button"
+							role="tab"
+							aria-selected={tab === "all"}
+							className={`mb-pill-tab${tab === "all" ? " is-active" : ""}`}
+							onClick={() => setTab("all")}
+						>
+							全部 <span className="mb-tab-count">{counts.all}</span>
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={tab === "created"}
+							className={`mb-pill-tab${tab === "created" ? " is-active" : ""}`}
+							onClick={() => setTab("created")}
+						>
+							新建 <span className="mb-tab-count">{counts.created}</span>
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={tab === "patched"}
+							className={`mb-pill-tab${tab === "patched" ? " is-active" : ""}`}
+							onClick={() => setTab("patched")}
+						>
+							已修订 <span className="mb-tab-count">{counts.patched}</span>
+						</button>
+					</div>
+				)}
 
 				{!configured ? (
 					<div className="mb-empty-card">
@@ -268,6 +272,18 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 								? "还没有已确认落盘的文件。在对话中让 Mini Buddy 整理文档并允许写入后，会出现在这里。"
 								: "没有匹配当前筛选条件的产出文件。"}
 						</p>
+						{items.length > 0 && (query || tab !== "all") && (
+							<button
+								type="button"
+								className="mb-btn is-sm"
+								onClick={() => {
+									setQuery("");
+									setTab("all");
+								}}
+							>
+								清空筛选
+							</button>
+						)}
 					</div>
 				) : (
 					<ul className="mb-library-list">

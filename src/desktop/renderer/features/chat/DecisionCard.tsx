@@ -4,6 +4,7 @@ import {
 	CheckCircle2,
 	ChevronDown,
 	ChevronRight,
+	Clock,
 	FileText,
 	HelpCircle,
 	ShieldAlert,
@@ -12,7 +13,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DecisionCardView, SettledDecisionChatItem } from "../../../shared/contracts.ts";
-import { basenameOf, formatActionTitle } from "../../lib/format.ts";
+import { basenameOf, dirnameOf, formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
 
 interface DecisionCardProps {
@@ -26,9 +27,10 @@ interface DecisionCardProps {
 		approved: boolean,
 		note?: string,
 	) => Promise<{ ok: boolean; error?: string }>;
+	onOpenWorker?: (workerSessionId: string) => void;
 }
 
-export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide }: DecisionCardProps) {
+export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide, onOpenWorker }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [showFullPreview, setShowFullPreview] = useState(false);
@@ -116,8 +118,22 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 	const actionLabel = formatActionTitle(card.toolName);
 	const ActionIcon = isShell ? Terminal : ShieldAlert;
 	const previewLines = card.previewText ? card.previewText.split("\n") : [];
-	const longPreview = previewLines.length > 8;
-	const shownPreview = longPreview && !showFullPreview ? previewLines.slice(0, 8).join("\n") : card.previewText;
+	const longPreview = previewLines.length > 14;
+	const shownPreview = longPreview && !showFullPreview ? previewLines.slice(0, 14).join("\n") : card.previewText;
+	const targetDir = card.targetPath ? dirnameOf(card.targetPath) : "";
+	const targetName = card.targetPath ? basenameOf(card.targetPath) : "";
+	const parentSegment = targetDir ? basenameOf(targetDir) : "";
+	const grandParentSegment = targetDir && dirnameOf(targetDir) ? basenameOf(dirnameOf(targetDir)) : "";
+	const shortDirLabel = grandParentSegment && parentSegment ? `${grandParentSegment}/${parentSegment}` : targetDir;
+	const consequenceText = card.blocked
+		? card.toolName === "file_patch"
+			? `未写入 ${targetName || "目标文件"}，原件未被本次改动覆盖。请先拒绝后重新读取再修改。`
+			: "目标校验未通过，未执行写入或命令。请先拒绝后核对路径与权限。"
+		: isShell
+			? "仅允许本次执行此命令；命令以当前系统用户权限运行。"
+			: card.toolName === "file_patch"
+				? "仅允许本次修改上方目标文件；修改前请核对变更内容。"
+				: "仅允许本次新建上方目标文件；确认前不会落盘。";
 
 	const handleDecision = async (approved: boolean) => {
 		if (busy) return;
@@ -147,17 +163,41 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 				<div className="mb-approval-heading">
 					<ActionIcon size={15} className={card.blocked ? "mb-tone-danger" : "mb-tone-warn"} />
 					<span className="mb-approval-action">{actionLabel}</span>
-					{card.workerTitle && <span className="mb-approval-origin">{card.workerTitle}</span>}
+					{card.workerTitle &&
+						(card.ownerKind === "worker" && onOpenWorker ? (
+							<button
+								type="button"
+								className="mb-approval-origin is-link"
+								title="查看该任务详情与步骤"
+								onClick={() => onOpenWorker(card.sessionId)}
+							>
+								{card.workerTitle}
+							</button>
+						) : (
+							<span className="mb-approval-origin">{card.workerTitle}</span>
+						))}
 				</div>
 				{card.blocked && <span className="mb-badge is-danger">已冲突</span>}
 			</div>
 			<div className="mb-approval-body">
 				{card.targetPath && (
-					<div className="mb-approval-target" title={card.targetPath}>
-						<FileText size={13.5} className="mb-tone-muted mb-shrink-0" />
-						<span className="mb-approval-path">{card.targetPath}</span>
+					<div className="mb-approval-target-block">
+						<div className="mb-approval-target" title={card.targetPath}>
+							<FileText size={14} className="mb-tone-muted mb-shrink-0" />
+							<div className="mb-approval-target-text">
+								<span className="mb-approval-filename">{targetName || card.targetPath}</span>
+								{shortDirLabel && <span className="mb-approval-dir">{shortDirLabel}</span>}
+							</div>
+						</div>
+						{card.targetPath.length > 36 && (
+							<details className="mb-approval-fullpath">
+								<summary>完整路径</summary>
+								<code>{card.targetPath}</code>
+							</details>
+						)}
 					</div>
 				)}
+				<div className="mb-approval-consequence">{consequenceText}</div>
 				{card.warning && (
 					<div className={`mb-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
 						<AlertTriangle size={14} className="mb-shrink-0" />
@@ -172,7 +212,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 						{longPreview && (
 							<button type="button" className="mb-preview-expand" onClick={() => setShowFullPreview((v) => !v)}>
 								{showFullPreview ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-								<span>{showFullPreview ? "收起内容" : `展开其余 ${previewLines.length - 8} 行`}</span>
+								<span>{showFullPreview ? "收起内容" : `展开其余 ${previewLines.length - 14} 行`}</span>
 							</button>
 						)}
 					</div>
@@ -212,7 +252,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
 						onClick={() => void handleDecision(true)}
 					>
-						允许本次
+						{busy ? "正在提交…" : "允许本次"}
 					</button>
 				</div>
 			</div>
@@ -222,7 +262,7 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 
 const SETTLED_LABEL: Record<string, string> = {
 	approved: "已允许",
-	denied: "已拒绝",
+	denied: "未写入 · 已拒绝",
 	answered: "已回答",
 	revoked: "已撤销",
 	expired: "已过期",
@@ -231,26 +271,39 @@ const SETTLED_LABEL: Record<string, string> = {
 
 export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) {
 	const failedOutcome = item.status === "approved" && item.outcome === "failed";
+	const pendingExec = item.status === "approved" && item.outcome === "pending_exec";
 	const deniedOutcome = item.status === "denied" || item.status === "revoked";
-	const ok = (item.status === "approved" && !failedOutcome) || item.status === "answered";
-	const compactSuccess = ok && !failedOutcome && !deniedOutcome && item.decisionKind === "approval";
-	const Icon = ok ? CheckCircle2 : XCircle;
-	const label =
-		item.status === "approved"
-			? item.outcome === "succeeded"
-				? "已允许 · 已执行"
-				: item.outcome === "failed"
-					? "已允许 · 未执行成功"
-					: item.outcome === "pending_exec"
-						? "已允许 · 执行中"
-						: "已允许"
-			: (SETTLED_LABEL[item.status] ?? item.status);
+	const ok = (item.status === "approved" && !failedOutcome && !pendingExec) || item.status === "answered";
+	const compactSuccess = ok && !failedOutcome && !deniedOutcome && !pendingExec && item.decisionKind === "approval";
 	const fullWhat =
 		item.decisionKind === "question"
 			? item.responseText || "已完成问答"
 			: `${formatActionTitle(item.toolName)}${item.targetPath ? ` · ${item.targetPath}` : ""}`;
 	const shortTarget = item.targetPath ? basenameOf(item.targetPath) : "";
 	const compactWhat = `${formatActionTitle(item.toolName)}${shortTarget ? ` ${shortTarget}` : ""}`;
+
+	// Neutral in-place state BEFORE real disk receipt arrives: NO green check, NO preview/edit, NO duplicate submit!
+	if (pendingExec) {
+		return (
+			<div className="mb-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">
+				<Clock size={13.5} className="mb-tone-muted mb-shrink-0" />
+				<span className="mb-settled-badge">正在保存…</span>
+				<span className="mb-settled-text" title={fullWhat}>
+					{shortTarget || fullWhat}
+				</span>
+			</div>
+		);
+	}
+
+	const Icon = ok ? CheckCircle2 : XCircle;
+	const label =
+		item.status === "approved"
+			? item.outcome === "succeeded"
+				? "已写入"
+				: item.outcome === "failed"
+					? "写入未成功"
+					: "已允许"
+			: (SETTLED_LABEL[item.status] ?? item.status);
 
 	if (compactSuccess) {
 		return (
@@ -268,7 +321,7 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 
 	return (
 		<div
-			className={`mb-settled-row${failedOutcome ? " is-failed" : ""}`}
+			className={`mb-settled-row${failedOutcome ? " is-failed" : deniedOutcome ? " is-denied" : ""}`}
 			data-testid={`settled-decision-${item.askId}`}
 		>
 			<Icon size={13.5} className={failedOutcome ? "mb-tone-danger" : ok ? "mb-tone-accent" : "mb-tone-muted"} />

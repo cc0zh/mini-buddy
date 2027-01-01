@@ -10,14 +10,18 @@ import {
 	X,
 	XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import type { ArtifactRef, WorkerDetailView } from "../../../shared/contracts.ts";
 import { formatFileSize, resolveToolLabel, WORKER_STATUS_LABEL } from "../../lib/format.ts";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
+import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 interface TaskDrawerProps {
 	detail: WorkerDetailView;
+	followText: string;
+	onFollowTextChange: (value: string) => void;
+	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onStopRun: (sessionId: string, runId: string) => Promise<void>;
 	onJumpToDecision: (sessionId: string, askId: string) => void;
@@ -28,6 +32,9 @@ interface TaskDrawerProps {
 
 export function TaskDrawer({
 	detail,
+	followText,
+	onFollowTextChange,
+	fallbackFocusRef,
 	onClose,
 	onStopRun,
 	onJumpToDecision,
@@ -37,8 +44,15 @@ export function TaskDrawer({
 }: TaskDrawerProps) {
 	const [showSteps, setShowSteps] = useState(false);
 	const [showTech, setShowTech] = useState(false);
-	const [followText, setFollowText] = useState("");
 	const [sending, setSending] = useState(false);
+	const drawerRef = useRef<HTMLElement>(null);
+	useOverlayFocus({
+		active: true,
+		containerRef: drawerRef,
+		onClose,
+		trapFocus: false,
+		fallbackFocusRef,
+	});
 
 	const activeRun = detail.runs.find((r) => r.runId === detail.activeRunId);
 	const isWaiting = detail.status === "awaiting_approval" || detail.status === "awaiting_input";
@@ -51,14 +65,14 @@ export function TaskDrawer({
 		try {
 			const mode = canSteer ? "steer" : "next_run";
 			const ok = await onFollowUp(detail.sessionId, trimmed, mode, canSteer ? activeRun?.runId : undefined);
-			if (ok) setFollowText("");
+			if (ok) onFollowTextChange("");
 		} finally {
 			setSending(false);
 		}
 	};
 
 	return (
-		<aside className="mb-task-drawer" aria-label="任务详情" data-testid="task-drawer">
+		<aside ref={drawerRef} tabIndex={-1} className="mb-task-drawer" aria-label="任务详情" data-testid="task-drawer">
 			<div className="mb-drawer-head">
 				<div className="mb-drawer-head-text">
 					<div className="mb-drawer-title" title={detail.title}>
@@ -246,7 +260,7 @@ export function TaskDrawer({
 						placeholder={canSteer ? "补充要求或修正方向…" : "例如：把重点行动项再精简为 3 条"}
 						value={followText}
 						disabled={sending}
-						onChange={(e) => setFollowText(e.target.value)}
+						onChange={(e) => onFollowTextChange(e.target.value)}
 						onKeyDown={(e) => {
 							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 								e.preventDefault();

@@ -1,5 +1,4 @@
 import { CalendarClock, LayoutGrid, MessageCircle, Settings } from "lucide-react";
-import { useState } from "react";
 import { BrandMark } from "../../ui/BrandMark.tsx";
 
 export type AppRoute = "chat" | "schedules" | "library" | "settings";
@@ -12,22 +11,20 @@ interface NavRailProps {
 }
 
 export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }: NavRailProps) {
-	const [pulsing, setPulsing] = useState(false);
-
-	const handleBrandClick = () => {
-		onNavigate("chat");
-		setPulsing(false);
-		window.requestAnimationFrame(() => setPulsing(true));
-		window.setTimeout(() => setPulsing(false), 480);
-	};
+	const chatAriaLabel =
+		totalPendingCount > 0
+			? `对话（${totalPendingCount} 项待确认）`
+			: hasRunningTask
+				? "对话（有任务进行中）"
+				: "对话";
 
 	return (
 		<aside className="mb-rail" aria-label="主导航">
 			<div className="mb-rail-top">
 				<button
 					type="button"
-					className={`mb-brand-btn${pulsing ? " is-pulsing" : ""}`}
-					onClick={handleBrandClick}
+					className="mb-brand-btn"
+					onClick={() => onNavigate("chat")}
 					title="Mini Buddy · 回到对话"
 					aria-label="Mini Buddy 回到对话"
 				>
@@ -39,12 +36,12 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						type="button"
 						data-testid="nav-chat"
 						className={`mb-rail-btn${route === "chat" ? " is-active" : ""}`}
-						aria-label="对话"
+						aria-label={chatAriaLabel}
 						aria-current={route === "chat" ? "page" : undefined}
 						title="对话（Ctrl+1）"
 						onClick={() => onNavigate("chat")}
 					>
-						<MessageCircle size={19} strokeWidth={1.75} />
+						<MessageCircle size={20} strokeWidth={1.65} />
 						{totalPendingCount > 0 ? (
 							<span className="mb-rail-dot is-warn" aria-hidden="true" />
 						) : hasRunningTask ? (
@@ -61,7 +58,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						title="日程（Ctrl+2）"
 						onClick={() => onNavigate("schedules")}
 					>
-						<CalendarClock size={18} strokeWidth={1.75} />
+						<CalendarClock size={20} strokeWidth={1.6} />
 					</button>
 
 					<button
@@ -73,7 +70,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 						title="成果库（Ctrl+3）"
 						onClick={() => onNavigate("library")}
 					>
-						<LayoutGrid size={18} strokeWidth={1.75} />
+						<LayoutGrid size={20} strokeWidth={1.6} />
 					</button>
 				</nav>
 			</div>
@@ -88,7 +85,7 @@ export function NavRail({ route, totalPendingCount, hasRunningTask, onNavigate }
 					title="设置（Ctrl+,）"
 					onClick={() => onNavigate("settings")}
 				>
-					<Settings size={18} strokeWidth={1.75} />
+					<Settings size={20} strokeWidth={1.6} />
 				</button>
 			</div>
 		</aside>

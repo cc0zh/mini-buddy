@@ -272,6 +272,33 @@ export interface UserChatItem {
 	status?: RunStatus;
 }
 
+export interface DeliveryHistoryRecord {
+	kind: "message" | "settled_decision";
+	id: string;
+	createdAt: number;
+	role?: "user" | "assistant";
+	text?: string;
+	askId?: string;
+	status?: string;
+	outcome?: "succeeded" | "failed" | "pending_exec";
+	toolName?: string;
+	targetPath?: string;
+	decisionNote?: string;
+	workerSessionId?: string;
+	runId?: string;
+}
+
+export interface DeliveryGroup {
+	workerSessionId: string;
+	workerTitle: string;
+	runId?: string;
+	status: WorkerBadgeStatus;
+	artifacts: ArtifactRef[];
+	records: DeliveryHistoryRecord[];
+	toolCount: number;
+	delivered: boolean;
+}
+
 export interface AssistantChatItem {
 	kind: "assistant";
 	id: string;
@@ -280,6 +307,7 @@ export interface AssistantChatItem {
 	createdAt: number;
 	status?: RunStatus;
 	errorSummary?: string;
+	deliveries?: DeliveryGroup[];
 }
 
 export interface NotificationChatItem {
@@ -302,7 +330,10 @@ export interface WorkerCardChatItem {
 	toolCount: number;
 	pendingCount: number;
 	createdAt: number;
+	finishedAt?: number;
 	artifacts: ArtifactRef[];
+	records?: DeliveryHistoryRecord[];
+	standaloneDelivery?: boolean;
 }
 
 export type ChatItem =

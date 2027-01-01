@@ -114,7 +114,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	appearance: {
 		group: "通用",
 		title: "外观与界面",
-		subtitle: "界面默认浅色中性灰白，暗色主题同步适配。偏好保存在本机。",
+		subtitle: "选择主题配色与界面缩放，偏好保存在本机。",
 	},
 	tray: {
 		group: "通用",
@@ -124,7 +124,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	model: {
 		group: "模型",
 		title: "模型连接",
-		subtitle: "配置本地回环或兼容网关。保存后会重新连接运行时，请留意当前进行中的任务。",
+		subtitle: "配置本地回环或兼容网关。保存后会重新加载运行时。",
 	},
 	folders: {
 		group: "权限与安全",
@@ -154,7 +154,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	about: {
 		group: "工具与技能",
 		title: "关于 Mini Buddy",
-		subtitle: "本地桌面个人 AI 秘书，核心数据与执行记录保存在本机。",
+		subtitle: "个人桌面 AI 秘书，对话与记录保存在本机。",
 	},
 };
 
@@ -460,11 +460,7 @@ export function SettingsView({
 
 			<div className="mb-settings-content">
 				<div className="mb-settings-inner">
-					<div className="mb-breadcrumb">
-						<span>{meta.group}</span>
-						<span aria-hidden="true">›</span>
-						<strong>{meta.title}</strong>
-					</div>
+					<div className="mb-breadcrumb">{meta.group}</div>
 					<h1 className="mb-settings-title">{meta.title}</h1>
 					<p className="mb-settings-subtitle">{meta.subtitle}</p>
 
@@ -622,7 +618,7 @@ export function SettingsView({
 										</div>
 									</div>
 									<span className={`mb-badge ${config.configured ? "is-accent" : "is-warn"}`}>
-										{config.configured ? "已连接" : "待配置"}
+										{config.configured ? "已配置" : "待配置"}
 									</span>
 								</div>
 
@@ -818,9 +814,6 @@ export function SettingsView({
 										>
 											<Globe size={14} className="mb-tone-accent" />
 											<span>启用公开联网检索与读取</span>
-											<span className={`mb-badge ${webEnabled ? "is-accent" : "is-neutral"}`}>
-												{webEnabled ? "已开启" : "已关闭"}
-											</span>
 										</div>
 										<div className="mb-setting-desc">
 											默认关闭。
@@ -880,7 +873,7 @@ export function SettingsView({
 											<span
 												className={`mb-badge ${(caps?.shellEnabled ?? config.shellEnabled) ? "is-accent" : "is-neutral"}`}
 											>
-												{(caps?.shellEnabled ?? config.shellEnabled) ? "已启用（逐次审批）" : "已关闭"}
+												{(caps?.shellEnabled ?? config.shellEnabled) ? "需逐次审批" : "未启用"}
 											</span>
 										</div>
 										<div className="mb-setting-desc">
@@ -913,11 +906,6 @@ export function SettingsView({
 											style={{ display: "flex", alignItems: "center", gap: 6 }}
 										>
 											<span>允许运行隔离脚本（QuickJS）</span>
-											<span
-												className={`mb-badge ${(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled) ? "is-accent" : "is-neutral"}`}
-											>
-												{(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled) ? "已启用" : "已关闭"}
-											</span>
 										</div>
 										<div className="mb-setting-desc">
 											在独立沙箱解释器中运行只读数据聚合脚本，无直接文件系统或网络访问权限。

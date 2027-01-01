@@ -457,10 +457,9 @@ try {
 	await page.getByTestId("settings-nav-web").click();
 	await page.getByTestId("web-settings-section").waitFor({ state: "visible", timeout: 8000 });
 
-	// Verify initial Web pill shows 已关闭 and new EnsoCode/Exa fallback disclosure is visible
+	// Verify initial Web switch is OFF and new EnsoCode/Exa fallback disclosure is visible
 	const webSec1 = page.getByTestId("web-settings-section");
-	const webInitialPill = await webSec1.locator(".mb-badge").first().textContent();
-	assert.equal(webInitialPill?.trim(), "已关闭", `Expected Web status pill 已关闭, got: ${webInitialPill}`);
+	assert.equal(await page.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "false");
 	const webBodyText = await webSec1.textContent();
 	assert.ok(webBodyText?.includes("Exa MCP"), `Expected Exa MCP fallback disclosure in WebSettingsSection, got: ${webBodyText}`);
 	assert.ok(webBodyText?.includes("默认关闭"), "Expected 默认关闭 retained in WebSettingsSection description");
@@ -468,7 +467,7 @@ try {
 	// Enable Web + domain whitelist
 	await page.locator("#mb-web-domains").fill("example.com");
 	await page.getByTestId("toggle-web-btn").locator("button").click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .mb-badge')?.textContent?.trim() === "已开启");
+	await page.waitForFunction(() => document.querySelector('[data-testid="toggle-web-btn"] button')?.getAttribute("aria-checked") === "true");
 
 	// Enable Shell + run_code
 	await page.getByTestId("settings-nav-execution").click();
@@ -477,9 +476,9 @@ try {
 	const shellCardText = await page.getByTestId("cap-shell-card").textContent();
 	assert.ok(shellCardText?.includes("并非文件沙箱"), "Missing non-sandbox warning in Shell card");
 	await page.getByTestId("toggle-shell-btn").locator("button").click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="cap-shell-card"]')?.textContent?.includes("已启用（逐次审批）"));
+	await page.waitForFunction(() => document.querySelector('[data-testid="cap-shell-card"]')?.textContent?.includes("需逐次审批"));
 	await page.getByTestId("toggle-run-code-btn").locator("button").click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="cap-run-code-card"]')?.textContent?.includes("已启用"));
+	await page.waitForFunction(() => document.querySelector('[data-testid="toggle-run-code-btn"] button')?.getAttribute("aria-checked") === "true");
 
 	await page.screenshot({ path: path.join(SHOT_DIR, "02-settings-capabilities.png") });
 	await page.getByTestId("nav-chat").click();
@@ -509,7 +508,7 @@ try {
 	await page2.getByTestId("settings-nav-web").click();
 	const webSecReloaded = page2.getByTestId("web-settings-section");
 	await webSecReloaded.waitFor({ state: "visible", timeout: 8000 });
-	assert.equal((await webSecReloaded.locator(".mb-badge").first().textContent())?.trim(), "已开启", "Reopened modal DOM should show Web 已开启");
+	assert.equal(await page2.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "true", "Reopened modal DOM should show Web ON");
 	assert.equal(await page2.locator("#mb-web-domains").inputValue(), "example.com", "Reopened modal DOM should retain example.com");
 	await page2.getByTestId("nav-chat").click();
 
@@ -641,7 +640,7 @@ try {
 	const webSecDisable = page2.getByTestId("web-settings-section");
 	await webSecDisable.waitFor({ state: "visible", timeout: 8000 });
 	await page2.getByTestId("toggle-web-btn").locator("button").click();
-	await page2.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .mb-badge')?.textContent?.trim() === "已关闭");
+	await page2.waitForFunction(() => document.querySelector('[data-testid="toggle-web-btn"] button')?.getAttribute("aria-checked") === "false");
 	await page2.screenshot({ path: path.join(SHOT_DIR, "06-web-disabled-after-toggle.png") });
 	await app.close();
 
@@ -662,7 +661,7 @@ try {
 	await page3.getByTestId("settings-nav-web").click();
 	const webSecFinal = page3.getByTestId("web-settings-section");
 	await webSecFinal.waitFor({ state: "visible", timeout: 8000 });
-	assert.equal((await webSecFinal.locator(".mb-badge").first().textContent())?.trim(), "已关闭", "Reopened modal DOM must show 已关闭");
+	assert.equal(await page3.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "false", "Reopened modal DOM must show Web OFF");
 	await page3.screenshot({ path: path.join(SHOT_DIR, "07-web-disabled-after-reopen.png") });
 
 	assert.equal(stats.mockProtocolErrors.length, 0, `Mock protocol errors: ${stats.mockProtocolErrors.join("; ")}`);

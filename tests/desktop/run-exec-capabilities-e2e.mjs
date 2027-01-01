@@ -31,23 +31,23 @@ try {
 
 	// Default state: both OFF, explicit non-sandbox warning visible.
 	const shellTextInitial = await shellCard.textContent();
-	assert.ok(shellTextInitial?.includes("已关闭"), `Expected shell disabled by default, got: ${shellTextInitial}`);
+	assert.equal(await page.getByTestId("toggle-shell-btn").locator("button").getAttribute("aria-checked"), "false");
+	assert.ok(shellTextInitial?.includes("未启用"), `Expected shell disabled by default, got: ${shellTextInitial}`);
 	assert.ok(shellTextInitial?.includes("并非文件沙箱"), `Expected non-sandbox warning, got: ${shellTextInitial}`);
-	const rcTextInitial = await runCodeCard.textContent();
-	assert.ok(rcTextInitial?.includes("已关闭"), `Expected run_code disabled by default, got: ${rcTextInitial}`);
+	assert.equal(await page.getByTestId("toggle-run-code-btn").locator("button").getAttribute("aria-checked"), "false");
 
 	// Toggle shell ON -> verify UI updates & persists to config.
 	await page.getByTestId("toggle-shell-btn").locator("button").click();
 	await page.waitForFunction(() => {
 		const el = document.querySelector('[data-testid="cap-shell-card"]');
-		return Boolean(el?.textContent?.includes("已启用（逐次审批）"));
+		return el?.querySelector('[data-testid="toggle-shell-btn"] button')?.getAttribute("aria-checked") === "true" &&
+			Boolean(el?.textContent?.includes("需逐次审批"));
 	});
 
 	// Toggle run_code ON -> verify UI updates & persists to config.
 	await page.getByTestId("toggle-run-code-btn").locator("button").click();
 	await page.waitForFunction(() => {
-		const el = document.querySelector('[data-testid="cap-run-code-card"]');
-		return Boolean(el?.textContent?.includes("已启用"));
+		return document.querySelector('[data-testid="toggle-run-code-btn"] button')?.getAttribute("aria-checked") === "true";
 	});
 
 	const cfgPath = path.join(userDataDir, "desktop-config.json");
@@ -63,13 +63,11 @@ try {
 	// Toggle both back OFF.
 	await page.getByTestId("toggle-shell-btn").locator("button").click();
 	await page.waitForFunction(() => {
-		const el = document.querySelector('[data-testid="cap-shell-card"]');
-		return Boolean(el?.textContent?.includes("已关闭"));
+		return document.querySelector('[data-testid="toggle-shell-btn"] button')?.getAttribute("aria-checked") === "false";
 	});
 	await page.getByTestId("toggle-run-code-btn").locator("button").click();
 	await page.waitForFunction(() => {
-		const el = document.querySelector('[data-testid="cap-run-code-card"]');
-		return Boolean(el?.textContent?.includes("已关闭"));
+		return document.querySelector('[data-testid="toggle-run-code-btn"] button')?.getAttribute("aria-checked") === "false";
 	});
 
 	const cfgOff = JSON.parse(fs.readFileSync(cfgPath, "utf8"));

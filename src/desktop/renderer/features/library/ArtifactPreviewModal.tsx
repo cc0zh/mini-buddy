@@ -1,31 +1,40 @@
 import { Check, Copy, FolderOpen, Quote, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import type { ArtifactPreviewResult, ArtifactRef } from "../../../shared/contracts.ts";
 import { formatFileSize } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
+import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 interface ArtifactPreviewModalProps {
 	artifact: ArtifactRef;
+	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onReveal: (art: ArtifactRef) => void;
 	onContinueEdit: (art: ArtifactRef) => void;
 }
 
-export function ArtifactPreviewModal({ artifact, onClose, onReveal, onContinueEdit }: ArtifactPreviewModalProps) {
+export function ArtifactPreviewModal({
+	artifact,
+	fallbackFocusRef,
+	onClose,
+	onReveal,
+	onContinueEdit,
+}: ArtifactPreviewModalProps) {
 	const [tab, setTab] = useState<"content" | "diff">(artifact.diffText ? "diff" : "content");
 	const [loading, setLoading] = useState(true);
 	const [result, setResult] = useState<ArtifactPreviewResult | null>(null);
 	const [copied, setCopied] = useState(false);
+	const dialogRef = useRef<HTMLDivElement>(null);
 
-	useEffect(() => {
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") onClose();
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [onClose]);
+	useOverlayFocus({
+		active: true,
+		containerRef: dialogRef,
+		onClose,
+		trapFocus: true,
+		fallbackFocusRef,
+	});
 
 	useEffect(() => {
 		let cancelled = false;
@@ -59,6 +68,8 @@ export function ArtifactPreviewModal({ artifact, onClose, onReveal, onContinueEd
 		<div className="mb-modal-scrim">
 			<button type="button" className="mb-modal-backdrop" aria-label="关闭预览" tabIndex={-1} onClick={onClose} />
 			<div
+				ref={dialogRef}
+				tabIndex={-1}
 				className="mb-preview-modal"
 				role="dialog"
 				aria-modal="true"
@@ -156,7 +167,7 @@ export function ArtifactPreviewModal({ artifact, onClose, onReveal, onContinueEd
 						}}
 					>
 						<Quote size={14} />
-						<span>带着此文件继续修改</span>
+						<span>继续修改</span>
 					</button>
 				</div>
 			</div>

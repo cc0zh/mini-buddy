@@ -22,6 +22,32 @@ import { TitleBar } from "../features/shell/TitleBar.tsx";
 
 const UI_SCALE_STORAGE_KEY = "mb_ui_scale";
 
+interface DraftSlot {
+	text: string;
+	selectionStart: number;
+	selectionEnd: number;
+	attachments: ReferenceFileItem[];
+}
+
+const EMPTY_DRAFT_SLOT: DraftSlot = {
+	text: "",
+	selectionStart: 0,
+	selectionEnd: 0,
+	attachments: [],
+};
+
+function makeDraftSlotKey(sessionId: string, quote: ComposerQuote | null): string {
+	if (!quote) return `${sessionId}|chat:secretary|none|default`;
+	if (quote.kind === "artifact") {
+		const target = quote.workerSessionId ? `worker:${quote.workerSessionId}` : "secretary";
+		const canonical = (
+			quote.fullPath ?? `${quote.rootPath ?? quote.rootLabel ?? ""}::${quote.targetPath ?? quote.label}`
+		).toLowerCase();
+		return `${sessionId}|${target}|${canonical}|edit`;
+	}
+	return `${sessionId}|quote:message|${quote.messageId ?? quote.label}|quote`;
+}
+
 function readInitialScale(): UiScaleId {
 	try {
 		const v = window.localStorage.getItem(UI_SCALE_STORAGE_KEY);
@@ -55,10 +81,11 @@ export function App() {
 	const [uiScale, setUiScale] = useState<UiScaleId>(readInitialScale);
 	const [maximized, setMaximized] = useState(false);
 
-	// Per-session in-memory state to prevent cross-session leakage during async updates.
-	const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+	// Composite draft isolation: keyed by session + target + canonical file + mode
+	// so entering "继续修改" NEVER reroutes an ordinary draft or attachments.
+	const [draftSlots, setDraftSlots] = useState<Record<string, DraftSlot>>({});
 	const [quotesBySession, setQuotesBySession] = useState<Record<string, ComposerQuote | null>>({});
-	const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, ReferenceFileItem[]>>({});
+	const [drawerDrafts, setDrawerDrafts] = useState<Record<string, string>>({});
 	const [approvalNotesByKey, setApprovalNotesByKey] = useState<Record<string, string>>({});
 
 	const [sending, setSending] = useState(false);
@@ -72,17 +99,44 @@ export function App() {
 	const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
 	const [workerDetail, setWorkerDetail] = useState<WorkerDetailView | null>(null);
 	const [previewArtifact, setPreviewArtifact] = useState<ArtifactRef | null>(null);
+	const [locateTarget, setLocateTarget] = useState<{ sessionId: string; messageId: string; nonce: number } | null>(
+		null,
+	);
 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const stickToBottomRef = useRef(true);
 	const scrollTargetRef = useRef<((sessionId: string, askId: string) => void) | null>(null);
 	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string } | null>(null);
+	const workerDetailSeqRef = useRef(0);
+	const selectedWorkerIdRef = useRef<string | null>(null);
+	selectedWorkerIdRef.current = selectedWorkerId;
+	const restoreSelectionRef = useRef<{ start: number; end: number } | null>(null);
 	const [navNonce, setNavNonce] = useState(0);
 
 	const activeSessionId = snapshot?.activeSessionId ?? "";
+	const activeQuote = quotesBySession[activeSessionId] ?? null;
+	const activeSlotKey = makeDraftSlotKey(activeSessionId, activeQuote);
+	const activeSlot = draftSlots[activeSlotKey] ?? EMPTY_DRAFT_SLOT;
 	const theme = snapshot?.config.theme ?? "system";
 	useAppliedTheme(theme);
+
+	useEffect(() => {
+		void activeSlotKey;
+		const pending = restoreSelectionRef.current;
+		if (!pending) return;
+		restoreSelectionRef.current = null;
+		const el = composerRef.current;
+		if (!el) return;
+		window.requestAnimationFrame(() => {
+			el.focus();
+			try {
+				el.setSelectionRange(Math.min(pending.start, el.value.length), Math.min(pending.end, el.value.length));
+			} catch {
+				// ignore
+			}
+		});
+	}, [activeSlotKey]);
 
 	useEffect(() => {
 		document.documentElement.dataset.scale = uiScale;
@@ -163,11 +217,13 @@ export function App() {
 	}, [navNonce, snapshot, route]);
 
 	const refreshWorkerDetail = useCallback(async (workerId: string | null) => {
+		const seq = ++workerDetailSeqRef.current;
 		if (!workerId) {
 			setWorkerDetail(null);
 			return;
 		}
 		const detail = await window.miniBuddy.getWorkerDetail(workerId);
+		if (seq !== workerDetailSeqRef.current || selectedWorkerIdRef.current !== workerId) return;
 		setWorkerDetail(detail);
 	}, []);
 
@@ -218,9 +274,14 @@ export function App() {
 			openSettings("model");
 			return;
 		}
-		const protectedIds = Object.entries(draftsBySession)
-			.filter(([, v]) => v.trim().length > 0)
-			.map(([k]) => k);
+		const protectedIds = Array.from(
+			new Set(
+				Object.entries(draftSlots)
+					.filter(([, v]) => v.text.trim().length > 0 || v.attachments.length > 0)
+					.map(([k]) => k.split("|", 1)[0])
+					.filter(Boolean),
+			),
+		);
 		const res = await window.miniBuddy.createConversation(protectedIds);
 		if (res.ok) {
 			setRoute("chat");
@@ -231,7 +292,7 @@ export function App() {
 		} else if (res.error) {
 			setBannerError(res.error);
 		}
-	}, [snapshot?.configured, draftsBySession, openSettings]);
+	}, [snapshot?.configured, draftSlots, openSettings]);
 
 	const handleSelectConversation = useCallback(
 		async (sessionId: string) => {
@@ -282,51 +343,76 @@ export function App() {
 	}, [handleNewConversation, openSettings]);
 
 	const setDraft = useCallback(
-		(value: string) => {
+		(value: string, selStart?: number, selEnd?: number) => {
 			if (!activeSessionId) return;
-			setDraftsBySession((prev) => {
-				if (!value) {
-					if (!(activeSessionId in prev)) return prev;
-					const next = { ...prev };
-					delete next[activeSessionId];
-					return next;
+			const slotKey = activeSlotKey;
+			setDraftSlots((prev) => {
+				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
+				const nextStart = selStart ?? value.length;
+				const nextEnd = selEnd ?? value.length;
+				if (cur.text === value && cur.selectionStart === nextStart && cur.selectionEnd === nextEnd) {
+					return prev;
 				}
-				return prev[activeSessionId] === value ? prev : { ...prev, [activeSessionId]: value };
+				return {
+					...prev,
+					[slotKey]: { ...cur, text: value, selectionStart: nextStart, selectionEnd: nextEnd },
+				};
 			});
 		},
-		[activeSessionId],
+		[activeSessionId, activeSlotKey],
 	);
 
 	const setQuote = useCallback(
 		(q: ComposerQuote | null) => {
 			if (!activeSessionId) return;
+			const el = composerRef.current;
+			if (el) {
+				const prevKey = activeSlotKey;
+				const start = el.selectionStart ?? el.value.length;
+				const end = el.selectionEnd ?? el.value.length;
+				setDraftSlots((prev) => {
+					const cur = prev[prevKey] ?? EMPTY_DRAFT_SLOT;
+					if (cur.selectionStart === start && cur.selectionEnd === end) return prev;
+					return { ...prev, [prevKey]: { ...cur, selectionStart: start, selectionEnd: end } };
+				});
+			}
+			const nextKey = makeDraftSlotKey(activeSessionId, q);
+			const targetSlot = draftSlots[nextKey];
+			restoreSelectionRef.current = targetSlot
+				? { start: targetSlot.selectionStart, end: targetSlot.selectionEnd }
+				: { start: 0, end: 0 };
 			setQuotesBySession((prev) => ({ ...prev, [activeSessionId]: q }));
 		},
-		[activeSessionId],
+		[activeSessionId, activeSlotKey, draftSlots],
 	);
 
 	const handleAddAttachments = useCallback(
 		(files: ReferenceFileItem[]) => {
 			if (!activeSessionId) return;
-			setAttachmentsBySession((prev) => {
-				const cur = prev[activeSessionId] ?? [];
-				const byPath = new Map(cur.map((f) => [f.fullPath, f]));
+			const slotKey = activeSlotKey;
+			setDraftSlots((prev) => {
+				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
+				const byPath = new Map(cur.attachments.map((f) => [f.fullPath, f]));
 				for (const f of files) byPath.set(f.fullPath, f);
-				return { ...prev, [activeSessionId]: [...byPath.values()] };
+				return { ...prev, [slotKey]: { ...cur, attachments: [...byPath.values()] } };
 			});
 		},
-		[activeSessionId],
+		[activeSessionId, activeSlotKey],
 	);
 
 	const handleRemoveAttachment = useCallback(
 		(fullPath: string) => {
 			if (!activeSessionId) return;
-			setAttachmentsBySession((prev) => ({
-				...prev,
-				[activeSessionId]: (prev[activeSessionId] ?? []).filter((f) => f.fullPath !== fullPath),
-			}));
+			const slotKey = activeSlotKey;
+			setDraftSlots((prev) => {
+				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
+				return {
+					...prev,
+					[slotKey]: { ...cur, attachments: cur.attachments.filter((f) => f.fullPath !== fullPath) },
+				};
+			});
 		},
-		[activeSessionId],
+		[activeSessionId, activeSlotKey],
 	);
 
 	const handleSend = async (explicitText?: string) => {
@@ -335,36 +421,44 @@ export function App() {
 			return;
 		}
 		const targetSessionId = snapshot.activeSessionId;
-		const rawDraft = draftsBySession[targetSessionId] ?? "";
+		const sendQuote = explicitText === undefined ? (quotesBySession[targetSessionId] ?? null) : null;
+		const sendSlotKey = makeDraftSlotKey(targetSessionId, sendQuote);
+		const sendSlot = draftSlots[sendSlotKey] ?? EMPTY_DRAFT_SLOT;
+		const rawDraft = sendSlot.text;
 		const baseText = (explicitText ?? rawDraft).trim();
-		const activeQuote = explicitText === undefined ? (quotesBySession[targetSessionId] ?? null) : null;
-		const activeAttachments = explicitText === undefined ? (attachmentsBySession[targetSessionId] ?? []) : [];
+		const activeAttachments = explicitText === undefined ? sendSlot.attachments : [];
 		if (!baseText && activeAttachments.length === 0) return;
 		if (sending) return;
 
 		setSending(true);
 		setBannerError(undefined);
 		try {
-			// If quoting an artifact directly owned by a worker in this conversation, route cleanly as follow-up!
-			if (activeQuote?.kind === "artifact" && activeQuote.workerSessionId) {
-				const isSameConvWorker = snapshot.workers.some((w) => w.sessionId === activeQuote.workerSessionId);
+			if (sendQuote?.kind === "artifact" && sendQuote.workerSessionId) {
+				const isSameConvWorker = snapshot.workers.some((w) => w.sessionId === sendQuote.workerSessionId);
 				if (isSameConvWorker) {
 					const targetLabel =
-						activeQuote.fullPath ??
-						(activeQuote.rootLabel
-							? `${activeQuote.rootLabel}/${activeQuote.targetPath ?? activeQuote.label}`
-							: (activeQuote.targetPath ?? activeQuote.label));
-					const composed = `请继续修改文件「${targetLabel}」：\n${baseText}`;
-					const res = await window.miniBuddy.sendWorkerFollowUp(activeQuote.workerSessionId, composed, "next_run");
+						sendQuote.fullPath ??
+						(sendQuote.rootLabel
+							? `${sendQuote.rootLabel}/${sendQuote.targetPath ?? sendQuote.label}`
+							: (sendQuote.targetPath ?? sendQuote.label));
+					const attachmentNote =
+						activeAttachments.length > 0
+							? `\n\n参考文件（已授权目录）：\n${activeAttachments.map((f) => `- ${f.rootLabel}/${f.displayPath}`).join("\n")}`
+							: "";
+					const composed = `请继续修改文件「${targetLabel}」：\n${baseText}${attachmentNote}`;
+					const res = await window.miniBuddy.sendWorkerFollowUp(sendQuote.workerSessionId, composed, "next_run");
 					if (res.ok) {
-						setDraftsBySession((prev) => {
-							if ((prev[targetSessionId] ?? "") !== rawDraft) return prev;
+						setDraftSlots((prev) => {
+							const cur = prev[sendSlotKey];
+							if (!cur || cur.text !== rawDraft) return prev;
 							const next = { ...prev };
-							delete next[targetSessionId];
+							delete next[sendSlotKey];
 							return next;
 						});
-						setQuotesBySession((prev) => ({ ...prev, [targetSessionId]: null }));
-						setAttachmentsBySession((prev) => ({ ...prev, [targetSessionId]: [] }));
+						setQuotesBySession((prev) => {
+							const curKey = makeDraftSlotKey(targetSessionId, prev[targetSessionId] ?? null);
+							return curKey === sendSlotKey ? { ...prev, [targetSessionId]: null } : prev;
+						});
 						return;
 					}
 					setBannerError(res.error ?? "定向续改失败。");
@@ -373,8 +467,8 @@ export function App() {
 			}
 
 			const parts: string[] = [];
-			if (activeQuote) {
-				parts.push(`> 引用（${activeQuote.label}）：${activeQuote.snippet}`);
+			if (sendQuote) {
+				parts.push(`> 引用（${sendQuote.label}）：${sendQuote.snippet}`);
 			}
 			if (activeAttachments.length > 0) {
 				parts.push(
@@ -387,14 +481,17 @@ export function App() {
 			const res = await window.miniBuddy.sendMessage(payload, targetSessionId);
 			if (res.ok) {
 				if (explicitText === undefined) {
-					setDraftsBySession((prev) => {
-						if ((prev[targetSessionId] ?? "") !== rawDraft) return prev;
+					setDraftSlots((prev) => {
+						const cur = prev[sendSlotKey];
+						if (!cur || cur.text !== rawDraft) return prev;
 						const next = { ...prev };
-						delete next[targetSessionId];
+						delete next[sendSlotKey];
 						return next;
 					});
-					setQuotesBySession((prev) => ({ ...prev, [targetSessionId]: null }));
-					setAttachmentsBySession((prev) => ({ ...prev, [targetSessionId]: [] }));
+					setQuotesBySession((prev) => {
+						const curKey = makeDraftSlotKey(targetSessionId, prev[targetSessionId] ?? null);
+						return curKey === sendSlotKey ? { ...prev, [targetSessionId]: null } : prev;
+					});
 				}
 				stickToBottomRef.current = true;
 			} else {
@@ -424,23 +521,38 @@ export function App() {
 			}
 			const targetSid = art.ownerSessionId ?? snapshot?.activeSessionId;
 			if (targetSid) {
+				const nextQuote: ComposerQuote = {
+					kind: "artifact",
+					label: art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
+					snippet: `目标文件：${art.path}`,
+					workerSessionId: art.workerSessionId,
+					targetPath: art.path,
+					rootLabel: art.rootLabel,
+					rootPath: art.rootPath,
+					fullPath: art.fullPath,
+				};
+				const targetSlot = draftSlots[makeDraftSlotKey(targetSid, nextQuote)];
+				restoreSelectionRef.current = targetSlot
+					? { start: targetSlot.selectionStart, end: targetSlot.selectionEnd }
+					: { start: 0, end: 0 };
 				setQuotesBySession((prev) => ({
 					...prev,
-					[targetSid]: {
-						kind: "artifact",
-						label:
-							art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
-						snippet: `目标文件：${art.path}`,
-						workerSessionId: art.workerSessionId,
-						targetPath: art.path,
-						rootLabel: art.rootLabel,
-						rootPath: art.rootPath,
-						fullPath: art.fullPath,
-					},
+					[targetSid]: nextQuote,
 				}));
 			}
 			setRoute("chat");
 			window.requestAnimationFrame(() => composerRef.current?.focus());
+		},
+		[snapshot?.activeSessionId, draftSlots],
+	);
+
+	const handleLocateMessage = useCallback(
+		async (targetSid: string, messageId: string) => {
+			if (targetSid !== snapshot?.activeSessionId) {
+				await window.miniBuddy.selectConversation(targetSid);
+			}
+			setRoute("chat");
+			setLocateTarget({ sessionId: targetSid, messageId, nonce: Date.now() });
 		},
 		[snapshot?.activeSessionId],
 	);
@@ -519,14 +631,15 @@ export function App() {
 							<ChatView
 								snapshot={snapshot}
 								streaming={streaming}
-								draft={draftsBySession[activeSessionId] ?? ""}
+								draft={activeSlot.text}
 								onDraftChange={setDraft}
-								quote={quotesBySession[activeSessionId] ?? null}
+								quote={activeQuote}
 								onSetQuote={setQuote}
-								attachments={attachmentsBySession[activeSessionId] ?? []}
+								attachments={activeSlot.attachments}
 								onAddAttachments={handleAddAttachments}
 								onRemoveAttachment={handleRemoveAttachment}
 								approvalNotes={approvalNotesByKey}
+								locateTarget={locateTarget}
 								onApprovalNoteChange={(k, v) => setApprovalNotesByKey((prev) => ({ ...prev, [k]: v }))}
 								sending={sending}
 								recoveryBusy={recoveryBusy}
@@ -561,11 +674,22 @@ export function App() {
 								}}
 								onAnswer={async (sid, askId, text) => {
 									setBannerError(undefined);
+									const activeInside =
+										document.activeElement instanceof HTMLElement &&
+										Boolean(document.activeElement.closest(`[data-ask-id="${askId}"]`));
 									const res = await window.miniBuddy.answerQuestion(sid, askId, text);
 									if (!res.ok) setBannerError(res.error ?? "提交回答失败。");
+									else if (activeInside) {
+										window.requestAnimationFrame(() => {
+											if (document.activeElement === document.body) composerRef.current?.focus();
+										});
+									}
 								}}
 								onDecide={async (sid, askId, approved, note) => {
 									setBannerError(undefined);
+									const activeInside =
+										document.activeElement instanceof HTMLElement &&
+										Boolean(document.activeElement.closest(`[data-ask-id="${askId}"]`));
 									const res = await window.miniBuddy.decideApproval(sid, askId, approved, note);
 									if (res.ok) {
 										const key = `${snapshot.activeSessionId}:${sid}:${askId}`;
@@ -575,6 +699,11 @@ export function App() {
 											delete next[key];
 											return next;
 										});
+										if (activeInside) {
+											window.requestAnimationFrame(() => {
+												if (document.activeElement === document.body) composerRef.current?.focus();
+											});
+										}
 										return { ok: true };
 									} else {
 										setBannerError(res.error ?? "审批提交失败。");
@@ -582,6 +711,10 @@ export function App() {
 									}
 								}}
 								onOpenWorker={(wid) => setSelectedWorkerId(wid)}
+								onStopWorker={async (wid, rid) => {
+									const res = await window.miniBuddy.stopRun(wid, rid);
+									if (!res.ok && res.error) setBannerError(res.error);
+								}}
 								onPreviewArtifact={(art) => setPreviewArtifact(art)}
 								onRevealArtifact={(art) => void handleRevealArtifact(art)}
 								onOpenSettings={(p) => openSettings(p ?? "model")}
@@ -599,6 +732,12 @@ export function App() {
 							{selectedWorkerId && workerDetail && (
 								<TaskDrawer
 									detail={workerDetail}
+									followText={drawerDrafts[`${activeSessionId}:${selectedWorkerId}`] ?? ""}
+									onFollowTextChange={(val) => {
+										const dkey = `${activeSessionId}:${selectedWorkerId}`;
+										setDrawerDrafts((prev) => (prev[dkey] === val ? prev : { ...prev, [dkey]: val }));
+									}}
+									fallbackFocusRef={composerRef}
 									onClose={() => {
 										setSelectedWorkerId(null);
 										setWorkerDetail(null);
@@ -667,8 +806,10 @@ export function App() {
 					conversations={snapshot.conversations}
 					activeSessionId={snapshot.activeSessionId}
 					configured={snapshot.configured}
+					fallbackFocusRef={composerRef}
 					onClose={() => setSearchModal((prev) => ({ ...prev, open: false }))}
 					onSelectConversation={(sid) => void handleSelectConversation(sid)}
+					onLocateMessage={(sid, mid) => void handleLocateMessage(sid, mid)}
 					onNewConversation={() => void handleNewConversation()}
 				/>
 			)}
@@ -676,6 +817,7 @@ export function App() {
 			{previewArtifact && (
 				<ArtifactPreviewModal
 					artifact={previewArtifact}
+					fallbackFocusRef={composerRef}
 					onClose={() => setPreviewArtifact(null)}
 					onReveal={(art) => void handleRevealArtifact(art)}
 					onContinueEdit={(art) => void handleContinueFromLibrary(art)}

@@ -34,7 +34,7 @@ function resolveStatus(snapshot: DesktopSnapshot | null): {
 		const cnt = snapshot.pendingDecisionCount;
 		return {
 			tone: "waiting",
-			label: cnt > 0 ? `Mini Buddy · ${cnt} 项待处理` : "Mini Buddy · 等你确认",
+			label: cnt > 0 ? `Mini Buddy · ${cnt} 项待确认` : "Mini Buddy · 等你确认",
 		};
 	}
 	if (snapshot.secretary.status === "interrupted") {
@@ -124,9 +124,7 @@ export function TitleBar({
 						}}
 						title={hasPopoverContent ? "查看当前进行中与待处理事项" : "点击切换历史对话"}
 					>
-						<span className={`mb-glow-orb is-${status.tone}`} aria-hidden="true">
-							<span className="mb-glow-orb-core" />
-						</span>
+						<span className={`mb-status-dot is-${status.tone}`} aria-hidden="true" />
 						<span className="mb-status-label">{status.label}</span>
 					</button>
 

@@ -205,7 +205,7 @@ async function run() {
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 
 		// Also verify opening Worker A's panel before artifact exists -> lands on 任务详情 tab
-		await win.locator(".mb-worker-card-head").first().click();
+		await win.locator(".mb-approval-origin.is-link").first().click();
 		await win.waitForSelector('[data-testid="task-drawer"]');
 		assert.ok((await win.getByTestId("task-drawer").innerText()).includes("双下划线_报告助手"));
 		await win.getByRole("button", { name: "关闭任务详情" }).click();
@@ -326,14 +326,21 @@ async function run() {
 		await win.evaluate((sid) => window.miniBuddy.selectConversation(sid), sessionA);
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 5_000 });
 		await win.getByRole("button", { name: "允许本次" }).click();
-		await win.waitForFunction(() => document.body.innerText.includes("已完成"), null, { timeout: 10_000 });
-		const summaryText = await win.locator(".mb-worker-card-summary").first().innerText();
-		assert.ok(summaryText.includes(DOUBLE_US_FILE), `Double underscore corrupted in summary: ${summaryText}`);
+		await win.waitForFunction(() => document.body.innerText.includes(DOUBLE_US_FILE), null, { timeout: 10_000 }).catch(() => {});
+		await win.waitForSelector(".mb-deliverable-name", { timeout: 10_000 });
+		const secText = await win.locator(".mb-assistant-body").last().innerText();
+		assert.ok(secText.includes(DOUBLE_US_FILE), `Double underscore corrupted in secretary reply: ${secText}`);
+		// Open TaskDrawer via 查看记录 to verify Worker's full latestResultText also preserves double underscores!
+		await win.locator(".mb-record-toggle").first().click();
+		await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
+		await win.waitForSelector('[data-testid="task-drawer"] .mb-drawer-result', { timeout: 5_000 });
+		const summaryText = await win.locator('[data-testid="task-drawer"] .mb-drawer-result').innerText();
+		assert.ok(summaryText.includes(DOUBLE_US_FILE), `Double underscore corrupted in worker result: ${summaryText}`);
 		assert.ok(summaryText.includes("__init__.py"), `Double underscore in __init__.py corrupted: ${summaryText}`);
+		await win.getByRole("button", { name: "关闭任务详情" }).click();
 
 		// Click deliverable card -> opens preview modal showing content
-		await win.waitForSelector(".mb-file-card-main", { timeout: 5_000 });
-		await win.locator(".mb-file-card-main").first().click();
+		await win.locator(".mb-deliverable-name").first().click();
 		await win.waitForSelector('[data-testid="artifact-preview-modal"]', { timeout: 5_000 });
 		assert.ok((await win.getByTestId("artifact-preview-modal").innerText()).includes("2026 双下划线核对草稿"));
 		console.log("DOUBLE_UNDERSCORE_AND_DOC_TAB_OK");

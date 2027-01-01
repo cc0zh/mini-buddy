@@ -1,15 +1,18 @@
 import { MessageSquare, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationSummaryView, MessageSearchResultView } from "../../../shared/contracts.ts";
 import { formatRelativeTime } from "../../lib/format.ts";
+import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 interface SearchHistoryModalProps {
 	initialMode: "sessions" | "messages";
 	conversations: ConversationSummaryView[];
 	activeSessionId: string;
 	configured: boolean;
+	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onSelectConversation: (sessionId: string) => void;
+	onLocateMessage?: (sessionId: string, messageId: string) => void;
 	onNewConversation: () => void;
 }
 
@@ -26,8 +29,10 @@ export function SearchHistoryModal({
 	conversations,
 	activeSessionId,
 	configured,
+	fallbackFocusRef,
 	onClose,
 	onSelectConversation,
+	onLocateMessage,
 	onNewConversation,
 }: SearchHistoryModalProps) {
 	const [mode, setMode] = useState<"sessions" | "messages">(initialMode);
@@ -35,19 +40,21 @@ export function SearchHistoryModal({
 	const [results, setResults] = useState<MessageSearchResultView[]>([]);
 	const [loading, setLoading] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
+	const dialogRef = useRef<HTMLDivElement>(null);
+
+	useOverlayFocus({
+		active: true,
+		containerRef: dialogRef,
+		onClose,
+		trapFocus: true,
+		initialFocusRef: inputRef,
+		fallbackFocusRef,
+	});
 
 	useEffect(() => {
 		void mode;
 		inputRef.current?.focus();
 	}, [mode]);
-
-	useEffect(() => {
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") onClose();
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [onClose]);
 
 	useEffect(() => {
 		if (mode !== "messages") return;
@@ -85,6 +92,8 @@ export function SearchHistoryModal({
 		<div className="mb-modal-scrim">
 			<button type="button" className="mb-modal-backdrop" aria-label="关闭搜索" tabIndex={-1} onClick={onClose} />
 			<div
+				ref={dialogRef}
+				tabIndex={-1}
 				className="mb-search-modal"
 				role="dialog"
 				aria-modal="true"
@@ -196,7 +205,8 @@ export function SearchHistoryModal({
 								className="mb-search-row"
 								onClick={() => {
 									onClose();
-									onSelectConversation(hit.sessionId);
+									if (onLocateMessage) onLocateMessage(hit.sessionId, hit.id);
+									else onSelectConversation(hit.sessionId);
 								}}
 							>
 								<Search size={14} className="mb-tone-muted" />

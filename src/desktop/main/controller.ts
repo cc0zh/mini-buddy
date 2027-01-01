@@ -1054,7 +1054,7 @@ export class DesktopController {
 		if (/\.(pdf|png|jpe?g|gif|webp|docx?|xlsx?|pptx?)$/i.test(auth.target.displayPath)) {
 			return {
 				ok: false,
-				error: "暂不支持在文本预览窗直接显示二进制文档或图片，请由 Worker 使用 file_read 读取 PDF/图片内容或用本地应用打开。",
+				error: "暂不支持在预览窗直接显示此类文档或图片，可以在对话里让我帮你读取内容，或用本地应用打开。",
 			};
 		}
 		const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, MAX_PREVIEW_BYTES);

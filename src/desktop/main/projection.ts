@@ -7,6 +7,8 @@ import type {
 	ChatItem,
 	ConversationSummaryView,
 	DecisionCardView,
+	DeliveryGroup,
+	DeliveryHistoryRecord,
 	DesktopConfigView,
 	DesktopSnapshot,
 	LibraryArtifactView,
@@ -26,6 +28,62 @@ const MAX_VISIBLE_NOTIFICATIONS = 20;
 const MAX_MESSAGE_CHARS = 24_000;
 const MAX_WORKER_SUMMARY_CHARS = 240;
 const MAX_RESULT_CHARS = 16_000;
+const CHILD_SINGLE_HEADER = "[SYSTEM_EVENT · CHILD_SESSION_UPDATE · NOT_USER_INSTRUCTION]";
+const CHILD_BATCH_HEADER = "[SYSTEM_EVENT · CHILD_SESSION_BATCH_UPDATE · NOT_USER_INSTRUCTION]";
+const TERMINAL_NOTICE_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled", "run.interrupted"]);
+const INTERIM_NOTICE_EVENTS = new Set([
+	"run.queued",
+	"run.started",
+	"run.progress",
+	"run.waiting_approval",
+	"run.waiting_input",
+]);
+
+interface ParsedChildNoticeUpdate {
+	childSessionId: string;
+	childRunId: string;
+	eventType: string;
+	freshness?: string;
+}
+
+function parseStructuredChildNoticeRun(
+	run: RunRecord | undefined,
+	ownedWorkerIds: ReadonlySet<string>,
+): ParsedChildNoticeUpdate[] | null {
+	if (!run || run.inputKind !== "notice" || !run.sourceEventId) return null;
+	if (run.triggerChainId !== undefined) return null;
+	const raw = run.promptText;
+	const isBatch = raw.startsWith(`${CHILD_BATCH_HEADER}\n`);
+	const isSingle = !isBatch && raw.startsWith(`${CHILD_SINGLE_HEADER}\n`);
+	if (!isBatch && !isSingle) return null;
+	const jsonLine = raw.split("\n").find((l) => l.startsWith("{"));
+	if (!jsonLine) return null;
+	let parsed: Record<string, unknown>;
+	try {
+		parsed = JSON.parse(jsonLine) as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+	const rawItems: unknown[] = isBatch ? (Array.isArray(parsed.updates) ? parsed.updates : []) : [parsed];
+	if (rawItems.length === 0) return null;
+	const out: ParsedChildNoticeUpdate[] = [];
+	for (const entry of rawItems) {
+		if (!entry || typeof entry !== "object") return null;
+		const rec = entry as Record<string, unknown>;
+		const cid = typeof rec.childSessionId === "string" ? rec.childSessionId : "";
+		const crid = typeof rec.childRunId === "string" ? rec.childRunId : "";
+		const eventType = typeof rec.eventType === "string" ? rec.eventType : "";
+		if (!cid || !crid || !eventType) return null;
+		if (!ownedWorkerIds.has(cid)) return null;
+		out.push({
+			childSessionId: cid,
+			childRunId: crid,
+			eventType,
+			...(typeof rec.freshness === "string" ? { freshness: rec.freshness } : {}),
+		});
+	}
+	return out;
+}
 
 function extractVisibleText(message: StoredMessageRecord["message"]): string {
 	if (typeof message.content === "string") return message.content;
@@ -97,8 +155,17 @@ function extractWorkerArtifacts(
 	workerSessionId: string,
 	displayRootByPath?: ReadonlyMap<string, string>,
 ): ArtifactRef[] {
+	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath).latest;
+}
+
+function extractWorkerArtifactsByRun(
+	runtime: Runtime,
+	workerSessionId: string,
+	displayRootByPath?: ReadonlyMap<string, string>,
+): { latest: ArtifactRef[]; byRunId: Map<string, ArtifactRef[]> } {
 	const history = runtime.getHistory(workerSessionId);
 	const byPath = new Map<string, ArtifactRef>();
+	const byRunPath = new Map<string, Map<string, ArtifactRef>>();
 
 	for (const row of history) {
 		if (row.role !== "toolResult") continue;
@@ -108,6 +175,8 @@ function extractWorkerArtifacts(
 			typeof tr.details === "object" && tr.details !== null ? (tr.details as Record<string, unknown>) : undefined;
 		if (!details || details.ok !== true) continue;
 
+		let art: ArtifactRef | undefined;
+		let key = "";
 		if (tr.toolName === "file_write" && typeof details.path === "string") {
 			const relPath = details.path;
 			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
@@ -115,8 +184,8 @@ function extractWorkerArtifacts(
 			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
 			const normRoot = rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : "";
 			const displayRoot = (normRoot && displayRootByPath?.get(normRoot)) || rootLabel;
-			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
-			byPath.set(key, {
+			key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
+			art = {
 				id: `art_${workerSessionId}_${row.id}`,
 				workerSessionId,
 				label: path.basename(relPath),
@@ -130,7 +199,7 @@ function extractWorkerArtifacts(
 				...(typeof details.bytesWritten === "number" ? { bytes: details.bytesWritten } : {}),
 				...(row.runId ? { runId: row.runId } : {}),
 				updatedAt: row.createdAt,
-			});
+			};
 		} else if (tr.toolName === "file_patch" && typeof details.path === "string") {
 			const relPath = details.path;
 			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
@@ -138,8 +207,8 @@ function extractWorkerArtifacts(
 			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
 			const normRoot = rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : "";
 			const displayRoot = (normRoot && displayRootByPath?.get(normRoot)) || rootLabel;
-			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
-			byPath.set(key, {
+			key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
+			art = {
 				id: `art_${workerSessionId}_${row.id}`,
 				workerSessionId,
 				label: path.basename(relPath),
@@ -154,10 +223,25 @@ function extractWorkerArtifacts(
 				...(row.runId ? { runId: row.runId } : {}),
 				...(typeof details.diff === "string" ? { diffText: redact(runtime, details.diff, 16_000) } : {}),
 				updatedAt: row.createdAt,
-			});
+			};
+		}
+		if (art) {
+			byPath.set(key, art);
+			if (row.runId) {
+				let runMap = byRunPath.get(row.runId);
+				if (!runMap) {
+					runMap = new Map();
+					byRunPath.set(row.runId, runMap);
+				}
+				runMap.set(key, art);
+			}
 		}
 	}
-	return [...byPath.values()];
+	const byRunId = new Map<string, ArtifactRef[]>();
+	for (const [rid, map] of byRunPath) {
+		byRunId.set(rid, [...map.values()]);
+	}
+	return { latest: [...byPath.values()], byRunId };
 }
 
 function normalizeFsKey(p: string): string {
@@ -480,15 +564,38 @@ export function buildDesktopSnapshot(opts: {
 
 	const workersRaw = runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
 	const workers: WorkerSummaryView[] = [];
-	const workerCards: Array<{ item: ChatItem; sortAt: number }> = [];
 	const pendingDecisions: DecisionCardView[] = [];
-	const settledDecisions: SettledDecisionChatItem[] = [];
+	const secSettledDecisions: SettledDecisionChatItem[] = [];
+	const workerSettledEntries: Array<{
+		workerSessionId: string;
+		runId: string;
+		item: SettledDecisionChatItem;
+	}> = [];
+	interface WorkerMeta {
+		sessionId: string;
+		title: string;
+		runs: RunRecord[];
+		runById: Map<string, RunRecord>;
+		allReqs: PendingRequestRecord[];
+		pending: PendingRequestRecord[];
+		pendingByRunId: Map<string, PendingRequestRecord[]>;
+		reqsByRunId: Map<string, PendingRequestRecord[]>;
+		toolExecs: ReturnType<Runtime["getToolExecutions"]>;
+		toolCountByRunId: Map<string, number>;
+		artifactsByRunId: Map<string, ArtifactRef[]>;
+		status: WorkerBadgeStatus;
+		hasPending: boolean;
+		createdAt: number;
+		isScheduledOnly: boolean;
+		hasFailure: boolean;
+	}
+	const workerMetaById = new Map<string, WorkerMeta>();
 
 	for (const p of secPending) {
 		pendingDecisions.push(buildDecisionCard(runtime, p, "secretary"));
 	}
 	for (const p of secResolved) {
-		settledDecisions.push(buildSettledItem(runtime, p, "secretary"));
+		secSettledDecisions.push(buildSettledItem(runtime, p, "secretary"));
 	}
 
 	for (const w of workersRaw) {
@@ -503,9 +610,29 @@ export function buildDesktopSnapshot(opts: {
 		if (isScheduledOnly && !hasFailure) continue;
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
-		const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
+		const { latest: artifacts, byRunId: artifactsByRunId } = extractWorkerArtifactsByRun(
+			runtime,
+			w.id,
+			displayRootByPath,
+		);
 		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allRoots);
 		const toolExecs = runtime.getToolExecutions(w.id);
+		const toolCountByRunId = new Map<string, number>();
+		for (const tx of toolExecs) {
+			toolCountByRunId.set(tx.runId, (toolCountByRunId.get(tx.runId) ?? 0) + 1);
+		}
+		const pendingByRunId = new Map<string, PendingRequestRecord[]>();
+		for (const p of pending) {
+			const list = pendingByRunId.get(p.runId) ?? [];
+			list.push(p);
+			pendingByRunId.set(p.runId, list);
+		}
+		const reqsByRunId = new Map<string, PendingRequestRecord[]>();
+		for (const r of allReqs) {
+			const list = reqsByRunId.get(r.runId) ?? [];
+			list.push(r);
+			reqsByRunId.set(r.runId, list);
+		}
 		const summaryText = latest?.resultText
 			? redact(runtime, latest.resultText, MAX_WORKER_SUMMARY_CHARS)
 			: latest?.errorSummary
@@ -513,6 +640,25 @@ export function buildDesktopSnapshot(opts: {
 				: undefined;
 		const firstPending = pending[0];
 		const updatedAt = Math.max(w.updatedAt, latest?.updatedAt ?? 0, firstPending?.createdAt ?? 0);
+
+		workerMetaById.set(w.id, {
+			sessionId: w.id,
+			title: safeTitle,
+			runs,
+			runById: new Map(runs.map((r) => [r.id, r])),
+			allReqs,
+			pending,
+			pendingByRunId,
+			reqsByRunId,
+			toolExecs,
+			toolCountByRunId,
+			artifactsByRunId,
+			status,
+			hasPending: pending.length > 0,
+			createdAt: w.createdAt,
+			isScheduledOnly,
+			hasFailure,
+		});
 
 		workers.push({
 			sessionId: w.id,
@@ -533,25 +679,12 @@ export function buildDesktopSnapshot(opts: {
 			pendingDecisions.push(buildDecisionCard(runtime, p, "worker", safeTitle));
 		}
 		for (const p of resolved) {
-			settledDecisions.push(buildSettledItem(runtime, p, "worker", safeTitle));
-		}
-
-		workerCards.push({
-			sortAt: w.createdAt,
-			item: {
-				kind: "worker_card",
-				id: `wrkcard_${w.id}`,
+			workerSettledEntries.push({
 				workerSessionId: w.id,
-				title: safeTitle,
-				status,
-				...(latest ? { runId: latest.id } : {}),
-				...(summaryText ? { summary: summaryText } : {}),
-				toolCount: toolExecs.length,
-				pendingCount: pending.length,
-				createdAt: w.createdAt,
-				artifacts,
-			},
-		});
+				runId: p.runId,
+				item: buildSettledItem(runtime, p, "worker", safeTitle),
+			});
+		}
 	}
 
 	workers.sort((a, b) => {
@@ -563,6 +696,43 @@ export function buildDesktopSnapshot(opts: {
 
 	const timeline: Array<{ item: ChatItem; sortAt: number; seq: number }> = [];
 	const visibleWorkerIds = new Set(workers.map((w) => w.sessionId));
+	const isRunPending = (wid: string, rid: string): boolean => {
+		const meta = workerMetaById.get(wid);
+		if (!meta) return false;
+		return (meta.pendingByRunId.get(rid)?.length ?? 0) > 0;
+	};
+	const makeRunKey = (wid: string, rid: string) => `${wid}::${rid}`;
+	const runStatusFor = (wid: string, rid: string): WorkerBadgeStatus => {
+		const meta = workerMetaById.get(wid);
+		if (!meta) return "completed";
+		const r = meta.runById.get(rid);
+		if (!r) return meta.status;
+		return computeWorkerBadgeStatus(
+			[r],
+			meta.pendingByRunId.get(rid) ?? [],
+			meta.reqsByRunId.get(rid) ?? [],
+			meta.artifactsByRunId.get(rid) ?? [],
+			runtime,
+			wid,
+			allRoots,
+		);
+	};
+
+	// Pass 1: collect visible secretary rows and identify strict provenance for notice runs.
+	interface StagedAssistantEntry {
+		sortAt: number;
+		seq: number;
+		msgId: string;
+		runId?: string;
+		text: string;
+		createdAt: number;
+		status?: RunStatus;
+		terminalTargets: ParsedChildNoticeUpdate[];
+		singleInterimTarget?: { childSessionId: string; childRunId: string };
+		isAutoFallback?: boolean;
+	}
+	const stagedAssistants: StagedAssistantEntry[] = [];
+	const deliveredRunKeys = new Set<string>();
 
 	// Strictly project ONLY user-facing Secretary conversation (no system, no notice, no quiet scheduled runs, no toolResult/thinking).
 	for (const row of secHistory) {
@@ -596,33 +766,192 @@ export function buildDesktopSnapshot(opts: {
 			if (autoReceipt) {
 				const supersededByWorkerCard = autoReceipt.dispatchedSessionIds.every((id) => visibleWorkerIds.has(id));
 				if (supersededByWorkerCard) continue;
-				timeline.push({
+				stagedAssistants.push({
 					sortAt: row.createdAt,
 					seq: row.id,
-					item: {
-						kind: "assistant",
-						id: `msg_${row.id}`,
-						runId: row.runId,
-						text: autoReceipt.humanFallback,
-						createdAt: row.createdAt,
-						...(run ? { status: run.status } : {}),
-					},
+					msgId: `msg_${row.id}`,
+					runId: row.runId,
+					text: autoReceipt.humanFallback,
+					createdAt: row.createdAt,
+					status: run?.status,
+					terminalTargets: [],
+					isAutoFallback: true,
 				});
 				continue;
 			}
-			timeline.push({
+			const parsedNotice = parseStructuredChildNoticeRun(run, visibleWorkerIds);
+			const allTerminal =
+				parsedNotice !== null &&
+				parsedNotice.length > 0 &&
+				parsedNotice.every((u) => TERMINAL_NOTICE_EVENTS.has(u.eventType));
+			const allInterim =
+				parsedNotice !== null &&
+				parsedNotice.length > 0 &&
+				parsedNotice.every((u) => INTERIM_NOTICE_EVENTS.has(u.eventType));
+			let singleInterimTarget: { childSessionId: string; childRunId: string } | undefined;
+			if (allInterim && parsedNotice) {
+				const firstKey = makeRunKey(parsedNotice[0].childSessionId, parsedNotice[0].childRunId);
+				if (parsedNotice.every((u) => makeRunKey(u.childSessionId, u.childRunId) === firstKey)) {
+					singleInterimTarget = {
+						childSessionId: parsedNotice[0].childSessionId,
+						childRunId: parsedNotice[0].childRunId,
+					};
+				}
+			}
+			const terminalTargets: ParsedChildNoticeUpdate[] = [];
+			if (allTerminal && parsedNotice) {
+				const seenTarget = new Set<string>();
+				for (const u of parsedNotice) {
+					const key = makeRunKey(u.childSessionId, u.childRunId);
+					if (seenTarget.has(key)) continue;
+					seenTarget.add(key);
+					terminalTargets.push(u);
+					deliveredRunKeys.add(key);
+				}
+			}
+			stagedAssistants.push({
 				sortAt: row.createdAt,
 				seq: row.id,
-				item: {
-					kind: "assistant",
-					id: `msg_${row.id}`,
-					runId: row.runId,
-					text: redact(runtime, text, MAX_MESSAGE_CHARS),
-					createdAt: row.createdAt,
-					...(run ? { status: run.status } : {}),
-				},
+				msgId: `msg_${row.id}`,
+				runId: row.runId,
+				text: redact(runtime, text, MAX_MESSAGE_CHARS),
+				createdAt: row.createdAt,
+				status: run?.status,
+				terminalTargets,
+				...(singleInterimTarget ? { singleInterimTarget } : {}),
 			});
 		}
+	}
+
+	// Identify standalone worker runs (active, waiting without pending card, or terminal with no secretary summary).
+	const standaloneDeliveredKeys = new Set<string>();
+	for (const meta of workerMetaById.values()) {
+		for (const r of meta.runs) {
+			if (meta.isScheduledOnly && !meta.hasFailure) continue;
+			const key = makeRunKey(meta.sessionId, r.id);
+			if (deliveredRunKeys.has(key)) continue;
+			if (
+				r.status === "completed" ||
+				r.status === "failed" ||
+				r.status === "cancelled" ||
+				r.status === "interrupted"
+			) {
+				standaloneDeliveredKeys.add(key);
+			}
+		}
+	}
+
+	// A run qualifies for folding strictly proven interim messages & succeeded approval receipts
+	// ONLY when it has a visible terminal delivery and zero unresolved pending approvals/questions.
+	const canFoldRunKey = (wid: string, rid: string): boolean => {
+		const key = makeRunKey(wid, rid);
+		if (isRunPending(wid, rid)) return false;
+		return deliveredRunKeys.has(key) || standaloneDeliveredKeys.has(key);
+	};
+	const recordsByRunKey = new Map<string, DeliveryHistoryRecord[]>();
+	const pushRunRecord = (key: string, rec: DeliveryHistoryRecord) => {
+		const list = recordsByRunKey.get(key) ?? [];
+		list.push(rec);
+		recordsByRunKey.set(key, list);
+	};
+
+	// Fold strictly proven single-target interim notice replies into their delivery's expandable records.
+	const foldedAssistantIds = new Set<string>();
+	for (const sa of stagedAssistants) {
+		if (!sa.singleInterimTarget) continue;
+		const { childSessionId, childRunId } = sa.singleInterimTarget;
+		if (!canFoldRunKey(childSessionId, childRunId)) continue;
+		foldedAssistantIds.add(sa.msgId);
+		pushRunRecord(makeRunKey(childSessionId, childRunId), {
+			kind: "message",
+			id: sa.msgId,
+			createdAt: sa.createdAt,
+			role: "assistant",
+			text: sa.text,
+			workerSessionId: childSessionId,
+			runId: childRunId,
+		});
+	}
+
+	// Fold ONLY succeeded approvals / answered questions into delivered runs.
+	// Keep pending_exec, denied, revoked, failed, expired, and cancelled visibly surfaced!
+	for (const sd of secSettledDecisions) {
+		timeline.push({ sortAt: sd.resolvedAt, seq: 1_750_000_000 + sd.resolvedAt, item: sd });
+	}
+	for (const entry of workerSettledEntries) {
+		const sd = entry.item;
+		const key = makeRunKey(entry.workerSessionId, entry.runId);
+		const isCollapsible =
+			sd.decisionKind === "approval"
+				? sd.status === "approved" && sd.outcome === "succeeded"
+				: sd.status === "answered";
+		if (isCollapsible && canFoldRunKey(entry.workerSessionId, entry.runId)) {
+			pushRunRecord(key, {
+				kind: "settled_decision",
+				id: sd.id,
+				createdAt: sd.resolvedAt,
+				askId: sd.askId,
+				status: sd.status,
+				...(sd.outcome ? { outcome: sd.outcome } : {}),
+				...(sd.toolName ? { toolName: sd.toolName } : {}),
+				...(sd.targetPath ? { targetPath: sd.targetPath } : {}),
+				...(sd.decisionNote ? { decisionNote: sd.decisionNote } : {}),
+				workerSessionId: entry.workerSessionId,
+				runId: entry.runId,
+			});
+		} else {
+			timeline.push({ sortAt: sd.resolvedAt, seq: 1_750_000_000 + sd.resolvedAt, item: sd });
+		}
+	}
+
+	// Emit secretary assistant messages (attaching verified DeliveryGroup[] at the delivery moment!).
+	const consumedRecordsKeys = new Set<string>();
+	const lastAssistantIdxByRunId = new Map<string, number>();
+	for (let i = 0; i < stagedAssistants.length; i++) {
+		const sa = stagedAssistants[i];
+		if (foldedAssistantIds.has(sa.msgId) || !sa.runId || sa.terminalTargets.length === 0) continue;
+		lastAssistantIdxByRunId.set(sa.runId, i);
+	}
+	for (let i = 0; i < stagedAssistants.length; i++) {
+		const sa = stagedAssistants[i];
+		if (foldedAssistantIds.has(sa.msgId)) continue;
+		let deliveries: DeliveryGroup[] | undefined;
+		const isAnchor = sa.terminalTargets.length > 0 && (!sa.runId || lastAssistantIdxByRunId.get(sa.runId) === i);
+		if (isAnchor) {
+			deliveries = [];
+			for (const t of sa.terminalTargets) {
+				const meta = workerMetaById.get(t.childSessionId);
+				if (!meta) continue;
+				const key = makeRunKey(t.childSessionId, t.childRunId);
+				const rawRecords = consumedRecordsKeys.has(key) ? [] : (recordsByRunKey.get(key) ?? []);
+				consumedRecordsKeys.add(key);
+				const sortedRecords = [...rawRecords].sort((a, b) => a.createdAt - b.createdAt);
+				deliveries.push({
+					workerSessionId: t.childSessionId,
+					workerTitle: meta.title,
+					runId: t.childRunId,
+					status: runStatusFor(t.childSessionId, t.childRunId),
+					artifacts: meta.artifactsByRunId.get(t.childRunId) ?? [],
+					records: sortedRecords,
+					toolCount: meta.toolCountByRunId.get(t.childRunId) ?? 0,
+					delivered: true,
+				});
+			}
+			if (deliveries.length === 0) deliveries = undefined;
+		}
+		timeline.push({
+			sortAt: sa.sortAt,
+			seq: sa.seq,
+			item: {
+				kind: "assistant",
+				id: sa.msgId,
+				runId: sa.runId,
+				text: sa.text,
+				createdAt: sa.createdAt,
+				...(sa.status ? { status: sa.status } : {}),
+				...(deliveries ? { deliveries } : {}),
+			},
+		});
 	}
 
 	for (const run of secRuns) {
@@ -667,11 +996,54 @@ export function buildDesktopSnapshot(opts: {
 		}
 	}
 
-	for (const wc of workerCards) {
-		timeline.push({ sortAt: wc.sortAt, seq: 1_600_000_000 + wc.sortAt, item: wc.item });
-	}
-	for (const sd of settledDecisions) {
-		timeline.push({ sortAt: sd.resolvedAt, seq: 1_750_000_000 + sd.resolvedAt, item: sd });
+	// Emit standalone worker items:
+	// - Active (running/queued): lightweight single-line progress indicator (no fake completion, no stale files).
+	// - Terminal with no secretary delivery reply: standalone delivery block so real analysis/files are never lost.
+	// - Waiting approval/input with an active DecisionCard: skip redundant duplicate worker card.
+	for (const meta of workerMetaById.values()) {
+		for (const r of meta.runs) {
+			if (meta.isScheduledOnly && !meta.hasFailure) continue;
+			const key = makeRunKey(meta.sessionId, r.id);
+			if (deliveredRunKeys.has(key)) continue;
+			const runPending = meta.pendingByRunId.get(r.id) ?? [];
+			const runStatus = runStatusFor(meta.sessionId, r.id);
+			const runToolCount = meta.toolCountByRunId.get(r.id) ?? 0;
+			const runArtifacts = meta.artifactsByRunId.get(r.id) ?? [];
+			if (r.status === "waiting_approval" || r.status === "waiting_input") {
+				if (runPending.length > 0) continue;
+			}
+			const isTerminal =
+				r.status === "completed" || r.status === "failed" || r.status === "cancelled" || r.status === "interrupted";
+			const sortAt = isTerminal ? (r.finishedAt ?? r.updatedAt) : r.createdAt;
+			const rawRecords = consumedRecordsKeys.has(key) ? [] : (recordsByRunKey.get(key) ?? []);
+			if (isTerminal) consumedRecordsKeys.add(key);
+			const sortedRecords = [...rawRecords].sort((a, b) => a.createdAt - b.createdAt);
+			const summaryText = r.resultText
+				? redact(runtime, r.resultText, isTerminal ? MAX_RESULT_CHARS : MAX_WORKER_SUMMARY_CHARS)
+				: r.errorSummary
+					? redact(runtime, r.errorSummary, MAX_WORKER_SUMMARY_CHARS)
+					: undefined;
+			timeline.push({
+				sortAt,
+				seq: 1_600_000_000 + sortAt,
+				item: {
+					kind: "worker_card",
+					id: `wrkcard_${meta.sessionId}_${r.id}`,
+					workerSessionId: meta.sessionId,
+					title: meta.title,
+					status: runStatus,
+					runId: r.id,
+					...(summaryText && isTerminal ? { summary: summaryText } : {}),
+					toolCount: runToolCount,
+					pendingCount: runPending.length,
+					createdAt: r.createdAt,
+					...(isTerminal ? { finishedAt: r.finishedAt ?? r.updatedAt } : {}),
+					artifacts: isTerminal ? runArtifacts : [],
+					...(sortedRecords.length > 0 ? { records: sortedRecords } : {}),
+					...(isTerminal ? { standaloneDelivery: true } : {}),
+				},
+			});
+		}
 	}
 	timeline.sort((a, b) => (a.sortAt !== b.sortAt ? a.sortAt - b.sortAt : a.seq - b.seq));
 

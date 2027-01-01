@@ -549,8 +549,8 @@ async function run() {
 
 		// Capture SHOT 3: Light wide artifact preview (table status cells single-line, clean narrative!)
 		await win2.waitForFunction(() => document.body.innerText.includes("已完成整理并保存"), null, { timeout: 10_000 });
-		await win2.waitForSelector(".mb-file-card-main", { timeout: 10_000 });
-		await win2.locator(".mb-file-card-main").first().click();
+		await win2.waitForSelector(".mb-deliverable-name", { timeout: 10_000 });
+		await win2.locator(".mb-deliverable-name").first().click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"] table', { timeout: 10_000 });
 		await win2.waitForTimeout(250);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-meeting-brief-artifact-light.png") });
@@ -577,7 +577,8 @@ async function run() {
 		await win2.keyboard.press("Escape");
 
 		// Capture SHOT 2: Worker Detail drawer showing expanded raw tool names & timings!
-		await win2.locator(".mb-worker-card-head").first().click();
+		await win2.locator(".mb-record-toggle").first().click();
+		await win2.getByRole("button", { name: /查看完整执行详情/ }).first().click();
 		await win2.waitForSelector('[data-testid="task-drawer"]', { timeout: 5_000 });
 		await win2.getByRole("button", { name: /处理过程/ }).click();
 		await win2.getByRole("button", { name: "展开技术细节" }).click();

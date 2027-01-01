@@ -10,15 +10,11 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationSummaryView, ScheduleFormInput, ScheduleItemView } from "../../../shared/contracts.ts";
-import {
-	describeScheduleTiming,
-	formatCountdown,
-	formatFriendlyScheduleTime,
-	formatShortTime,
-} from "../../lib/format.ts";
+import { describeScheduleTiming, formatCountdown, formatFriendlyScheduleTime } from "../../lib/format.ts";
 import { Switch } from "../../ui/Switch.tsx";
+import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 interface SchedulesViewProps {
 	activeSessionId: string;
@@ -49,7 +45,6 @@ export function SchedulesView({
 }: SchedulesViewProps) {
 	const [items, setItems] = useState<ScheduleItemView[]>([]);
 	const [defaultTz, setDefaultTz] = useState("Asia/Shanghai");
-	const [syncedAt, setSyncedAt] = useState<number>(() => Date.now());
 	const [filter, setFilter] = useState<FilterKey>("all");
 	const [query, setQuery] = useState("");
 	const [endedExpanded, setEndedExpanded] = useState(false);
@@ -57,6 +52,9 @@ export function SchedulesView({
 	const [error, setError] = useState<string | undefined>();
 	const [busyId, setBusyId] = useState<string | null>(null);
 	const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+	const drawerRef = useRef<HTMLElement>(null);
+	const modalRef = useRef<HTMLDivElement>(null);
+	const newBtnRef = useRef<HTMLButtonElement>(null);
 
 	const [modalOpen, setModalOpen] = useState(false);
 	const [editing, setEditing] = useState<ScheduleItemView | null>(null);
@@ -77,24 +75,27 @@ export function SchedulesView({
 		const res = await window.miniBuddy.listSchedules();
 		setDefaultTz(res.defaultTimezone);
 		setItems(res.items);
-		setSyncedAt(Date.now());
 	}, []);
 
 	useEffect(() => {
 		void load();
 	}, [load]);
 
-	useEffect(() => {
-		if (!modalOpen && !selectedId) return;
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !saving) {
-				if (modalOpen) setModalOpen(false);
-				else setSelectedId(null);
-			}
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [modalOpen, selectedId, saving]);
+	useOverlayFocus({
+		active: Boolean(selectedId) && !modalOpen,
+		containerRef: drawerRef,
+		onClose: () => setSelectedId(null),
+		trapFocus: false,
+		fallbackFocusRef: newBtnRef,
+	});
+	useOverlayFocus({
+		active: modalOpen,
+		containerRef: modalRef,
+		onClose: () => setModalOpen(false),
+		trapFocus: true,
+		closeOnEscape: !saving,
+		fallbackFocusRef: newBtnRef,
+	});
 
 	const activeList = useMemo(() => items.filter((s) => s.state === "active"), [items]);
 	const pausedList = useMemo(() => items.filter((s) => s.state === "paused"), [items]);
@@ -237,6 +238,7 @@ export function SchedulesView({
 		const isPaused = s.state === "paused";
 		const isEnded = s.state === "completed" || s.state === "cancelled";
 		const dotCls = isActive ? "is-accent" : isPaused ? "is-warn" : "is-muted";
+		const hasFailedLatest = s.latestRun?.status === "failed";
 		return (
 			<article
 				key={s.id}
@@ -245,10 +247,11 @@ export function SchedulesView({
 			>
 				<button type="button" className="mb-schedule-main" onClick={() => setSelectedId(s.id)}>
 					<div className="mb-schedule-head">
-						<span className={`mb-dot ${dotCls}`} aria-hidden="true" />
+						<span className={`mb-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
 						<span className="mb-schedule-title">{s.name}</span>
 						<span className="mb-schedule-rule">{describeScheduleTiming(s)}</span>
 						<span className="mb-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
+						{hasFailedLatest && <span className="mb-badge is-danger">上次失败</span>}
 					</div>
 					<p className="mb-schedule-desc">{s.message}</p>
 					<div className="mb-schedule-foot">
@@ -287,14 +290,20 @@ export function SchedulesView({
 				<div className="mb-page-header">
 					<div>
 						<h1 className="mb-page-title">日程</h1>
-						<p className="mb-page-subtitle">Mini Buddy 会按时提醒你，或按计划检查后主动汇报。应用需保持运行。</p>
+						<p className="mb-page-subtitle">按时提醒或定时检查；应用需保持运行。</p>
 					</div>
 					<div className="mb-page-actions">
-						<button type="button" className="mb-sync-pill" onClick={() => void load()} title="刷新日程状态">
-							<RefreshCw size={12.5} />
-							<span>已同步 {formatShortTime(syncedAt)}</span>
+						<button
+							type="button"
+							className="mb-circle-btn"
+							onClick={() => void load()}
+							aria-label="刷新日程状态"
+							title="刷新日程状态"
+						>
+							<RefreshCw size={15} />
 						</button>
 						<button
+							ref={newBtnRef}
 							type="button"
 							className="mb-btn is-primary"
 							data-testid="btn-new-schedule"
@@ -321,7 +330,7 @@ export function SchedulesView({
 					</div>
 				)}
 
-				{nextUpcoming && (
+				{nextUpcoming && activeList.length > 3 && (
 					<button
 						type="button"
 						className="mb-upnext-bar"
@@ -343,37 +352,41 @@ export function SchedulesView({
 					</button>
 				)}
 
-				<div className="mb-filter-bar">
-					<div className="mb-segmented">
-						{(
-							[
-								["all", "全部", items.length],
-								["active", "进行中", activeList.length],
-								["paused", "已暂停", pausedList.length],
-								["ended", "已结束", endedList.length],
-							] as const
-						).map(([key, label, count]) => (
-							<button
-								key={key}
-								type="button"
-								className={`mb-seg-btn${filter === key ? " is-active" : ""}`}
-								onClick={() => setFilter(key)}
-							>
-								{label}
-								<span className="mb-seg-count">{count}</span>
-							</button>
-						))}
+				{items.length > 1 && (
+					<div className="mb-filter-bar">
+						<div className="mb-segmented">
+							{(
+								[
+									["all", "全部", items.length],
+									["active", "进行中", activeList.length],
+									["paused", "已暂停", pausedList.length],
+									["ended", "已结束", endedList.length],
+								] as const
+							)
+								.filter(([key, , count]) => key === "all" || filter === key || count > 0)
+								.map(([key, label, count]) => (
+									<button
+										key={key}
+										type="button"
+										className={`mb-seg-btn${filter === key ? " is-active" : ""}`}
+										onClick={() => setFilter(key)}
+									>
+										{label}
+										<span className="mb-seg-count">{count}</span>
+									</button>
+								))}
+						</div>
+						<div className="mb-filter-search">
+							<Search size={13.5} className="mb-tone-muted" />
+							<input
+								type="text"
+								placeholder="筛选标题、内容或归属对话…"
+								value={query}
+								onChange={(e) => setQuery(e.target.value)}
+							/>
+						</div>
 					</div>
-					<div className="mb-filter-search">
-						<Search size={13.5} className="mb-tone-muted" />
-						<input
-							type="text"
-							placeholder="筛选标题、内容或归属对话…"
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-						/>
-					</div>
-				</div>
+				)}
 
 				{!configured ? (
 					<div className="mb-empty-card">
@@ -421,7 +434,7 @@ export function SchedulesView({
 			</div>
 
 			{selected && (
-				<aside className="mb-task-drawer" aria-label="日程详情">
+				<aside ref={drawerRef} tabIndex={-1} className="mb-task-drawer" aria-label="日程详情">
 					<div className="mb-drawer-head">
 						<div className="mb-drawer-head-text">
 							<div className="mb-drawer-title">{selected.name}</div>
@@ -533,6 +546,8 @@ export function SchedulesView({
 						onClick={() => setModalOpen(false)}
 					/>
 					<div
+						ref={modalRef}
+						tabIndex={-1}
 						className="mb-form-modal"
 						role="dialog"
 						aria-modal="true"

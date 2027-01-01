@@ -246,7 +246,7 @@ async function run() {
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 5_000 });
 		assert.equal(await win.getByTestId("composer-input").inputValue(), "未发送的草稿备忘_保留", "Draft must survive view switch");
 		assert.equal(await win.locator('[data-testid^="approval-card-"]').isVisible(), true);
-		await win.locator(".mb-worker-card-head").first().click();
+		await win.locator(".mb-approval-origin.is-link").first().click();
 		await win.waitForSelector('[data-testid="task-drawer"]');
 		const panelText = await win.getByTestId("task-drawer").innerText();
 		assert.ok(panelText.includes("去处理"), `Expected jump action in task drawer: ${panelText}`);
@@ -326,7 +326,10 @@ async function run() {
 
 		// 5c. 1024px wide check: keeps chat pane wide (>= 420px)!
 		await win.setViewportSize({ width: 1024, height: 720 });
-		await win.locator(".mb-worker-card-head").first().click();
+		await win.locator(".mb-approval-origin.is-link, .mb-record-toggle").first().click();
+		if (!(await win.locator('[data-testid="task-drawer"]').isVisible().catch(() => false))) {
+			await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
+		}
 		await win.waitForSelector('[data-testid="task-drawer"]');
 		const mainPane1024 = await win.locator(".mb-chat-page").boundingBox();
 		assert.ok(mainPane1024 && mainPane1024.width >= 420, `1024px chat pane too narrow: ${mainPane1024?.width}`);
@@ -341,7 +344,10 @@ async function run() {
 		]) {
 			await win.setViewportSize({ width: vw, height: vh });
 			await win.waitForFunction((w) => window.innerWidth <= w + 5, vw, { timeout: 5_000 });
-			await win.locator(".mb-worker-card-head").first().click();
+			await win.locator(".mb-approval-origin.is-link, .mb-record-toggle").first().click();
+			if (!(await win.locator('[data-testid="task-drawer"]').isVisible().catch(() => false))) {
+				await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
+			}
 			await win.waitForSelector('[data-testid="task-drawer"]');
 			const panelBox = await win.getByTestId("task-drawer").boundingBox();
 			assert.ok(
@@ -398,9 +404,13 @@ async function run() {
 
 		// 7. Approve Worker A -> verify underscore preserved in summary & composer send button inside bounds!
 		await win.getByRole("button", { name: "允许本次" }).click();
-		await win.waitForFunction(() => document.body.innerText.includes("已完成"), null, { timeout: 10_000 });
-		const cardSummaryText = await win.locator(".mb-worker-card-summary").first().innerText();
+		await win.waitForSelector(".mb-deliverable-name", { timeout: 10_000 });
+		await win.locator(".mb-record-toggle").first().click();
+		await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
+		await win.waitForSelector('[data-testid="task-drawer"] .mb-drawer-result', { timeout: 5_000 });
+		const cardSummaryText = await win.locator('[data-testid="task-drawer"] .mb-drawer-result').innerText();
 		assert.ok(cardSummaryText.includes(LONG_FILENAME), `Underscore corrupted in summary: ${cardSummaryText}`);
+		await win.getByRole("button", { name: "关闭任务详情" }).click();
 		console.log("UNDERSCORE_PRESERVED_OK:", cardSummaryText);
 
 		// Verify late notification click on already-resolved Worker A does NOT jump to Session B's pending question!
@@ -421,7 +431,7 @@ async function run() {
 
 		// 8. Preview modal & clean dismiss via Escape on wide screen
 		await win.setViewportSize({ width: 1280, height: 800 });
-		await win.locator(".mb-file-card-main").first().click();
+		await win.locator(".mb-deliverable-name").first().click();
 		await win.waitForSelector('[data-testid="artifact-preview-modal"]');
 		await win.keyboard.press("Escape");
 		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
@@ -453,8 +463,8 @@ async function run() {
 		// Shrink wide -> narrow 720x520, open drawer on approval worker, click "去处理"
 		await win.setViewportSize({ width: 720, height: 520 });
 		await win.waitForFunction(() => window.innerWidth <= 725, null, { timeout: 5_000 });
-		await win.locator(".mb-worker-card-head", { hasText: "任务C_淘汰草稿" }).scrollIntoViewIfNeeded();
-		await win.locator(".mb-worker-card-head", { hasText: "任务C_淘汰草稿" }).click();
+		await win.locator(".mb-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).scrollIntoViewIfNeeded();
+		await win.locator(".mb-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).click();
 		await win.waitForSelector('[data-testid="task-drawer"]', { timeout: 5_000 });
 		await win.getByTestId("task-drawer").getByRole("button", { name: "去处理" }).click();
 		await win.waitForFunction(() => !document.querySelector('[data-testid="task-drawer"]'), null, { timeout: 5_000 });

@@ -444,7 +444,7 @@ async function run() {
 			false,
 			"MUST NOT claim both briefs saved while B is still pending approval!",
 		);
-		assert.ok(pendingBodyText.includes("1 项待处理"), "Status capsule must show 1 项待处理 while B is pending");
+		assert.ok(pendingBodyText.includes("1 项待确认"), "Status capsule must show 1 项待确认 while B is pending");
 		await win2.waitForTimeout(200);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-approval-pending-light.png") });
 		console.log("SHOT 01-chat-approval-pending-light.png saved (A=exists, B=absent, 0 premature completion)");
@@ -463,17 +463,19 @@ async function run() {
 		await win2.waitForTimeout(250);
 		// Keep natural bottom reading position so the full final conclusion & top Online status are visible (zero scrollTop=0 clip!)
 		assert.ok((await win2.locator(".mb-row.is-user").count()) >= 1, "Chat must display user bubble");
-		assert.ok((await win2.locator(".mb-file-card-main").count()) === 2, "Chat must display 2 deliverable cards");
+		assert.ok((await win2.locator(".mb-deliverable-row").count()) === 2, "Chat must display 2 deliverable rows");
 		assert.equal(await win2.locator('[data-testid^="approval-card-"]').count(), 0, "No pending approval card may remain after both approved");
 		assert.equal(await win2.locator('[data-testid="task-drawer"]').count(), 0, "Drawer must be closed for clean full chat delivery shot");
 		const chatText = await win2.locator(".mb-chat-column").innerText();
 		assert.equal(chatText.includes("已受理并交办后台执行（wrk_"), false, "Superseded kernel auto-acceptance receipt with internal wrk_ ID must NOT remain in main chat");
+		assert.equal(chatText.includes("已允许 · 已执行"), false, "Settled approval pill must NOT compete with delivered prose");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-completed-light.png") });
 		console.log("SHOT 02-chat-completed-light.png saved");
 		// Verify direct preview + continue-edit directly from chat deliverable card
 		const dirATag = `${path.basename(parentA)}/notes`;
 		const dirBTag = `${path.basename(parentB)}/notes`;
-		await win2.locator(".mb-worker-card-head").first().click();
+		await win2.locator(".mb-record-toggle").first().click();
+		await win2.getByRole("button", { name: /查看完整执行详情/ }).first().click();
 		await win2.waitForSelector('[data-testid="task-drawer"]');
 		const drawerText = await win2.getByTestId("task-drawer").innerText();
 		assert.ok(drawerText.includes(dirATag) && drawerText.includes(dirBTag), `TaskDrawer must display disambiguated parent/root labels: ${drawerText}`);
@@ -488,7 +490,7 @@ async function run() {
 		await win2.keyboard.press("Escape");
 		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
 		await win2.getByRole("button", { name: "关闭任务详情" }).click();
-		await win2.locator(".mb-file-card-main").first().click();
+		await win2.locator(".mb-deliverable-name").first().click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
 		await win2.keyboard.press("Escape");
 		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
@@ -506,8 +508,8 @@ async function run() {
 		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
 		const libWidth = await win2.locator(".mb-page-container.is-library").evaluate((el) => el.getBoundingClientRect().width);
 		assert.ok(libWidth <= 781, `Library width ${libWidth} must match narrow OPC <=780px`);
-		const pillTabW = await win2.locator(".mb-pill-tabs").evaluate((el) => el.getBoundingClientRect().width);
-		assert.ok(pillTabW >= libWidth - 80, `Library segmented tabs ${pillTabW} must stretch full content width ${libWidth}`);
+		// Both items are 'created' (0 patched), so empty category tabs must stay hidden!
+		assert.equal(await win2.locator(".mb-pill-tabs").count(), 0, "Library must hide empty category tabs when only one file kind exists");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
 		console.log("SHOT 03-library-light.png saved");
 
@@ -519,7 +521,7 @@ async function run() {
 			null,
 			{ timeout: 10_000 },
 		);
-		await win2.getByRole("button", { name: "带着此文件继续修改" }).click();
+		await win2.getByRole("button", { name: "继续修改" }).click();
 		await win2.waitForSelector(".mb-chip.is-quote");
 		const quoteText = await win2.locator(".mb-chip.is-quote").innerText();
 		assert.ok(quoteText.includes(dirBTag), "Continue-edit quote must stay bound to exact parent/root beta/notes");
@@ -652,7 +654,11 @@ async function run() {
 			"Denied write conversation MUST NOT claim success",
 		);
 		// Denied worker card MUST show 已拒绝 (NOT green 已完成!)
-		await win2.waitForFunction(() => document.querySelector(".mb-worker-card-meta")?.textContent?.includes("已拒绝"), null, { timeout: 5_000 });
+		await win2.waitForFunction(() => {
+			const note = document.querySelector(".mb-delivery-status-note")?.textContent ?? "";
+			const settled = document.querySelector(".mb-settled-row.is-denied")?.textContent ?? "";
+			return note.includes("已拒绝") || settled.includes("已拒绝");
+		}, null, { timeout: 5_000 });
 		console.log("NARROW_720_DENY_OK");
 
 		// External edit conflict test

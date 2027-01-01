@@ -5,13 +5,12 @@ import {
 	ArrowUp,
 	Bell,
 	Check,
+	ChevronDown,
 	ChevronRight,
 	Copy,
-	Eye,
 	FileText,
 	FolderOpen,
 	Paperclip,
-	Quote,
 	Reply,
 	Settings,
 	Sparkles,
@@ -22,11 +21,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type {
 	ArtifactRef,
 	ChatItem,
+	DeliveryGroup,
+	DeliveryHistoryRecord,
 	DesktopSnapshot,
 	ReferenceFileItem,
 	WorkerBadgeStatus,
 } from "../../../shared/contracts.ts";
-import { cleanPlainSummary, formatFileSize, formatShortTime, WORKER_STATUS_LABEL } from "../../lib/format.ts";
+import {
+	cleanPlainSummary,
+	formatActionTitle,
+	formatFileSize,
+	formatShortTime,
+	WORKER_STATUS_LABEL,
+} from "../../lib/format.ts";
 import { BrandMark } from "../../ui/BrandMark.tsx";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
@@ -34,6 +41,7 @@ import { DecisionCard, SettledDecisionRow } from "./DecisionCard.tsx";
 
 export interface ComposerQuote {
 	kind: "message" | "artifact";
+	messageId?: string;
 	label: string;
 	snippet: string;
 	workerSessionId?: string;
@@ -47,13 +55,14 @@ interface ChatViewProps {
 	snapshot: DesktopSnapshot;
 	streaming: { runId: string; text: string } | null;
 	draft: string;
-	onDraftChange: (value: string) => void;
+	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
 	onSetQuote: (q: ComposerQuote | null) => void;
 	attachments: ReferenceFileItem[];
 	onAddAttachments: (files: ReferenceFileItem[]) => void;
 	onRemoveAttachment: (fullPath: string) => void;
 	approvalNotes: Record<string, string>;
+	locateTarget?: { sessionId: string; messageId: string; nonce: number } | null;
 	onApprovalNoteChange: (key: string, value: string) => void;
 	sending: boolean;
 	recoveryBusy: boolean;
@@ -71,6 +80,7 @@ interface ChatViewProps {
 		note?: string,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker: (workerSessionId: string) => void;
+	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
@@ -134,6 +144,127 @@ function CopyActionButton({ text }: { text: string }) {
 	);
 }
 
+function DeliverableRow({
+	art,
+	onPreview,
+	onReveal,
+	onContinueEdit,
+}: {
+	art: ArtifactRef;
+	onPreview: (art: ArtifactRef) => void;
+	onReveal: (art: ArtifactRef) => void;
+	onContinueEdit: (art: ArtifactRef) => void;
+}) {
+	const dirLabel = art.displayRoot || art.rootLabel || "";
+	const metaParts = [
+		dirLabel,
+		art.bytes !== undefined ? formatFileSize(art.bytes) : "",
+		art.updatedAt ? formatShortTime(art.updatedAt) : "",
+	].filter(Boolean);
+	return (
+		<div className="mb-deliverable-row" data-artifact-id={art.id} data-artifact-worker={art.workerSessionId}>
+			<div className="mb-deliverable-main">
+				<FileTypeIcon filename={art.label} size={18} />
+				<div className="mb-deliverable-info">
+					<button
+						type="button"
+						className="mb-deliverable-name"
+						title={`预览 ${art.fullPath ?? art.path}`}
+						onClick={() => onPreview(art)}
+					>
+						{art.label}
+					</button>
+					{metaParts.length > 0 && (
+						<div className="mb-deliverable-meta" title={art.fullPath ?? art.path}>
+							{metaParts.join(" · ")}
+						</div>
+					)}
+				</div>
+			</div>
+			<div className="mb-deliverable-actions">
+				<button type="button" className="mb-btn is-sm" onClick={() => onPreview(art)}>
+					预览
+				</button>
+				<button type="button" className="mb-btn is-sm" onClick={() => onContinueEdit(art)}>
+					继续修改
+				</button>
+				<button
+					type="button"
+					className="mb-icon-btn"
+					title="在文件夹中显示"
+					aria-label={`定位 ${art.label}`}
+					onClick={() => onReveal(art)}
+				>
+					<FolderOpen size={15} />
+				</button>
+			</div>
+		</div>
+	);
+}
+
+function DeliveryRecordsDrawer({
+	recordKey,
+	records,
+	workerSessionId,
+	toolCount,
+	expanded,
+	onToggle,
+	onOpenWorker,
+}: {
+	recordKey: string;
+	records: DeliveryHistoryRecord[];
+	workerSessionId: string;
+	toolCount: number;
+	expanded: boolean;
+	onToggle: (key: string) => void;
+	onOpenWorker: (wid: string) => void;
+}) {
+	if (records.length === 0 && toolCount === 0) return null;
+	return (
+		<div className="mb-delivery-records" data-record-key={recordKey}>
+			<button
+				type="button"
+				className="mb-record-toggle"
+				aria-expanded={expanded}
+				onClick={() => onToggle(recordKey)}
+			>
+				{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+				<span>查看记录</span>
+			</button>
+			{expanded && (
+				<div className="mb-record-panel">
+					{records.map((rec) =>
+						rec.kind === "message" ? (
+							<div key={rec.id} className="mb-record-entry" data-message-id={rec.id}>
+								<span className="mb-record-time">{formatShortTime(rec.createdAt)}</span>
+								<span className="mb-record-text">{rec.text}</span>
+							</div>
+						) : (
+							<div key={rec.id} className="mb-record-entry is-approval" data-record-id={rec.id}>
+								<span className="mb-record-time">{formatShortTime(rec.createdAt)}</span>
+								<span className="mb-record-text">
+									{rec.status === "approved" && rec.outcome === "succeeded"
+										? `已写入 · ${formatActionTitle(rec.toolName)}`
+										: rec.status === "answered"
+											? "已回答问题"
+											: rec.status}
+									{rec.targetPath ? `：${rec.targetPath}` : ""}
+									{rec.decisionNote ? `（备注：${rec.decisionNote}）` : ""}
+								</span>
+							</div>
+						),
+					)}
+					<div className="mb-record-foot">
+						<button type="button" className="mb-link-btn" onClick={() => onOpenWorker(workerSessionId)}>
+							查看完整执行详情{toolCount > 0 ? `（${toolCount} 步）` : ""}
+						</button>
+					</div>
+				</div>
+			)}
+		</div>
+	);
+}
+
 export function ChatView({
 	snapshot,
 	streaming,
@@ -145,6 +276,7 @@ export function ChatView({
 	onAddAttachments,
 	onRemoveAttachment,
 	approvalNotes,
+	locateTarget,
 	onApprovalNoteChange,
 	sending,
 	recoveryBusy,
@@ -157,6 +289,7 @@ export function ChatView({
 	onAnswer,
 	onDecide,
 	onOpenWorker,
+	onStopWorker,
 	onPreviewArtifact,
 	onRevealArtifact,
 	onOpenSettings,
@@ -169,6 +302,8 @@ export function ChatView({
 }: ChatViewProps) {
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
 	const [pendingOffscreen, setPendingOffscreen] = useState(false);
+	const [unreadNewCount, setUnreadNewCount] = useState(0);
+	const [expandedRecords, setExpandedRecords] = useState<Record<string, boolean>>({});
 	const [loadingOlder, setLoadingOlder] = useState(false);
 	const olderAnchorRef = useRef<{
 		sessionId: string;
@@ -176,6 +311,23 @@ export function ChatView({
 		topOffset: number;
 		prevLength: number;
 	} | null>(null);
+	const prevSessionRef = useRef(snapshot.activeSessionId);
+	const prevChatLenRef = useRef(snapshot.chat.length);
+
+	// Reset scroll & unread state strictly on conversation switch.
+	useEffect(() => {
+		if (prevSessionRef.current !== snapshot.activeSessionId) {
+			prevSessionRef.current = snapshot.activeSessionId;
+			stickToBottomRef.current = true;
+			setUnreadNewCount(0);
+			setShowScrollBottom(false);
+			prevChatLenRef.current = snapshot.chat.length;
+		}
+	}, [snapshot.activeSessionId, snapshot.chat.length, stickToBottomRef]);
+
+	const toggleRecord = useCallback((key: string) => {
+		setExpandedRecords((prev) => ({ ...prev, [key]: !prev[key] }));
+	}, []);
 
 	const pendingDecisions = useMemo(
 		() => snapshot.chat.filter((i): i is Extract<ChatItem, { kind: "decision" }> => i.kind === "decision"),
@@ -194,6 +346,7 @@ export function ChatView({
 		const nearBottom = dist <= 96;
 		stickToBottomRef.current = nearBottom;
 		setShowScrollBottom(!nearBottom);
+		if (nearBottom) setUnreadNewCount(0);
 
 		if (firstPending) {
 			const card = el.querySelector<HTMLElement>(
@@ -243,12 +396,11 @@ export function ChatView({
 			);
 			if (!el) return;
 			stickToBottomRef.current = false;
-			el.scrollIntoView({ block: "center", behavior: "instant" });
-			el.classList.remove("is-pulse");
-			void el.offsetWidth;
-			el.classList.add("is-pulse");
+			const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			el.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "instant" });
+			el.classList.add("is-locate-flash");
 			el.focus({ preventScroll: true });
-			window.setTimeout(() => el.classList.remove("is-pulse"), 1400);
+			window.setTimeout(() => el.classList.remove("is-locate-flash"), 600);
 			checkScrollHints();
 		});
 	};
@@ -257,6 +409,44 @@ export function ChatView({
 		onNavigateToScrollTargetRef.current = jumpToDecision;
 	});
 
+	// Auto-expand collapsed "查看记录" and scroll when locating a search hit.
+	useEffect(() => {
+		if (!locateTarget || locateTarget.sessionId !== snapshot.activeSessionId) return;
+		const targetId = locateTarget.messageId;
+		let foundRecordKey: string | undefined;
+		for (const item of snapshot.chat) {
+			if (item.kind === "assistant" && item.deliveries) {
+				for (const d of item.deliveries) {
+					if (d.records.some((r) => r.id === targetId)) {
+						foundRecordKey = `${item.id}:${d.workerSessionId}:${d.runId ?? ""}`;
+						break;
+					}
+				}
+			} else if (item.kind === "worker_card" && item.records?.some((r) => r.id === targetId)) {
+				foundRecordKey = item.id;
+			}
+			if (foundRecordKey) break;
+		}
+		if (foundRecordKey) {
+			setExpandedRecords((prev) => ({ ...prev, [foundRecordKey]: true }));
+		}
+		const timer = window.requestAnimationFrame(() => {
+			window.requestAnimationFrame(() => {
+				const sc = scrollRef.current;
+				if (!sc) return;
+				const el = sc.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+				if (!el) return;
+				stickToBottomRef.current = false;
+				const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+				el.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "instant" });
+				el.classList.add("is-locate-flash");
+				window.setTimeout(() => el.classList.remove("is-locate-flash"), 600);
+				checkScrollHints();
+			});
+		});
+		return () => window.cancelAnimationFrame(timer);
+	}, [locateTarget, snapshot.activeSessionId, snapshot.chat, scrollRef, stickToBottomRef, checkScrollHints]);
+
 	// Keep scroll pinned to bottom ONLY while user is already reading at bottom.
 	const chatCount = snapshot.chat.length;
 	const streamLen = streaming?.text.length ?? 0;
@@ -264,7 +454,11 @@ export function ChatView({
 		const el = scrollRef.current;
 		if (el && stickToBottomRef.current && (chatCount >= 0 || streamLen >= 0)) {
 			el.scrollTop = el.scrollHeight;
+			setUnreadNewCount(0);
+		} else if (chatCount > prevChatLenRef.current && !olderAnchorRef.current) {
+			setUnreadNewCount((n) => n + (chatCount - prevChatLenRef.current));
 		}
+		prevChatLenRef.current = chatCount;
 		checkScrollHints();
 	}, [chatCount, streamLen, checkScrollHints, scrollRef, stickToBottomRef]);
 
@@ -300,6 +494,61 @@ export function ChatView({
 		stickToBottomRef.current = true;
 		el.scrollTop = el.scrollHeight;
 		setShowScrollBottom(false);
+		setUnreadNewCount(0);
+	};
+
+	const triggerContinueEdit = (art: ArtifactRef) => {
+		onSetQuote({
+			kind: "artifact",
+			label: art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
+			snippet: `目标文件：${art.path}`,
+			workerSessionId: art.workerSessionId,
+			targetPath: art.path,
+			rootLabel: art.rootLabel,
+			rootPath: art.rootPath,
+			fullPath: art.fullPath,
+		});
+		composerRef.current?.focus();
+	};
+
+	const renderDeliveryGroup = (parentId: string, d: DeliveryGroup) => {
+		const recordKey = `${parentId}:${d.workerSessionId}:${d.runId ?? ""}`;
+		const hasHonestNonOk =
+			d.status === "denied" || d.status === "failed" || d.status === "cancelled" || d.status === "interrupted";
+		return (
+			<div key={recordKey} className="mb-delivery-block" data-worker-card-id={d.workerSessionId}>
+				{hasHonestNonOk && (
+					<div className="mb-delivery-status-note">
+						<span className={`mb-dot ${workerDotClass(d.status)}`} aria-hidden="true" />
+						<span>
+							{d.workerTitle} · {WORKER_STATUS_LABEL[d.status]}
+						</span>
+					</div>
+				)}
+				{d.artifacts.length > 0 && (
+					<div className={`mb-deliverable-list${d.artifacts.length > 1 ? " is-multi" : ""}`}>
+						{d.artifacts.map((art) => (
+							<DeliverableRow
+								key={art.id}
+								art={art}
+								onPreview={onPreviewArtifact}
+								onReveal={onRevealArtifact}
+								onContinueEdit={triggerContinueEdit}
+							/>
+						))}
+					</div>
+				)}
+				<DeliveryRecordsDrawer
+					recordKey={recordKey}
+					records={d.records}
+					workerSessionId={d.workerSessionId}
+					toolCount={d.toolCount}
+					expanded={Boolean(expandedRecords[recordKey])}
+					onToggle={toggleRecord}
+					onOpenWorker={onOpenWorker}
+				/>
+			</div>
+		);
 	};
 
 	const canSubmit = Boolean(draft.trim() || attachments.length > 0);
@@ -335,6 +584,9 @@ export function ChatView({
 					<div className={`mb-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
 						<SafeMarkdown text={item.text} />
 					</div>
+					{item.deliveries && item.deliveries.length > 0 && (
+						<div className="mb-delivery-stack">{item.deliveries.map((d) => renderDeliveryGroup(item.id, d))}</div>
+					)}
 					<div className="mb-msg-actions">
 						<CopyActionButton text={item.text} />
 						<button
@@ -343,7 +595,7 @@ export function ChatView({
 							title="引用并追问"
 							aria-label="引用并追问"
 							onClick={() => {
-								onSetQuote({ kind: "message", label: "Mini Buddy", snippet });
+								onSetQuote({ kind: "message", messageId: item.id, label: "Mini Buddy", snippet });
 								composerRef.current?.focus();
 							}}
 						>
@@ -367,86 +619,79 @@ export function ChatView({
 		}
 
 		if (item.kind === "worker_card") {
-			const summary = item.summary ? cleanPlainSummary(item.summary) : "";
-			return (
-				<div key={item.id} className="mb-worker-card" data-worker-card-id={item.workerSessionId}>
-					<button type="button" className="mb-worker-card-head" onClick={() => onOpenWorker(item.workerSessionId)}>
-						<span className={`mb-dot ${workerDotClass(item.status)}`} aria-hidden="true" />
-						<span className="mb-worker-card-title">{item.title}</span>
-						<span className="mb-worker-card-meta">
-							{WORKER_STATUS_LABEL[item.status]}
-							{item.toolCount > 0 ? ` · ${item.toolCount} 步` : ""}
-						</span>
-						<ChevronRight size={14} className="mb-tone-muted" />
-					</button>
-					{summary && item.status !== "running" && item.status !== "queued" && (
-						<div className="mb-worker-card-summary">{summary}</div>
-					)}
-					{item.artifacts.length > 0 && (
-						<div className="mb-worker-artifacts">
-							{item.artifacts.map((art) => (
-								<div key={art.id} className="mb-file-card">
-									<FileTypeIcon filename={art.label} size={17} />
-									<button
-										type="button"
-										className="mb-file-card-main"
-										onClick={() => onPreviewArtifact(art)}
-										title={`预览 ${art.fullPath ?? art.path}`}
-									>
-										<span className="mb-file-card-name">{art.label}</span>
-										<span className="mb-file-card-sub">
-											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
-											{art.kind === "created" ? "新建" : "已修订"}
-											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
-										</span>
-									</button>
-									<div className="mb-file-card-actions">
-										<button
-											type="button"
-											className="mb-icon-btn"
-											title="预览"
-											aria-label={`预览 ${art.label}`}
-											onClick={() => onPreviewArtifact(art)}
-										>
-											<Eye size={14} />
-										</button>
-										<button
-											type="button"
-											className="mb-icon-btn"
-											title="在文件夹中定位"
-											aria-label={`定位 ${art.label}`}
-											onClick={() => onRevealArtifact(art)}
-										>
-											<FolderOpen size={14} />
-										</button>
-										<button
-											type="button"
-											className="mb-icon-btn"
-											title="带着此文件续改"
-											aria-label={`续改 ${art.label}`}
-											onClick={() => {
-												onSetQuote({
-													kind: "artifact",
-													label:
-														art.displayRoot || art.rootLabel
-															? `${art.displayRoot ?? art.rootLabel}/${art.label}`
-															: art.label,
-													snippet: `目标文件：${art.path}`,
-													workerSessionId: art.workerSessionId,
-													targetPath: art.path,
-													rootLabel: art.rootLabel,
-													rootPath: art.rootPath,
-													fullPath: art.fullPath,
-												});
-												composerRef.current?.focus();
-											}}
-										>
-											<Quote size={13.5} />
-										</button>
-									</div>
-								</div>
-							))}
+			// Standalone completed/failed delivery (when no secretary summary exists):
+			// keep analysis prose readable with NO heavy task card wrapper!
+			if (item.standaloneDelivery) {
+				const hasNonOk =
+					item.status === "denied" ||
+					item.status === "failed" ||
+					item.status === "cancelled" ||
+					item.status === "interrupted";
+				return (
+					<div key={item.id} className="mb-row is-assistant" data-worker-card-id={item.workerSessionId}>
+						<div className="mb-assistant-head">
+							<span className="mb-assistant-avatar" aria-hidden="true">
+								<BrandMark size={20} />
+							</span>
+							<span className="mb-assistant-name">{item.title}</span>
+							{hasNonOk && (
+								<span
+									className={`mb-badge ${item.status === "failed" || item.status === "interrupted" ? "is-danger" : "is-warn"}`}
+								>
+									{WORKER_STATUS_LABEL[item.status]}
+								</span>
+							)}
+							<span className="mb-msg-time">{formatShortTime(item.finishedAt ?? item.createdAt)}</span>
 						</div>
+						{item.summary && (
+							<div className={`mb-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
+								<SafeMarkdown text={item.summary} />
+							</div>
+						)}
+						{item.artifacts.length > 0 && (
+							<div className={`mb-deliverable-list${item.artifacts.length > 1 ? " is-multi" : ""}`}>
+								{item.artifacts.map((art) => (
+									<DeliverableRow
+										key={art.id}
+										art={art}
+										onPreview={onPreviewArtifact}
+										onReveal={onRevealArtifact}
+										onContinueEdit={triggerContinueEdit}
+									/>
+								))}
+							</div>
+						)}
+						<DeliveryRecordsDrawer
+							recordKey={item.id}
+							records={item.records ?? []}
+							workerSessionId={item.workerSessionId}
+							toolCount={item.toolCount}
+							expanded={Boolean(expandedRecords[item.id])}
+							onToggle={toggleRecord}
+							onOpenWorker={onOpenWorker}
+						/>
+					</div>
+				);
+			}
+
+			// Lightweight single-line in-progress anchor (viewable, stoppable, NO fake completion, NO animation).
+			return (
+				<div key={item.id} className="mb-progress-line" data-worker-card-id={item.workerSessionId}>
+					<span className={`mb-dot ${workerDotClass(item.status)}`} aria-hidden="true" />
+					<span className="mb-progress-title">
+						{WORKER_STATUS_LABEL[item.status]} · {item.title}
+					</span>
+					<button type="button" className="mb-link-btn" onClick={() => onOpenWorker(item.workerSessionId)}>
+						查看详情
+					</button>
+					{item.runId && onStopWorker && (item.status === "running" || item.status === "queued") && (
+						<button
+							type="button"
+							className="mb-link-btn is-danger"
+							onClick={() => void onStopWorker(item.workerSessionId, item.runId as string)}
+						>
+							停止
+						</button>
 					)}
 				</div>
 			);
@@ -462,6 +707,7 @@ export function ChatView({
 					onNoteChange={(val) => onApprovalNoteChange(noteKey, val)}
 					onAnswer={onAnswer}
 					onDecide={onDecide}
+					onOpenWorker={onOpenWorker}
 				/>
 			);
 		}
@@ -492,7 +738,7 @@ export function ChatView({
 								<p className="mb-welcome-copy">
 									{snapshot.configured
 										? "把资料、提醒或待核对的事情直接交代给我；改动文件前一定会先让你确认。"
-										: "先连接你的模型服务与授权目录，即可在本地开始使用。所有记录与数据仅保存在你的设备上。"}
+										: "先连接你的模型服务与授权目录即可开始使用。对话与记录保存在本机；连接远程服务时，发送内容会提交给该服务。"}
 								</p>
 							</div>
 
@@ -646,22 +892,27 @@ export function ChatView({
 				<div className="mb-composer-column">
 					{(pendingOffscreen && firstPending) || showScrollBottom ? (
 						<div className="mb-float-pills">
-							{pendingOffscreen && firstPending && (
-								<button
-									type="button"
-									className="mb-float-pill is-warn"
-									onClick={() => jumpToDecision(firstPending.sessionId, firstPending.askId)}
-								>
-									<AlertTriangle size={13} />
-									<span>{pendingDecisions.length} 项待处理 · 定位</span>
-								</button>
-							)}
-							{showScrollBottom && (
-								<button type="button" className="mb-float-pill" onClick={handleScrollBottom}>
-									<ArrowDown size={13} />
-									<span>回到底部</span>
-								</button>
-							)}
+							<button
+								type="button"
+								className={`mb-float-pill${pendingOffscreen && firstPending ? " is-warn" : ""}`}
+								onClick={() => {
+									if (pendingOffscreen && firstPending) {
+										jumpToDecision(firstPending.sessionId, firstPending.askId);
+									} else {
+										handleScrollBottom();
+									}
+								}}
+							>
+								{pendingOffscreen && firstPending ? <AlertTriangle size={13} /> : <ArrowDown size={13} />}
+								<span>
+									{[
+										unreadNewCount > 0 ? `${unreadNewCount} 条新消息` : "",
+										pendingOffscreen && firstPending ? `${pendingDecisions.length} 项待确认` : "",
+									]
+										.filter(Boolean)
+										.join(" · ") || "回到底部"}
+								</span>
+							</button>
 						</div>
 					) : null}
 
@@ -680,7 +931,7 @@ export function ChatView({
 							<div className="mb-composer-tray">
 								{quote && (
 									<div className="mb-chip is-quote">
-										{quote.kind === "artifact" ? <FileText size={12.5} /> : <Quote size={12.5} />}
+										{quote.kind === "artifact" ? <FileText size={12.5} /> : <Reply size={12.5} />}
 										<span className="mb-chip-text" title={quote.snippet}>
 											{quote.kind === "artifact" ? `续改 · ${quote.label}` : `引用 · ${quote.snippet}`}
 										</span>
@@ -728,8 +979,14 @@ export function ChatView({
 											: "先在设置中连接模型服务后即可开始对话…"
 							}
 							value={draft}
-							onChange={(e) => onDraftChange(e.target.value)}
+							onChange={(e) => onDraftChange(e.target.value, e.target.selectionStart, e.target.selectionEnd)}
 							onKeyDown={(e) => {
+								if (e.key === "Escape" && quote) {
+									e.preventDefault();
+									e.stopPropagation();
+									onSetQuote(null);
+									return;
+								}
 								if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 									e.preventDefault();
 									void onSend();
@@ -748,7 +1005,6 @@ export function ChatView({
 								>
 									<Paperclip size={16} strokeWidth={1.8} />
 								</button>
-								{quote?.workerSessionId && <span className="mb-target-hint">将定向发给该任务</span>}
 							</div>
 							<div className="mb-composer-send-group">
 								{isSecRunning && activeSecRunId ? (
