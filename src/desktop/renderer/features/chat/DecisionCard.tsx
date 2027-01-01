@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DecisionCardView, SettledDecisionChatItem } from "../../../shared/contracts.ts";
-import { formatActionTitle } from "../../lib/format.ts";
+import { basenameOf, formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
 
 interface DecisionCardProps {
@@ -231,7 +231,9 @@ const SETTLED_LABEL: Record<string, string> = {
 
 export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) {
 	const failedOutcome = item.status === "approved" && item.outcome === "failed";
+	const deniedOutcome = item.status === "denied" || item.status === "revoked";
 	const ok = (item.status === "approved" && !failedOutcome) || item.status === "answered";
+	const compactSuccess = ok && !failedOutcome && !deniedOutcome && item.decisionKind === "approval";
 	const Icon = ok ? CheckCircle2 : XCircle;
 	const label =
 		item.status === "approved"
@@ -243,10 +245,26 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 						? "已允许 · 执行中"
 						: "已允许"
 			: (SETTLED_LABEL[item.status] ?? item.status);
-	const what =
+	const fullWhat =
 		item.decisionKind === "question"
 			? item.responseText || "已完成问答"
 			: `${formatActionTitle(item.toolName)}${item.targetPath ? ` · ${item.targetPath}` : ""}`;
+	const shortTarget = item.targetPath ? basenameOf(item.targetPath) : "";
+	const compactWhat = `${formatActionTitle(item.toolName)}${shortTarget ? ` ${shortTarget}` : ""}`;
+
+	if (compactSuccess) {
+		return (
+			<details className="mb-settled-details" data-testid={`settled-decision-${item.askId}`}>
+				<summary className="mb-settled-chip" title={fullWhat}>
+					<Icon size={12.5} className="mb-tone-accent mb-shrink-0" />
+					<span className="mb-settled-badge">{label}</span>
+					<span className="mb-settled-text">{compactWhat}</span>
+					{item.decisionNote && <span className="mb-settled-note">备注：{item.decisionNote}</span>}
+				</summary>
+				{item.targetPath && <div className="mb-settled-path">{item.targetPath}</div>}
+			</details>
+		);
+	}
 
 	return (
 		<div
@@ -255,8 +273,8 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 		>
 			<Icon size={13.5} className={failedOutcome ? "mb-tone-danger" : ok ? "mb-tone-accent" : "mb-tone-muted"} />
 			<span className="mb-settled-badge">{label}</span>
-			<span className="mb-settled-text" title={what}>
-				{what}
+			<span className="mb-settled-text" title={fullWhat}>
+				{fullWhat}
 			</span>
 			{item.decisionNote && <span className="mb-settled-note">备注：{item.decisionNote}</span>}
 		</div>

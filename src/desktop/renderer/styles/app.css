@@ -1258,19 +1258,23 @@ button:disabled {
 }
 .mb-worker-artifacts {
 	display: flex;
-	flex-direction: column;
+	flex-direction: row;
+	flex-wrap: wrap;
 	gap: 8px;
 	padding: 0 12px 12px;
 }
 
 .mb-file-card {
 	display: flex;
+	flex: 1 1 260px;
+	max-width: 440px;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 11px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-md);
-	background: var(--surface-muted);
+	background: var(--surface);
+	box-shadow: var(--shadow-card);
 	min-width: 0;
 }
 .mb-file-card.is-compact {
@@ -1653,6 +1657,42 @@ button:disabled {
 	margin-left: auto;
 }
 
+.mb-settled-details {
+	align-self: flex-start;
+	max-width: 100%;
+}
+.mb-settled-chip {
+	display: inline-flex;
+	max-width: 100%;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 10px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--surface-muted);
+	font-size: 0.71875rem;
+	color: var(--text-secondary);
+	cursor: pointer;
+	list-style: none;
+}
+.mb-settled-chip::-webkit-details-marker {
+	display: none;
+}
+.mb-settled-chip:hover {
+	background: var(--surface-hover);
+	color: var(--text-primary);
+}
+.mb-settled-path {
+	margin-top: 4px;
+	padding: 5px 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--code-bg);
+	font-family: var(--font-mono);
+	font-size: 0.71875rem;
+	color: var(--text-secondary);
+	word-break: break-all;
+}
 .mb-settled-row {
 	display: flex;
 	align-items: center;
@@ -2205,7 +2245,9 @@ button:disabled {
 }
 
 .mb-pill-tabs {
-	display: inline-flex;
+	display: grid;
+	width: 100%;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 	align-items: center;
 	gap: 4px;
 	padding: 4px;
@@ -2216,7 +2258,8 @@ button:disabled {
 }
 .mb-pill-tab {
 	display: inline-flex;
-	height: 30px;
+	height: 32px;
+	width: 100%;
 	align-items: center;
 	justify-content: center;
 	gap: 6px;
@@ -2693,15 +2736,17 @@ button:disabled {
 }
 
 .mb-theme-grid {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	display: flex;
+	flex-wrap: wrap;
 	gap: 12px;
 }
 .mb-theme-card {
 	display: flex;
+	width: 132px;
+	flex-shrink: 0;
 	flex-direction: column;
 	gap: 8px;
-	padding: 8px;
+	padding: 6px;
 	border: 1px solid var(--border);
 	border-radius: 12px;
 	background: var(--surface);

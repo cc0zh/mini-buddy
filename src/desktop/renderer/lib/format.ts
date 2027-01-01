@@ -144,3 +144,39 @@ export function dirnameOf(p: string): string {
 	const idx = norm.lastIndexOf("/");
 	return idx > 0 ? norm.slice(0, idx) : "";
 }
+
+export function formatFriendlyScheduleTime(targetMs?: number, fallback?: string, nowMs = Date.now()): string {
+	if (typeof targetMs !== "number" || !Number.isFinite(targetMs)) {
+		return fallback ? fallback.replace(/:\d{2}(?=\s|$)/, "") : "—";
+	}
+	const d = new Date(targetMs);
+	const now = new Date(nowMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mm = String(d.getMinutes()).padStart(2, "0");
+	const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+	const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+	const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000);
+	if (dayDiff === 0) return `今天 ${hh}:${mm}`;
+	if (dayDiff === 1) return `明天 ${hh}:${mm}`;
+	if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+	return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
+/** Hide redundant owner conversation title when it duplicates or closely overlaps the worker task title. */
+export function shouldShowOwnerTitle(workerTitle: string, ownerTitle: string): boolean {
+	const w = workerTitle.trim().toLowerCase().replace(/\s+/g, "");
+	const o = ownerTitle.trim().toLowerCase().replace(/\s+/g, "");
+	if (!o || o === "新对话" || w === o) return false;
+	if (w.includes(o) || o.includes(w)) return false;
+	// Check high bigram overlap (e.g., "双目录会议简报整理" vs "双目录整理简报")
+	if (o.length >= 4 && w.length >= 4) {
+		const oSet = new Set<string>();
+		for (let i = 0; i < o.length - 1; i++) oSet.add(o.slice(i, i + 2));
+		let shared = 0;
+		for (let i = 0; i < w.length - 1; i++) {
+			if (oSet.has(w.slice(i, i + 2))) shared++;
+		}
+		if (shared / Math.max(1, oSet.size) >= 0.5) return false;
+	}
+	return true;
+}

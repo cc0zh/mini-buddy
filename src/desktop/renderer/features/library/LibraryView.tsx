@@ -1,7 +1,7 @@
 import { Copy, Eye, FolderOpen, MoreVertical, Quote, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryArtifactView } from "../../../shared/contracts.ts";
-import { formatFileSize, formatRelativeTime } from "../../lib/format.ts";
+import { formatFileSize, formatRelativeTime, shouldShowOwnerTitle } from "../../lib/format.ts";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 
 interface LibraryViewProps {
@@ -285,7 +285,9 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 										</div>
 										<div className="mb-library-sub" title={item.fullPath ?? item.path}>
 											{item.workerTitle}
-											{item.ownerTitle ? `（${item.ownerTitle}）` : ""}
+											{shouldShowOwnerTitle(item.workerTitle, item.ownerTitle)
+												? `（${item.ownerTitle}）`
+												: ""}
 											{item.kind === "created" ? " · 新建" : " · 修订"}
 											{item.bytes !== undefined ? ` · ${formatFileSize(item.bytes)}` : ""}
 											{item.updatedAt ? ` · ${formatRelativeTime(item.updatedAt)}` : ""}

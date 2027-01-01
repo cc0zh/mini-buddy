@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { collectAllLibraryArtifacts, searchConversationMessages } from "../src/desktop/main/projection.ts";
+import { formatFriendlyScheduleTime, shouldShowOwnerTitle } from "../src/desktop/renderer/lib/format.ts";
 import { listenFetchLoopback } from "../src/dev/loopback.ts";
 import { openRuntime } from "../src/runtime/index.ts";
 import { RuntimeStore } from "../src/runtime/store.ts";
@@ -235,5 +236,19 @@ describe("buddy-ui root-disambiguated artifacts and search", () => {
 			await ctrl.dispose();
 			await loopback.close();
 		}
+	});
+
+	it("formats schedule times concisely without seconds and deduplicates overlapping owner titles", () => {
+		const now = new Date(2027, 0, 1, 12, 0, 0).getTime();
+		const today = new Date(2027, 0, 1, 18, 0, 0).getTime();
+		const tomorrow = new Date(2027, 0, 2, 9, 30, 0).getTime();
+		const later = new Date(2027, 0, 5, 14, 5, 0).getTime();
+		expect(formatFriendlyScheduleTime(today, undefined, now)).toBe("今天 18:00");
+		expect(formatFriendlyScheduleTime(tomorrow, undefined, now)).toBe("明天 09:30");
+		expect(formatFriendlyScheduleTime(later, undefined, now)).toBe("1月5日 14:05");
+
+		expect(shouldShowOwnerTitle("双目录会议简报整理", "双目录整理简报")).toBe(false);
+		expect(shouldShowOwnerTitle("双目录会议简报整理", "新对话")).toBe(false);
+		expect(shouldShowOwnerTitle("季度预算汇总", "下周跨部门评审准备")).toBe(true);
 	});
 });

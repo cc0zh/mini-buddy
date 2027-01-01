@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-50e1d67-v2";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-023820f-v3";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -148,12 +148,27 @@ async function startMockGateway(dirA, dirB) {
 					writeSse(
 						res,
 						textResp(
-							"好的，已把整理工作交给后台任务处理，写文件前会先请你核对。\n\n## 本次会为你确认的三点\n\n- **同名目录区分**：会清晰标出各自的父目录，避免混淆或误改。\n- **逐次授权写入**：新建或修订前都会展示目标路径和变更差异，你可以随时拒绝。\n- **随时继续补充**：处理期间依然可以在这里正常提问，不会打断后台进度。",
+							"已交给后台任务分别在两个目录准备 `notes.md`，每次写入前都会先请你确认目标路径。",
 						),
 					);
 					return;
 				}
-				writeSse(res, textResp("明白了，我已经记下你的要求。"));
+				if (lastStr.includes("CHILD_SESSION_UPDATE")) {
+					if (lastStr.includes("completed") || lastStr.includes("两份同名简报")) {
+						writeSse(
+							res,
+							textResp(
+								"两份同名简报都已确认落盘，内容已分开保存：\n\n- **项目 A**（`alpha/notes/notes.md`）：保留目录 A 独立结论与下周一确认事项。\n- **项目 B**（`beta/notes/notes.md`）：保留目录 B 独立结论，负责人陈默。\n\n可以直接点击上方文件卡片预览或继续修改。",
+							),
+						);
+						return;
+					}
+					if (lastStr.includes("waiting_approval")) {
+						writeSse(res, textResp("后台已准备好草稿，请核对上方审批卡片后决定是否写入。"));
+						return;
+					}
+				}
+				writeSse(res, textResp("收到，我继续跟进。"));
 				return;
 			}
 
@@ -374,11 +389,28 @@ async function run() {
 		console.log("SHOT 02-chat-approval-light.png saved");
 
 		await win2.getByRole("button", { name: "允许本次" }).click();
-		await win2.waitForFunction(() => document.body.innerText.includes("两份同名简报"), null, { timeout: 10_000 });
+		await win2.waitForFunction(
+			() => document.body.innerText.includes("两份同名简报都已确认落盘"),
+			null,
+			{ timeout: 10_000 },
+		);
+		// Scroll slightly so user prompt + assistant conclusion + clickable deliverable cards are clearly verifiable together
+		await win2.evaluate(() => {
+			const el = document.querySelector(".mb-chat-scroll");
+			if (el) el.scrollTop = 0;
+		});
 		await win2.waitForTimeout(250);
-		// Capture clean completed chat view with user bubble + full editorial assistant reply + deliverable cards!
+		// Verify normal user bubble + assistant answer + clickable deliverable cards exist in DOM
+		assert.ok((await win2.locator(".mb-row.is-user").count()) >= 1, "Chat must display user bubble");
+		assert.ok((await win2.locator(".mb-file-card-main").count()) === 2, "Chat must display 2 deliverable cards");
+		// Capture clean completed chat view showing user bubble, assistant reply & clickable deliverable file cards!
 		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-content-light.png") });
 		console.log("SHOT 01-chat-content-light.png saved");
+		// Verify direct preview + continue-edit directly from chat deliverable card
+		await win2.locator(".mb-file-card-main").first().click();
+		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.keyboard.press("Escape");
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
 		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must be written after Allow");
 		assert.equal(fs.existsSync(gw.briefB), true, "dirB/notes.md must be written after Allow");
 		assert.ok(fs.readFileSync(gw.briefA, "utf8").includes("目录 A"));
@@ -393,6 +425,8 @@ async function run() {
 		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
 		const libWidth = await win2.locator(".mb-page-container.is-library").evaluate((el) => el.getBoundingClientRect().width);
 		assert.ok(libWidth <= 781, `Library width ${libWidth} must match narrow OPC <=780px`);
+		const pillTabW = await win2.locator(".mb-pill-tabs").evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(pillTabW >= libWidth - 80, `Library segmented tabs ${pillTabW} must stretch full content width ${libWidth}`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
 		console.log("SHOT 03-library-light.png saved");
 
@@ -474,6 +508,8 @@ async function run() {
 		assert.equal(settingsNavText.includes("远程"), false, "No fake remote entry");
 		assert.equal(settingsNavText.includes("语音"), false, "No fake voice entry");
 		assert.equal(settingsNavText.includes("桌宠"), false, "No fake pet entry");
+		const firstThemeW = await win2.locator(".mb-theme-card").first().evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(firstThemeW >= 120 && firstThemeW <= 145, `Theme preview card width ${firstThemeW} must stay compact ~132px`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "05-settings-light.png") });
 		console.log("SHOT 05-settings-light.png saved");
 

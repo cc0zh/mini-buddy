@@ -441,8 +441,7 @@ export function SettingsView({
 						<div className="mb-settings-sections">
 							<section className="mb-card-section is-compact">
 								<div className="mb-card-section-title">外观</div>
-								<div className="mb-card-section-desc">默认浅色中性灰白，暗色主题同步适配。</div>
-								<div className="mb-theme-grid">
+								<div className="mb-theme-grid" style={{ marginTop: 12 }}>
 									{(
 										[
 											["system", "跟随系统"],

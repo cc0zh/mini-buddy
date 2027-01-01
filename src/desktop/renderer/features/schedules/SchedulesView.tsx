@@ -12,7 +12,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ConversationSummaryView, ScheduleFormInput, ScheduleItemView } from "../../../shared/contracts.ts";
-import { describeScheduleTiming, formatCountdown, formatShortTime } from "../../lib/format.ts";
+import {
+	describeScheduleTiming,
+	formatCountdown,
+	formatFriendlyScheduleTime,
+	formatShortTime,
+} from "../../lib/format.ts";
 import { Switch } from "../../ui/Switch.tsx";
 
 interface SchedulesViewProps {
@@ -247,9 +252,9 @@ export function SchedulesView({
 					</div>
 					<p className="mb-schedule-desc">{s.message}</p>
 					<div className="mb-schedule-foot">
-						<span>
+						<span title={isActive && s.nextRunAtLocal ? `${s.nextRunAtLocal}（${s.timezone}）` : undefined}>
 							{isActive && s.nextRunAtLocal
-								? `下次运行 · ${s.nextRunAtLocal} · ${formatCountdown(s.nextRunAtMs)}`
+								? `下次运行 · ${formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)} · ${formatCountdown(s.nextRunAtMs)}`
 								: isPaused
 									? "已暂停"
 									: s.state === "completed"
@@ -317,11 +322,21 @@ export function SchedulesView({
 				)}
 
 				{nextUpcoming && (
-					<button type="button" className="mb-upnext-bar" onClick={() => setSelectedId(nextUpcoming.id)}>
+					<button
+						type="button"
+						className="mb-upnext-bar"
+						title={
+							nextUpcoming.nextRunAtLocal
+								? `${nextUpcoming.nextRunAtLocal}（${nextUpcoming.timezone}）`
+								: undefined
+						}
+						onClick={() => setSelectedId(nextUpcoming.id)}
+					>
 						<span className="mb-dot is-accent" aria-hidden="true" />
 						<span className="mb-upnext-label">下次运行</span>
 						<span className="mb-upnext-time">
-							{nextUpcoming.nextRunAtLocal} · {formatCountdown(nextUpcoming.nextRunAtMs)}
+							{formatFriendlyScheduleTime(nextUpcoming.nextRunAtMs, nextUpcoming.nextRunAtLocal)} ·{" "}
+							{formatCountdown(nextUpcoming.nextRunAtMs)}
 						</span>
 						<span className="mb-upnext-name">{nextUpcoming.name}</span>
 						<ChevronRight size={14} className="mb-tone-muted" />
