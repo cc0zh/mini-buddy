@@ -24,8 +24,16 @@ const api: MiniBuddyDesktopApi = {
 	sendWorkerFollowUp: (workerSessionId: string, text: string, mode?: "next_run" | "steer", runId?: string) =>
 		ipcRenderer.invoke("mb:sendWorkerFollowUp", workerSessionId, text, mode, runId),
 	getWorkerDetail: (workerSessionId: string) => ipcRenderer.invoke("mb:getWorkerDetail", workerSessionId),
-	previewArtifact: (targetPath: string, diffText?: string) =>
-		ipcRenderer.invoke("mb:previewArtifact", targetPath, diffText),
+	previewArtifact: (targetPath: string, diffText?: string, rootHint?: { rootLabel?: string; rootPath?: string }) =>
+		ipcRenderer.invoke("mb:previewArtifact", targetPath, diffText, rootHint),
+	revealArtifactInFolder: (targetPath: string, rootHint?: { rootLabel?: string; rootPath?: string }) =>
+		ipcRenderer.invoke("mb:revealArtifactInFolder", targetPath, rootHint),
+	listLibraryArtifacts: (query?: string) => ipcRenderer.invoke("mb:listLibraryArtifacts", query),
+	searchMessages: (query: string, opts?: { sessionId?: string; limit?: number }) =>
+		ipcRenderer.invoke("mb:searchMessages", query, opts),
+	pickReferenceFiles: () => ipcRenderer.invoke("mb:pickReferenceFiles"),
+	windowControl: (action: "minimize" | "maximize" | "close" | "isMaximized") =>
+		ipcRenderer.invoke("mb:windowControl", action),
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
 	createConversation: (excludeSessionIds?: string[]) => ipcRenderer.invoke("mb:createConversation", excludeSessionIds),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),

@@ -1,0 +1,538 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { _electron as electron } from "playwright-core";
+import { MemoryStore } from "../../src/memory/index.ts";
+import { openRuntime } from "../../src/runtime/index.ts";
+
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-ff1409c";
+fs.mkdirSync(SHOT_DIR, { recursive: true });
+
+function makeTmp(prefix) {
+	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sha256(text) {
+	return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function writeSse(res, events) {
+	res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" });
+	let i = 0;
+	const pump = () => {
+		if (i >= events.length) {
+			res.end();
+			return;
+		}
+		const item = events[i++];
+		res.write(`event: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`);
+		if (item.delayMs) setTimeout(pump, item.delayMs);
+		else setImmediate(pump);
+	};
+	pump();
+}
+
+function textResp(text, deltaDelayMs = 40) {
+	const id = `resp_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+	const mid = `msg_${id}`;
+	const split = Math.max(1, Math.floor(text.length / 2));
+	const outItem = {
+		id: mid,
+		type: "message",
+		role: "assistant",
+		status: "completed",
+		content: [{ type: "output_text", text, annotations: [] }],
+	};
+	return [
+		{ type: "response.created", response: { id, object: "response", status: "in_progress", output: [] } },
+		{ type: "response.output_item.added", output_index: 0, item: { id: mid, type: "message", role: "assistant", status: "in_progress", content: [] } },
+		{ type: "response.content_part.added", output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+		{ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text.slice(0, split), delayMs: deltaDelayMs },
+		{ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text.slice(split), delayMs: 25 },
+		{ type: "response.content_part.done", output_index: 0, content_index: 0, part: { type: "output_text", text, annotations: [] } },
+		{ type: "response.output_item.done", output_index: 0, item: outItem },
+		{
+			type: "response.completed",
+			response: { id, object: "response", status: "completed", output: [outItem], usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 } },
+		},
+	];
+}
+
+function callResp(name, argsObj, callId = `call_${Math.random().toString(16).slice(2, 10)}`) {
+	const id = `resp_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+	const argsStr = JSON.stringify(argsObj);
+	const item = { id: `fc_${callId}`, type: "function_call", call_id: callId, name, arguments: argsStr, status: "completed" };
+	return [
+		{ type: "response.created", response: { id, object: "response", status: "in_progress", output: [] } },
+		{ type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "", status: "in_progress" } },
+		{ type: "response.function_call_arguments.delta", output_index: 0, delta: argsStr },
+		{ type: "response.output_item.done", output_index: 0, item },
+		{
+			type: "response.completed",
+			response: { id, object: "response", status: "completed", output: [item], usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 } },
+		},
+	];
+}
+
+async function startMockGateway(dirA, dirB) {
+	const briefA = path.join(dirA, "notes.md");
+	const briefB = path.join(dirB, "notes.md");
+	const conflictFile = path.join(dirA, "plan.md");
+	const initialPlan = "# Q1 计划\n- 初稿待核对\n";
+	fs.writeFileSync(conflictFile, initialPlan, "utf8");
+	const initialPlanVer = sha256(initialPlan);
+	const server = http.createServer((req, res) => {
+		const chunks = [];
+		req.on("data", (c) => chunks.push(c));
+		req.on("end", () => {
+			let body = {};
+			try {
+				body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+			} catch {
+				res.writeHead(400);
+				res.end();
+				return;
+			}
+			const tools = (body.tools ?? []).map((t) => t.name);
+			const inputItems = Array.isArray(body.input) ? body.input : [];
+			const last = inputItems[inputItems.length - 1];
+			const lastStr = JSON.stringify(last ?? "");
+
+			const isSecretary = tools.includes("session_create");
+			const isWorker = tools.includes("file_write");
+			const fullInput = JSON.stringify(inputItems);
+
+			if (isSecretary) {
+				if (last?.role === "user" && lastStr.includes("双目录整理简报")) {
+					writeSse(
+						res,
+						callResp("session_create", {
+							title: "双目录会议简报整理",
+							task: "在 dirA 与 dirB 各创建一份 notes.md",
+						}),
+					);
+					return;
+				}
+				if (last?.role === "user" && lastStr.includes("未批准超长草稿")) {
+					writeSse(
+						res,
+						callResp("session_create", {
+							title: "超长文件名草稿检查",
+							task: "尝试新建一个未批准的超长中文文件名草稿",
+						}),
+					);
+					return;
+				}
+				if (last?.role === "user" && lastStr.includes("冲突测试修改")) {
+					writeSse(
+						res,
+						callResp("session_create", {
+							title: "冲突保护验证",
+							task: "修改 plan.md",
+						}),
+					);
+					return;
+				}
+				if (last?.role === "user" && lastStr.includes("顺便问一句")) {
+					writeSse(res, textResp("收到！后台任务仍在继续推进，没有被你的普通问话打断。"));
+					return;
+				}
+				if (last?.role === "user" && lastStr.includes("流式回复测试")) {
+					writeSse(res, textResp("这是**流式回复**核对内容，密钥 `sk-TEST99887766AABB` 已由系统自动保护。"));
+					return;
+				}
+				if (last?.type === "function_call_output") {
+					writeSse(res, textResp("好的，已经安排后台任务处理，需要写入文件前会先请你确认。\n\n- 目标目录会清晰标出\n- 你随时可以拒绝或补充备注"));
+					return;
+				}
+				writeSse(res, textResp("明白了，我已经记下你的要求。"));
+				return;
+			}
+
+			if (isWorker) {
+				if (fullInput.includes("各创建一份 notes.md")) {
+					const wroteA = fullInput.includes(`[file_write] created path=notes.md root=${path.basename(dirA)}`);
+					const wroteB = fullInput.includes(`[file_write] created path=notes.md root=${path.basename(dirB)}`);
+					if (!wroteA) {
+						writeSse(
+							res,
+							callResp("file_write", {
+								path: briefA,
+								content: "# 项目 A 评审简报\n\n- 结论：目录 A 内容独立保存\n- 下一步：下周一确认\n",
+							}),
+						);
+						return;
+					}
+					if (!wroteB) {
+						writeSse(
+							res,
+							callResp("file_write", {
+								path: briefB,
+								content: "# 项目 B 评审简报\n\n- 结论：目录 B 内容独立保存（与目录 A 同名不混淆）\n- 负责人：陈默\n",
+							}),
+						);
+						return;
+					}
+					writeSse(res, textResp("两份同名简报 `notes.md` 已分别写入各自目录并核实完成。"));
+					return;
+				}
+				if (fullInput.includes("未批准的超长中文文件名")) {
+					if (lastStr.includes("denied") || lastStr.includes("DENIED") || lastStr.includes("拒绝")) {
+						writeSse(res, textResp("已收到拒绝决定，未向磁盘写入任何文件。"));
+						return;
+					}
+					const longPath = path.join(dirA, "Q4 跨部门季度评审纪要与风险核对清单 (未批准草稿 draft-denied).md");
+					writeSse(
+						res,
+						callResp("file_write", {
+							path: longPath,
+							content: "# 未批准草稿\n\n这份文件不应被创建。\n",
+						}),
+					);
+					return;
+				}
+				if (fullInput.includes("修改 plan.md")) {
+					if (lastStr.includes("VERSION_CONFLICT") || lastStr.includes("APPROVAL_RESOURCE_CHANGED")) {
+						writeSse(res, textResp("检测到文件已被外部修改，已放弃覆盖写入。"));
+						return;
+					}
+					writeSse(
+						res,
+						callResp("file_patch", {
+							path: conflictFile,
+							expectedVersion: initialPlanVer,
+							patch: "*** Begin Patch\n*** Update File: plan.md\n@@\n - 初稿待核对\n+- 助手建议改动\n*** End Patch",
+						}),
+					);
+					return;
+				}
+				writeSse(res, textResp("任务已完成。"));
+				return;
+			}
+			writeSse(res, textResp("ok"));
+		});
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const addr = server.address();
+	return {
+		baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+		briefA,
+		briefB,
+		conflictFile,
+		close: () => new Promise((resolve) => server.close(resolve)),
+	};
+}
+
+async function seedMemory(dbPath) {
+	const { runtime } = openRuntime({
+		dbPath,
+		defaultModel: {
+			id: "m",
+			name: "m",
+			api: "openai-responses",
+			provider: "t",
+			baseUrl: "http://127.0.0.1:1/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 1024,
+		},
+	});
+	try {
+		const mem = new MemoryStore(runtime.getDatabase());
+		mem.upsert(
+			{
+				key: "brief-style-preference",
+				kind: "preference",
+				title: "汇报文档风格偏好",
+				content: "结论放在最前面，行动项标明负责人和截止时间，避免空泛套话。",
+				userQuote: "结论放在最前面，行动项标明负责人和截止时间。",
+				pinned: true,
+			},
+			{ sourceSessionId: "secretary-main", sourceRunId: "seed-1", acceptEventId: 1, originMessageId: 1 },
+		);
+	} finally {
+		await runtime.close();
+	}
+}
+
+async function launchApp(userDataDir, cwd) {
+	const mainEntry = path.resolve("dist/desktop/main.mjs");
+	const env = { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" };
+	delete env.ELECTRON_RUN_AS_NODE;
+	const app = await electron.launch({
+		args: [mainEntry, `--user-data-dir=${userDataDir}`],
+		cwd,
+		env,
+	});
+	const win = await app.firstWindow();
+	await win.waitForSelector('[data-testid="nav-chat"]', { timeout: 15_000 });
+	return { app, win };
+}
+
+async function run() {
+	const userDataDir = makeTmp("mb-buddy-ui-ud-");
+	const dirA = makeTmp("mb-buddy-dirA-");
+	const dirB = makeTmp("mb-buddy-dirB-");
+	const unrelatedCwd = makeTmp("mb-buddy-cwd-");
+	const gw = await startMockGateway(dirA, dirB);
+	const lockPath = path.join(userDataDir, "mini-buddy.sqlite.owner.lock");
+	let app;
+
+	try {
+		// 1. First-use unconfigured flow
+		({ app } = await launchApp(userDataDir, unrelatedCwd));
+		const win = await app.firstWindow();
+		await win.setViewportSize({ width: 1260, height: 800 });
+		await win.waitForTimeout(300);
+		const welcomeUnconf = await win.locator(".mb-welcome-title").innerText();
+		assert.ok(welcomeUnconf.includes("欢迎"), "First-use state should show welcome onboarding");
+		await win.getByRole("button", { name: "前往设置" }).click();
+		await win.waitForSelector('[data-testid="settings-view"]');
+		await win.locator('[data-testid="input-base-url"]').fill(gw.baseUrl);
+		await win.locator('[data-testid="input-model-id"]').fill("buddy-local-v1");
+		await win.locator('[data-testid="btn-save-model"]').click();
+		await win.waitForFunction(() => document.body.innerText.includes("已保存模型设置"), null, { timeout: 15_000 });
+		console.log("FIRST_USE_ONBOARDING_OK");
+
+		// Add both authorized directories (dirA & dirB)
+		await win.locator('[data-testid="settings-nav-folders"]').click();
+		await app.evaluate(
+			(_electron, dirs) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: dirs }),
+			[dirA, dirB],
+		);
+		await win.locator(".mb-card-section").nth(1).getByRole("button", { name: "添加目录" }).click();
+		await win.waitForFunction(
+			(label) => document.body.innerText.includes(label),
+			path.basename(dirA),
+			{ timeout: 10_000 },
+		);
+		await app.evaluate(() => globalThis.__mbE2E.quitApp());
+		await app.close().catch(() => {});
+		app = undefined;
+		await new Promise((r) => setTimeout(r, 350));
+
+		// Seed a personal memory item into real SQLite and relaunch
+		await seedMemory(path.join(userDataDir, "mini-buddy.sqlite"));
+		({ app } = await launchApp(userDataDir, unrelatedCwd));
+		const win2 = await app.firstWindow();
+		await win2.setViewportSize({ width: 1260, height: 800 });
+		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
+		await win2.waitForTimeout(350);
+
+		// 2. Measure OPC-calibrated geometry on configured welcome view
+		const geom = await win2.evaluate(() => {
+			const rail = document.querySelector(".mb-rail")?.getBoundingClientRect();
+			const titlebar = document.querySelector(".mb-titlebar")?.getBoundingClientRect();
+			const composer = document.querySelector(".mb-composer-card")?.getBoundingClientRect();
+			return {
+				railW: rail?.width ?? 0,
+				titleH: titlebar?.height ?? 0,
+				composerW: composer?.width ?? 0,
+				overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+			};
+		});
+		assert.equal(Math.round(geom.railW), 64, "NavRail must be 64px wide");
+		assert.equal(Math.round(geom.titleH), 44, "TitleBar must be 44px tall");
+		assert.ok(geom.composerW > 500 && geom.composerW <= 760, `Composer width ${geom.composerW} must be centered <=760px`);
+		assert.equal(geom.overflowX, false, "Welcome view must have zero horizontal overflow");
+		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-welcome-light.png") });
+		console.log("SHOT 01-chat-welcome-light.png saved", geom);
+
+		// 3. Test Chinese IME composition guard + streaming + same-name dual-directory writes
+		const composer = win2.locator('[data-testid="composer-input"]');
+		await composer.fill("拼音输入中");
+		await composer.dispatchEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true });
+		await win2.waitForTimeout(150);
+		assert.equal(await composer.inputValue(), "拼音输入中", "IME composing Enter must NOT submit");
+
+		await composer.fill("双目录整理简报");
+		await composer.press("Enter");
+
+		// Wait for first approval card (dirA/notes.md) and allow once
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.getByRole("button", { name: "允许本次" }).click();
+		await win2.waitForTimeout(300);
+
+		// Wait for second approval card (dirB/notes.md) — capture active chat shot showing approval card + stream!
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-active-light.png") });
+		console.log("SHOT 02-chat-active-light.png saved");
+
+		await win2.getByRole("button", { name: "允许本次" }).click();
+		await win2.waitForTimeout(600);
+		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must be written after Allow");
+		assert.equal(fs.existsSync(gw.briefB), true, "dirB/notes.md must be written after Allow");
+		assert.ok(fs.readFileSync(gw.briefA, "utf8").includes("目录 A"));
+		assert.ok(fs.readFileSync(gw.briefB, "utf8").includes("目录 B"));
+		console.log("DUAL_DIR_ALLOW_OK");
+
+		// 4. Test Library cross-conversation view with TWO distinct same-name notes.md rows
+		await win2.locator('[data-testid="nav-library"]').click();
+		await win2.waitForSelector('[data-testid="library-view"]');
+		await win2.waitForTimeout(300);
+		const libRows = await win2.locator(".mb-library-row").count();
+		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
+		console.log("SHOT 03-library-light.png saved");
+
+		// Preview dirB/notes.md and assert exact content B
+		const dirBLabel = path.basename(dirB);
+		await win2.locator(".mb-library-row").filter({ hasText: dirBLabel }).locator(".mb-library-row-btn").click();
+		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.waitForFunction(
+			() => document.querySelector('[data-testid="artifact-preview-modal"]')?.innerText.includes("目录 B 内容独立保存"),
+			null,
+			{ timeout: 10_000 },
+		);
+		await win2.getByRole("button", { name: "带着此文件继续修改" }).click();
+		await win2.waitForSelector(".mb-chip.is-quote");
+		const quoteText = await win2.locator(".mb-chip.is-quote").innerText();
+		assert.ok(quoteText.includes(dirBLabel), "Continue-edit quote must stay bound to exact root dirB");
+		await win2.getByRole("button", { name: "取消引用" }).click();
+		console.log("LIBRARY_DISAMBIGUATED_PREVIEW_AND_CONTINUE_OK");
+
+		// 5. Schedules view + Dark mode verification
+		await win2.locator('[data-testid="nav-schedules"]').click();
+		await win2.waitForSelector('[data-testid="schedules-view"]');
+		await win2.locator('[data-testid="btn-new-schedule"]').click();
+		await win2.locator('.mb-form-modal input[type="text"]').first().fill("工作日傍晚工作核对");
+		await win2.locator(".mb-form-modal textarea").fill("整理今天已完成的交付与明天优先级。");
+		await win2.getByRole("button", { name: "创建日程" }).click();
+		await win2.waitForSelector('[data-testid^="schedule-card-"]');
+
+		await win2.locator('[data-testid="btn-new-schedule"]').click();
+		await win2.locator('.mb-form-modal input[type="text"]').first().fill("每周一风险回顾");
+		await win2.locator(".mb-form-modal textarea").fill("回顾本周需要关注的阻塞项与待审批改动。");
+		await win2.getByRole("button", { name: "创建日程" }).click();
+		await win2.waitForTimeout(300);
+
+		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
+		await win2.waitForTimeout(250);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "04-schedules-dark.png") });
+		console.log("SHOT 04-schedules-dark.png saved");
+
+		// Toggle green switch to pause the first schedule (pausing re-sorts it below active schedules)
+		const targetCard = win2.locator(".mb-schedule-card").first();
+		const targetCardId = await targetCard.getAttribute("data-testid");
+		assert.ok(targetCardId, "Expected schedule card data-testid");
+		await targetCard.locator(".mb-switch").click();
+		await win2.waitForTimeout(250);
+		assert.equal(
+			await win2.locator(`[data-testid="${targetCardId}"] .mb-switch`).getAttribute("aria-checked"),
+			"false",
+			"Paused schedule switch must report aria-checked=false after re-sort",
+		);
+		// Verify Paused tab count updates to 1
+		await win2.getByRole("button", { name: /已暂停\s*1/ }).click();
+		assert.equal(await win2.locator(".mb-schedule-card").count(), 1, "Paused tab must show the 1 paused schedule");
+		// Re-enable from paused tab and verify it moves back to Active
+		await win2.locator(`[data-testid="${targetCardId}"] .mb-switch`).click();
+		await win2.waitForTimeout(250);
+		await win2.getByRole("button", { name: /进行中\s*2/ }).click();
+		assert.equal(await win2.locator(".mb-schedule-card").count(), 2, "Re-enabled schedule must return to Active tab");
+		console.log("SCHEDULES_CREATE_AND_TOGGLE_OK");
+
+		// 6. Settings view (Light) — verify real sections, NO fake entries, memory card collapsible key
+		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
+		await win2.locator('[data-testid="nav-settings"]').click();
+		await win2.waitForSelector('[data-testid="settings-view"]');
+		await win2.waitForTimeout(250);
+		const settingsNavText = await win2.locator(".mb-settings-nav").innerText();
+		assert.equal(settingsNavText.includes("远程"), false, "No fake remote entry");
+		assert.equal(settingsNavText.includes("语音"), false, "No fake voice entry");
+		assert.equal(settingsNavText.includes("桌宠"), false, "No fake pet entry");
+		await win2.screenshot({ path: path.join(SHOT_DIR, "05-settings-light.png") });
+		console.log("SHOT 05-settings-light.png saved");
+
+		await win2.locator('[data-testid="settings-nav-memory"]').click();
+		await win2.waitForSelector('[data-testid="memory-card-brief-style-preference"]');
+		console.log("SETTINGS_AND_MEMORY_OK");
+
+		// 7. Edge variants: 980x650 + 720x520 narrow deny (same-row reachable buttons) + external conflict + Ctrl+K search
+		await win2.locator('[data-testid="nav-chat"]').click();
+		await win2.setViewportSize({ width: 980, height: 650 });
+		await win2.waitForTimeout(150);
+		assert.equal(
+			await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1),
+			false,
+			"980x650 must not overflow horizontally",
+		);
+
+		// Narrow 720x520 deny long filename with spaces & parentheses
+		await win2.setViewportSize({ width: 720, height: 520 });
+		await win2.locator('[data-testid="btn-new-chat"]').click();
+		await win2.locator('[data-testid="composer-input"]').fill("未批准超长草稿");
+		await win2.locator('[data-testid="composer-input"]').press("Enter");
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+		const narrowOverflow = await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+		assert.equal(narrowOverflow, false, "720x520 approval view must not overflow horizontally");
+		const denyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
+		const allowBox = await win2.getByRole("button", { name: "允许本次" }).boundingBox();
+		assert.ok(denyBox && allowBox && Math.abs(denyBox.y - allowBox.y) < 3, "Approval buttons must sit on same row at 720x520");
+		assert.ok(allowBox.x + allowBox.width <= 721, "Allow button must stay visible inside 720px viewport");
+		await win2.getByRole("button", { name: "拒绝" }).click();
+		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
+		assert.equal(
+			fs.existsSync(path.join(dirA, "Q4 跨部门季度评审纪要与风险核对清单 (未批准草稿 draft-denied).md")),
+			false,
+			"Denied write must NOT touch disk",
+		);
+		console.log("NARROW_720_DENY_OK");
+
+		// External edit conflict test
+		await win2.setViewportSize({ width: 1260, height: 800 });
+		await win2.locator('[data-testid="btn-new-chat"]').click();
+		await win2.locator('[data-testid="composer-input"]').fill("冲突测试修改");
+		await win2.locator('[data-testid="composer-input"]').press("Enter");
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		const externalEdit = "# Q1 计划\n- 用户刚刚在外部修改的内容\n";
+		fs.writeFileSync(gw.conflictFile, externalEdit, "utf8");
+		await win2.getByRole("button", { name: "允许本次" }).click();
+		await win2.waitForTimeout(500);
+		assert.equal(fs.readFileSync(gw.conflictFile, "utf8"), externalEdit, "Conflict must NOT overwrite external edit");
+		console.log("EXTERNAL_CONFLICT_BLOCK_OK");
+
+		// Ctrl+K search modal finds message across conversations
+		await win2.keyboard.press("Control+k");
+		await win2.waitForSelector('[data-testid="search-history-modal"]');
+		await win2.locator(".mb-search-input").fill("双目录");
+		await win2.waitForTimeout(350);
+		const hitCount = await win2.locator(".mb-search-row").count();
+		assert.ok(hitCount >= 1, "Search modal must find cross-conversation message");
+		await win2.keyboard.press("Escape");
+		await win2.waitForTimeout(150);
+		console.log("CTRL_K_SEARCH_OK");
+
+		// Clean quit releases owner lock
+		await app.evaluate(() => globalThis.__mbE2E.quitApp());
+		await app.close().catch(() => {});
+		app = undefined;
+		await new Promise((r) => setTimeout(r, 350));
+		assert.equal(fs.existsSync(lockPath), false, "Owner lock must be released on explicit quit");
+
+		for (const f of fs.readdirSync(SHOT_DIR).filter((x) => x.endsWith(".png"))) {
+			const sz = fs.statSync(path.join(SHOT_DIR, f)).size;
+			assert.ok(sz > 5_000 && sz < 10 * 1024 * 1024, `Screenshot ${f} invalid size: ${sz}`);
+			console.log(`VERIFIED_SHOT ${f} ${sz}B`);
+		}
+		console.log("BUDDY_UI_E2E_PASSED");
+	} finally {
+		if (app) await app.close().catch(() => {});
+		await gw.close().catch(() => {});
+		fs.rmSync(userDataDir, { recursive: true, force: true });
+		fs.rmSync(dirA, { recursive: true, force: true });
+		fs.rmSync(dirB, { recursive: true, force: true });
+		fs.rmSync(unrelatedCwd, { recursive: true, force: true });
+	}
+}
+
+run().catch((err) => {
+	console.error("BUDDY_UI_E2E_FAILED:", err);
+	process.exitCode = 1;
+});

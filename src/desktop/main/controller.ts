@@ -12,6 +12,7 @@ import {
 	WEB_SEARCH_EXA_MCP_URL,
 	type WebFetchFn,
 } from "../../tools/index.ts";
+import type { ResolvedAuthorizedTarget } from "../../tools/path-security.ts";
 import {
 	readRegularFileForHashOrPatch,
 	resolveAllowedRoots,
@@ -20,11 +21,14 @@ import {
 import type {
 	ActionResult,
 	ArtifactPreviewResult,
+	ArtifactRef,
 	CapabilitiesView,
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
+	LibraryArtifactView,
 	MemoryListView,
+	MessageSearchResultView,
 	NotificationChatItem,
 	ScheduleFormInput,
 	ScheduleItemView,
@@ -43,8 +47,10 @@ import { deleteMemoryView, listActiveMemoriesView } from "./memory-service.ts";
 import {
 	buildDesktopSnapshot,
 	buildWorkerDetail,
+	collectAllLibraryArtifacts,
 	countUnknownBlockingTools,
 	findHeadBlockingRun,
+	searchConversationMessages,
 } from "./projection.ts";
 import {
 	cancelScheduleById,
@@ -792,24 +798,10 @@ export class DesktopController {
 		return buildWorkerDetail(this.host.runtime, this.activeSessionId, workerSessionId);
 	}
 
-	async previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult> {
-		if (diffText && diffText.trim().length > 0) {
-			const safeDiff = this.host
-				? this.host.runtime.getRedactor().text(diffText, MAX_PREVIEW_CHARS)
-				: diffText.slice(0, MAX_PREVIEW_CHARS);
-			return {
-				ok: true,
-				path: targetPath,
-				displayPath: targetPath,
-				rootLabel: "变更对比",
-				contentKind: "diff",
-				content: safeDiff,
-				diffLines: parseUnifiedDiffLines(safeDiff),
-				bytes: Buffer.byteLength(safeDiff, "utf8"),
-				truncated: diffText.length > MAX_PREVIEW_CHARS,
-			};
-		}
-
+	private async authorizeArtifactTarget(
+		targetPath: string,
+		rootHint?: { rootLabel?: string; rootPath?: string },
+	): Promise<{ ok: true; target: ResolvedAuthorizedTarget } | { ok: false; error: string }> {
 		const rawRoots = [...this.config.writeDirs, ...this.config.readDirs];
 		let allowedRoots: string[];
 		try {
@@ -818,17 +810,93 @@ export class DesktopController {
 			return { ok: false, error: "授权目录不可用，请检查设置。" };
 		}
 		if (allowedRoots.length === 0) {
-			return { ok: false, error: "尚未授权任何工作目录，无法预览文件。" };
+			return { ok: false, error: "尚未授权任何工作目录，无法访问文件。" };
 		}
-		const auth = await resolveAndAuthorizePath(targetPath, allowedRoots);
+		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+		let scopedRoots = allowedRoots;
+		let candidatePath = targetPath;
+		if (rootHint?.rootPath) {
+			const wantRoot = normKey(path.resolve(rootHint.rootPath));
+			const matched = allowedRoots.filter((r) => normKey(r) === wantRoot);
+			if (matched.length === 0) {
+				return { ok: false, error: "目标文件所属目录已不在当前授权列表中。" };
+			}
+			scopedRoots = matched;
+			if (!path.isAbsolute(targetPath)) {
+				candidatePath = path.join(matched[0], targetPath);
+			}
+		} else if (rootHint?.rootLabel && !path.isAbsolute(targetPath)) {
+			const matched = allowedRoots.filter((r) => path.basename(r) === rootHint.rootLabel);
+			if (matched.length === 0) {
+				return { ok: false, error: `找不到授权目录「${rootHint.rootLabel}」，无法准确定位文件。` };
+			}
+			scopedRoots = matched;
+		}
+		// Disambiguate relative paths when multiple authorized roots contain same-name files.
+		if (!path.isAbsolute(candidatePath) && scopedRoots.length > 1) {
+			const existingMatches: ResolvedAuthorizedTarget[] = [];
+			for (const root of scopedRoots) {
+				const res = await resolveAndAuthorizePath(path.join(root, candidatePath), [root]);
+				if (res.ok) {
+					try {
+						if (fs.statSync(res.target.realPath).isFile()) {
+							existingMatches.push(res.target);
+						}
+					} catch {
+						// ignore non-existent match in this root
+					}
+				}
+			}
+			if (existingMatches.length > 1) {
+				const labels = existingMatches.map((m) => path.basename(m.root)).join("、");
+				return {
+					ok: false,
+					error: `多个授权目录（${labels}）存在同名文件「${candidatePath}」，为避免误开，请从具体任务或目录入口打开。`,
+				};
+			}
+			if (existingMatches.length === 1) {
+				return { ok: true, target: existingMatches[0] };
+			}
+			return { ok: false, error: "文件不存在或无权读取。" };
+		}
+		const auth = await resolveAndAuthorizePath(candidatePath, scopedRoots);
 		if (!auth.ok) {
-			return { ok: false, error: `无法预览：${auth.message}` };
+			return { ok: false, error: `无法访问：${auth.message}` };
 		}
 		try {
 			const st = fs.statSync(auth.target.realPath);
 			if (!st.isFile()) return { ok: false, error: "目标路径不是普通文件。" };
 		} catch {
 			return { ok: false, error: "文件不存在或无权读取。" };
+		}
+		return { ok: true, target: auth.target };
+	}
+
+	async previewArtifact(
+		targetPath: string,
+		diffText?: string,
+		rootHint?: { rootLabel?: string; rootPath?: string },
+	): Promise<ArtifactPreviewResult> {
+		if (diffText && diffText.trim().length > 0) {
+			const safeDiff = this.host
+				? this.host.runtime.getRedactor().text(diffText, MAX_PREVIEW_CHARS)
+				: diffText.slice(0, MAX_PREVIEW_CHARS);
+			return {
+				ok: true,
+				path: targetPath,
+				displayPath: targetPath,
+				rootLabel: rootHint?.rootLabel ?? "变更对比",
+				contentKind: "diff",
+				content: safeDiff,
+				diffLines: parseUnifiedDiffLines(safeDiff),
+				bytes: Buffer.byteLength(safeDiff, "utf8"),
+				truncated: diffText.length > MAX_PREVIEW_CHARS,
+			};
+		}
+
+		const auth = await this.authorizeArtifactTarget(targetPath, rootHint);
+		if (!auth.ok) {
+			return auth;
 		}
 		if (/\.(pdf|png|jpe?g|gif|webp|docx?|xlsx?|pptx?)$/i.test(auth.target.displayPath)) {
 			return {
@@ -855,6 +923,101 @@ export class DesktopController {
 			bytes: loaded.raw.length,
 			truncated: rawText.length > MAX_PREVIEW_CHARS,
 		};
+	}
+
+	async resolveAuthorizedFileForReveal(
+		targetPath: string,
+		rootHint?: { rootLabel?: string; rootPath?: string },
+	): Promise<{ ok: true; realPath: string } | { ok: false; error: string }> {
+		const auth = await this.authorizeArtifactTarget(targetPath, rootHint);
+		if (!auth.ok) return auth;
+		return { ok: true, realPath: auth.target.realPath };
+	}
+
+	async authorizeSelectedFiles(filePaths: readonly string[]): Promise<{
+		files: Array<{ fullPath: string; displayPath: string; rootLabel: string; bytes: number }>;
+		rejectedCount: number;
+	}> {
+		const rawRoots = [...this.config.writeDirs, ...this.config.readDirs];
+		let allowedRoots: string[];
+		try {
+			allowedRoots = resolveAllowedRoots(rawRoots);
+		} catch {
+			return { files: [], rejectedCount: filePaths.length };
+		}
+		if (allowedRoots.length === 0) {
+			return { files: [], rejectedCount: filePaths.length };
+		}
+		const files: Array<{ fullPath: string; displayPath: string; rootLabel: string; bytes: number }> = [];
+		let rejectedCount = 0;
+		for (const fp of filePaths) {
+			const auth = await resolveAndAuthorizePath(fp, allowedRoots);
+			if (!auth.ok) {
+				rejectedCount++;
+				continue;
+			}
+			try {
+				const st = fs.statSync(auth.target.realPath);
+				if (!st.isFile()) {
+					rejectedCount++;
+					continue;
+				}
+				files.push({
+					fullPath: auth.target.realPath,
+					displayPath: auth.target.displayPath,
+					rootLabel: path.basename(auth.target.root),
+					bytes: st.size,
+				});
+			} catch {
+				rejectedCount++;
+			}
+		}
+		return { files, rejectedCount };
+	}
+
+	listLibraryArtifacts(query?: string): LibraryArtifactView[] {
+		if (!this.host) return [];
+		let allowedRoots: string[] = [];
+		try {
+			allowedRoots = resolveAllowedRoots([...this.config.writeDirs, ...this.config.readDirs]);
+		} catch {
+			allowedRoots = [];
+		}
+		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+		const allowedSet = new Set(allowedRoots.map(normKey));
+		const checkExists = (art: ArtifactRef): boolean => {
+			if (art.rootPath && allowedSet.has(normKey(path.resolve(art.rootPath)))) {
+				try {
+					return fs.statSync(path.join(art.rootPath, art.path)).isFile();
+				} catch {
+					return false;
+				}
+			}
+			if (art.rootLabel) {
+				const matched = allowedRoots.filter((r) => path.basename(r) === art.rootLabel);
+				if (matched.length === 1) {
+					try {
+						return fs.statSync(path.join(matched[0], art.path)).isFile();
+					} catch {
+						return false;
+					}
+				}
+			}
+			for (const root of allowedRoots) {
+				try {
+					if (fs.statSync(path.join(root, art.path)).isFile()) return true;
+				} catch {
+					// continue
+				}
+			}
+			return false;
+		};
+		return collectAllLibraryArtifacts(this.host.runtime, checkExists, query);
+	}
+
+	searchMessages(query: string, opts?: { sessionId?: string; limit?: number }): MessageSearchResultView[] {
+		if (!this.host) return [];
+		return searchConversationMessages(this.host.runtime, query, opts);
 	}
 
 	async dispose(): Promise<void> {

@@ -134,8 +134,7 @@ export function listAllSchedules(runtime: Runtime, scheduler: Scheduler): Schedu
 		}
 	}
 	items.sort((a, b) => {
-		const rank = (s: ScheduleItemView) =>
-			s.state === "active" && s.enabled ? 0 : s.state === "active" && !s.enabled ? 1 : 2;
+		const rank = (s: ScheduleItemView) => (s.state === "active" ? 0 : s.state === "paused" ? 1 : 2);
 		const d = rank(a) - rank(b);
 		if (d !== 0) return d;
 		if (a.nextRunAtMs !== undefined && b.nextRunAtMs !== undefined) return a.nextRunAtMs - b.nextRunAtMs;

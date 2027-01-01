@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type { DesktopConfig, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
 import { DesktopController } from "./controller.ts";
@@ -63,6 +63,8 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 		height: 800,
 		minWidth: 720,
 		minHeight: 520,
+		frame: false,
+		thickFrame: true,
 		title: "mini-buddy",
 		icon: iconPath,
 		backgroundColor: getWindowBackground(ctrl.getTheme()),
@@ -115,6 +117,14 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 			}
 		}
 	});
+
+	const pushMaxState = () => {
+		if (!win.isDestroyed()) {
+			win.webContents.send("mb:event", { type: "window_state", maximized: win.isMaximized() });
+		}
+	};
+	win.on("maximize", pushMaxState);
+	win.on("unmaximize", pushMaxState);
 
 	win.on("closed", () => {
 		if (mainWindow === win) mainWindow = null;
@@ -174,9 +184,60 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:getWorkerDetail", (_e, workerSessionId: string) =>
 		ctrl.getWorkerDetail(String(workerSessionId ?? "")),
 	);
-	ipcMain.handle("mb:previewArtifact", (_e, targetPath: string, diffText?: string) =>
-		ctrl.previewArtifact(String(targetPath ?? ""), typeof diffText === "string" ? diffText : undefined),
+	ipcMain.handle(
+		"mb:previewArtifact",
+		(_e, targetPath: string, diffText?: string, rootHint?: { rootLabel?: string; rootPath?: string }) =>
+			ctrl.previewArtifact(String(targetPath ?? ""), typeof diffText === "string" ? diffText : undefined, rootHint),
 	);
+	ipcMain.handle(
+		"mb:revealArtifactInFolder",
+		async (_e, targetPath: string, rootHint?: { rootLabel?: string; rootPath?: string }) => {
+			const res = await ctrl.resolveAuthorizedFileForReveal(String(targetPath ?? ""), rootHint);
+			if (!res.ok) return { ok: false, error: res.error };
+			shell.showItemInFolder(res.realPath);
+			return { ok: true };
+		},
+	);
+	ipcMain.handle("mb:listLibraryArtifacts", (_e, query?: string) =>
+		ctrl.listLibraryArtifacts(typeof query === "string" ? query : undefined),
+	);
+	ipcMain.handle("mb:searchMessages", (_e, query: string, opts?: { sessionId?: string; limit?: number }) =>
+		ctrl.searchMessages(String(query ?? ""), opts),
+	);
+	ipcMain.handle("mb:pickReferenceFiles", async () => {
+		const target = mainWindow;
+		if (!target) return { ok: false, files: [], rejectedCount: 0, error: "主窗口不可用。" };
+		const res = await dialog.showOpenDialog(target, {
+			title: "选择已授权目录中的参考文件",
+			properties: ["openFile", "multiSelections"],
+		});
+		if (res.canceled || res.filePaths.length === 0) {
+			return { ok: false, files: [], rejectedCount: 0 };
+		}
+		const checked = await ctrl.authorizeSelectedFiles(res.filePaths);
+		if (checked.files.length === 0 && checked.rejectedCount > 0) {
+			return {
+				ok: false,
+				files: [],
+				rejectedCount: checked.rejectedCount,
+				error: "所选文件不在已授权目录内（或属于敏感文件）。请先在设置 → 文件权限中添加目录。",
+			};
+		}
+		return { ok: true, files: checked.files, rejectedCount: checked.rejectedCount };
+	});
+	ipcMain.handle("mb:windowControl", (_e, action: "minimize" | "maximize" | "close" | "isMaximized") => {
+		const win = mainWindow;
+		if (!win || win.isDestroyed()) return { maximized: false };
+		if (action === "minimize") {
+			win.minimize();
+		} else if (action === "maximize") {
+			if (win.isMaximized()) win.unmaximize();
+			else win.maximize();
+		} else if (action === "close") {
+			win.close();
+		}
+		return { maximized: win.isMaximized() };
+	});
 	ipcMain.handle("mb:setTheme", (_e, theme: ThemeMode) => {
 		const res = ctrl.setTheme(theme);
 		if (res.ok && mainWindow) {

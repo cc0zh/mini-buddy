@@ -1,0 +1,169 @@
+/*
+ * Mini Buddy design tokens — calibrated against the neutral light-first desktop layout.
+ * Expressed in rem where scaled so interface scale (small/default/large/xlarge) applies cleanly.
+ */
+:root {
+	color-scheme: light;
+
+	/* Surfaces */
+	--app-bg: #ececef;
+	--chrome-bg: #ffffff;
+	--rail-bg: #f6f6f7;
+	--sidebar-bg: #f8f8f9;
+	--panel-bg: #ffffff;
+	--surface: #ffffff;
+	--surface-muted: #f4f4f6;
+	--surface-hover: #eeeef1;
+	--surface-active: #e6e6ea;
+
+	/* Lines */
+	--border: #e8e8ec;
+	--border-strong: #d8d8df;
+
+	/* Text */
+	--text-primary: #18181b;
+	--text-secondary: #52525b;
+	--text-tertiary: #71717a;
+	--text-quaternary: #a1a1aa;
+
+	/* Brand / Semantic */
+	--accent: #168352;
+	--accent-hover: #126b43;
+	--accent-soft: rgba(22, 131, 82, 0.1);
+	--accent-text: #136c45;
+	--danger: #dc4c4c;
+	--danger-soft: rgba(220, 76, 76, 0.09);
+	--success: #1a9a5c;
+	--success-soft: rgba(26, 154, 92, 0.1);
+	--warning: #c9821e;
+	--warning-soft: rgba(201, 130, 30, 0.11);
+	--info: #2563eb;
+	--info-soft: rgba(37, 99, 235, 0.09);
+
+	/* Primary restrained button */
+	--primary-btn-bg: #18181b;
+	--primary-btn-hover: #2d2d33;
+	--primary-btn-text: #ffffff;
+
+	/* Message bubbles */
+	--bubble-user: #f3f3f5;
+	--bubble-user-border: #e9e9ed;
+	--bubble-user-text: #18181b;
+
+	/* Code & Diff */
+	--code-bg: #f7f7f8;
+	--code-header-bg: #f0f0f2;
+	--inline-code-bg: #f2f2f5;
+	--diff-add-bg: #e7f7ec;
+	--diff-add-fg: #116329;
+	--diff-del-bg: #feeceb;
+	--diff-del-fg: #9f1239;
+	--diff-hunk-bg: #f1f5f9;
+	--diff-hunk-fg: #475569;
+
+	/* Shadows */
+	--shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+	--shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.04);
+	--shadow-composer: 0 2px 12px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.03);
+	--shadow-composer-focus: 0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04);
+	--overlay-scrim: rgba(15, 16, 20, 0.34);
+	--scrollbar-thumb: rgba(0, 0, 0, 0.14);
+	--scrollbar-thumb-hover: rgba(0, 0, 0, 0.26);
+
+	/* Layout */
+	--rail-width: 64px;
+	--titlebar-height: 44px;
+	--chat-max-width: 760px;
+	--schedules-max-width: 820px;
+	--library-max-width: 860px;
+	--settings-nav-width: 220px;
+
+	/* Typography (strictly local system fonts, zero network fetch) */
+	--font-ui:
+		"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", -apple-system,
+		BlinkMacSystemFont, system-ui, sans-serif;
+	--font-mono:
+		"Cascadia Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+		"Microsoft YaHei UI", monospace;
+
+	/* Radii */
+	--radius-sm: 7px;
+	--radius-md: 10px;
+	--radius-lg: 14px;
+	--radius-xl: 20px;
+}
+
+[data-theme="dark"] {
+	color-scheme: dark;
+
+	--app-bg: #0e0f11;
+	--chrome-bg: #141518;
+	--rail-bg: #101114;
+	--sidebar-bg: #14161a;
+	--panel-bg: #141518;
+	--surface: #1b1d22;
+	--surface-muted: #22252b;
+	--surface-hover: #272b32;
+	--surface-active: #2f343d;
+
+	--border: #262930;
+	--border-strong: #343842;
+
+	--text-primary: #eceef2;
+	--text-secondary: #b4b9c4;
+	--text-tertiary: #848a96;
+	--text-quaternary: #626874;
+
+	--accent: #38b679;
+	--accent-hover: #4ac78a;
+	--accent-soft: rgba(56, 182, 121, 0.14);
+	--accent-text: #67d59e;
+	--danger: #f06a6f;
+	--danger-soft: rgba(240, 106, 111, 0.14);
+	--success: #3ecf74;
+	--success-soft: rgba(62, 207, 116, 0.14);
+	--warning: #e6a947;
+	--warning-soft: rgba(230, 169, 71, 0.14);
+	--info: #60a5fa;
+	--info-soft: rgba(96, 165, 250, 0.14);
+
+	--primary-btn-bg: #eceef2;
+	--primary-btn-hover: #ffffff;
+	--primary-btn-text: #141518;
+
+	--bubble-user: #22252b;
+	--bubble-user-border: #2e323b;
+	--bubble-user-text: #eceef2;
+
+	--code-bg: #181a1f;
+	--code-header-bg: #1f2228;
+	--inline-code-bg: #23262d;
+	--diff-add-bg: rgba(46, 160, 67, 0.18);
+	--diff-add-fg: #7ee787;
+	--diff-del-bg: rgba(248, 81, 73, 0.18);
+	--diff-del-fg: #ffa198;
+	--diff-hunk-bg: #1d222b;
+	--diff-hunk-fg: #93c5fd;
+
+	--shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+	--shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+	--shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.24);
+	--shadow-composer-focus: 0 8px 28px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3);
+	--overlay-scrim: rgba(0, 0, 0, 0.54);
+	--scrollbar-thumb: rgba(255, 255, 255, 0.16);
+	--scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+}
+
+html[data-scale="small"] {
+	font-size: 90%;
+}
+html[data-scale="default"],
+html:not([data-scale]) {
+	font-size: 100%;
+}
+html[data-scale="large"] {
+	font-size: 108%;
+}
+html[data-scale="xlarge"] {
+	font-size: 116%;
+}

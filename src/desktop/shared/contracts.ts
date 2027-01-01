@@ -189,11 +189,38 @@ export interface ArtifactRef {
 	workerSessionId: string;
 	label: string;
 	path: string;
+	rootLabel?: string;
+	rootPath?: string;
+	fullPath?: string;
 	kind: "created" | "patched";
 	version?: string;
 	bytes?: number;
 	runId?: string;
 	diffText?: string;
+	updatedAt?: number;
+}
+
+export interface LibraryArtifactView extends ArtifactRef {
+	ownerSessionId: string;
+	ownerTitle: string;
+	workerTitle: string;
+	exists: boolean;
+}
+
+export interface MessageSearchResultView {
+	id: string;
+	sessionId: string;
+	sessionTitle: string;
+	role: "user" | "assistant";
+	snippet: string;
+	createdAt: number;
+}
+
+export interface ReferenceFileItem {
+	fullPath: string;
+	displayPath: string;
+	rootLabel: string;
+	bytes: number;
 }
 
 export interface DecisionCardView {
@@ -403,7 +430,8 @@ export interface DesktopSnapshot {
 export type DesktopPushEvent =
 	| { type: "snapshot"; snapshot: DesktopSnapshot }
 	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string }
-	| { type: "navigate"; sessionId?: string; workerSessionId?: string };
+	| { type: "navigate"; sessionId?: string; workerSessionId?: string }
+	| { type: "window_state"; maximized: boolean };
 
 export interface MiniBuddyDesktopApi {
 	getSnapshot(): Promise<DesktopSnapshot>;
@@ -422,7 +450,19 @@ export interface MiniBuddyDesktopApi {
 		runId?: string,
 	): Promise<ActionResult>;
 	getWorkerDetail(workerSessionId: string): Promise<WorkerDetailView | null>;
-	previewArtifact(targetPath: string, diffText?: string): Promise<ArtifactPreviewResult>;
+	previewArtifact(
+		targetPath: string,
+		diffText?: string,
+		rootHint?: { rootLabel?: string; rootPath?: string },
+	): Promise<ArtifactPreviewResult>;
+	revealArtifactInFolder(
+		targetPath: string,
+		rootHint?: { rootLabel?: string; rootPath?: string },
+	): Promise<ActionResult>;
+	listLibraryArtifacts(query?: string): Promise<LibraryArtifactView[]>;
+	searchMessages(query: string, opts?: { sessionId?: string; limit?: number }): Promise<MessageSearchResultView[]>;
+	pickReferenceFiles(): Promise<{ ok: boolean; files: ReferenceFileItem[]; rejectedCount: number; error?: string }>;
+	windowControl(action: "minimize" | "maximize" | "close" | "isMaximized"): Promise<{ maximized: boolean }>;
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
 	createConversation(excludeSessionIds?: string[]): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;

@@ -1,0 +1,61 @@
+import { Check, Copy } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
+	const [copied, setCopied] = useState(false);
+	const lang = /language-([\w-]+)/.exec(className ?? "")?.[1] ?? "";
+	const raw = String(children ?? "").replace(/\n$/, "");
+	const handleCopy = () => {
+		void navigator.clipboard?.writeText(raw).then(() => {
+			setCopied(true);
+			window.setTimeout(() => setCopied(false), 1400);
+		});
+	};
+	return (
+		<div className="mb-code-block">
+			<div className="mb-code-head">
+				<span>{lang || "代码"}</span>
+				<button type="button" className="mb-code-copy" onClick={handleCopy} aria-label="复制代码">
+					{copied ? <Check size={12} /> : <Copy size={12} />}
+					<span>{copied ? "已复制" : "复制"}</span>
+				</button>
+			</div>
+			<pre>
+				<code className={className}>{raw}</code>
+			</pre>
+		</div>
+	);
+}
+
+export function SafeMarkdown({ text }: { text: string }) {
+	return (
+		<div className="mb-md">
+			<ReactMarkdown
+				remarkPlugins={[remarkGfm]}
+				skipHtml
+				components={{
+					// Never auto-navigate or passively fetch external images/links inside desktop renderer.
+					a: ({ children, href }) => (
+						<span className="mb-md-link-inert" title={href ?? ""}>
+							{children}
+						</span>
+					),
+					img: ({ alt }) => <span className="mb-pill">[图片：{alt || "未加载"}]</span>,
+					pre: ({ children }) => <>{children}</>,
+					code: ({ className, children }) => {
+						const content = String(children ?? "");
+						const isBlock = Boolean(className) || content.includes("\n");
+						if (isBlock) {
+							return <CodeBlock className={className}>{content}</CodeBlock>;
+						}
+						return <code className="mb-inline-code">{children}</code>;
+					},
+				}}
+			>
+				{text}
+			</ReactMarkdown>
+		</div>
+	);
+}

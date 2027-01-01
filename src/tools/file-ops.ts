@@ -616,6 +616,7 @@ export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<an
 					lineCount,
 					version,
 					rootLabel,
+					rootPath: auth.target.root,
 				},
 			};
 		},
@@ -732,6 +733,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 			}
 
 			const newVersion = sha256BufferHex(prepared.buffer);
+			const rootLabel = path.basename(auth.target.root);
 			const summary = [
 				`[file_patch] updated path=${auth.target.displayPath} hunks=${prepared.hunksApplied}`,
 				`prevVersion=${loaded.version} newVersion=${newVersion}`,
@@ -744,6 +746,8 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 				details: {
 					ok: true,
 					path: auth.target.displayPath,
+					rootLabel,
+					rootPath: auth.target.root,
 					previousVersion: loaded.version,
 					newVersion,
 					bytesBefore: loaded.raw.length,

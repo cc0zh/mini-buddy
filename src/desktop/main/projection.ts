@@ -9,6 +9,8 @@ import type {
 	DecisionCardView,
 	DesktopConfigView,
 	DesktopSnapshot,
+	LibraryArtifactView,
+	MessageSearchResultView,
 	NotificationChatItem,
 	ResolvedDecisionView,
 	SettledDecisionChatItem,
@@ -79,28 +81,44 @@ function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): Arti
 
 		if (tr.toolName === "file_write" && typeof details.path === "string") {
 			const relPath = details.path;
-			byPath.set(relPath, {
+			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
+			const rootPath = typeof details.rootPath === "string" && details.rootPath ? details.rootPath : undefined;
+			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
+			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
+			byPath.set(key, {
 				id: `art_${workerSessionId}_${row.id}`,
 				workerSessionId,
 				label: path.basename(relPath),
 				path: relPath,
+				...(rootLabel ? { rootLabel } : {}),
+				...(rootPath ? { rootPath } : {}),
+				...(fullPath ? { fullPath } : {}),
 				kind: "created",
 				...(typeof details.version === "string" ? { version: details.version } : {}),
 				...(typeof details.bytesWritten === "number" ? { bytes: details.bytesWritten } : {}),
 				...(row.runId ? { runId: row.runId } : {}),
+				updatedAt: row.createdAt,
 			});
 		} else if (tr.toolName === "file_patch" && typeof details.path === "string") {
 			const relPath = details.path;
-			byPath.set(relPath, {
+			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
+			const rootPath = typeof details.rootPath === "string" && details.rootPath ? details.rootPath : undefined;
+			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
+			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
+			byPath.set(key, {
 				id: `art_${workerSessionId}_${row.id}`,
 				workerSessionId,
 				label: path.basename(relPath),
 				path: relPath,
+				...(rootLabel ? { rootLabel } : {}),
+				...(rootPath ? { rootPath } : {}),
+				...(fullPath ? { fullPath } : {}),
 				kind: "patched",
 				...(typeof details.newVersion === "string" ? { version: details.newVersion } : {}),
 				...(typeof details.bytesAfter === "number" ? { bytes: details.bytesAfter } : {}),
 				...(row.runId ? { runId: row.runId } : {}),
 				...(typeof details.diff === "string" ? { diffText: redact(runtime, details.diff, 16_000) } : {}),
+				updatedAt: row.createdAt,
 			});
 		}
 	}
@@ -623,4 +641,126 @@ export function buildWorkerDetail(
 		...(latestRun?.resultText ? { latestResultText: redact(runtime, latestRun.resultText, MAX_RESULT_CHARS) } : {}),
 		...(activeRun ? { activeRunId: activeRun.id } : {}),
 	};
+}
+
+export function collectAllLibraryArtifacts(
+	runtime: Runtime,
+	checkExists: (art: ArtifactRef) => boolean,
+	query?: string,
+): LibraryArtifactView[] {
+	const q = query?.trim().toLowerCase() ?? "";
+	const secretaries = runtime.listSessions({ role: "secretary" }).filter((s) => s.parentSessionId === undefined);
+	const titleBySecId = new Map<string, string>();
+	for (const sec of secretaries) {
+		const runs = runtime.listRuns(sec.id);
+		const firstUser = runs.find(
+			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
+		);
+		titleBySecId.set(sec.id, redactTitle(runtime, firstUser?.promptText.trim().replace(/\s+/g, " ") || "新对话", 32));
+	}
+
+	const latestByKey = new Map<string, LibraryArtifactView>();
+	for (const sec of secretaries) {
+		const ownerTitle = titleBySecId.get(sec.id) ?? "对话";
+		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
+		for (const w of workers) {
+			const workerTitle = redactTitle(runtime, w.title || "后台任务", 60);
+			const artifacts = extractWorkerArtifacts(runtime, w.id);
+			for (const art of artifacts) {
+				const normPath = process.platform === "win32" ? art.path.toLowerCase() : art.path;
+				const normRoot = art.rootPath
+					? process.platform === "win32"
+						? art.rootPath.toLowerCase()
+						: art.rootPath
+					: (art.rootLabel ?? "");
+				const key = `${normRoot}::${normPath}`;
+				const entry: LibraryArtifactView = {
+					...art,
+					ownerSessionId: sec.id,
+					ownerTitle,
+					workerTitle,
+					exists: checkExists(art),
+				};
+				const prev = latestByKey.get(key);
+				if (!prev || (entry.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+					latestByKey.set(key, entry);
+				}
+			}
+		}
+	}
+
+	let items = [...latestByKey.values()];
+	if (q) {
+		items = items.filter((item) => {
+			const hay =
+				`${item.label} ${item.path} ${item.rootLabel ?? ""} ${item.ownerTitle} ${item.workerTitle}`.toLowerCase();
+			return hay.includes(q);
+		});
+	}
+	items.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+	return items;
+}
+
+function buildSearchSnippet(text: string, query: string): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	const lower = flat.toLowerCase();
+	const qLower = query.toLowerCase();
+	const idx = lower.indexOf(qLower);
+	if (idx < 0) {
+		return flat.length > 96 ? `${flat.slice(0, 95)}…` : flat;
+	}
+	const start = Math.max(0, idx - 28);
+	const end = Math.min(flat.length, idx + query.length + 52);
+	const prefix = start > 0 ? "…" : "";
+	const suffix = end < flat.length ? "…" : "";
+	return `${prefix}${flat.slice(start, end)}${suffix}`;
+}
+
+export function searchConversationMessages(
+	runtime: Runtime,
+	query: string,
+	opts?: { sessionId?: string; limit?: number },
+): MessageSearchResultView[] {
+	const q = query.trim();
+	if (!q) return [];
+	const qLower = q.toLowerCase();
+	const limit = Math.max(1, Math.min(50, opts?.limit ?? 24));
+	const secretaries = runtime
+		.listSessions({ role: "secretary" })
+		.filter((s) => s.parentSessionId === undefined && (!opts?.sessionId || s.id === opts.sessionId));
+
+	const hits: MessageSearchResultView[] = [];
+	for (const sec of secretaries) {
+		const secRuns = runtime.listRuns(sec.id);
+		const runById = new Map(secRuns.map((r) => [r.id, r]));
+		const firstUser = secRuns.find(
+			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
+		);
+		const sessionTitle = redactTitle(runtime, firstUser?.promptText.trim().replace(/\s+/g, " ") || "新对话", 32);
+		const history = runtime.getHistory(sec.id);
+		for (let i = history.length - 1; i >= 0; i--) {
+			const row = history[i];
+			if (row.role !== "user" && row.role !== "assistant") continue;
+			const run = row.runId ? runById.get(row.runId) : undefined;
+			if (run) {
+				if (run.triggerChainId !== undefined) continue;
+				if (row.role === "user" && run.inputKind !== "user") continue;
+			}
+			const rawText = extractVisibleText(row.message);
+			if (!rawText.trim()) continue;
+			const safeText = redact(runtime, rawText, MAX_MESSAGE_CHARS);
+			if (!safeText.toLowerCase().includes(qLower)) continue;
+			hits.push({
+				id: `msg_${row.id}`,
+				sessionId: sec.id,
+				sessionTitle,
+				role: row.role,
+				snippet: buildSearchSnippet(safeText, q),
+				createdAt: row.createdAt,
+			});
+			if (hits.length >= limit * 2) break;
+		}
+	}
+	hits.sort((a, b) => b.createdAt - a.createdAt);
+	return hits.slice(0, limit);
 }
