@@ -73,9 +73,10 @@
 	/* Layout */
 	--rail-width: 64px;
 	--titlebar-height: 44px;
-	--chat-max-width: 760px;
-	--schedules-max-width: 820px;
-	--library-max-width: 860px;
+	/* Outer container includes 24px side gutters so inner content/composer = exact 760px. */
+	--chat-max-width: 808px;
+	--schedules-max-width: 780px;
+	--library-max-width: 780px;
 	--settings-nav-width: 220px;
 
 	/* Typography (strictly local system fonts, zero network fetch) */

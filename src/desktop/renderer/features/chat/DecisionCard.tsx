@@ -1,7 +1,18 @@
-import { AlertTriangle, Check, CheckCircle2, FileCode2, HelpCircle, X, XCircle } from "lucide-react";
+import {
+	AlertTriangle,
+	Check,
+	CheckCircle2,
+	ChevronDown,
+	ChevronRight,
+	FileText,
+	HelpCircle,
+	ShieldAlert,
+	Terminal,
+	XCircle,
+} from "lucide-react";
 import { useState } from "react";
 import type { DecisionCardView, SettledDecisionChatItem } from "../../../shared/contracts.ts";
-import { basenameOf, formatActionTitle } from "../../lib/format.ts";
+import { formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
 
 interface DecisionCardProps {
@@ -9,12 +20,19 @@ interface DecisionCardProps {
 	noteValue: string;
 	onNoteChange: (value: string) => void;
 	onAnswer: (sessionId: string, askId: string, text: string) => Promise<void>;
-	onDecide: (sessionId: string, askId: string, approved: boolean, note?: string) => Promise<void>;
+	onDecide: (
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+	) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [showFullPreview, setShowFullPreview] = useState(false);
+	const [actionError, setActionError] = useState<string | undefined>();
 
 	if (card.decisionKind === "question") {
 		const submitAnswer = async (value: string) => {
@@ -95,21 +113,22 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 	}
 
 	const isShell = card.toolName === "shell";
-	const actionLabel =
-		card.toolName === "file_patch"
-			? "申请修改现有文件"
-			: card.toolName === "file_write"
-				? "申请新建文件"
-				: isShell
-					? "申请执行本机命令（非文件沙箱）"
-					: "申请执行操作";
+	const actionLabel = formatActionTitle(card.toolName);
+	const ActionIcon = isShell ? Terminal : ShieldAlert;
+	const previewLines = card.previewText ? card.previewText.split("\n") : [];
+	const longPreview = previewLines.length > 8;
+	const shownPreview = longPreview && !showFullPreview ? previewLines.slice(0, 8).join("\n") : card.previewText;
 
 	const handleDecision = async (approved: boolean) => {
 		if (busy) return;
 		if (approved && card.blocked) return;
 		setBusy(true);
+		setActionError(undefined);
 		try {
-			await onDecide(card.sessionId, card.askId, approved, noteValue.trim() || undefined);
+			const res = await onDecide(card.sessionId, card.askId, approved, noteValue.trim() || undefined);
+			if (!res.ok) {
+				setActionError(res.error ?? "审批提交失败，请重试。");
+			}
 		} finally {
 			setBusy(false);
 		}
@@ -117,96 +136,84 @@ export function DecisionCard({ card, noteValue, onNoteChange, onAnswer, onDecide
 
 	return (
 		<section
-			className={`mb-decision-card is-approval${card.blocked ? " is-blocked" : ""}`}
+			className={`mb-approval-card${card.blocked ? " is-blocked" : ""}`}
 			tabIndex={-1}
 			data-testid={`approval-card-${card.askId}`}
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
 		>
-			<div className="mb-decision-head">
-				<div className="mb-decision-head-left">
-					<AlertTriangle size={15} className="mb-tone-warn" />
-					<span>{actionLabel}</span>
+			<div className="mb-approval-top">
+				<div className="mb-approval-heading">
+					<ActionIcon size={15} className={card.blocked ? "mb-tone-danger" : "mb-tone-warn"} />
+					<span className="mb-approval-action">{actionLabel}</span>
+					{card.workerTitle && <span className="mb-approval-origin">{card.workerTitle}</span>}
 				</div>
-				<div className="mb-decision-head-right">
-					{card.workerTitle && <span className="mb-badge is-neutral">{card.workerTitle}</span>}
-					<span className="mb-badge is-warn">{card.blocked ? "有冲突" : "需授权"}</span>
-				</div>
+				{card.blocked && <span className="mb-badge is-danger">已冲突</span>}
 			</div>
-			<div className="mb-decision-body">
+			<div className="mb-approval-body">
+				{card.targetPath && (
+					<div className="mb-approval-target" title={card.targetPath}>
+						<FileText size={13.5} className="mb-tone-muted mb-shrink-0" />
+						<span className="mb-approval-path">{card.targetPath}</span>
+					</div>
+				)}
 				{card.warning && (
 					<div className={`mb-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
 						<AlertTriangle size={14} className="mb-shrink-0" />
 						<span>{card.warning}</span>
 					</div>
 				)}
-				{card.targetPath && (
-					<div className="mb-decision-target" title={card.targetPath}>
-						<FileCode2 size={14} className="mb-shrink-0" />
-						<span className="mb-decision-target-path">{card.targetPath}</span>
-					</div>
-				)}
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<pre className="mb-decision-preview">{card.previewText}</pre>
+					<div className="mb-approval-preview-wrap">
+						<pre className="mb-approval-preview">{shownPreview}</pre>
+						{longPreview && (
+							<button type="button" className="mb-preview-expand" onClick={() => setShowFullPreview((v) => !v)}>
+								{showFullPreview ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+								<span>{showFullPreview ? "收起内容" : `展开其余 ${previewLines.length - 8} 行`}</span>
+							</button>
+						)}
+					</div>
 				) : (
 					<div className="mb-decision-prompt">{card.prompt}</div>
 				)}
-				{card.isTruncated && (
-					<div className="mb-hint">内容较长已按上限截断展示，确认前请核对上方目标路径与改动范围。</div>
-				)}
+				{card.isTruncated && <div className="mb-hint">内容较长已按上限截断展示，确认前请核对上方路径与改动。</div>}
+				{actionError && <div className="mb-alert-strip is-danger">{actionError}</div>}
 			</div>
-			<div className="mb-decision-footer">
-				<div className="mb-decision-meta" title={card.targetPath}>
-					<span>
-						{card.targetPath ? (
-							<>
-								{formatActionTitle(card.toolName)}：<strong>{basenameOf(card.targetPath)}</strong>
-							</>
-						) : (
-							"确认后将执行上述操作"
-						)}
-					</span>
-					<span className="mb-scope-pill">仅允许本次</span>
-				</div>
-				<div className="mb-decision-actions">
-					<input
-						type="text"
-						className="mb-input mb-decision-note"
-						placeholder="可选备注（拒绝原因或修改意见）"
-						value={noteValue}
+			<div className="mb-approval-bar">
+				<input
+					type="text"
+					className="mb-input mb-approval-note"
+					placeholder="可选备注（例如拒绝原因）"
+					value={noteValue}
+					disabled={busy}
+					onChange={(e) => onNoteChange(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+							e.preventDefault();
+						}
+					}}
+				/>
+				<div className="mb-decision-btns">
+					<button
+						type="button"
+						className="mb-btn is-sm is-danger-outline"
 						disabled={busy}
-						onChange={(e) => onNoteChange(e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !card.blocked) {
-								// Enter never auto-approves destructive actions; user clicks Allow explicitly.
-								e.preventDefault();
-							}
-						}}
-					/>
-					<div className="mb-decision-btns">
-						<button
-							type="button"
-							className="mb-btn is-danger-outline"
-							disabled={busy}
-							onClick={() => void handleDecision(false)}
-						>
-							<X size={14} />
-							<span>拒绝</span>
-						</button>
-						<button
-							type="button"
-							className="mb-btn is-primary"
-							disabled={busy || Boolean(card.blocked)}
-							title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次允许该操作"}
-							onClick={() => void handleDecision(true)}
-						>
-							<Check size={14} />
-							<span>允许本次</span>
-						</button>
-					</div>
+						onClick={() => void handleDecision(false)}
+					>
+						拒绝
+					</button>
+					<button
+						type="button"
+						className="mb-btn is-sm is-primary"
+						disabled={busy || Boolean(card.blocked)}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
+						onClick={() => void handleDecision(true)}
+					>
+						允许本次
+					</button>
 				</div>
 			</div>
 		</section>

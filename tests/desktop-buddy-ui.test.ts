@@ -185,4 +185,55 @@ describe("buddy-ui root-disambiguated artifacts and search", () => {
 			await runtime.close();
 		}
 	});
+
+	it("disambiguates two different parent directories that share the same basename", async () => {
+		const userData = makeTempDir("mb-ui-samebase-ud-");
+		const parentAlpha = makeTempDir("mb-ui-alpha-");
+		const parentBeta = makeTempDir("mb-ui-beta-");
+		const dirAlphaNotes = path.join(parentAlpha, "notes");
+		const dirBetaNotes = path.join(parentBeta, "notes");
+		fs.mkdirSync(dirAlphaNotes, { recursive: true });
+		fs.mkdirSync(dirBetaNotes, { recursive: true });
+		fs.writeFileSync(path.join(dirAlphaNotes, "report.md"), "# Alpha Notes\nALPHA-ONLY", "utf8");
+		fs.writeFileSync(path.join(dirBetaNotes, "report.md"), "# Beta Notes\nBETA-ONLY", "utf8");
+
+		const loopback = await listenFetchLoopback();
+		loopback.server.on("request", (_req, res) => {
+			res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+			res.end();
+		});
+
+		const ctrl = new DesktopController({ userDataDir: userData, onPush: () => {} });
+		try {
+			await ctrl.saveConfig({
+				baseUrl: loopback.baseUrl,
+				modelId: "local-m",
+				api: "openai-responses",
+				authMode: "keyless",
+				readDirs: [dirAlphaNotes, dirBetaNotes],
+				writeDirs: [],
+			});
+
+			// rootLabel="notes" alone is ambiguous between alpha/notes and beta/notes -> MUST refuse!
+			const ambiguousLabel = await ctrl.previewArtifact("report.md", undefined, { rootLabel: "notes" });
+			expect(ambiguousLabel.ok).toBe(false);
+			if (!ambiguousLabel.ok) {
+				expect(ambiguousLabel.error).toContain("同名文件");
+				expect(ambiguousLabel.error).toContain(`${path.basename(parentAlpha)}/notes`);
+				expect(ambiguousLabel.error).toContain(`${path.basename(parentBeta)}/notes`);
+			}
+
+			// Exact rootPath disambiguates strictly even with identical basenames.
+			const exactBeta = await ctrl.previewArtifact("report.md", undefined, { rootPath: dirBetaNotes });
+			expect(exactBeta.ok).toBe(true);
+			if (exactBeta.ok) expect(exactBeta.content).toContain("BETA-ONLY");
+
+			const exactAlpha = await ctrl.previewArtifact("report.md", undefined, { rootPath: dirAlphaNotes });
+			expect(exactAlpha.ok).toBe(true);
+			if (exactAlpha.ok) expect(exactAlpha.content).toContain("ALPHA-ONLY");
+		} finally {
+			await ctrl.dispose();
+			await loopback.close();
+		}
+	});
 });

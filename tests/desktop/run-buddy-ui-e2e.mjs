@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-ff1409c";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-50e1d67-v2";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -145,7 +145,12 @@ async function startMockGateway(dirA, dirB) {
 					return;
 				}
 				if (last?.type === "function_call_output") {
-					writeSse(res, textResp("好的，已经安排后台任务处理，需要写入文件前会先请你确认。\n\n- 目标目录会清晰标出\n- 你随时可以拒绝或补充备注"));
+					writeSse(
+						res,
+						textResp(
+							"好的，已把整理工作交给后台任务处理，写文件前会先请你核对。\n\n## 本次会为你确认的三点\n\n- **同名目录区分**：会清晰标出各自的父目录，避免混淆或误改。\n- **逐次授权写入**：新建或修订前都会展示目标路径和变更差异，你可以随时拒绝。\n- **随时继续补充**：处理期间依然可以在这里正常提问，不会打断后台进度。",
+						),
+					);
 					return;
 				}
 				writeSse(res, textResp("明白了，我已经记下你的要求。"));
@@ -154,8 +159,9 @@ async function startMockGateway(dirA, dirB) {
 
 			if (isWorker) {
 				if (fullInput.includes("各创建一份 notes.md")) {
-					const wroteA = fullInput.includes(`[file_write] created path=notes.md root=${path.basename(dirA)}`);
-					const wroteB = fullInput.includes(`[file_write] created path=notes.md root=${path.basename(dirB)}`);
+					const createdCount = (fullInput.match(/\[file_write\] created path=notes\.md root=notes/g) ?? []).length;
+					const wroteA = createdCount >= 1;
+					const wroteB = createdCount >= 2;
 					if (!wroteA) {
 						writeSse(
 							res,
@@ -276,8 +282,12 @@ async function launchApp(userDataDir, cwd) {
 
 async function run() {
 	const userDataDir = makeTmp("mb-buddy-ui-ud-");
-	const dirA = makeTmp("mb-buddy-dirA-");
-	const dirB = makeTmp("mb-buddy-dirB-");
+	const parentA = makeTmp("mb-buddy-alpha-");
+	const parentB = makeTmp("mb-buddy-beta-");
+	const dirA = path.join(parentA, "notes");
+	const dirB = path.join(parentB, "notes");
+	fs.mkdirSync(dirA, { recursive: true });
+	fs.mkdirSync(dirB, { recursive: true });
 	const unrelatedCwd = makeTmp("mb-buddy-cwd-");
 	const gw = await startMockGateway(dirA, dirB);
 	const lockPath = path.join(userDataDir, "mini-buddy.sqlite.owner.lock");
@@ -307,8 +317,8 @@ async function run() {
 		);
 		await win.locator(".mb-card-section").nth(1).getByRole("button", { name: "添加目录" }).click();
 		await win.waitForFunction(
-			(label) => document.body.innerText.includes(label),
-			path.basename(dirA),
+			() => document.querySelectorAll(".mb-dir-row").length >= 2,
+			null,
 			{ timeout: 10_000 },
 		);
 		await app.evaluate(() => globalThis.__mbE2E.quitApp());
@@ -338,10 +348,9 @@ async function run() {
 		});
 		assert.equal(Math.round(geom.railW), 64, "NavRail must be 64px wide");
 		assert.equal(Math.round(geom.titleH), 44, "TitleBar must be 44px tall");
-		assert.ok(geom.composerW > 500 && geom.composerW <= 760, `Composer width ${geom.composerW} must be centered <=760px`);
+		assert.equal(Math.round(geom.composerW), 760, `Composer width ${geom.composerW} must match exact OPC 760px`);
 		assert.equal(geom.overflowX, false, "Welcome view must have zero horizontal overflow");
-		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-welcome-light.png") });
-		console.log("SHOT 01-chat-welcome-light.png saved", geom);
+		console.log("GEOMETRY_760_OK", geom);
 
 		// 3. Test Chinese IME composition guard + streaming + same-name dual-directory writes
 		const composer = win2.locator('[data-testid="composer-input"]');
@@ -360,29 +369,36 @@ async function run() {
 
 		// Wait for second approval card (dirB/notes.md) — capture active chat shot showing approval card + stream!
 		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
-		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-active-light.png") });
-		console.log("SHOT 02-chat-active-light.png saved");
+		await win2.waitForTimeout(250);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-approval-light.png") });
+		console.log("SHOT 02-chat-approval-light.png saved");
 
 		await win2.getByRole("button", { name: "允许本次" }).click();
-		await win2.waitForTimeout(600);
+		await win2.waitForFunction(() => document.body.innerText.includes("两份同名简报"), null, { timeout: 10_000 });
+		await win2.waitForTimeout(250);
+		// Capture clean completed chat view with user bubble + full editorial assistant reply + deliverable cards!
+		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-content-light.png") });
+		console.log("SHOT 01-chat-content-light.png saved");
 		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must be written after Allow");
 		assert.equal(fs.existsSync(gw.briefB), true, "dirB/notes.md must be written after Allow");
 		assert.ok(fs.readFileSync(gw.briefA, "utf8").includes("目录 A"));
 		assert.ok(fs.readFileSync(gw.briefB, "utf8").includes("目录 B"));
 		console.log("DUAL_DIR_ALLOW_OK");
 
-		// 4. Test Library cross-conversation view with TWO distinct same-name notes.md rows
+		// 4. Test Library cross-conversation view with TWO distinct same-name parent folders (alpha/notes & beta/notes)
 		await win2.locator('[data-testid="nav-library"]').click();
 		await win2.waitForSelector('[data-testid="library-view"]');
 		await win2.waitForTimeout(300);
 		const libRows = await win2.locator(".mb-library-row").count();
 		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
+		const libWidth = await win2.locator(".mb-page-container.is-library").evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(libWidth <= 781, `Library width ${libWidth} must match narrow OPC <=780px`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
 		console.log("SHOT 03-library-light.png saved");
 
 		// Preview dirB/notes.md and assert exact content B
-		const dirBLabel = path.basename(dirB);
-		await win2.locator(".mb-library-row").filter({ hasText: dirBLabel }).locator(".mb-library-row-btn").click();
+		const dirBTag = `${path.basename(parentB)}/notes`;
+		await win2.locator(".mb-library-row").filter({ hasText: dirBTag }).locator(".mb-library-row-btn").click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
 		await win2.waitForFunction(
 			() => document.querySelector('[data-testid="artifact-preview-modal"]')?.innerText.includes("目录 B 内容独立保存"),
@@ -392,29 +408,36 @@ async function run() {
 		await win2.getByRole("button", { name: "带着此文件继续修改" }).click();
 		await win2.waitForSelector(".mb-chip.is-quote");
 		const quoteText = await win2.locator(".mb-chip.is-quote").innerText();
-		assert.ok(quoteText.includes(dirBLabel), "Continue-edit quote must stay bound to exact root dirB");
+		assert.ok(quoteText.includes(dirBTag), "Continue-edit quote must stay bound to exact parent/root beta/notes");
 		await win2.getByRole("button", { name: "取消引用" }).click();
 		console.log("LIBRARY_DISAMBIGUATED_PREVIEW_AND_CONTINUE_OK");
 
-		// 5. Schedules view + Dark mode verification
+		// 5. Schedules view (Light for OPC comparison) with REAL matching rules: weekdays 18:00 & weekly Monday 09:30!
 		await win2.locator('[data-testid="nav-schedules"]').click();
 		await win2.waitForSelector('[data-testid="schedules-view"]');
 		await win2.locator('[data-testid="btn-new-schedule"]').click();
 		await win2.locator('.mb-form-modal input[type="text"]').first().fill("工作日傍晚工作核对");
 		await win2.locator(".mb-form-modal textarea").fill("整理今天已完成的交付与明天优先级。");
+		await win2.locator(".mb-form-modal select").nth(2).selectOption("weekdays");
+		await win2.locator('.mb-form-modal input[type="time"]').fill("18:00");
 		await win2.getByRole("button", { name: "创建日程" }).click();
 		await win2.waitForSelector('[data-testid^="schedule-card-"]');
 
 		await win2.locator('[data-testid="btn-new-schedule"]').click();
 		await win2.locator('.mb-form-modal input[type="text"]').first().fill("每周一风险回顾");
 		await win2.locator(".mb-form-modal textarea").fill("回顾本周需要关注的阻塞项与待审批改动。");
+		await win2.locator(".mb-form-modal select").nth(2).selectOption("weekly");
+		await win2.locator('.mb-form-modal input[type="time"]').fill("09:30");
+		await win2.locator(".mb-form-modal select").nth(3).selectOption("1");
 		await win2.getByRole("button", { name: "创建日程" }).click();
-		await win2.waitForTimeout(300);
-
-		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
-		await win2.waitForTimeout(250);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "04-schedules-dark.png") });
-		console.log("SHOT 04-schedules-dark.png saved");
+		await win2.waitForFunction(
+			() => document.body.innerText.includes("工作日 18:00") && document.body.innerText.includes("每周一 09:30"),
+			null,
+			{ timeout: 5_000 },
+		);
+		await win2.waitForTimeout(200);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "04-schedules-light.png") });
+		console.log("SHOT 04-schedules-light.png saved");
 
 		// Toggle green switch to pause the first schedule (pausing re-sorts it below active schedules)
 		const targetCard = win2.locator(".mb-schedule-card").first();
@@ -435,6 +458,11 @@ async function run() {
 		await win2.waitForTimeout(250);
 		await win2.getByRole("button", { name: /进行中\s*2/ }).click();
 		assert.equal(await win2.locator(".mb-schedule-card").count(), 2, "Re-enabled schedule must return to Active tab");
+		// Quick dark-theme check & readback (zero regression)
+		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
+		await win2.waitForTimeout(150);
+		assert.equal(await win2.evaluate(() => document.documentElement.dataset.theme), "dark");
+		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
 		console.log("SCHEDULES_CREATE_AND_TOGGLE_OK");
 
 		// 6. Settings view (Light) — verify real sections, NO fake entries, memory card collapsible key
@@ -465,18 +493,23 @@ async function run() {
 
 		// Narrow 720x520 deny long filename with spaces & parentheses
 		await win2.setViewportSize({ width: 720, height: 520 });
+		await win2.waitForFunction(() => window.innerWidth <= 725, null, { timeout: 5_000 });
 		await win2.locator('[data-testid="btn-new-chat"]').click();
 		await win2.locator('[data-testid="composer-input"]').fill("未批准超长草稿");
 		await win2.locator('[data-testid="composer-input"]').press("Enter");
 		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		const denyBtn = win2.getByRole("button", { name: "拒绝" });
+		const allowBtn = win2.getByRole("button", { name: "允许本次" });
+		await allowBtn.scrollIntoViewIfNeeded();
 		await win2.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 		const narrowOverflow = await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
 		assert.equal(narrowOverflow, false, "720x520 approval view must not overflow horizontally");
-		const denyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
-		const allowBox = await win2.getByRole("button", { name: "允许本次" }).boundingBox();
-		assert.ok(denyBox && allowBox && Math.abs(denyBox.y - allowBox.y) < 3, "Approval buttons must sit on same row at 720x520");
+		const denyBox = await denyBtn.boundingBox();
+		const allowBox = await allowBtn.boundingBox();
+		assert.ok(denyBox && allowBox, `Approval buttons missing boundingBox: deny=${JSON.stringify(denyBox)} allow=${JSON.stringify(allowBox)}`);
+		assert.ok(Math.abs(denyBox.y - allowBox.y) < 3, `Approval buttons split rows at 720x520: deny=${JSON.stringify(denyBox)} allow=${JSON.stringify(allowBox)}`);
 		assert.ok(allowBox.x + allowBox.width <= 721, "Allow button must stay visible inside 720px viewport");
-		await win2.getByRole("button", { name: "拒绝" }).click();
+		await denyBtn.click();
 		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
 		assert.equal(
 			fs.existsSync(path.join(dirA, "Q4 跨部门季度评审纪要与风险核对清单 (未批准草稿 draft-denied).md")),
@@ -526,8 +559,8 @@ async function run() {
 		if (app) await app.close().catch(() => {});
 		await gw.close().catch(() => {});
 		fs.rmSync(userDataDir, { recursive: true, force: true });
-		fs.rmSync(dirA, { recursive: true, force: true });
-		fs.rmSync(dirB, { recursive: true, force: true });
+		fs.rmSync(parentA, { recursive: true, force: true });
+		fs.rmSync(parentB, { recursive: true, force: true });
 		fs.rmSync(unrelatedCwd, { recursive: true, force: true });
 	}
 }

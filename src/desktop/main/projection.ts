@@ -67,7 +67,35 @@ function extractTargetPath(req: PendingRequestRecord): string | undefined {
 	return patchMatch ? patchMatch[1].trim() : undefined;
 }
 
-function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): ArtifactRef[] {
+export function disambiguateRootLabels(roots: readonly string[]): Map<string, string> {
+	const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+	const byBase = new Map<string, string[]>();
+	for (const r of roots) {
+		const resolved = path.resolve(r);
+		const base = path.basename(resolved) || resolved;
+		const list = byBase.get(base) ?? [];
+		list.push(resolved);
+		byBase.set(base, list);
+	}
+	const labels = new Map<string, string>();
+	for (const [base, list] of byBase) {
+		if (list.length === 1) {
+			labels.set(normKey(list[0]), base);
+		} else {
+			for (const full of list) {
+				const parent = path.basename(path.dirname(full));
+				labels.set(normKey(full), parent ? `${parent}/${base}` : full);
+			}
+		}
+	}
+	return labels;
+}
+
+function extractWorkerArtifacts(
+	runtime: Runtime,
+	workerSessionId: string,
+	displayRootByPath?: ReadonlyMap<string, string>,
+): ArtifactRef[] {
 	const history = runtime.getHistory(workerSessionId);
 	const byPath = new Map<string, ArtifactRef>();
 
@@ -84,6 +112,8 @@ function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): Arti
 			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
 			const rootPath = typeof details.rootPath === "string" && details.rootPath ? details.rootPath : undefined;
 			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
+			const normRoot = rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : "";
+			const displayRoot = (normRoot && displayRootByPath?.get(normRoot)) || rootLabel;
 			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
 			byPath.set(key, {
 				id: `art_${workerSessionId}_${row.id}`,
@@ -93,6 +123,7 @@ function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): Arti
 				...(rootLabel ? { rootLabel } : {}),
 				...(rootPath ? { rootPath } : {}),
 				...(fullPath ? { fullPath } : {}),
+				...(displayRoot ? { displayRoot } : {}),
 				kind: "created",
 				...(typeof details.version === "string" ? { version: details.version } : {}),
 				...(typeof details.bytesWritten === "number" ? { bytes: details.bytesWritten } : {}),
@@ -104,6 +135,8 @@ function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): Arti
 			const rootLabel = typeof details.rootLabel === "string" && details.rootLabel ? details.rootLabel : undefined;
 			const rootPath = typeof details.rootPath === "string" && details.rootPath ? details.rootPath : undefined;
 			const fullPath = rootPath ? path.join(rootPath, relPath) : undefined;
+			const normRoot = rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : "";
+			const displayRoot = (normRoot && displayRootByPath?.get(normRoot)) || rootLabel;
 			const key = `${rootPath ? (process.platform === "win32" ? rootPath.toLowerCase() : rootPath) : (rootLabel ?? "")}::${process.platform === "win32" ? relPath.toLowerCase() : relPath}`;
 			byPath.set(key, {
 				id: `art_${workerSessionId}_${row.id}`,
@@ -113,6 +146,7 @@ function extractWorkerArtifacts(runtime: Runtime, workerSessionId: string): Arti
 				...(rootLabel ? { rootLabel } : {}),
 				...(rootPath ? { rootPath } : {}),
 				...(fullPath ? { fullPath } : {}),
+				...(displayRoot ? { displayRoot } : {}),
 				kind: "patched",
 				...(typeof details.newVersion === "string" ? { version: details.newVersion } : {}),
 				...(typeof details.bytesAfter === "number" ? { bytes: details.bytesAfter } : {}),
@@ -302,6 +336,7 @@ export function buildDesktopSnapshot(opts: {
 	streaming?: { runId: string; text: string };
 }): DesktopSnapshot {
 	const { runtime, secretarySessionId, config, notifications, streaming } = opts;
+	const displayRootByPath = disambiguateRootLabels([...config.writeDirs, ...config.readDirs]);
 	const conversations = listSecretaryConversations(runtime);
 	const secRuns = runtime.listRuns(secretarySessionId);
 	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
@@ -336,7 +371,7 @@ export function buildDesktopSnapshot(opts: {
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
 		const status = computeWorkerBadgeStatus(runs, pending);
-		const artifacts = extractWorkerArtifacts(runtime, w.id);
+		const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const summaryText = latest?.resultText
 			? redact(runtime, latest.resultText, MAX_WORKER_SUMMARY_CHARS)
@@ -647,6 +682,7 @@ export function collectAllLibraryArtifacts(
 	runtime: Runtime,
 	checkExists: (art: ArtifactRef) => boolean,
 	query?: string,
+	displayRootByPath?: ReadonlyMap<string, string>,
 ): LibraryArtifactView[] {
 	const q = query?.trim().toLowerCase() ?? "";
 	const secretaries = runtime.listSessions({ role: "secretary" }).filter((s) => s.parentSessionId === undefined);
@@ -676,6 +712,9 @@ export function collectAllLibraryArtifacts(
 				const key = `${normRoot}::${normPath}`;
 				const entry: LibraryArtifactView = {
 					...art,
+					...(art.rootPath && displayRootByPath?.get(normRoot)
+						? { displayRoot: displayRootByPath.get(normRoot) }
+						: {}),
 					ownerSessionId: sec.id,
 					ownerTitle,
 					workerTitle,

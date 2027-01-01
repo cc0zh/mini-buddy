@@ -47,6 +47,7 @@ interface SettingsViewProps {
 	config: DesktopConfigView;
 	initialPage?: SettingsPageId;
 	uiScale: UiScaleId;
+	activeWorkCount?: number;
 	onUiScaleChange: (scale: UiScaleId) => void;
 	onSaveConfig: (patch: Partial<DesktopConfig>) => Promise<{ ok: boolean; error?: string }>;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
@@ -190,6 +191,7 @@ export function SettingsView({
 	config,
 	initialPage = "appearance",
 	uiScale,
+	activeWorkCount = 0,
 	onUiScaleChange,
 	onSaveConfig,
 	onSetTheme,
@@ -211,6 +213,18 @@ export function SettingsView({
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [saving, setSaving] = useState(false);
 	const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+	const [pendingRestartAction, setPendingRestartAction] = useState<{
+		label: string;
+		run: () => Promise<void>;
+	} | null>(null);
+
+	const runWithRestartGuard = (label: string, action: () => Promise<void>) => {
+		if (activeWorkCount > 0) {
+			setPendingRestartAction({ label, run: action });
+			return;
+		}
+		void action();
+	};
 
 	// Web draft
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
@@ -389,12 +403,45 @@ export function SettingsView({
 							<span>{feedback.text}</span>
 						</div>
 					)}
+					{activeWorkCount > 0 &&
+						(page === "model" ||
+							page === "folders" ||
+							page === "execution" ||
+							page === "tools" ||
+							page === "memory") && (
+							<output className="mb-alert-strip is-warn">
+								<span>
+									当前有 {activeWorkCount} 项进行中或待确认工作，修改需重启运行时的设置前会先请你确认。
+								</span>
+							</output>
+						)}
+					{pendingRestartAction && (
+						<div className="mb-alert-strip is-warn" role="alertdialog" aria-label="确认重启运行时">
+							<span style={{ flex: 1 }}>
+								「{pendingRestartAction.label}」需要重新连接运行时，可能中断进行中的任务，是否继续？
+							</span>
+							<button type="button" className="mb-btn is-sm" onClick={() => setPendingRestartAction(null)}>
+								取消
+							</button>
+							<button
+								type="button"
+								className="mb-btn is-sm is-primary"
+								onClick={() => {
+									const fn = pendingRestartAction.run;
+									setPendingRestartAction(null);
+									void fn();
+								}}
+							>
+								确认继续
+							</button>
+						</div>
+					)}
 
 					{page === "appearance" && (
 						<div className="mb-settings-sections">
-							<section className="mb-card-section">
-								<div className="mb-card-section-title">主题外观</div>
-								<div className="mb-card-section-desc">跟随系统，或固定使用浅色与深色界面。</div>
+							<section className="mb-card-section is-compact">
+								<div className="mb-card-section-title">外观</div>
+								<div className="mb-card-section-desc">默认浅色中性灰白，暗色主题同步适配。</div>
 								<div className="mb-theme-grid">
 									{(
 										[
@@ -427,9 +474,7 @@ export function SettingsView({
 										);
 									})}
 								</div>
-							</section>
-
-							<section className="mb-card-section">
+								<div className="mb-divider" />
 								<div className="mb-setting-row">
 									<div>
 										<div className="mb-setting-label">界面缩放</div>
@@ -593,7 +638,7 @@ export function SettingsView({
 											data-testid="btn-save-model"
 											className="mb-btn is-primary"
 											disabled={saving}
-											onClick={() => void saveModel()}
+											onClick={() => runWithRestartGuard("保存模型连接", saveModel)}
 										>
 											{saving ? "连接中…" : "保存并连接"}
 										</button>
@@ -694,7 +739,7 @@ export function SettingsView({
 
 					{page === "web" && (
 						<div className="mb-settings-sections">
-							<section className="mb-card-section">
+							<section className="mb-card-section" data-testid="web-settings-section">
 								<div className="mb-setting-row">
 									<div>
 										<div
@@ -703,26 +748,34 @@ export function SettingsView({
 										>
 											<Globe size={14} className="mb-tone-accent" />
 											<span>启用公开联网检索与读取</span>
+											<span className={`mb-badge ${webEnabled ? "is-accent" : "is-neutral"}`}>
+												{webEnabled ? "已开启" : "已关闭"}
+											</span>
 										</div>
 										<div className="mb-setting-desc">
-											{caps?.web.searchModeLabel ??
-												"优先模型原生搜索，失败时回退至免密钥 Exa MCP（仅发送检索词）。"}
+											默认关闭。
+											{caps?.web.searchModeLabel
+												? `${caps.web.searchModeLabel}（仅发送检索词）。`
+												: "优先模型原生搜索，失败时回退至免密钥 Exa MCP（仅发送检索词）。"}
 										</div>
 									</div>
-									<Switch
-										checked={webEnabled}
-										disabled={saving}
-										label="启用公开联网检索"
-										onChange={(next) => {
-											setWebEnabled(next);
-											void saveWeb(next);
-										}}
-									/>
+									<div data-testid="toggle-web-btn">
+										<Switch
+											checked={webEnabled}
+											disabled={saving}
+											label="启用公开联网检索"
+											onChange={(next) => {
+												setWebEnabled(next);
+												void saveWeb(next);
+											}}
+										/>
+									</div>
 								</div>
 								<div className="mb-divider" />
 								<label className="mb-field">
 									<span>允许访问的域名白名单（可选，每行一个）</span>
 									<textarea
+										id="mb-web-domains"
 										rows={3}
 										className="mb-textarea"
 										placeholder={"留空表示允许所有公开域名\n例如：\ndocs.example.com"}
@@ -749,7 +802,7 @@ export function SettingsView({
 					{page === "execution" && (
 						<div className="mb-settings-sections">
 							<section className="mb-card-section">
-								<div className="mb-setting-row">
+								<div className="mb-setting-row" data-testid="cap-shell-card">
 									<div>
 										<div
 											className="mb-setting-label"
@@ -757,51 +810,74 @@ export function SettingsView({
 										>
 											<Terminal size={14} className="mb-tone-warn" />
 											<span>允许调用本机命令行（Shell）</span>
+											<span
+												className={`mb-badge ${(caps?.shellEnabled ?? config.shellEnabled) ? "is-accent" : "is-neutral"}`}
+											>
+												{(caps?.shellEnabled ?? config.shellEnabled) ? "已启用（逐次审批）" : "已关闭"}
+											</span>
 										</div>
 										<div className="mb-setting-desc">
 											{caps?.shellDialectLabel ? `当前环境：${caps.shellDialectLabel}。` : ""}
-											以当前系统用户权限运行，非文件沙箱；每次执行前都必须由你确认。
+											以当前系统用户权限运行，并非文件沙箱；每次执行前都必须由你确认。
 										</div>
 									</div>
-									<Switch
-										checked={Boolean(caps?.shellEnabled ?? config.shellEnabled)}
-										disabled={capBusyId === "shell"}
-										label="允许调用本机命令行"
-										onChange={(next) => {
-											setCapBusyId("shell");
-											void window.miniBuddy
-												.setShellEnabled(next)
-												.then((res) => {
-													if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
-													return loadCaps();
+									<div data-testid="toggle-shell-btn">
+										<Switch
+											checked={Boolean(caps?.shellEnabled ?? config.shellEnabled)}
+											disabled={capBusyId === "shell"}
+											label="允许调用本机命令行"
+											onChange={(next) =>
+												runWithRestartGuard(next ? "启用命令行" : "关闭命令行", async () => {
+													setCapBusyId("shell");
+													try {
+														const res = await window.miniBuddy.setShellEnabled(next);
+														if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
+														await loadCaps();
+													} finally {
+														setCapBusyId(null);
+													}
 												})
-												.finally(() => setCapBusyId(null));
-										}}
-									/>
+											}
+										/>
+									</div>
 								</div>
 								<div className="mb-divider" />
-								<div className="mb-setting-row">
+								<div className="mb-setting-row" data-testid="cap-run-code-card">
 									<div>
-										<div className="mb-setting-label">允许运行隔离脚本（QuickJS）</div>
+										<div
+											className="mb-setting-label"
+											style={{ display: "flex", alignItems: "center", gap: 6 }}
+										>
+											<span>允许运行隔离脚本（QuickJS）</span>
+											<span
+												className={`mb-badge ${(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled) ? "is-accent" : "is-neutral"}`}
+											>
+												{(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled) ? "已启用" : "已关闭"}
+											</span>
+										</div>
 										<div className="mb-setting-desc">
 											在独立沙箱解释器中运行只读数据聚合脚本，无直接文件系统或网络访问权限。
 										</div>
 									</div>
-									<Switch
-										checked={Boolean(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled)}
-										disabled={capBusyId === "code"}
-										label="允许运行隔离脚本"
-										onChange={(next) => {
-											setCapBusyId("code");
-											void window.miniBuddy
-												.setCodeExecutionEnabled(next)
-												.then((res) => {
-													if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
-													return loadCaps();
+									<div data-testid="toggle-run-code-btn">
+										<Switch
+											checked={Boolean(caps?.codeExecutionEnabled ?? config.codeExecutionEnabled)}
+											disabled={capBusyId === "code"}
+											label="允许运行隔离脚本"
+											onChange={(next) =>
+												runWithRestartGuard(next ? "启用隔离脚本" : "关闭隔离脚本", async () => {
+													setCapBusyId("code");
+													try {
+														const res = await window.miniBuddy.setCodeExecutionEnabled(next);
+														if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
+														await loadCaps();
+													} finally {
+														setCapBusyId(null);
+													}
 												})
-												.finally(() => setCapBusyId(null));
-										}}
-									/>
+											}
+										/>
+									</div>
 								</div>
 							</section>
 						</div>
@@ -935,12 +1011,12 @@ export function SettingsView({
 								) : (
 									<div className="mb-tool-rows">
 										{caps.skills.map((s) => (
-											<div key={s.name} className="mb-tool-row">
+											<div key={s.name} className="mb-tool-row" data-testid={`skill-item-${s.name}`}>
 												<div>
 													<div className="mb-setting-label">{SKILL_LABEL[s.name] ?? s.name}</div>
 													<div className="mb-setting-desc">{s.description}</div>
 												</div>
-												<span className="mb-badge is-accent">内置</span>
+												<span className="mb-badge is-accent">只读可用</span>
 											</div>
 										))}
 									</div>
@@ -954,7 +1030,7 @@ export function SettingsView({
 								) : (
 									<div className="mb-tool-rows">
 										{caps.mcpServers.map((srv) => (
-											<div key={srv.id} className="mb-mcp-card">
+											<div key={srv.id} className="mb-mcp-card" data-testid={`mcp-server-${srv.id}`}>
 												<div className="mb-setting-row">
 													<div>
 														<div
@@ -998,13 +1074,20 @@ export function SettingsView({
 															checked={srv.enabled}
 															disabled={capBusyId === srv.id}
 															label={`启用 ${srv.label}`}
-															onChange={(next) => {
-																setCapBusyId(srv.id);
-																void window.miniBuddy
-																	.setMcpServerEnabled(srv.id, next)
-																	.then(() => loadCaps())
-																	.finally(() => setCapBusyId(null));
-															}}
+															onChange={(next) =>
+																runWithRestartGuard(
+																	next ? `启用 ${srv.label}` : `停用 ${srv.label}`,
+																	async () => {
+																		setCapBusyId(srv.id);
+																		try {
+																			await window.miniBuddy.setMcpServerEnabled(srv.id, next);
+																			await loadCaps();
+																		} finally {
+																			setCapBusyId(null);
+																		}
+																	},
+																)
+															}
 														/>
 													</div>
 												</div>

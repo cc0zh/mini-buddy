@@ -222,12 +222,12 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 					</div>
 				)}
 
-				<div className="mb-wide-tabs" role="tablist" aria-label="产出分类">
+				<div className="mb-pill-tabs" role="tablist" aria-label="产出分类">
 					<button
 						type="button"
 						role="tab"
 						aria-selected={tab === "all"}
-						className={`mb-wide-tab${tab === "all" ? " is-active" : ""}`}
+						className={`mb-pill-tab${tab === "all" ? " is-active" : ""}`}
 						onClick={() => setTab("all")}
 					>
 						全部 <span className="mb-tab-count">{counts.all}</span>
@@ -236,7 +236,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 						type="button"
 						role="tab"
 						aria-selected={tab === "created"}
-						className={`mb-wide-tab${tab === "created" ? " is-active" : ""}`}
+						className={`mb-pill-tab${tab === "created" ? " is-active" : ""}`}
 						onClick={() => setTab("created")}
 					>
 						新建 <span className="mb-tab-count">{counts.created}</span>
@@ -245,7 +245,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 						type="button"
 						role="tab"
 						aria-selected={tab === "patched"}
-						className={`mb-wide-tab${tab === "patched" ? " is-active" : ""}`}
+						className={`mb-pill-tab${tab === "patched" ? " is-active" : ""}`}
 						onClick={() => setTab("patched")}
 					>
 						已修订 <span className="mb-tab-count">{counts.patched}</span>
@@ -278,7 +278,9 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 									<div className="mb-library-meta">
 										<div className="mb-library-name-row">
 											<span className="mb-library-name">{item.label}</span>
-											{item.rootLabel && <span className="mb-root-tag">{item.rootLabel}</span>}
+											{(item.displayRoot || item.rootLabel) && (
+												<span className="mb-root-tag">{item.displayRoot ?? item.rootLabel}</span>
+											)}
 											{!item.exists && <span className="mb-badge is-neutral">已移走或未授权</span>}
 										</div>
 										<div className="mb-library-sub" title={item.fullPath ?? item.path}>

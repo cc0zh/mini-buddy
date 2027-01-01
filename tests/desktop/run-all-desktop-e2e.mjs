@@ -1,0 +1,63 @@
+/**
+ * Standard desktop E2E regression runner.
+ * Runs every Electron E2E suite sequentially with a hard per-suite timeout so nothing hangs,
+ * prints an explicit pass/fail summary, and exits non-zero if any suite fails.
+ */
+import { spawn } from "node:child_process";
+import path from "node:path";
+
+const SUITES = [
+	{ name: "buddy-ui", file: "tests/desktop/run-buddy-ui-e2e.mjs", timeoutMs: 120_000 },
+	{ name: "exec-capabilities", file: "tests/desktop/run-exec-capabilities-e2e.mjs", timeoutMs: 60_000 },
+	{ name: "recovery", file: "tests/desktop/run-recovery-e2e.mjs", timeoutMs: 120_000 },
+	{ name: "desktop-core-e2e", file: "tests/desktop/run-desktop-e2e.mjs", timeoutMs: 120_000 },
+	{ name: "capabilities", file: "tests/desktop/run-capabilities-e2e.mjs", timeoutMs: 120_000 },
+];
+
+function runSuite(suite) {
+	return new Promise((resolve) => {
+		const started = Date.now();
+		const child = spawn(process.execPath, [path.resolve(suite.file)], {
+			stdio: "inherit",
+			env: { ...process.env },
+		});
+		let finished = false;
+		const timer = setTimeout(() => {
+			if (finished) return;
+			finished = true;
+			console.error(`[test:desktop] TIMEOUT after ${suite.timeoutMs}ms: ${suite.name}`);
+			child.kill("SIGKILL");
+			resolve({ name: suite.name, ok: false, code: -1, timedOut: true, ms: Date.now() - started });
+		}, suite.timeoutMs);
+		child.on("exit", (code) => {
+			if (finished) return;
+			finished = true;
+			clearTimeout(timer);
+			resolve({ name: suite.name, ok: code === 0, code: code ?? -1, timedOut: false, ms: Date.now() - started });
+		});
+		child.on("error", (err) => {
+			if (finished) return;
+			finished = true;
+			clearTimeout(timer);
+			console.error(`[test:desktop] ERROR starting ${suite.name}:`, err);
+			resolve({ name: suite.name, ok: false, code: -1, timedOut: false, ms: Date.now() - started });
+		});
+	});
+}
+
+const results = [];
+for (const suite of SUITES) {
+	console.log(`\n=== [test:desktop] ${suite.name} (${suite.file}) ===`);
+	const r = await runSuite(suite);
+	results.push(r);
+	console.log(`=== [test:desktop] ${suite.name}: ${r.ok ? "PASS" : "FAIL"} (${(r.ms / 1000).toFixed(1)}s) ===`);
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log("\n--- Desktop E2E Summary ---");
+for (const r of results) {
+	console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name} (${(r.ms / 1000).toFixed(1)}s${r.timedOut ? ", TIMEOUT" : ""})`);
+}
+if (failed.length > 0) {
+	process.exitCode = 1;
+}

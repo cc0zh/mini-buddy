@@ -21,9 +21,8 @@ try {
 	await page.waitForLoadState("domcontentloaded");
 
 	// Open Settings modal -> 工具与技能 tab.
-	const settingsBtn = page.getByRole("button", { name: /设置/ }).first();
-	await settingsBtn.click();
-	await page.getByRole("tab", { name: "工具与技能" }).click();
+	await page.getByTestId("nav-settings").click();
+	await page.getByTestId("settings-nav-execution").click();
 
 	const shellCard = page.getByTestId("cap-shell-card");
 	const runCodeCard = page.getByTestId("cap-run-code-card");
@@ -38,14 +37,14 @@ try {
 	assert.ok(rcTextInitial?.includes("已关闭"), `Expected run_code disabled by default, got: ${rcTextInitial}`);
 
 	// Toggle shell ON -> verify UI updates & persists to config.
-	await page.getByTestId("toggle-shell-btn").click();
+	await page.getByTestId("toggle-shell-btn").locator("button").click();
 	await page.waitForFunction(() => {
 		const el = document.querySelector('[data-testid="cap-shell-card"]');
 		return Boolean(el?.textContent?.includes("已启用（逐次审批）"));
 	});
 
 	// Toggle run_code ON -> verify UI updates & persists to config.
-	await page.getByTestId("toggle-run-code-btn").click();
+	await page.getByTestId("toggle-run-code-btn").locator("button").click();
 	await page.waitForFunction(() => {
 		const el = document.querySelector('[data-testid="cap-run-code-card"]');
 		return Boolean(el?.textContent?.includes("已启用"));
@@ -62,12 +61,12 @@ try {
 	assert.equal(capsOn.codeExecutionEnabled, true);
 
 	// Toggle both back OFF.
-	await page.getByTestId("toggle-shell-btn").click();
+	await page.getByTestId("toggle-shell-btn").locator("button").click();
 	await page.waitForFunction(() => {
 		const el = document.querySelector('[data-testid="cap-shell-card"]');
 		return Boolean(el?.textContent?.includes("已关闭"));
 	});
-	await page.getByTestId("toggle-run-code-btn").click();
+	await page.getByTestId("toggle-run-code-btn").locator("button").click();
 	await page.waitForFunction(() => {
 		const el = document.querySelector('[data-testid="cap-run-code-card"]');
 		return Boolean(el?.textContent?.includes("已关闭"));

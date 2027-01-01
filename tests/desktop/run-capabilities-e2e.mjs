@@ -428,13 +428,14 @@ try {
 	});
 	await page.waitForLoadState("domcontentloaded");
 	await page.setViewportSize({ width: 1280, height: 860 });
-	await page.locator(".sidebar-footer button").first().waitFor({ state: "visible", timeout: 10000 });
+	await page.getByTestId("nav-settings").waitFor({ state: "visible", timeout: 10000 });
 
 	// 1. Open Settings -> configure model + vision + folders
-	await page.locator(".sidebar-footer button").first().click();
-	await page.locator("#mb-base-url").fill(baseUrl);
-	await page.locator("#mb-model").fill("mock-electron");
-	await page.locator("#mb-supports-vision").check();
+	await page.getByTestId("nav-settings").click();
+	await page.getByTestId("settings-nav-model").click();
+	await page.getByTestId("input-base-url").fill(baseUrl);
+	await page.getByTestId("input-model-id").fill("mock-electron");
+	await page.getByRole("switch", { name: "模型支持视觉输入" }).click();
 	await page.screenshot({ path: path.join(SHOT_DIR, "01-settings-model.png") });
 	await page.getByRole("button", { name: "保存并连接" }).click();
 	await page.waitForTimeout(300);
@@ -447,23 +448,18 @@ try {
 	assert.equal(savedDirs.ok, true, `saveConfig dirs failed: ${savedDirs.error}`);
 
 	// 2. Open Settings -> 工具与技能 tab, inspect & enable Web, Shell, run_code
-	await page.locator(".sidebar-footer button").first().click();
-	await page.getByRole("tab", { name: "工具与技能" }).click();
-	await page.getByTestId("web-settings-section").waitFor({ state: "visible", timeout: 8000 });
-	await page.getByTestId("cap-shell-card").waitFor({ state: "visible", timeout: 8000 });
-	await page.getByTestId("cap-run-code-card").waitFor({ state: "visible", timeout: 8000 });
-
-	// Verify all 6 skills visible
+	await page.getByTestId("nav-settings").click();
+	await page.getByTestId("settings-nav-tools").click();
 	for (const sk of ["meeting-brief", "source-fact-check", "pdf", "docx", "xlsx", "pptx"]) {
 		await page.getByTestId(`skill-item-${sk}`).waitFor({ state: "visible", timeout: 5000 });
 	}
-	// Verify Shell warning text is truthful
-	const shellCardText = await page.getByTestId("cap-shell-card").textContent();
-	assert.ok(shellCardText?.includes("并非文件沙箱"), "Missing non-sandbox warning in Shell card");
+
+	await page.getByTestId("settings-nav-web").click();
+	await page.getByTestId("web-settings-section").waitFor({ state: "visible", timeout: 8000 });
 
 	// Verify initial Web pill shows 已关闭 and new EnsoCode/Exa fallback disclosure is visible
 	const webSec1 = page.getByTestId("web-settings-section");
-	const webInitialPill = await webSec1.locator(".cap-badges .pill").first().textContent();
+	const webInitialPill = await webSec1.locator(".mb-badge").first().textContent();
 	assert.equal(webInitialPill?.trim(), "已关闭", `Expected Web status pill 已关闭, got: ${webInitialPill}`);
 	const webBodyText = await webSec1.textContent();
 	assert.ok(webBodyText?.includes("Exa MCP"), `Expected Exa MCP fallback disclosure in WebSettingsSection, got: ${webBodyText}`);
@@ -471,17 +467,22 @@ try {
 
 	// Enable Web + domain whitelist
 	await page.locator("#mb-web-domains").fill("example.com");
-	await webSec1.getByRole("button", { name: "启用联网" }).click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .cap-badges .pill')?.textContent?.trim() === "已开启");
+	await page.getByTestId("toggle-web-btn").locator("button").click();
+	await page.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .mb-badge')?.textContent?.trim() === "已开启");
 
 	// Enable Shell + run_code
-	await page.getByTestId("toggle-shell-btn").click();
+	await page.getByTestId("settings-nav-execution").click();
+	await page.getByTestId("cap-shell-card").waitFor({ state: "visible", timeout: 8000 });
+	await page.getByTestId("cap-run-code-card").waitFor({ state: "visible", timeout: 8000 });
+	const shellCardText = await page.getByTestId("cap-shell-card").textContent();
+	assert.ok(shellCardText?.includes("并非文件沙箱"), "Missing non-sandbox warning in Shell card");
+	await page.getByTestId("toggle-shell-btn").locator("button").click();
 	await page.waitForFunction(() => document.querySelector('[data-testid="cap-shell-card"]')?.textContent?.includes("已启用（逐次审批）"));
-	await page.getByTestId("toggle-run-code-btn").click();
+	await page.getByTestId("toggle-run-code-btn").locator("button").click();
 	await page.waitForFunction(() => document.querySelector('[data-testid="cap-run-code-card"]')?.textContent?.includes("已启用"));
 
 	await page.screenshot({ path: path.join(SHOT_DIR, "02-settings-capabilities.png") });
-	await page.locator(".modal-footer").getByRole("button", { name: "关闭", exact: true }).click();
+	await page.getByTestId("nav-chat").click();
 
 	// 3. Close & relaunch Electron to verify persistence across restart
 	await app.close();
@@ -504,13 +505,13 @@ try {
 	assert.equal(capsReloaded.skills.length, 6, "Expected 6 bundled skills in built Electron");
 
 	// Confirm reopened Settings DOM reflects persisted Web ON + allowed domain
-	await page2.locator(".sidebar-footer button").first().click();
-	await page2.getByRole("tab", { name: "工具与技能" }).click();
+	await page2.getByTestId("nav-settings").click();
+	await page2.getByTestId("settings-nav-web").click();
 	const webSecReloaded = page2.getByTestId("web-settings-section");
 	await webSecReloaded.waitFor({ state: "visible", timeout: 8000 });
-	assert.equal((await webSecReloaded.locator(".cap-badges .pill").first().textContent())?.trim(), "已开启", "Reopened modal DOM should show Web 已开启");
+	assert.equal((await webSecReloaded.locator(".mb-badge").first().textContent())?.trim(), "已开启", "Reopened modal DOM should show Web 已开启");
 	assert.equal(await page2.locator("#mb-web-domains").inputValue(), "example.com", "Reopened modal DOM should retain example.com");
-	await page2.locator(".modal-footer").getByRole("button", { name: "关闭", exact: true }).click();
+	await page2.getByTestId("nav-chat").click();
 
 	// 4. Composite task through real Electron window
 	const sendUiMessage = async (text) => {
@@ -635,12 +636,12 @@ try {
 	await page2.screenshot({ path: path.join(SHOT_DIR, "05-shell-settled.png") });
 
 	// 8. Click 关闭联网 in Settings UI -> close & reopen Electron -> assert DOM pill 已关闭 & IPC disabled
-	await page2.locator(".sidebar-footer button").first().click();
-	await page2.getByRole("tab", { name: "工具与技能" }).click();
+	await page2.getByTestId("nav-settings").click();
+	await page2.getByTestId("settings-nav-web").click();
 	const webSecDisable = page2.getByTestId("web-settings-section");
 	await webSecDisable.waitFor({ state: "visible", timeout: 8000 });
-	await webSecDisable.getByRole("button", { name: "关闭联网" }).click();
-	await page2.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .cap-badges .pill')?.textContent?.trim() === "已关闭");
+	await page2.getByTestId("toggle-web-btn").locator("button").click();
+	await page2.waitForFunction(() => document.querySelector('[data-testid="web-settings-section"] .mb-badge')?.textContent?.trim() === "已关闭");
 	await page2.screenshot({ path: path.join(SHOT_DIR, "06-web-disabled-after-toggle.png") });
 	await app.close();
 
@@ -652,16 +653,16 @@ try {
 	});
 	await page3.waitForLoadState("domcontentloaded");
 	await page3.setViewportSize({ width: 1280, height: 860 });
-	await page3.locator(".sidebar-footer button").first().waitFor({ state: "visible", timeout: 10000 });
+	await page3.getByTestId("nav-settings").waitFor({ state: "visible", timeout: 10000 });
 	const capsAfterOff = await page3.evaluate(() => window.miniBuddy.getCapabilities());
 	assert.equal(capsAfterOff.web.enabled, false, "web.enabled=false did not persist across reopen");
 	assert.equal(capsAfterOff.web.fetchAvailable, false, "web.fetchAvailable must be false after reopen");
 	assert.equal(capsAfterOff.web.searchAvailable, false, "web.searchAvailable must be false after reopen");
-	await page3.locator(".sidebar-footer button").first().click();
-	await page3.getByRole("tab", { name: "工具与技能" }).click();
+	await page3.getByTestId("nav-settings").click();
+	await page3.getByTestId("settings-nav-web").click();
 	const webSecFinal = page3.getByTestId("web-settings-section");
 	await webSecFinal.waitFor({ state: "visible", timeout: 8000 });
-	assert.equal((await webSecFinal.locator(".cap-badges .pill").first().textContent())?.trim(), "已关闭", "Reopened modal DOM must show 已关闭");
+	assert.equal((await webSecFinal.locator(".mb-badge").first().textContent())?.trim(), "已关闭", "Reopened modal DOM must show 已关闭");
 	await page3.screenshot({ path: path.join(SHOT_DIR, "07-web-disabled-after-reopen.png") });
 
 	assert.equal(stats.mockProtocolErrors.length, 0, `Mock protocol errors: ${stats.mockProtocolErrors.join("; ")}`);

@@ -40,6 +40,7 @@ export interface ComposerQuote {
 	targetPath?: string;
 	rootLabel?: string;
 	rootPath?: string;
+	fullPath?: string;
 }
 
 interface ChatViewProps {
@@ -63,7 +64,12 @@ interface ChatViewProps {
 	onResumeBlocked: (sessionId: string, runId: string) => Promise<void>;
 	onSkipBlocked: (sessionId: string, runId: string) => Promise<void>;
 	onAnswer: (sessionId: string, askId: string, text: string) => Promise<void>;
-	onDecide: (sessionId: string, askId: string, approved: boolean, note?: string) => Promise<void>;
+	onDecide: (
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker: (workerSessionId: string) => void;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
@@ -181,7 +187,7 @@ export function ChatView({
 
 		if (firstPending) {
 			const card = el.querySelector<HTMLElement>(
-				`.mb-decision-card[data-session-id="${firstPending.sessionId}"][data-ask-id="${firstPending.askId}"]`,
+				`[data-ask-id="${firstPending.askId}"][data-session-id="${firstPending.sessionId}"]`,
 			);
 			if (card) {
 				const cRect = el.getBoundingClientRect();
@@ -200,7 +206,7 @@ export function ChatView({
 			const container = scrollRef.current;
 			if (!container) return;
 			const el = container.querySelector<HTMLElement>(
-				`.mb-decision-card[data-session-id="${targetSessionId}"][data-ask-id="${askId}"]`,
+				`[data-ask-id="${askId}"][data-session-id="${targetSessionId}"]`,
 			);
 			if (!el) return;
 			stickToBottomRef.current = false;
@@ -287,6 +293,9 @@ export function ChatView({
 			return (
 				<div key={item.id} className="mb-row is-assistant" data-message-id={item.id}>
 					<div className="mb-assistant-head">
+						<span className="mb-assistant-avatar" aria-hidden="true">
+							<BrandMark size={20} />
+						</span>
 						<span className="mb-assistant-name">Mini Buddy</span>
 						<span className="mb-msg-time">{formatShortTime(item.createdAt)}</span>
 					</div>
@@ -353,7 +362,7 @@ export function ChatView({
 									>
 										<span className="mb-file-card-name">{art.label}</span>
 										<span className="mb-file-card-sub">
-											{art.rootLabel ? `${art.rootLabel} · ` : ""}
+											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
 											{art.kind === "created" ? "新建" : "已修订"}
 											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
 										</span>
@@ -385,12 +394,16 @@ export function ChatView({
 											onClick={() => {
 												onSetQuote({
 													kind: "artifact",
-													label: art.rootLabel ? `${art.rootLabel}/${art.label}` : art.label,
+													label:
+														art.displayRoot || art.rootLabel
+															? `${art.displayRoot ?? art.rootLabel}/${art.label}`
+															: art.label,
 													snippet: `目标文件：${art.path}`,
 													workerSessionId: art.workerSessionId,
 													targetPath: art.path,
 													rootLabel: art.rootLabel,
 													rootPath: art.rootPath,
+													fullPath: art.fullPath,
 												});
 												composerRef.current?.focus();
 											}}
@@ -499,6 +512,9 @@ export function ChatView({
 							{streaming && (
 								<div className="mb-row is-assistant is-streaming" data-testid="streaming-preview">
 									<div className="mb-assistant-head">
+										<span className="mb-assistant-avatar" aria-hidden="true">
+											<BrandMark size={20} />
+										</span>
 										<span className="mb-assistant-name">Mini Buddy</span>
 										<span className="mb-badge is-accent">回复中</span>
 									</div>

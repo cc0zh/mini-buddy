@@ -192,6 +192,7 @@ export interface ArtifactRef {
 	rootLabel?: string;
 	rootPath?: string;
 	fullPath?: string;
+	displayRoot?: string;
 	kind: "created" | "patched";
 	version?: string;
 	bytes?: number;

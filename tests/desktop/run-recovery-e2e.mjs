@@ -205,7 +205,10 @@ async function launchApp(userDataDir, mainEntry) {
 	});
 	const win = await app.firstWindow();
 	await win.setViewportSize({ width: 1220, height: 780 });
-	await win.waitForSelector(".topbar", { timeout: 10_000 });
+	await win.waitForSelector('[data-testid="nav-chat"]', { timeout: 10_000 }).catch(async (err) => {
+		await app.close().catch(() => {});
+		throw err;
+	});
 	return { app, win };
 }
 
@@ -238,8 +241,8 @@ async function run() {
 			gw1.setHoldWaitingNotice(true);
 			const seed = await launchApp(ud1, mainEntry);
 			try {
-				await seed.win.locator(".composer textarea").fill("请帮我整理项目简报");
-				await seed.win.locator(".composer textarea").press("Enter");
+				await seed.win.locator('[data-testid="composer-input"]').fill("请帮我整理项目简报");
+				await seed.win.locator('[data-testid="composer-input"]').press("Enter");
 				await gw1.waitHeld();
 				await seed.win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 				await quitRealApp(seed.app);
@@ -254,16 +257,16 @@ async function run() {
 
 		const { app: app1, win: win1 } = await launchApp(ud1, mainEntry);
 		try {
-			await win1.waitForSelector('[data-testid="interrupted-recovery-banner"]', { timeout: 10_000 });
+			await win1.waitForSelector('[data-testid="interrupted-banner"]', { timeout: 10_000 });
 			await win1.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 
-			const bannerText1 = await win1.locator('[data-testid="interrupted-recovery-banner"]').innerText();
-			assert.ok(bannerText1.includes("后台通知被中断"), `Unexpected banner text: ${bannerText1}`);
+			const bannerText1 = await win1.locator('[data-testid="interrupted-banner"]').innerText();
+			assert.ok(bannerText1.includes("已中断"), `Unexpected banner text: ${bannerText1}`);
 			assert.ok(!bannerText1.includes("CHILD_SESSION_UPDATE"), "Raw internal event leaked into recovery banner");
 			const bodyText1 = await win1.locator("body").innerText();
 			assert.ok(!bodyText1.includes("CHILD_SESSION_UPDATE"), "Raw internal event leaked into UI");
-			assert.ok(bodyText1.includes("待恢复"), "Topbar must display 待恢复 status");
-			assert.equal(await win1.locator(".send-btn.stop").count(), 0, "Stop button must NOT appear for interrupted blocker");
+			assert.ok(bodyText1.includes("中断"), "Topbar must display interrupted status");
+			assert.equal(await win1.locator('[data-testid="btn-stop-secretary"]').count(), 0, "Stop button must NOT appear for interrupted blocker");
 
 			await win1.screenshot({ path: path.join(SHOT_DIR, "01-old-db-reopen-blocker-and-approval.png") });
 
@@ -276,19 +279,19 @@ async function run() {
 			assert.ok(fs.existsSync(path.join(write1, "summary.md")), "summary.md must be written after approval");
 			// Wait for the Worker completion notice to queue behind the interrupted blocker
 			await win1.waitForFunction(
-				() => document.querySelector('[data-testid="interrupted-recovery-banner"]')?.textContent?.includes("后续有 1 项"),
+				() => document.querySelector('[data-testid="interrupted-banner"]')?.textContent?.includes("后续还有 1 条"),
 				{ timeout: 10_000 },
 			);
 
 			// Send follow-up user message while blocker is still at queue head
-			await win1.locator(".composer textarea").fill("请确认报告已经生成并给出一句话总结");
-			await win1.locator(".composer textarea").press("Enter");
-			await win1.waitForSelector(".msg-user-status.queued", { timeout: 10_000 });
+			await win1.locator('[data-testid="composer-input"]').fill("请确认报告已经生成并给出一句话总结");
+			await win1.locator('[data-testid="composer-input"]').press("Enter");
+			await win1.waitForFunction(() => document.body.innerText.includes("排队中"), null, { timeout: 10_000 });
 
-			const bannerText2 = await win1.locator('[data-testid="interrupted-recovery-banner"]').innerText();
-			assert.ok(bannerText2.includes("后续有 2 项"), `Expected 2 queued items behind blocker, got: ${bannerText2}`);
+			const bannerText2 = await win1.locator('[data-testid="interrupted-banner"]').innerText();
+			assert.ok(bannerText2.includes("后续还有 2 条"), `Expected 2 queued items behind blocker, got: ${bannerText2}`);
 			assert.equal(
-				await win1.locator(".send-btn.stop").count(),
+				await win1.locator('[data-testid="btn-stop-secretary"]').count(),
 				0,
 				"Stop button must NEVER target trailing user:queued follow-up!",
 			);
@@ -307,10 +310,10 @@ async function run() {
 			assert.equal(neg.nonInterrupted.ok, false);
 
 			// Click "跳过并继续"
-			await win1.locator('[data-testid="recovery-skip-btn"]').click();
+			await win1.getByRole("button", { name: "跳过并继续" }).click();
 			await win1.waitForFunction(
 				() =>
-					!document.querySelector('[data-testid="interrupted-recovery-banner"]') &&
+					!document.querySelector('[data-testid="interrupted-banner"]') &&
 					document.body.innerText.includes("后台已完成整理并写入 summary.md") &&
 					document.body.innerText.includes("已收到你的追问"),
 				{ timeout: 12_000 },
@@ -345,8 +348,8 @@ async function run() {
 
 		const run2a = await launchApp(ud2, mainEntry);
 		try {
-			await run2a.win.locator(".composer textarea").fill("帮我核对项目风险并保存文件");
-			await run2a.win.locator(".composer textarea").press("Enter");
+			await run2a.win.locator('[data-testid="composer-input"]').fill("帮我核对项目风险并保存文件");
+			await run2a.win.locator('[data-testid="composer-input"]').press("Enter");
 			await gw2.waitHeld();
 			await run2a.win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 			await quitRealApp(run2a.app);
@@ -361,13 +364,13 @@ async function run() {
 		gw2.setHoldWaitingNotice(false);
 		const run2b = await launchApp(ud2, mainEntry);
 		try {
-			await run2b.win.waitForSelector('[data-testid="interrupted-recovery-banner"]', { timeout: 10_000 });
+			await run2b.win.waitForSelector('[data-testid="interrupted-banner"]', { timeout: 10_000 });
 			await run2b.win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 
 			// Clear blocker FIRST via "继续处理"
-			await run2b.win.locator('[data-testid="recovery-resume-btn"]').click();
+			await run2b.win.getByRole("button", { name: "继续执行" }).click();
 			await run2b.win.waitForFunction(
-				() => !document.querySelector('[data-testid="interrupted-recovery-banner"]'),
+				() => !document.querySelector('[data-testid="interrupted-banner"]'),
 				{ timeout: 10_000 },
 			);
 			assert.deepEqual(fs.readdirSync(write2), [], "Resuming notice must NOT auto-approve file_write");
@@ -389,7 +392,7 @@ async function run() {
 		console.log(`SHOTS=${SHOT_DIR}`);
 	} finally {
 		for (const d of cleanupDirs) {
-			fs.rmSync(d, { recursive: true, force: true });
+			fs.rmSync(d, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
 		}
 	}
 }

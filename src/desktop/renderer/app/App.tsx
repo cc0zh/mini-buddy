@@ -347,9 +347,11 @@ export function App() {
 			if (activeQuote?.kind === "artifact" && activeQuote.workerSessionId) {
 				const isSameConvWorker = snapshot.workers.some((w) => w.sessionId === activeQuote.workerSessionId);
 				if (isSameConvWorker) {
-					const targetLabel = activeQuote.rootLabel
-						? `${activeQuote.rootLabel}/${activeQuote.targetPath ?? activeQuote.label}`
-						: (activeQuote.targetPath ?? activeQuote.label);
+					const targetLabel =
+						activeQuote.fullPath ??
+						(activeQuote.rootLabel
+							? `${activeQuote.rootLabel}/${activeQuote.targetPath ?? activeQuote.label}`
+							: (activeQuote.targetPath ?? activeQuote.label));
 					const composed = `请继续修改文件「${targetLabel}」：\n${baseText}`;
 					const res = await window.miniBuddy.sendWorkerFollowUp(activeQuote.workerSessionId, composed, "next_run");
 					if (res.ok) {
@@ -424,12 +426,14 @@ export function App() {
 					...prev,
 					[targetSid]: {
 						kind: "artifact",
-						label: art.rootLabel ? `${art.rootLabel}/${art.label}` : art.label,
+						label:
+							art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
 						snippet: `目标文件：${art.path}`,
 						workerSessionId: art.workerSessionId,
 						targetPath: art.path,
 						rootLabel: art.rootLabel,
 						rootPath: art.rootPath,
+						fullPath: art.fullPath,
 					},
 				}));
 			}
@@ -475,6 +479,7 @@ export function App() {
 	const hasRunningTask =
 		snapshot.secretary.status === "running" ||
 		snapshot.workers.some((w) => w.status === "running" || w.status === "queued");
+	const activeWorkCount = snapshot.conversations.filter((c) => c.status === "running").length + totalPendingCount;
 
 	return (
 		<div className="mb-app-shell">
@@ -562,8 +567,10 @@ export function App() {
 											delete next[key];
 											return next;
 										});
+										return { ok: true };
 									} else {
 										setBannerError(res.error ?? "审批提交失败。");
+										return { ok: false, error: res.error ?? "审批提交失败。" };
 									}
 								}}
 								onOpenWorker={(wid) => setSelectedWorkerId(wid)}
@@ -633,6 +640,7 @@ export function App() {
 							config={snapshot.config}
 							initialPage={settingsPage}
 							uiScale={uiScale}
+							activeWorkCount={activeWorkCount}
 							onUiScaleChange={setUiScale}
 							onSaveConfig={handleSaveConfig}
 							onSetTheme={handleSetTheme}

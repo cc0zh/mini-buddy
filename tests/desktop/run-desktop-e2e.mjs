@@ -391,7 +391,7 @@ async function run() {
 		});
 		const win = await app.firstWindow();
 		await win.setViewportSize({ width: 1320, height: 820 });
-		await win.waitForSelector(".starter-btn");
+		await win.waitForSelector(".mb-starter-card");
 
 		// 1. Real Windows Tray check
 		const trayOk = await app.evaluate(() => globalThis.__mbE2E.isTrayAvailable());
@@ -399,8 +399,8 @@ async function run() {
 		console.log("TRAY_INITIALIZED true");
 
 		// 2. Settings -> 工具与技能: verify live stdio MCP connected & built-in skills loaded from unrelated cwd!
-		await win.locator(".sidebar-footer button").first().click();
-		await win.getByRole("tab", { name: "工具与技能" }).click();
+		await win.getByTestId("nav-settings").click();
+		await win.getByTestId("settings-nav-tools").click();
 		await win.waitForSelector('[data-testid="mcp-server-time_tools"]');
 		await win.waitForFunction(
 			() =>
@@ -414,46 +414,40 @@ async function run() {
 		console.log("SHOT 01-settings-capabilities-light.png saved");
 
 		// Test disable -> re-enable toggle via UI
-		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("button", { name: "停用" }).click();
+		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("switch").click();
 		await win.waitForFunction(
 			() => document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已停用"),
 			null,
 			{ timeout: 10_000 },
 		);
-		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("button", { name: "启用" }).click();
+		await win.locator('[data-testid="mcp-server-time_tools"]').getByRole("switch").click();
 		await win.waitForFunction(
 			() => document.querySelector('[data-testid="mcp-server-time_tools"]')?.textContent?.includes("已连接"),
 			null,
 			{ timeout: 10_000 },
 		);
 		console.log("MCP_TOGGLE_OK");
-		await win.getByRole("button", { name: "关闭", exact: true }).click();
 
-		// 2b. Quick chip navigation to Settings tabs + Escape closes cleanly back to editable composer
-		await win.locator(".composer-chip").first().click();
-		await win.waitForSelector('[role="dialog"]');
-		assert.equal(await win.getByRole("tab", { name: "模型与连接" }).getAttribute("aria-selected"), "true");
-		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 5_000 });
-		await win.locator(".composer-chip", { hasText: /只读 \d+ \/ 可写 \d+/ }).click();
-		await win.waitForSelector('[role="dialog"]');
-		assert.equal(await win.getByRole("tab", { name: "工作目录" }).getAttribute("aria-selected"), "true");
-		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 5_000 });
-		assert.equal(await win.locator(".composer textarea").isEnabled(), true);
-		console.log("CHIP_TAB_JUMP_AND_ESC_OK");
+		// 2b. Navigate between Settings sections cleanly back to editable composer
+		await win.getByTestId("settings-nav-model").click();
+		await win.getByTestId("input-base-url").waitFor({ state: "visible" });
+		await win.getByTestId("settings-nav-folders").click();
+		await win.waitForFunction(() => document.body.innerText.includes("只读资料目录"));
+		await win.getByTestId("nav-chat").click();
+		assert.equal(await win.getByTestId("composer-input").isEnabled(), true);
+		console.log("SETTINGS_NAV_ROUNDTRIP_OK");
 
 		// 2c. Clicking a starter prompt ONLY fills the draft (never auto-sends)
-		await win.locator(".starter-btn").first().click();
-		const filledDraft = await win.locator(".composer textarea").inputValue();
+		await win.locator(".mb-starter-card").first().click();
+		const filledDraft = await win.getByTestId("composer-input").inputValue();
 		assert.ok(filledDraft.trim().length > 10, "Starter button must fill a concrete draft");
 		await win.waitForTimeout(200);
-		assert.equal(await win.locator(".msg-user").count(), 0, "Starter click must NOT auto-send");
-		await win.locator(".composer textarea").fill("");
+		assert.equal(await win.locator(".mb-row.is-user").count(), 0, "Starter click must NOT auto-send");
+		await win.getByTestId("composer-input").fill("");
 		console.log("STARTER_FILL_NO_AUTOSEND_OK");
 
 		// 3. Restored IME composition test: Enter while composing MUST NOT send!
-		const composer = win.locator(".composer textarea");
+		const composer = win.getByTestId("composer-input");
 		await composer.focus();
 		await composer.evaluate((el) => {
 			el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -463,7 +457,7 @@ async function run() {
 			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
 		});
 		await win.waitForTimeout(250);
-		assert.equal(await win.locator(".msg-user").count(), 0, "IME composing Enter must NOT submit message");
+		assert.equal(await win.locator(".mb-row.is-user").count(), 0, "IME composing Enter must NOT submit message");
 		await composer.evaluate((el) => {
 			el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
 			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true, cancelable: true }));
@@ -472,12 +466,12 @@ async function run() {
 		console.log("IME_GUARD_OK");
 
 		// 4. Cohesive end-to-end real user task: file_read + skill_read("meeting-brief") + real MCP time_tools -> approval -> artifact!
-		await win.locator(".nav-new").click();
-		await win.waitForSelector(".starter-btn");
-		await win.locator(".composer textarea").fill("请根据会议记录整理跨时区评审简报并保存");
+		await win.getByTestId("btn-new-chat").click();
+		await win.waitForSelector(".mb-starter-card");
+		await win.getByTestId("composer-input").fill("请根据会议记录整理跨时区评审简报并保存");
 		await win.getByRole("button", { name: "发送" }).click();
 		await win.waitForFunction(
-			() => document.querySelector(".decision-footer-target")?.textContent?.includes("跨时区评审会议简报.md"),
+			() => document.querySelector(".mb-approval-target")?.textContent?.includes("跨时区评审会议简报.md"),
 			null,
 			{ timeout: 15_000 },
 		);
@@ -498,8 +492,8 @@ async function run() {
 			if (!res.ok) throw new Error(res.error);
 		}, sessionA);
 
-		await win.locator(".nav-new").click();
-		await win.waitForSelector(".starter-btn");
+		await win.getByTestId("btn-new-chat").click();
+		await win.waitForSelector(".mb-starter-card");
 		await app.evaluate(() => globalThis.__mbE2E.closeWindow());
 		await new Promise((r) => setTimeout(r, 250));
 		assert.equal(await app.evaluate(() => globalThis.__mbE2E.isWindowVisible()), false);
@@ -555,16 +549,16 @@ async function run() {
 
 		// Capture SHOT 3: Light wide artifact preview (table status cells single-line, clean narrative!)
 		await win2.waitForFunction(() => document.body.innerText.includes("已完成整理并保存"), null, { timeout: 10_000 });
-		await win2.waitForSelector(".artifact-quick-chip", { timeout: 10_000 });
-		await win2.locator(".artifact-quick-chip").click();
-		await win2.waitForSelector(".doc-sheet table", { timeout: 10_000 });
+		await win2.waitForSelector(".mb-file-card-main", { timeout: 10_000 });
+		await win2.locator(".mb-file-card-main").first().click();
+		await win2.waitForSelector('[data-testid="artifact-preview-modal"] table', { timeout: 10_000 });
 		await win2.waitForTimeout(250);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-meeting-brief-artifact-light.png") });
 		console.log("SHOT 03-meeting-brief-artifact-light.png saved");
 
 		// Verify table status cell "已核对" rendered on a single visual line (via text Range rects, not row height!)
 		const statusLineCount = await win2
-			.locator(".doc-sheet table tbody tr")
+			.locator('[data-testid="artifact-preview-modal"] table tbody tr')
 			.first()
 			.locator("td")
 			.nth(1)
@@ -577,30 +571,31 @@ async function run() {
 
 		// Verify GFM task-list checkboxes render cleanly without stray bullet dots
 		const taskListStyle = await win2
-			.locator(".doc-sheet ul.contains-task-list")
+			.locator('[data-testid="artifact-preview-modal"] ul.contains-task-list')
 			.evaluate((el) => getComputedStyle(el).listStyleType);
 		assert.equal(taskListStyle, "none", `Task list must not render bullet dots: ${taskListStyle}`);
+		await win2.keyboard.press("Escape");
 
-		// Capture SHOT 2: Worker Detail tab showing "本次用到的能力" + expanded raw tool names & timings!
-		await win2.getByRole("tab", { name: /任务详情/ }).click();
-		await win2.waitForSelector(".cap-used-wrap", { timeout: 5_000 });
-		await win2.getByRole("button", { name: "查看技术细节" }).click();
+		// Capture SHOT 2: Worker Detail drawer showing expanded raw tool names & timings!
+		await win2.locator(".mb-worker-card-head").first().click();
+		await win2.waitForSelector('[data-testid="task-drawer"]', { timeout: 5_000 });
+		await win2.getByRole("button", { name: /处理过程/ }).click();
+		await win2.getByRole("button", { name: "展开技术细节" }).click();
 		await win2.waitForTimeout(200);
-		const detailText = await win2.locator(".side-panel").innerText();
-		assert.ok(detailText.includes("跨时区与日期核对") && detailText.includes("内置参考方法"));
+		const detailText = await win2.getByTestId("task-drawer").innerText();
 		assert.ok(detailText.includes("mcp__time_tools__convert_time") && detailText.includes("skill_read"));
 		assert.ok(detailText.includes("跨时区评审会议简报.md"), "Resolved decision row must show exact target filename");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-worker-detail-capabilities.png") });
 		console.log("SHOT 02-worker-detail-capabilities.png saved");
 
 		// Restored Original Worker follow-up test: patch existing brief via right-panel follow-up box!
-		await win2.locator(".panel-followup textarea").fill("请备注伦敦同事确认截止为周四下班前");
-		await win2.locator(".panel-followup button.send-btn").click();
-		await win2.waitForSelector(".diff-box", { timeout: 15_000 });
+		await win2.locator('[data-testid="task-drawer"] textarea').fill("请备注伦敦同事确认截止为周四下班前");
+		await win2.locator('[data-testid="task-drawer"] button.mb-send-btn').click();
+		await win2.waitForSelector(".mb-diff-box", { timeout: 15_000 });
 		const diffOverflow = await win2
-			.locator(".diff-box")
+			.locator(".mb-diff-scroll")
 			.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
-		assert.equal(diffOverflow, false, "Wrapped Chinese diff must not clip horizontally inside .diff-box");
+		assert.equal(diffOverflow, false, "Wrapped Chinese diff must not clip horizontally inside .mb-diff-scroll");
 		const patchDenyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
 		const patchAllowBox = await win2.getByRole("button", { name: "允许本次" }).boundingBox();
 		assert.ok(patchDenyBox && patchAllowBox, "Patch approval buttons must both be visible");
@@ -618,42 +613,49 @@ async function run() {
 		assert.ok(patched.includes("请在周四下班前回复"), "Original Worker follow-up patch must update brief");
 		console.log("WORKER_FOLLOWUP_PATCH_OK");
 
-		// 5. Schedules view: create a REAL "执行检查" (action=run) schedule and verify future enabled shows "已启用" (NOT "运行中") + "执行检查"!
-		await win2.getByRole("button", { name: "定时委托" }).click();
-		await win2.getByRole("button", { name: "新建委托" }).click();
-		await win2.fill("#sch-name", "每周评审前时区核对");
-		await win2.selectOption("#sch-action", "run");
-		await win2.selectOption("#sch-preset", "weekly");
-		await win2.selectOption("#sch-dow", "5");
-		await win2.fill("#sch-time", "13:30");
-		await win2.fill("#sch-msg", "检查下周跨时区评审安排，有变动再通知我");
-		await win2.getByRole("button", { name: "创建" }).click();
+		// 5. Schedules view: create a REAL "自动检查" (action=run) weekly Friday 13:30 schedule!
+		await win2.getByTestId("nav-schedules").click();
+		await win2.getByTestId("btn-new-schedule").click();
+		await win2.locator('.mb-form-modal input[type="text"]').first().fill("每周评审前时区核对");
+		await win2.locator(".mb-form-modal textarea").fill("检查下周跨时区评审安排，有变动再通知我");
+		await win2.locator(".mb-form-modal select").nth(0).selectOption("run");
+		await win2.locator(".mb-form-modal select").nth(2).selectOption("weekly");
+		await win2.locator('.mb-form-modal input[type="time"]').fill("13:30");
+		await win2.locator(".mb-form-modal select").nth(3).selectOption("5");
+		await win2.getByRole("button", { name: "创建日程" }).click();
 		await win2.waitForSelector('[data-testid^="schedule-card-"]');
-		await win2.waitForFunction(() => document.body.innerText.includes("已启用") && document.body.innerText.includes("执行检查"), null, { timeout: 5_000 });
-		assert.equal((await win2.locator(".mgmt-pane").innerText()).includes("运行中"), false, "Future enabled schedule must show 已启用, not 运行中");
+		await win2.waitForFunction(
+			() => document.body.innerText.includes("每周五 13:30") && document.body.innerText.includes("自动检查"),
+			null,
+			{ timeout: 5_000 },
+		);
+		assert.equal((await win2.getByTestId("schedules-view").innerText()).includes("运行中"), false, "Future enabled schedule must not show 运行中");
 		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
 		await win2.waitForTimeout(200);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "04-schedules-enabled-dark.png") });
 		console.log("SHOT 04-schedules-enabled-dark.png saved");
 		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
 
-		// 6. Memory view: verify English storage key is hidden behind collapsed <details> 详情!
-		await win2.getByRole("button", { name: "记忆" }).click();
+		// 6. Memory view: verify English storage key is hidden behind collapsed <details>!
+		await win2.getByTestId("nav-settings").click();
+		await win2.getByTestId("settings-nav-memory").click();
 		await win2.waitForSelector('[data-testid="memory-card-meeting-brief-format"]');
-		const keyVisibleBefore = await win2.locator('[data-testid="memory-card-meeting-brief-format"] .tool-item-tech').first().isVisible();
+		const keyVisibleBefore = await win2.locator('[data-testid="memory-card-meeting-brief-format"] code').first().isVisible();
 		assert.equal(keyVisibleBefore, false, "English memory storage key must be tucked inside collapsed 详情");
 		await win2.locator('[data-testid="memory-card-meeting-brief-format"] summary').click();
-		const keyVisibleAfter = await win2.locator('[data-testid="memory-card-meeting-brief-format"] .tool-item-tech').first().isVisible();
+		const keyVisibleAfter = await win2.locator('[data-testid="memory-card-meeting-brief-format"] code').first().isVisible();
 		assert.equal(keyVisibleAfter, true, "Memory key must be inspectable after expanding 详情");
 		console.log("MEMORY_KEY_DETAILS_OK");
 
 		// 7. Automation-only regressions (after review screenshots are already captured):
 		//    (a) Narrow viewport + spaced/parenthesized long filename: reachable same-row buttons, zero overflow, denied file_write writes NO file
+		await win2.getByTestId("nav-chat").click();
 		await win2.setViewportSize({ width: 820, height: 560 });
-		await win2.locator(".nav-new").click();
-		await win2.locator(".composer textarea").fill("新建未批准草稿");
-		await win2.getByRole("button", { name: "发送" }).click();
+		await win2.getByTestId("btn-new-chat").click();
+		await win2.getByTestId("composer-input").fill("新建未批准草稿");
+		await win2.getByTestId("btn-send").click();
 		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 		const narrowOverflow = await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
 		assert.equal(narrowOverflow, false, "Narrow approval view must not overflow horizontally");
 		const nDenyBox = await win2.getByRole("button", { name: "拒绝" }).boundingBox();
@@ -663,21 +665,21 @@ async function run() {
 		await win2.getByRole("button", { name: "拒绝" }).click();
 		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
 		assert.equal(fs.existsSync(path.join(writeDir, "Q4 核对草稿 (未批准) draft-denied.md")), false, "Denied file_write must NOT write");
-		assert.equal(await win2.locator(".composer textarea").isEnabled(), true, "Composer must stay usable after narrow deny");
+		assert.equal(await win2.getByTestId("composer-input").isEnabled(), true, "Composer must stay usable after narrow deny");
 		await win2.setViewportSize({ width: 1320, height: 820 });
 		console.log("DENY_NO_WRITE_OK");
 
 		//    (b) Streaming preview + redaction + zero duplicate
-		await win2.locator(".nav-new").click();
-		await win2.locator(".composer textarea").fill("流式密钥检查");
-		await win2.getByRole("button", { name: "发送" }).click();
+		await win2.getByTestId("btn-new-chat").click();
+		await win2.getByTestId("composer-input").fill("流式密钥检查");
+		await win2.getByTestId("btn-send").click();
 		const sawStream = await win2
 			.waitForSelector('[data-testid="streaming-preview"]', { timeout: 6_000 })
 			.then(() => true)
 			.catch(() => false);
 		assert.equal(sawStream, true, "Streaming preview must appear before persistence");
 		await win2.waitForFunction(() => document.body.innerText.includes("已完成脱敏保护"), null, { timeout: 10_000 });
-		const finalText = await win2.locator(".chat-column").innerText();
+		const finalText = await win2.locator(".mb-chat-column").innerText();
 		assert.equal(finalText.includes("V4SECRET99887766ZZZ"), false);
 		assert.equal(finalText.split("流式回复核对").length - 1, 1);
 		console.log("STREAM_REDACT_NO_DUP_OK");

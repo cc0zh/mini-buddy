@@ -548,6 +548,16 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 								);
 								detailsForBridge = sanitized.value;
 								if (
+									detailsForBridge &&
+									typeof detailsForBridge === "object" &&
+									!Array.isArray(detailsForBridge) &&
+									"rootPath" in detailsForBridge
+								) {
+									const clone = { ...(detailsForBridge as Record<string, unknown>) };
+									delete clone.rootPath;
+									detailsForBridge = clone;
+								}
+								if (
 									(rawText !== text || sanitized.changed) &&
 									detailsForBridge &&
 									typeof detailsForBridge === "object" &&

@@ -124,7 +124,9 @@ export function TitleBar({
 						}}
 						title={hasPopoverContent ? "查看当前进行中与待处理事项" : "点击切换历史对话"}
 					>
-						<span className={`mb-status-orb is-${status.tone}`} aria-hidden="true" />
+						<span className={`mb-glow-orb is-${status.tone}`} aria-hidden="true">
+							<span className="mb-glow-orb-core" />
+						</span>
 						<span className="mb-status-label">{status.label}</span>
 					</button>
 

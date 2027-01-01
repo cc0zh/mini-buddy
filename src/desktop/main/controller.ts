@@ -49,6 +49,7 @@ import {
 	buildWorkerDetail,
 	collectAllLibraryArtifacts,
 	countUnknownBlockingTools,
+	disambiguateRootLabels,
 	findHeadBlockingRun,
 	searchConversationMessages,
 } from "./projection.ts";
@@ -848,7 +849,10 @@ export class DesktopController {
 				}
 			}
 			if (existingMatches.length > 1) {
-				const labels = existingMatches.map((m) => path.basename(m.root)).join("、");
+				const labelMap = disambiguateRootLabels(existingMatches.map((m) => m.root));
+				const labels = existingMatches
+					.map((m) => labelMap.get(normKey(m.root)) ?? path.basename(m.root))
+					.join("、");
 				return {
 					ok: false,
 					error: `多个授权目录（${labels}）存在同名文件「${candidatePath}」，为避免误开，请从具体任务或目录入口打开。`,
@@ -1012,7 +1016,8 @@ export class DesktopController {
 			}
 			return false;
 		};
-		return collectAllLibraryArtifacts(this.host.runtime, checkExists, query);
+		const displayRootByPath = disambiguateRootLabels(allowedRoots);
+		return collectAllLibraryArtifacts(this.host.runtime, checkExists, query, displayRootByPath);
 	}
 
 	searchMessages(query: string, opts?: { sessionId?: string; limit?: number }): MessageSearchResultView[] {
