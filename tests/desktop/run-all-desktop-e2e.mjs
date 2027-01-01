@@ -12,6 +12,8 @@ const SUITES = [
 	{ name: "recovery", file: "tests/desktop/run-recovery-e2e.mjs", timeoutMs: 120_000 },
 	{ name: "desktop-core-e2e", file: "tests/desktop/run-desktop-e2e.mjs", timeoutMs: 120_000 },
 	{ name: "capabilities", file: "tests/desktop/run-capabilities-e2e.mjs", timeoutMs: 120_000 },
+	{ name: "draft-regression", file: "tests/desktop/run-draft-regression-e2e.mjs", timeoutMs: 120_000 },
+	{ name: "nav-regression", file: "tests/desktop/run-nav-regression-e2e.mjs", timeoutMs: 120_000 },
 ];
 
 function runSuite(suite) {

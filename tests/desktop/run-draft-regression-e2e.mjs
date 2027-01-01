@@ -178,12 +178,20 @@ async function run() {
 		});
 		const win = await app.firstWindow();
 		await win.setViewportSize({ width: 1220, height: 780 });
-		await win.waitForSelector(".starter-btn", { timeout: 15_000 });
+		await win.waitForSelector(".mb-starter-card", { timeout: 15_000 });
 
-		// 1. Create Session A with pending approval on DOUBLE_US_FILE (hidden briefly to capture real notification)
-		await win.locator(".composer textarea").fill("生成双下划线草稿");
-		await win.getByRole("button", { name: "发送" }).click();
+		const switchViaHistory = async (labelPattern) => {
+			await win.keyboard.press("Control+k");
+			await win.waitForSelector('[data-testid="search-history-modal"]');
+			await win.locator('[data-testid="search-history-modal"]').getByRole("button", { name: /全部会话/ }).click();
+			await win.locator(".mb-search-row", { hasText: labelPattern }).first().click();
+			await win.waitForFunction(() => !document.querySelector('[data-testid="search-history-modal"]'));
+		};
+
+		// 1. Create Session A with pending approval on DOUBLE_US_FILE (hide before send resolves to deterministically capture OS notification)
+		const sessionAInit = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
 		await app.evaluate(() => globalThis.__mbE2E.closeWindow());
+		await win.evaluate((sid) => window.miniBuddy.sendMessage("生成双下划线草稿", sid), sessionAInit);
 		let approvalNoteA = null;
 		for (let i = 0; i < 60; i++) {
 			const notes = await app.evaluate(() => globalThis.__mbE2E.getNotifications());
@@ -197,83 +205,82 @@ async function run() {
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
 
 		// Also verify opening Worker A's panel before artifact exists -> lands on 任务详情 tab
-		await win.locator(".sidebar-scroll").getByRole("button", { name: /双下划线_报告助手/ }).click();
-		await win.waitForSelector('.side-panel [data-panel-tab="details"]');
-		assert.equal(await win.locator('.side-panel [data-panel-tab="details"]').getAttribute("aria-selected"), "true");
+		await win.locator(".mb-worker-card-head").first().click();
+		await win.waitForSelector('[data-testid="task-drawer"]');
+		assert.ok((await win.getByTestId("task-drawer").innerText()).includes("双下划线_报告助手"));
+		await win.getByRole("button", { name: "关闭任务详情" }).click();
 
 		// Type multiline Chinese + emoji draft in Session A
 		const draftA = "草稿A_专属\n第二行 🚀";
-		await win.locator(".composer textarea").fill(draftA);
+		await win.getByTestId("composer-input").fill(draftA);
 
 		// 2. Create Session B with real history + draft
-		await win.locator(".nav-new").click();
-		await win.waitForSelector(".starter-btn");
-		assert.equal(await win.locator(".composer textarea").inputValue(), "", "New conversation B must start with empty draft");
-		await win.locator(".composer textarea").fill("长列表回复测试");
-		await win.getByRole("button", { name: "发送" }).click();
+		await win.getByTestId("btn-new-chat").click();
+		await win.waitForSelector(".mb-starter-card");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), "", "New conversation B must start with empty draft");
+		await win.getByTestId("composer-input").fill("长列表回复测试");
+		await win.getByTestId("btn-send").click();
 		await win.waitForFunction(() => document.body.innerText.includes("第 18 条核对项"), null, { timeout: 15_000 });
 		const sessionB = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
 		assert.notEqual(sessionB, sessionA);
 
 		const draftB = "DRAFT_NOTIFY_CHECK_B\n请发给B 😄";
-		await win.locator(".composer textarea").fill(draftB);
+		await win.getByTestId("composer-input").fill(draftB);
 
 		// Jump to Session A via captured notification -> MUST show draftA (NOT draftB!)
 		assert.equal(await app.evaluate((_e, id) => globalThis.__mbE2E.clickNotification(id), approvalNoteA.id), true);
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftA, "Session A MUST display its own draft, never Session B's draft");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftA, "Session A MUST display its own draft, never Session B's draft");
 		await win.waitForTimeout(200);
 		await win.screenshot({ path: path.join(SHOT_DIR, "01-draft-isolation-and-scroll-light.png") });
 		console.log("DRAFT_ISOLATION_NOTIFY_OK");
 
 		// Switch back to Session B -> draftB preserved!
-		await win.locator(".sidebar-scroll").getByRole("button", { name: /长列表回复测试/ }).click();
+		await switchViaHistory(/长列表回复测试/);
 		await win.waitForFunction(() => document.body.innerText.includes("第 18 条核对项"), null, { timeout: 5_000 });
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftB, "Session B draft must be restored");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftB, "Session B draft must be restored");
 		console.log("DRAFT_ISOLATION_MANUAL_SWITCH_OK");
 
 		// 3. Test blank conversation C with unsent draft MUST NOT be wiped or reused!
-		await win.locator(".nav-new").click();
-		await win.waitForSelector(".starter-btn");
+		await win.getByTestId("btn-new-chat").click();
+		await win.waitForSelector(".mb-starter-card");
 		const sessionC = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
-		assert.equal(await win.locator(".composer textarea").inputValue(), "");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), "");
 		const draftC = "占位C_未发送草稿";
-		await win.locator(".composer textarea").fill(draftC);
+		await win.getByTestId("composer-input").fill(draftC);
 
 		// Go back to A, click + 新对话 -> MUST create Session D (NOT reuse C!)
-		await win.locator(".sidebar-scroll").getByRole("button", { name: /生成双下划线草稿/ }).click();
+		await switchViaHistory(/生成双下划线草稿/);
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 5_000 });
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftA);
-		await win.locator(".nav-new").click();
-		await win.waitForSelector(".starter-btn");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftA);
+		await win.getByTestId("btn-new-chat").click();
+		await win.waitForSelector(".mb-starter-card");
 		const sessionD = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
 		assert.notEqual(sessionD, sessionC, "Blank conversation C holding unsent draft MUST NOT be reused");
-		assert.equal(await win.locator(".composer textarea").inputValue(), "");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), "");
 
-		// Clicking + 新对话 repeatedly on truly blank D MUST reuse D (no extra blank rows)!
-		const blankCountBefore = await win.locator(".sidebar-scroll button.nav-row", { hasText: /^新对话$/ }).count();
-		await win.locator(".nav-new").click();
-		await win.waitForTimeout(150);
-		const blankCountAfter = await win.locator(".sidebar-scroll button.nav-row", { hasText: /^新对话$/ }).count();
-		assert.equal(blankCountAfter, blankCountBefore, "Truly blank D must be reused");
+		// Backend reuse check on truly blank D (no extra blank sessions created!)
+		const reusedD = await win.evaluate(() => window.miniBuddy.createConversation());
+		assert.equal(reusedD.ok, true);
+		assert.equal(reusedD.sessionId, sessionD, "Truly blank D must be reused");
 
 		// Verify C's draft is STILL intact!
 		await win.evaluate((sid) => window.miniBuddy.selectConversation(sid), sessionC);
 		await win.waitForTimeout(150);
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftC, "Session C draft must survive new-conversation clicks");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftC, "Session C draft must survive new-conversation clicks");
 		console.log("DRAFT_PROTECTED_BLANK_CONV_OK");
 
-		// 4. Real UI send failure (on Session E where Secretary itself awaits answer) keeps draft editable!
+		// 4. Real UI send failure (on Session D where Secretary itself awaits answer) keeps draft editable!
 		await win.evaluate((sid) => window.miniBuddy.selectConversation(sid), sessionD);
-		await win.waitForSelector(".starter-btn", { timeout: 5_000 });
-		await win.locator(".composer textarea").fill("秘书直接提问测试");
-		await win.getByRole("button", { name: "发送" }).click();
+		await win.waitForSelector(".mb-starter-card", { timeout: 5_000 });
+		await win.getByTestId("composer-input").fill("秘书直接提问测试");
+		await win.getByTestId("btn-send").click();
 		await win.waitForSelector('[data-testid^="question-card-"]', { timeout: 15_000 });
 		const draftFail = "发送失败保留草稿_测试";
-		await win.locator(".composer textarea").fill(draftFail);
-		await win.getByRole("button", { name: "发送" }).click();
+		await win.getByTestId("composer-input").fill(draftFail);
+		await win.getByTestId("btn-send").click();
 		await win.waitForSelector('[role="alert"]', { timeout: 5_000 });
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftFail, "Failed send must keep draft editable");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftFail, "Failed send must keep draft editable");
 		// Also verify invalid targetSessionId guard rejects cleanly via IPC without throwing
 		const badTarget = await win.evaluate(() => window.miniBuddy.sendMessage("should_reject", "nonexistent-session-id"));
 		assert.equal(badTarget.ok, false);
@@ -299,39 +306,36 @@ async function run() {
 		);
 		await win.evaluate((sid) => window.miniBuddy.selectConversation(sid), sessionB);
 		await win.waitForFunction(() => document.body.innerText.includes("并发归属验证_ONLY_B"), null, { timeout: 8_000 });
-		assert.equal(await win.locator(".composer textarea").inputValue(), draftB, "Session B draft must stay untouched");
+		assert.equal(await win.getByTestId("composer-input").inputValue(), draftB, "Session B draft must stay untouched");
 		console.log("CONCURRENT_SEND_SWITCH_RACE_OK");
 
 		// 6. Scroll-bottom non-overlap check on long Session B!
 		await win.evaluate(() => {
-			const sc = document.querySelector(".chat-scroll");
+			const sc = document.querySelector(".mb-chat-scroll");
 			if (sc) sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - 160);
 		});
-		await win.waitForSelector(".scroll-bottom-btn", { timeout: 5_000 });
-		const btnBox = await win.locator(".scroll-bottom-btn").boundingBox();
-		const scrollBox = await win.locator(".chat-scroll").boundingBox();
-		assert.ok(btnBox.x + btnBox.width / 2 > scrollBox.x + scrollBox.width * 0.65, "scroll-bottom-btn should sit cleanly on right edge");
+		await win.waitForSelector(".mb-float-pill", { timeout: 5_000 });
+		const btnBox = await win.getByRole("button", { name: "回到底部" }).boundingBox();
+		const scrollBox = await win.locator(".mb-chat-scroll").boundingBox();
+		assert.ok(btnBox && scrollBox && btnBox.x >= scrollBox.x && btnBox.x + btnBox.width <= scrollBox.x + scrollBox.width + 2, "scroll-bottom pill must stay inside chat bounds");
 		await win.waitForTimeout(200);
 		await win.screenshot({ path: path.join(SHOT_DIR, "02-scroll-bottom-no-overlap-light.png") });
 		console.log("SCROLL_BOTTOM_NO_OVERLAP_OK");
 
-		// 7. Approve Worker A -> verify DOUBLE_US_FILE preserved in summary AND bottom "打开 文件名" switches straight to 成果 tab!
+		// 7. Approve Worker A -> verify DOUBLE_US_FILE preserved in summary AND artifact card opens preview modal!
 		await win.evaluate((sid) => window.miniBuddy.selectConversation(sid), sessionA);
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 5_000 });
 		await win.getByRole("button", { name: "允许本次" }).click();
 		await win.waitForFunction(() => document.body.innerText.includes("已完成"), null, { timeout: 10_000 });
-		const summaryText = await win.locator(".worker-card-summary").first().innerText();
+		const summaryText = await win.locator(".mb-worker-card-summary").first().innerText();
 		assert.ok(summaryText.includes(DOUBLE_US_FILE), `Double underscore corrupted in summary: ${summaryText}`);
 		assert.ok(summaryText.includes("__init__.py"), `Double underscore in __init__.py corrupted: ${summaryText}`);
 
-		// Close panel if open, then click bottom artifact quick chip -> MUST switch directly to 成果 tab!
-		const closeBtn = win.getByRole("button", { name: "收起预览面板" });
-		if (await closeBtn.count()) await closeBtn.click();
-		await win.waitForSelector(".artifact-quick-chip", { timeout: 5_000 });
-		await win.locator(".artifact-quick-chip").click();
-		await win.waitForSelector('.side-panel [data-panel-tab="doc"]', { timeout: 5_000 });
-		assert.equal(await win.locator('.side-panel [data-panel-tab="doc"]').getAttribute("aria-selected"), "true");
-		assert.ok((await win.locator(".doc-sheet").innerText()).includes("2026 双下划线核对草稿"));
+		// Click deliverable card -> opens preview modal showing content
+		await win.waitForSelector(".mb-file-card-main", { timeout: 5_000 });
+		await win.locator(".mb-file-card-main").first().click();
+		await win.waitForSelector('[data-testid="artifact-preview-modal"]', { timeout: 5_000 });
+		assert.ok((await win.getByTestId("artifact-preview-modal").innerText()).includes("2026 双下划线核对草稿"));
 		console.log("DOUBLE_UNDERSCORE_AND_DOC_TAB_OK");
 
 		await app.evaluate(() => globalThis.__mbE2E.quitApp());
