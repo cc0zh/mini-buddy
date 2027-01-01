@@ -191,7 +191,7 @@ export function App() {
 
 	if (!wb.snapshot) {
 		return (
-			<div className="mb-boot-screen">
+			<div className="k-boot-screen">
 				<span>正在加载 Mini Buddy…</span>
 			</div>
 		);

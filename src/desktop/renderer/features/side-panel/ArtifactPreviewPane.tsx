@@ -52,22 +52,22 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 	};
 
 	return (
-		<section className="mb-pane" data-testid="artifact-preview-pane" aria-label={`预览 ${artifact.label}`}>
-			<div className="mb-pane-head">
-				<div className="mb-pane-head-text">
-					<div className="mb-pane-title" title={artifact.label}>
+		<section className="k-pane" data-testid="artifact-preview-pane" aria-label={`预览 ${artifact.label}`}>
+			<div className="k-pane-head">
+				<div className="k-pane-head-text">
+					<div className="k-pane-title" title={artifact.label}>
 						{artifact.label}
 					</div>
-					<div className="mb-pane-meta mb-preview-sub" title={displayPath}>
+					<div className="k-pane-meta k-preview-sub" title={displayPath}>
 						{rootText ? `${rootText} · ` : ""}
 						{artifact.path}
 						{result?.ok ? ` · ${formatFileSize(result.bytes)}` : ""}
 					</div>
 				</div>
-				<div className="mb-pane-head-actions">
+				<div className="k-pane-head-actions">
 					<button
 						type="button"
-						className="mb-icon-btn"
+						className="k-icon-btn"
 						title="复制路径"
 						aria-label="复制路径"
 						onClick={handleCopyPath}
@@ -76,7 +76,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 					</button>
 					<button
 						type="button"
-						className="mb-icon-btn"
+						className="k-icon-btn"
 						title="在文件夹中定位"
 						aria-label="在文件夹中定位"
 						onClick={() => onReveal(artifact)}
@@ -87,18 +87,18 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 			</div>
 
 			{artifact.diffText && (
-				<div className="mb-pane-subbar">
-					<div className="mb-segmented">
+				<div className="k-pane-subbar">
+					<div className="k-segmented">
 						<button
 							type="button"
-							className={`mb-seg-btn${tab === "content" ? " is-active" : ""}`}
+							className={`k-seg-btn${tab === "content" ? " is-active" : ""}`}
 							onClick={() => setTab("content")}
 						>
 							文件内容
 						</button>
 						<button
 							type="button"
-							className={`mb-seg-btn${tab === "diff" ? " is-active" : ""}`}
+							className={`k-seg-btn${tab === "diff" ? " is-active" : ""}`}
 							onClick={() => setTab("diff")}
 						>
 							变更对比
@@ -107,27 +107,27 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 				</div>
 			)}
 
-			<div className="mb-pane-body">
+			<div className="k-pane-body">
 				{loading ? (
-					<div className="mb-empty-inline">正在读取文件内容…</div>
+					<div className="k-empty-inline">正在读取文件内容…</div>
 				) : !result || !result.ok ? (
-					<div className="mb-alert-strip is-danger">{result?.error ?? "无法预览此文件。"}</div>
+					<div className="k-alert-strip is-danger">{result?.error ?? "无法预览此文件。"}</div>
 				) : result.contentKind === "diff" && result.diffLines ? (
 					<DiffView lines={result.diffLines} defaultExpanded />
 				) : result.contentKind === "markdown" ? (
 					<SafeMarkdown text={result.content} />
 				) : (
-					<pre className="mb-preview-pre">{result.content}</pre>
+					<pre className="k-preview-pre">{result.content}</pre>
 				)}
-				{result?.ok && result.truncated && <div className="mb-hint">文件较长，已按安全上限截断预览。</div>}
+				{result?.ok && result.truncated && <div className="k-hint">文件较长，已按安全上限截断预览。</div>}
 			</div>
 
-			<div className="mb-pane-footer is-row">
-				<button type="button" className="mb-btn is-sm" onClick={() => onReveal(artifact)}>
+			<div className="k-pane-footer is-row">
+				<button type="button" className="k-btn is-sm" onClick={() => onReveal(artifact)}>
 					<AppIcon icon={Folder01Icon} size={13.5} />
 					<span>在文件夹中显示</span>
 				</button>
-				<button type="button" className="mb-btn is-sm is-primary" onClick={() => onContinueEdit(artifact)}>
+				<button type="button" className="k-btn is-sm is-primary" onClick={() => onContinueEdit(artifact)}>
 					<AppIcon icon={QuoteDownIcon} size={13.5} />
 					<span>继续修改</span>
 				</button>

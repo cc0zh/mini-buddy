@@ -339,11 +339,11 @@ export function SettingsView({
 	const meta = PAGE_META[page];
 
 	return (
-		<div className="mb-settings-shell" data-testid="settings-view">
-			<nav className="mb-settings-nav" aria-label="设置分组">
+		<div className="k-settings-shell" data-testid="settings-view">
+			<nav className="k-settings-nav" aria-label="设置分组">
 				{NAV_GROUPS.map((g) => (
-					<div key={g.id} className="mb-settings-group">
-						<div className="mb-settings-group-label">
+					<div key={g.id} className="k-settings-group">
+						<div className="k-settings-group-label">
 							<AppIcon icon={g.icon} size={13} />
 							<span>{g.label}</span>
 						</div>
@@ -352,7 +352,7 @@ export function SettingsView({
 								key={p.id}
 								type="button"
 								data-testid={`settings-nav-${p.id}`}
-								className={`mb-settings-page-btn${page === p.id ? " is-active" : ""}`}
+								className={`k-settings-page-btn${page === p.id ? " is-active" : ""}`}
 								onClick={() => setPage(p.id)}
 							>
 								{p.label}
@@ -362,18 +362,18 @@ export function SettingsView({
 				))}
 			</nav>
 
-			<div className="mb-settings-content">
-				<div className="mb-settings-inner">
-					<div className="mb-breadcrumb">
+			<div className="k-settings-content">
+				<div className="k-settings-inner">
+					<div className="k-breadcrumb">
 						<span>{meta.group}</span>
 						<span aria-hidden="true">/</span>
 						<span>{meta.title}</span>
 					</div>
-					<h1 className="mb-settings-title">{meta.title}</h1>
-					<p className="mb-settings-subtitle">{meta.subtitle}</p>
+					<h1 className="k-settings-title">{meta.title}</h1>
+					<p className="k-settings-subtitle">{meta.subtitle}</p>
 
 					{feedback && (
-						<div className={`mb-alert-strip${feedback.kind === "error" ? " is-danger" : " is-ok"}`} role="alert">
+						<div className={`k-alert-strip${feedback.kind === "error" ? " is-danger" : " is-ok"}`} role="alert">
 							<span>{feedback.text}</span>
 						</div>
 					)}
@@ -386,25 +386,25 @@ export function SettingsView({
 							page === "execution" ||
 							page === "tools" ||
 							page === "memory") && (
-							<output className="mb-alert-strip is-warn">
+							<output className="k-alert-strip is-warn">
 								<span>当前有未完成工作（{impactParts}），修改需重启共享运行时的设置前会先请你确认。</span>
 							</output>
 						)}
 
 					{pendingRestart && (
 						<div
-							className="mb-alert-strip is-warn"
+							className="k-alert-strip is-warn"
 							role="alertdialog"
 							aria-label="确认重启运行时"
 							data-testid="restart-confirm-dialog"
 						>
 							<span style={{ flex: 1 }}>{pendingRestart.message}</span>
-							<button type="button" className="mb-btn is-sm" disabled={saving} onClick={cancelPendingRestart}>
+							<button type="button" className="k-btn is-sm" disabled={saving} onClick={cancelPendingRestart}>
 								取消
 							</button>
 							<button
 								type="button"
-								className="mb-btn is-sm is-primary"
+								className="k-btn is-sm is-primary"
 								disabled={saving}
 								data-testid="restart-confirm-btn"
 								onClick={() => void confirmPendingRestart()}

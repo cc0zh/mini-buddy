@@ -119,7 +119,7 @@ export function SidePanelArea({
 		<aside
 			ref={panelRef}
 			tabIndex={-1}
-			className={`mb-side-panel-wrap${isOverlay ? " is-overlay" : ""}`}
+			className={`k-side-panel-wrap${isOverlay ? " is-overlay" : ""}`}
 			style={{ width: `${width}px` }}
 			data-testid="side-panel"
 			aria-label="侧边检查面板"
@@ -127,17 +127,17 @@ export function SidePanelArea({
 			{!isOverlay && (
 				<button
 					type="button"
-					className={`mb-side-panel-resizer${dragging ? " is-dragging" : ""}`}
+					className={`k-side-panel-resizer${dragging ? " is-dragging" : ""}`}
 					aria-label="调整右侧面板宽度"
 					onPointerDown={startResize}
 				/>
 			)}
-			<div className="mb-side-panel">
-				<div className="mb-side-tabs" role="tablist" aria-label="右侧面板标签页">
+			<div className="k-side-panel">
+				<div className="k-side-tabs" role="tablist" aria-label="右侧面板标签页">
 					{tabs.map((tab) => {
 						const active = tab.id === activeTab.id;
 						return (
-							<div key={tab.id} className={`mb-side-tab${active ? " is-active" : ""}`}>
+							<div key={tab.id} className={`k-side-tab${active ? " is-active" : ""}`}>
 								<button
 									type="button"
 									role="tab"
@@ -146,12 +146,12 @@ export function SidePanelArea({
 									onClick={() => onSelectTab(tab.id)}
 									title={tab.title}
 								>
-									<AppIcon icon={tabIcon(tab)} size={13} className="mb-shrink-0" />
-									<span className="mb-side-tab-label">{tab.title}</span>
+									<AppIcon icon={tabIcon(tab)} size={13} className="k-shrink-0" />
+									<span className="k-side-tab-label">{tab.title}</span>
 								</button>
 								<button
 									type="button"
-									className="mb-side-tab-close"
+									className="k-side-tab-close"
 									aria-label={`关闭 ${tab.title}`}
 									onClick={() => onCloseTab(tab.id)}
 								>
@@ -160,10 +160,10 @@ export function SidePanelArea({
 							</div>
 						);
 					})}
-					<div className="mb-side-tabs-spacer" />
+					<div className="k-side-tabs-spacer" />
 					<button
 						type="button"
-						className="mb-icon-btn"
+						className="k-icon-btn"
 						title="关闭右侧面板"
 						aria-label="关闭任务详情"
 						onClick={onCloseAll}

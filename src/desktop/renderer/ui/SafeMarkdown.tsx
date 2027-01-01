@@ -15,10 +15,10 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 		});
 	};
 	return (
-		<div className="mb-code-block">
-			<div className="mb-code-head">
+		<div className="k-code-block">
+			<div className="k-code-head">
 				<span>{lang || "代码"}</span>
-				<button type="button" className="mb-code-copy" onClick={handleCopy} aria-label="复制代码">
+				<button type="button" className="k-code-copy" onClick={handleCopy} aria-label="复制代码">
 					<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={12.5} />
 					<span>{copied ? "已复制" : "复制"}</span>
 				</button>
@@ -32,18 +32,18 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 
 export function SafeMarkdown({ text }: { text: string }) {
 	return (
-		<div className="mb-md">
+		<div className="k-md">
 			<ReactMarkdown
 				remarkPlugins={[remarkGfm]}
 				skipHtml
 				components={{
 					// Never auto-navigate or passively fetch external images/links inside desktop renderer.
 					a: ({ children, href }) => (
-						<span className="mb-md-link-inert" title={href ?? ""}>
+						<span className="k-md-link-inert" title={href ?? ""}>
 							{children}
 						</span>
 					),
-					img: ({ alt }) => <span className="mb-badge is-neutral">[图片：{alt || "未加载"}]</span>,
+					img: ({ alt }) => <span className="k-badge is-neutral">[图片：{alt || "未加载"}]</span>,
 					pre: ({ children }) => <>{children}</>,
 					code: ({ className, children }) => {
 						const content = String(children ?? "");
@@ -51,7 +51,7 @@ export function SafeMarkdown({ text }: { text: string }) {
 						if (isBlock) {
 							return <CodeBlock className={className}>{content}</CodeBlock>;
 						}
-						return <code className="mb-inline-code">{children}</code>;
+						return <code className="k-inline-code">{children}</code>;
 					},
 				}}
 			>

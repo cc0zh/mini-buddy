@@ -324,9 +324,9 @@ export function ChatView({
 	};
 
 	return (
-		<div className="mb-chat-page">
-			<div className="mb-chat-scroll" ref={scrollRef} onScroll={checkScrollHints}>
-				<div className="mb-chat-column">
+		<div className="k-chat-page">
+			<div className="k-chat-scroll" ref={scrollRef} onScroll={checkScrollHints}>
+				<div className="k-chat-column">
 					<ThreadView
 						snapshot={snapshot}
 						streaming={streaming}
@@ -358,13 +358,13 @@ export function ChatView({
 				</div>
 			</div>
 
-			<div className="mb-composer-area">
-				<div className="mb-composer-column">
+			<div className="k-composer-area">
+				<div className="k-composer-column">
 					{(pendingOffscreen && firstPending) || showScrollBottom ? (
-						<div className="mb-float-pills">
+						<div className="k-float-pills">
 							<button
 								type="button"
-								className={`mb-float-pill${pendingOffscreen && firstPending ? " is-warn" : ""}`}
+								className={`k-float-pill${pendingOffscreen && firstPending ? " is-warn" : ""}`}
 								onClick={() => {
 									if (pendingOffscreen && firstPending) {
 										jumpToDecision(firstPending.sessionId, firstPending.askId);
@@ -374,7 +374,7 @@ export function ChatView({
 								}}
 							>
 								{pendingOffscreen && firstPending ? (
-									<span className="mb-dot is-attention" aria-hidden="true" />
+									<span className="k-dot is-attention" aria-hidden="true" />
 								) : (
 									<AppIcon icon={ArrowDown02Icon} size={13} />
 								)}
@@ -391,10 +391,10 @@ export function ChatView({
 					) : null}
 
 					{bannerError && (
-						<div className="mb-banner-error" role="alert">
-							<AppIcon icon={Alert02Icon} size={14} className="mb-shrink-0" />
+						<div className="k-banner-error" role="alert">
+							<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
 							<span>{bannerError}</span>
-							<button type="button" className="mb-icon-btn" aria-label="关闭提示" onClick={onDismissError}>
+							<button type="button" className="k-icon-btn" aria-label="关闭提示" onClick={onDismissError}>
 								<AppIcon icon={Cancel01Icon} size={13} />
 							</button>
 						</div>

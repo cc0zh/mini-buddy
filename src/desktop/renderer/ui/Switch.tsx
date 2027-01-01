@@ -13,13 +13,13 @@ export function Switch({ checked, disabled = false, label, onChange }: SwitchPro
 			aria-checked={checked}
 			aria-label={label}
 			disabled={disabled}
-			className={`mb-switch${checked ? " is-on" : ""}`}
+			className={`k-switch${checked ? " is-on" : ""}`}
 			onClick={(e) => {
 				e.stopPropagation();
 				if (!disabled) onChange(!checked);
 			}}
 		>
-			<span className="mb-switch-thumb" aria-hidden="true" />
+			<span className="k-switch-thumb" aria-hidden="true" />
 		</button>
 	);
 }

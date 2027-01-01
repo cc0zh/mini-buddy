@@ -64,18 +64,18 @@ export function Composer({
 	].filter(Boolean);
 
 	return (
-		<div className="mb-composer-card">
+		<div className="k-composer-card">
 			{(quote || attachments.length > 0) && (
-				<div className="mb-composer-tray">
+				<div className="k-composer-tray">
 					{quote && (
-						<div className="mb-chip is-quote">
+						<div className="k-chip is-quote">
 							<AppIcon icon={quote.kind === "artifact" ? File02Icon : MailReply01Icon} size={12.5} />
-							<span className="mb-chip-text" title={quote.snippet}>
+							<span className="k-chip-text" title={quote.snippet}>
 								{quote.kind === "artifact" ? `续改 · ${quote.label}` : `引用 · ${quote.snippet}`}
 							</span>
 							<button
 								type="button"
-								className="mb-chip-close"
+								className="k-chip-close"
 								aria-label="取消引用"
 								onClick={() => onSetQuote(null)}
 							>
@@ -84,14 +84,14 @@ export function Composer({
 						</div>
 					)}
 					{attachments.map((file) => (
-						<div key={file.fullPath} className="mb-chip">
+						<div key={file.fullPath} className="k-chip">
 							<AppIcon icon={Attachment01Icon} size={12} />
-							<span className="mb-chip-text" title={file.fullPath}>
+							<span className="k-chip-text" title={file.fullPath}>
 								{file.rootLabel}/{file.displayPath}
 							</span>
 							<button
 								type="button"
-								className="mb-chip-close"
+								className="k-chip-close"
 								aria-label={`移除附件 ${file.displayPath}`}
 								onClick={() => onRemoveAttachment(file.fullPath)}
 							>
@@ -104,7 +104,7 @@ export function Composer({
 
 			<textarea
 				ref={composerRef}
-				className="mb-composer-input"
+				className="k-composer-input"
 				rows={1}
 				data-testid="composer-input"
 				placeholder={
@@ -132,25 +132,25 @@ export function Composer({
 				}}
 			/>
 
-			<div className="mb-composer-footer">
-				<div className="mb-composer-meta">
+			<div className="k-composer-footer">
+				<div className="k-composer-meta">
 					<button
 						type="button"
-						className="mb-icon-btn"
+						className="k-icon-btn"
 						title="附加已授权目录中的文件引用"
 						aria-label="附加文件引用"
 						onClick={onAttachClick}
 					>
 						<AppIcon icon={Attachment01Icon} size={15} />
 					</button>
-					<span className="mb-composer-status">{statusParts.join(" · ")}</span>
+					<span className="k-composer-status">{statusParts.join(" · ")}</span>
 				</div>
 
 				{isSecRunning && activeSecRunId ? (
 					<button
 						type="button"
 						data-testid="btn-stop-secretary"
-						className="mb-send-btn is-stop"
+						className="k-send-btn is-stop"
 						title="停止当前回复（不影响后台任务）"
 						aria-label="停止当前回复"
 						onClick={() => void onStopSecretary(activeSessionId, activeSecRunId)}
@@ -161,7 +161,7 @@ export function Composer({
 					<button
 						type="button"
 						data-testid="btn-send"
-						className="mb-send-btn"
+						className="k-send-btn"
 						title="发送（Enter）"
 						aria-label="发送"
 						disabled={sending || (configured && !canSubmit)}

@@ -60,45 +60,45 @@ export function DecisionCard({
 
 		return (
 			<section
-				className="mb-decision-card is-question"
+				className="k-decision-card is-question"
 				tabIndex={-1}
 				data-testid={`question-card-${card.askId}`}
 				data-session-id={card.sessionId}
 				data-ask-id={card.askId}
 				aria-label="需要你回答的问题"
 			>
-				<div className="mb-decision-head">
-					<div className="mb-decision-head-left">
-						<span className="mb-dot is-attention" aria-hidden="true" />
-						<AppIcon icon={HelpCircleIcon} size={15} className="mb-tone-secondary mb-shrink-0" />
+				<div className="k-decision-head">
+					<div className="k-decision-head-left">
+						<span className="k-dot is-attention" aria-hidden="true" />
+						<AppIcon icon={HelpCircleIcon} size={15} className="k-tone-secondary k-shrink-0" />
 						<span>{card.workerTitle ? `想跟你确认 · ${card.workerTitle}` : "想先跟你确认一下"}</span>
 					</div>
-					<span className="mb-badge is-neutral">提问</span>
+					<span className="k-badge is-neutral">提问</span>
 				</div>
-				<div className="mb-decision-body">
-					<div className="mb-decision-prompt">{card.prompt}</div>
+				<div className="k-decision-body">
+					<div className="k-decision-prompt">{card.prompt}</div>
 					{card.options && card.options.length > 0 && (
-						<div className="mb-decision-options">
+						<div className="k-decision-options">
 							{card.options.map((opt, idx) => (
 								<button
 									key={`${card.askId}-opt-${idx}`}
 									type="button"
-									className={`mb-option-btn${answerText === opt ? " is-selected" : ""}`}
+									className={`k-option-btn${answerText === opt ? " is-selected" : ""}`}
 									onClick={() => setAnswerText(opt)}
 									disabled={busy}
 								>
-									<span className="mb-option-num">{idx + 1}</span>
+									<span className="k-option-num">{idx + 1}</span>
 									<span>{opt}</span>
 								</button>
 							))}
 						</div>
 					)}
 				</div>
-				<div className="mb-decision-footer">
-					<div className="mb-decision-actions">
+				<div className="k-decision-footer">
+					<div className="k-decision-actions">
 						<input
 							type="text"
-							className="mb-input mb-decision-note"
+							className="k-input k-decision-note"
 							placeholder="选择一项，或直接输入你的回答"
 							value={answerText}
 							disabled={busy}
@@ -112,7 +112,7 @@ export function DecisionCard({
 						/>
 						<button
 							type="button"
-							className="mb-btn is-primary"
+							className="k-btn is-primary"
 							disabled={busy || !answerText.trim()}
 							onClick={() => void submitAnswer(answerText)}
 						>
@@ -156,51 +156,49 @@ export function DecisionCard({
 
 	return (
 		<section
-			className={`mb-approval-card${card.blocked ? " is-blocked" : ""}`}
+			className={`k-approval-card${card.blocked ? " is-blocked" : ""}`}
 			tabIndex={-1}
 			data-testid={`approval-card-${card.askId}`}
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
 		>
-			<div className="mb-approval-main">
-				<div className="mb-approval-top">
-					<span className="mb-deliverable-icon" aria-hidden="true">
+			<div className="k-approval-main">
+				<div className="k-approval-top">
+					<span className="k-deliverable-icon" aria-hidden="true">
 						<AppIcon icon={isShell ? CommandLineIcon : fileIconForName(targetName || "file")} size={15} />
 					</span>
-					<div className="mb-approval-heading-col">
-						<div className="mb-approval-heading">
-							<span className="mb-dot is-attention" aria-hidden="true" />
-							<span className="mb-approval-action">{actionLabel}</span>
-							<span className={`mb-badge ${card.blocked || isShell ? "is-danger" : "is-warn"}`}>
-								{riskLabel}
-							</span>
+					<div className="k-approval-heading-col">
+						<div className="k-approval-heading">
+							<span className="k-dot is-attention" aria-hidden="true" />
+							<span className="k-approval-action">{actionLabel}</span>
+							<span className={`k-badge ${card.blocked || isShell ? "is-danger" : "is-warn"}`}>{riskLabel}</span>
 							{card.workerTitle &&
 								(card.ownerKind === "worker" && onOpenWorker ? (
 									<button
 										type="button"
-										className="mb-approval-origin is-link"
+										className="k-approval-origin is-link"
 										title="查看该任务详情与步骤"
 										onClick={() => onOpenWorker(card.sessionId)}
 									>
 										{card.workerTitle}
 									</button>
 								) : (
-									<span className="mb-approval-origin">{card.workerTitle}</span>
+									<span className="k-approval-origin">{card.workerTitle}</span>
 								))}
 						</div>
 						{card.targetPath && (
-							<div className="mb-approval-target" title={card.targetPath}>
-								<span className="mb-approval-filename">{targetName || card.targetPath}</span>
-								{shortDirLabel && <span className="mb-approval-dir">{shortDirLabel}</span>}
+							<div className="k-approval-target" title={card.targetPath}>
+								<span className="k-approval-filename">{targetName || card.targetPath}</span>
+								{shortDirLabel && <span className="k-approval-dir">{shortDirLabel}</span>}
 							</div>
 						)}
 					</div>
-					<div className="mb-pane-head-actions">
+					<div className="k-pane-head-actions">
 						{card.diffLines && card.diffLines.length > 0 && onOpenDiff && (
 							<button
 								type="button"
-								className="mb-approval-view-toggle"
+								className="k-approval-view-toggle"
 								title="在右侧面板查看差异"
 								onClick={() => onOpenDiff(targetName || actionLabel, card.diffLines!, card.targetPath)}
 							>
@@ -211,7 +209,7 @@ export function DecisionCard({
 						{isMarkdownPreview && (
 							<button
 								type="button"
-								className="mb-approval-view-toggle"
+								className="k-approval-view-toggle"
 								title={showRaw ? "切换为排版预览" : "查看原始源码"}
 								onClick={() => setShowRaw((v) => !v)}
 							>
@@ -223,8 +221,8 @@ export function DecisionCard({
 				</div>
 
 				{card.warning && (
-					<div className={`mb-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
-						<AppIcon icon={Alert02Icon} size={14} className="mb-shrink-0" />
+					<div className={`k-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
+						<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
 						<span>{card.warning}</span>
 					</div>
 				)}
@@ -232,26 +230,26 @@ export function DecisionCard({
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className="mb-approval-preview-wrap">
+					<div className="k-approval-preview-wrap">
 						{isMarkdownPreview && !showRaw ? (
-							<div className="mb-approval-preview is-prose">
+							<div className="k-approval-preview is-prose">
 								<SafeMarkdown text={card.previewText} />
 							</div>
 						) : (
-							<pre className="mb-approval-preview">{card.previewText}</pre>
+							<pre className="k-approval-preview">{card.previewText}</pre>
 						)}
 					</div>
 				) : (
-					<div className="mb-decision-prompt">{card.prompt}</div>
+					<div className="k-decision-prompt">{card.prompt}</div>
 				)}
 
 				{(card.targetPath || card.isTruncated) && (
-					<details className="mb-approval-tech">
+					<details className="k-approval-tech">
 						<summary>
 							<AppIcon icon={ArrowRight01Icon} size={12.5} />
 							<span>技术详情{card.isTruncated ? "（已截断展示）" : ""}</span>
 						</summary>
-						<div className="mb-approval-tech-body">
+						<div className="k-approval-tech-body">
 							{card.targetPath && <code>{card.targetPath}</code>}
 							<p>
 								{card.blocked
@@ -264,13 +262,13 @@ export function DecisionCard({
 					</details>
 				)}
 
-				{actionError && <div className="mb-alert-strip is-danger">{actionError}</div>}
+				{actionError && <div className="k-alert-strip is-danger">{actionError}</div>}
 			</div>
 
-			<div className="mb-approval-bar">
+			<div className="k-approval-bar">
 				<input
 					type="text"
-					className="mb-approval-note"
+					className="k-approval-note"
 					placeholder="可选备注（如拒绝原因）…"
 					value={noteValue}
 					disabled={busy}
@@ -281,18 +279,13 @@ export function DecisionCard({
 						}
 					}}
 				/>
-				<div className="mb-decision-btns">
-					<button
-						type="button"
-						className="mb-btn is-sm"
-						disabled={busy}
-						onClick={() => void handleDecision(false)}
-					>
+				<div className="k-decision-btns">
+					<button type="button" className="k-btn is-sm" disabled={busy} onClick={() => void handleDecision(false)}>
 						拒绝
 					</button>
 					<button
 						type="button"
-						className="mb-btn is-sm is-primary"
+						className="k-btn is-sm is-primary"
 						disabled={busy || Boolean(card.blocked)}
 						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
 						onClick={() => void handleDecision(true)}
@@ -329,10 +322,10 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 
 	if (pendingExec) {
 		return (
-			<div className="mb-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">
-				<AppIcon icon={Clock01Icon} size={13.5} className="mb-tone-muted mb-shrink-0" />
-				<span className="mb-settled-badge">正在保存…</span>
-				<span className="mb-settled-text" title={fullWhat}>
+			<div className="k-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">
+				<AppIcon icon={Clock01Icon} size={13.5} className="k-tone-muted k-shrink-0" />
+				<span className="k-settled-badge">正在保存…</span>
+				<span className="k-settled-text" title={fullWhat}>
 					{shortTarget || fullWhat}
 				</span>
 			</div>
@@ -351,33 +344,33 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 
 	if (compactSuccess) {
 		return (
-			<details className="mb-settled-details" data-testid={`settled-decision-${item.askId}`}>
-				<summary className="mb-settled-chip" title={fullWhat}>
-					<AppIcon icon={statusIcon} size={13} className="mb-tone-success mb-shrink-0" />
-					<span className="mb-settled-badge">{label}</span>
-					<span className="mb-settled-text">{compactWhat}</span>
-					{item.decisionNote && <span className="mb-settled-note">备注：{item.decisionNote}</span>}
+			<details className="k-settled-details" data-testid={`settled-decision-${item.askId}`}>
+				<summary className="k-settled-chip" title={fullWhat}>
+					<AppIcon icon={statusIcon} size={13} className="k-tone-success k-shrink-0" />
+					<span className="k-settled-badge">{label}</span>
+					<span className="k-settled-text">{compactWhat}</span>
+					{item.decisionNote && <span className="k-settled-note">备注：{item.decisionNote}</span>}
 				</summary>
-				{item.targetPath && <div className="mb-settled-path">{item.targetPath}</div>}
+				{item.targetPath && <div className="k-settled-path">{item.targetPath}</div>}
 			</details>
 		);
 	}
 
 	return (
 		<div
-			className={`mb-settled-row${failedOutcome ? " is-failed" : deniedOutcome ? " is-denied" : ""}`}
+			className={`k-settled-row${failedOutcome ? " is-failed" : deniedOutcome ? " is-denied" : ""}`}
 			data-testid={`settled-decision-${item.askId}`}
 		>
 			<AppIcon
 				icon={statusIcon}
 				size={13.5}
-				className={failedOutcome ? "mb-tone-danger" : ok ? "mb-tone-success" : "mb-tone-muted"}
+				className={failedOutcome ? "k-tone-danger" : ok ? "k-tone-success" : "k-tone-muted"}
 			/>
-			<span className="mb-settled-badge">{label}</span>
-			<span className="mb-settled-text" title={fullWhat}>
+			<span className="k-settled-badge">{label}</span>
+			<span className="k-settled-text" title={fullWhat}>
 				{fullWhat}
 			</span>
-			{item.decisionNote && <span className="mb-settled-note">备注：{item.decisionNote}</span>}
+			{item.decisionNote && <span className="k-settled-note">备注：{item.decisionNote}</span>}
 		</div>
 	);
 }

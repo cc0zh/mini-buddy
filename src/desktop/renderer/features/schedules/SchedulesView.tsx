@@ -176,30 +176,30 @@ export function SchedulesView({
 		return (
 			<article
 				key={s.id}
-				className={`mb-schedule-card${selectedScheduleId === s.id ? " is-selected" : ""}${isEnded ? " is-ended" : ""}`}
+				className={`k-schedule-card${selectedScheduleId === s.id ? " is-selected" : ""}${isEnded ? " is-ended" : ""}`}
 				data-testid={`schedule-card-${s.id}`}
 			>
-				<button type="button" className="mb-schedule-main" onClick={() => onSelectSchedule(s)}>
-					<div className="mb-schedule-head">
-						<span className={`mb-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
-						<span className="mb-schedule-title">{s.name}</span>
-						<span className="mb-schedule-rule-pill">
+				<button type="button" className="k-schedule-main" onClick={() => onSelectSchedule(s)}>
+					<div className="k-schedule-head">
+						<span className={`k-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
+						<span className="k-schedule-title">{s.name}</span>
+						<span className="k-schedule-rule-pill">
 							<AppIcon icon={s.kind === "once" ? Calendar03Icon : RepeatIcon} size={11.5} />
 							<span>{describeScheduleTiming(s)}</span>
 						</span>
-						<span className="mb-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
-						{hasFailedLatest && <span className="mb-badge is-danger">上次失败</span>}
+						<span className="k-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
+						{hasFailedLatest && <span className="k-badge is-danger">上次失败</span>}
 					</div>
-					<p className="mb-schedule-desc">{s.message}</p>
-					<div className="mb-schedule-foot">
+					<p className="k-schedule-desc">{s.message}</p>
+					<div className="k-schedule-foot">
 						<span title={isActive && s.nextRunAtLocal ? `${s.nextRunAtLocal}（${s.timezone}）` : undefined}>
 							{isActive && s.nextRunAtLocal ? (
 								<>
-									<span className="mb-tone-muted">下次运行 · </span>
-									<strong className="mb-schedule-next-val">
+									<span className="k-tone-muted">下次运行 · </span>
+									<strong className="k-schedule-next-val">
 										{formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)}
 									</strong>
-									<span className="mb-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
+									<span className="k-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
 								</>
 							) : isPaused ? (
 								"已暂停"
@@ -216,7 +216,7 @@ export function SchedulesView({
 					</div>
 				</button>
 				{!isEnded && (
-					<div className="mb-schedule-toggle">
+					<div className="k-schedule-toggle">
 						<Switch
 							checked={isActive}
 							disabled={busyId === s.id}
@@ -230,17 +230,17 @@ export function SchedulesView({
 	};
 
 	return (
-		<div className="mb-page-scroll" data-testid="schedules-view">
-			<div className="mb-page-container">
-				<div className="mb-page-header">
+		<div className="k-page-scroll" data-testid="schedules-view">
+			<div className="k-page-container">
+				<div className="k-page-header">
 					<div>
-						<h1 className="mb-page-title">日程</h1>
-						<p className="mb-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
+						<h1 className="k-page-title">日程</h1>
+						<p className="k-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
 					</div>
-					<div className="mb-page-actions">
+					<div className="k-page-actions">
 						<button
 							type="button"
-							className="mb-sync-pill"
+							className="k-sync-pill"
 							onClick={() => void load()}
 							aria-label="刷新日程状态"
 							title="同步日程状态"
@@ -251,7 +251,7 @@ export function SchedulesView({
 						<button
 							ref={newBtnRef}
 							type="button"
-							className="mb-btn is-primary"
+							className="k-btn is-primary"
 							data-testid="btn-new-schedule"
 							disabled={!configured}
 							onClick={() => openCreate()}
@@ -263,11 +263,11 @@ export function SchedulesView({
 				</div>
 
 				{error && (
-					<div className="mb-banner-error" role="alert">
+					<div className="k-banner-error" role="alert">
 						<span>{error}</span>
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							onClick={() => setError(undefined)}
 							aria-label="关闭提示"
 						>
@@ -279,7 +279,7 @@ export function SchedulesView({
 				{nextUpcoming && activeList.length > 3 && (
 					<button
 						type="button"
-						className="mb-upnext-bar"
+						className="k-upnext-bar"
 						title={
 							nextUpcoming.nextRunAtLocal
 								? `${nextUpcoming.nextRunAtLocal}（${nextUpcoming.timezone}）`
@@ -287,20 +287,20 @@ export function SchedulesView({
 						}
 						onClick={() => onSelectSchedule(nextUpcoming)}
 					>
-						<span className="mb-dot is-accent" aria-hidden="true" />
-						<span className="mb-upnext-label">下次运行</span>
-						<span className="mb-upnext-time">
+						<span className="k-dot is-accent" aria-hidden="true" />
+						<span className="k-upnext-label">下次运行</span>
+						<span className="k-upnext-time">
 							{formatFriendlyScheduleTime(nextUpcoming.nextRunAtMs, nextUpcoming.nextRunAtLocal)} ·{" "}
 							{formatCountdown(nextUpcoming.nextRunAtMs)}
 						</span>
-						<span className="mb-upnext-name">{nextUpcoming.name}</span>
-						<AppIcon icon={ArrowRight01Icon} size={14} className="mb-tone-muted" />
+						<span className="k-upnext-name">{nextUpcoming.name}</span>
+						<AppIcon icon={ArrowRight01Icon} size={14} className="k-tone-muted" />
 					</button>
 				)}
 
 				{items.length > 1 && (
-					<div className="mb-filter-bar">
-						<div className="mb-segmented">
+					<div className="k-filter-bar">
+						<div className="k-segmented">
 							{(
 								[
 									["all", "全部", items.length],
@@ -314,16 +314,16 @@ export function SchedulesView({
 									<button
 										key={key}
 										type="button"
-										className={`mb-seg-btn${filter === key ? " is-active" : ""}`}
+										className={`k-seg-btn${filter === key ? " is-active" : ""}`}
 										onClick={() => setFilter(key)}
 									>
 										{label}
-										<span className="mb-seg-count">{count}</span>
+										<span className="k-seg-count">{count}</span>
 									</button>
 								))}
 						</div>
-						<div className="mb-filter-search">
-							<AppIcon icon={Search01Icon} size={13.5} className="mb-tone-muted" />
+						<div className="k-filter-search">
+							<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
 							<input
 								type="text"
 								placeholder="筛选标题、内容或归属对话…"
@@ -335,57 +335,57 @@ export function SchedulesView({
 				)}
 
 				{!configured ? (
-					<div className="mb-empty-surface">
-						<span className="mb-empty-icon" aria-hidden="true">
+					<div className="k-empty-surface">
+						<span className="k-empty-icon" aria-hidden="true">
 							<AppIcon icon={Calendar03Icon} size={18} />
 						</span>
-						<h2 className="mb-empty-title">连接模型后即可安排日程</h2>
-						<p className="mb-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
-						<button type="button" className="mb-btn is-primary" onClick={onOpenSettings}>
+						<h2 className="k-empty-title">连接模型后即可安排日程</h2>
+						<p className="k-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
+						<button type="button" className="k-btn is-primary" onClick={onOpenSettings}>
 							前往设置
 						</button>
 					</div>
 				) : filtered.length === 0 ? (
 					items.length === 0 ? (
-						<div className="mb-empty-surface">
-							<span className="mb-empty-icon" aria-hidden="true">
+						<div className="k-empty-surface">
+							<span className="k-empty-icon" aria-hidden="true">
 								<AppIcon icon={Calendar03Icon} size={18} />
 							</span>
-							<h2 className="mb-empty-title">还没有日程安排</h2>
-							<p className="mb-empty-desc">
+							<h2 className="k-empty-title">还没有日程安排</h2>
+							<p className="k-empty-desc">
 								把周期性汇报、提醒或资料核对交给 Mini Buddy，也可以直接从下方常用模板开始。
 							</p>
-							<button type="button" className="mb-btn is-primary" onClick={() => openCreate()}>
+							<button type="button" className="k-btn is-primary" onClick={() => openCreate()}>
 								<AppIcon icon={Add01Icon} size={14} />
 								<span>新建日程</span>
 							</button>
-							<div className="mb-sched-templates">
-								<div className="mb-sched-templates-head">常用模板</div>
-								<div className="mb-sched-template-grid">
+							<div className="k-sched-templates">
+								<div className="k-sched-templates-head">常用模板</div>
+								<div className="k-sched-template-grid">
 									{QUICK_TEMPLATES.map((tpl) => (
 										<button
 											key={tpl.id}
 											type="button"
-											className="mb-sched-template-card"
+											className="k-sched-template-card"
 											onClick={() => openCreate(tpl)}
 										>
-											<span className="mb-sched-template-title">{tpl.title}</span>
-											<span className="mb-sched-template-pill">{tpl.ruleBadge}</span>
-											<p className="mb-sched-template-desc">{tpl.desc}</p>
+											<span className="k-sched-template-title">{tpl.title}</span>
+											<span className="k-sched-template-pill">{tpl.ruleBadge}</span>
+											<p className="k-sched-template-desc">{tpl.desc}</p>
 										</button>
 									))}
 								</div>
 							</div>
 						</div>
 					) : (
-						<div className="mb-empty-surface">
-							<span className="mb-empty-icon" aria-hidden="true">
+						<div className="k-empty-surface">
+							<span className="k-empty-icon" aria-hidden="true">
 								<AppIcon icon={Calendar03Icon} size={18} />
 							</span>
-							<p className="mb-empty-desc">没有匹配的日程。</p>
+							<p className="k-empty-desc">没有匹配的日程。</p>
 							<button
 								type="button"
-								className="mb-btn is-sm"
+								className="k-btn is-sm"
 								onClick={() => {
 									setFilter("all");
 									setQuery("");
@@ -396,55 +396,55 @@ export function SchedulesView({
 						</div>
 					)
 				) : (
-					<div className="mb-schedule-groups">
+					<div className="k-schedule-groups">
 						{filter === "all" ? (
 							<>
 								{runningVisible.length > 0 && (
-									<div className="mb-sched-group">
-										<div className="mb-sched-group-head">
-											<span className="mb-dot is-accent" aria-hidden="true" />
+									<div className="k-sched-group">
+										<div className="k-sched-group-head">
+											<span className="k-dot is-accent" aria-hidden="true" />
 											<span>进行中</span>
-											<span className="mb-seg-count">{runningVisible.length}</span>
-											<span className="mb-sched-group-line" aria-hidden="true" />
+											<span className="k-seg-count">{runningVisible.length}</span>
+											<span className="k-sched-group-line" aria-hidden="true" />
 										</div>
-										<div className="mb-schedule-list">{runningVisible.map(renderRow)}</div>
+										<div className="k-schedule-list">{runningVisible.map(renderRow)}</div>
 									</div>
 								)}
 								{pausedVisible.length > 0 && (
-									<div className="mb-sched-group">
-										<div className="mb-sched-group-head">
-											<span className="mb-dot is-warn" aria-hidden="true" />
+									<div className="k-sched-group">
+										<div className="k-sched-group-head">
+											<span className="k-dot is-warn" aria-hidden="true" />
 											<span>已暂停</span>
-											<span className="mb-seg-count">{pausedVisible.length}</span>
-											<span className="mb-sched-group-line" aria-hidden="true" />
+											<span className="k-seg-count">{pausedVisible.length}</span>
+											<span className="k-sched-group-line" aria-hidden="true" />
 										</div>
-										<div className="mb-schedule-list">{pausedVisible.map(renderRow)}</div>
+										<div className="k-schedule-list">{pausedVisible.map(renderRow)}</div>
 									</div>
 								)}
 							</>
 						) : (
-							liveVisible.length > 0 && <div className="mb-schedule-list">{liveVisible.map(renderRow)}</div>
+							liveVisible.length > 0 && <div className="k-schedule-list">{liveVisible.map(renderRow)}</div>
 						)}
 
 						{endedVisible.length > 0 && (
-							<div className="mb-sched-group">
+							<div className="k-sched-group">
 								<button
 									type="button"
-									className="mb-ended-toggle"
+									className="k-ended-toggle"
 									aria-expanded={filter === "ended" || endedExpanded}
 									onClick={() => setEndedExpanded((v) => !v)}
 								>
-									<span className="mb-dot" aria-hidden="true" />
+									<span className="k-dot" aria-hidden="true" />
 									<span>已结束日程</span>
-									<span className="mb-seg-count">{endedVisible.length}</span>
-									<span className="mb-sched-group-line" aria-hidden="true" />
+									<span className="k-seg-count">{endedVisible.length}</span>
+									<span className="k-sched-group-line" aria-hidden="true" />
 									<AppIcon
 										icon={filter === "ended" || endedExpanded ? ArrowDown01Icon : ArrowRight01Icon}
 										size={14}
 									/>
 								</button>
 								{(filter === "ended" || endedExpanded) && (
-									<div className="mb-schedule-list">{endedVisible.map(renderRow)}</div>
+									<div className="k-schedule-list">{endedVisible.map(renderRow)}</div>
 								)}
 							</div>
 						)}

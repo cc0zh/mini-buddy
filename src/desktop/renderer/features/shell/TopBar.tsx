@@ -74,11 +74,11 @@ export function TopBar({
 	};
 
 	return (
-		<header className="mb-topbar" data-testid="topbar">
-			<div className="mb-topbar-left">
+		<header className="k-topbar" data-testid="topbar">
+			<div className="k-topbar-left">
 				<button
 					type="button"
-					className={`mb-icon-btn${sidebarOpen ? " is-active" : ""}`}
+					className={`k-icon-btn${sidebarOpen ? " is-active" : ""}`}
 					data-testid="btn-toggle-sidebar"
 					title={sidebarOpen ? "收起侧边栏" : "展开侧边栏"}
 					aria-label={sidebarOpen ? "收起侧边栏" : "展开侧边栏"}
@@ -86,21 +86,21 @@ export function TopBar({
 				>
 					<AppIcon icon={SidebarLeftIcon} size={15} />
 				</button>
-				<span className="mb-topbar-title" title={title}>
+				<span className="k-topbar-title" title={title}>
 					{title}
 				</span>
 			</div>
 
-			<div className="mb-topbar-center">
+			<div className="k-topbar-center">
 				<button
 					type="button"
-					className={`mb-status-capsule${totalPendingCount > 0 ? " is-pending" : ""}`}
+					className={`k-status-capsule${totalPendingCount > 0 ? " is-pending" : ""}`}
 					data-testid="status-capsule"
 					title={totalPendingCount > 0 ? "跳转到待确认项" : statusLabel}
 					onClick={handleStatusClick}
 				>
 					<span
-						className={`mb-dot ${
+						className={`k-dot ${
 							totalPendingCount > 0
 								? "is-attention"
 								: hasRunning
@@ -115,10 +115,10 @@ export function TopBar({
 				</button>
 			</div>
 
-			<div className="mb-topbar-right">
+			<div className="k-topbar-right">
 				<button
 					type="button"
-					className="mb-icon-btn"
+					className="k-icon-btn"
 					data-testid="btn-new-chat"
 					title="新对话 (Ctrl+N)"
 					aria-label="新对话"
@@ -128,20 +128,20 @@ export function TopBar({
 				</button>
 				<button
 					type="button"
-					className="mb-cmd-trigger"
+					className="k-cmd-trigger"
 					data-testid="btn-open-palette"
 					title="命令与搜索 (Ctrl+K)"
 					aria-label="命令与搜索"
 					onClick={() => onOpenPalette("sessions")}
 				>
 					<AppIcon icon={Search01Icon} size={13.5} />
-					<span className="mb-cmd-trigger-label">搜索或跳转</span>
-					<span className="mb-kbd">⌘K</span>
+					<span className="k-cmd-trigger-label">搜索或跳转</span>
+					<span className="k-kbd">⌘K</span>
 				</button>
 				{sideTabCount > 0 && (
 					<button
 						type="button"
-						className={`mb-icon-btn${sidePanelOpen ? " is-active" : ""}`}
+						className={`k-icon-btn${sidePanelOpen ? " is-active" : ""}`}
 						data-testid="btn-toggle-sidepanel"
 						title={sidePanelOpen ? "收起右侧面板" : "展开右侧面板"}
 						aria-label={sidePanelOpen ? "收起右侧面板" : "展开右侧面板"}
@@ -150,10 +150,10 @@ export function TopBar({
 						<AppIcon icon={PanelRightIcon} size={15} />
 					</button>
 				)}
-				<div className="mb-win-controls" data-no-drag="true">
+				<div className="k-win-controls" data-no-drag="true">
 					<button
 						type="button"
-						className="mb-win-btn"
+						className="k-win-btn"
 						aria-label="最小化"
 						onClick={() => void window.miniBuddy.windowControl("minimize")}
 					>
@@ -161,7 +161,7 @@ export function TopBar({
 					</button>
 					<button
 						type="button"
-						className="mb-win-btn"
+						className="k-win-btn"
 						aria-label={maximized ? "还原窗口" : "最大化"}
 						onClick={() => void window.miniBuddy.windowControl("maximize")}
 					>
@@ -169,7 +169,7 @@ export function TopBar({
 					</button>
 					<button
 						type="button"
-						className="mb-win-btn is-close"
+						className="k-win-btn is-close"
 						aria-label="关闭窗口"
 						onClick={() => void window.miniBuddy.windowControl("close")}
 					>

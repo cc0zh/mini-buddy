@@ -197,7 +197,7 @@ async function run() {
 		await win.waitForFunction(() => document.body.innerText.includes("已准备好周报草稿，等你确认写入。"), null, { timeout: 10_000 });
 		assert.equal(fs.existsSync(gw.weeklyFile), false, "Weekly file MUST NOT exist before approval");
 		// Verify default-visible body preview, static dot, and accessible pending count
-		const pendingPreview = await win.locator(".mb-approval-preview").innerText();
+		const pendingPreview = await win.locator(".k-approval-preview").innerText();
 		assert.ok(pendingPreview.includes("完成 12 家门店的试点"), "Approval must expose real proposed write body by default");
 		const capsuleText = await win.getByTestId("status-capsule").innerText();
 		assert.ok(capsuleText.includes("1 项待确认"), `Expected static pending count in top bar, got: ${capsuleText}`);
@@ -226,40 +226,40 @@ async function run() {
 			null,
 			{ timeout: 15_000 },
 		);
-		await win.waitForSelector(".mb-deliverable-row", { timeout: 10_000 });
+		await win.waitForSelector(".k-deliverable-row", { timeout: 10_000 });
 		await win.waitForTimeout(250);
 		assert.equal(fs.existsSync(gw.weeklyFile), true, "Weekly file MUST exist after approval");
-		const colText = await win.locator(".mb-chat-column").innerText();
+		const colText = await win.locator(".k-chat-column").innerText();
 		assert.equal(colText.includes("已允许 · 已执行"), false, "Settled pill must NOT compete with delivered prose");
 		assert.equal(colText.includes("已准备好周报草稿，等你确认写入。"), false, "Waiting reply must be folded inside 查看记录 once delivered");
-		assert.equal(await win.locator(".mb-deliverable-row").count(), 1, "Single deliverable row expected");
-		assert.equal(await win.locator(".mb-worker-card").count(), 0, "No legacy boxed worker card wrapping prose");
+		assert.equal(await win.locator(".k-deliverable-row").count(), 1, "Single deliverable row expected");
+		assert.equal(await win.locator(".k-worker-card").count(), 0, "No legacy boxed worker card wrapping prose");
 		await win.screenshot({ path: path.join(SHOT_DIR, "03-delivery-prose-first-light.png") });
 		console.log("SHOT 03-delivery-prose-first-light.png saved");
 
 		// 4. Composite draft isolation: ordinary draft MUST survive entering/leaving 继续修改!
 		await win.getByTestId("composer-input").fill("先记下普通问题草稿");
-		await win.locator(".mb-deliverable-row").getByRole("button", { name: "继续修改" }).click();
-		await win.waitForSelector(".mb-chip.is-quote");
+		await win.locator(".k-deliverable-row").getByRole("button", { name: "继续修改" }).click();
+		await win.waitForSelector(".k-chip.is-quote");
 		assert.equal(await win.getByTestId("composer-input").inputValue(), "", "Entering 继续修改 MUST switch to empty target slot without carrying ordinary draft");
 		await win.getByTestId("composer-input").fill("把门店差异列成清单");
 		await win.getByTestId("composer-input").press("Escape");
-		await win.waitForFunction(() => !document.querySelector(".mb-chip.is-quote"));
+		await win.waitForFunction(() => !document.querySelector(".k-chip.is-quote"));
 		assert.equal(await win.getByTestId("composer-input").inputValue(), "先记下普通问题草稿", "Escape MUST restore ordinary draft verbatim");
 		console.log("COMPOSITE_DRAFT_ISOLATION_OK");
 
 		// 5. Search locates folded intermediate waiting message and auto-expands 查看记录!
 		await win.keyboard.press("Control+k");
-		await win.waitForSelector('[data-testid="search-history-modal"]');
-		await win.locator(".mb-search-input").fill("等你确认写入");
+		await win.waitForSelector('[data-testid="command-palette"]');
+		await win.locator(".k-search-input").fill("等你确认写入");
 		await win.waitForTimeout(350);
-		assert.ok((await win.locator(".mb-search-row").count()) >= 1, "Search MUST find folded waiting message");
-		await win.locator(".mb-search-row").first().click();
+		assert.ok((await win.locator(".k-search-row").count()) >= 1, "Search MUST find folded waiting message");
+		await win.locator(".k-search-row").first().click();
 		await win.waitForFunction(() => document.body.innerText.includes("已准备好周报草稿，等你确认写入。"), null, { timeout: 5_000 });
 		console.log("SEARCH_LOCATE_AUTO_EXPAND_OK");
 
 		// 6. SidePanelArea artifact preview & Escape dismiss + CommandPalette modal Tab/Shift+Tab focus trap
-		await win.locator(".mb-deliverable-name").first().click();
+		await win.locator(".k-deliverable-name").first().click();
 		await win.waitForSelector('[data-testid="artifact-preview-pane"]');
 		const landed = await win.evaluate(() => {
 			const panel = document.querySelector('[data-testid="side-panel"]');
@@ -272,23 +272,23 @@ async function run() {
 
 		// Modal focus trap check on CommandPalette
 		await win.keyboard.press("Control+k");
-		await win.waitForSelector('[data-testid="search-history-modal"]');
+		await win.waitForSelector('[data-testid="command-palette"]');
 		for (let i = 0; i < 12; i++) await win.keyboard.press("Tab");
 		assert.equal(
-			await win.evaluate(() => Boolean(document.querySelector('[data-testid="search-history-modal"]')?.contains(document.activeElement))),
+			await win.evaluate(() => Boolean(document.querySelector('[data-testid="command-palette"]')?.contains(document.activeElement))),
 			true,
 			"Tab MUST NOT escape CommandPalette modal",
 		);
 		await win.keyboard.press("Shift+Tab");
 		await win.keyboard.press("Shift+Tab");
 		assert.equal(
-			await win.evaluate(() => Boolean(document.querySelector('[data-testid="search-history-modal"]')?.contains(document.activeElement))),
+			await win.evaluate(() => Boolean(document.querySelector('[data-testid="command-palette"]')?.contains(document.activeElement))),
 			true,
 			"Shift+Tab MUST NOT escape CommandPalette modal",
 		);
 		await win.screenshot({ path: path.join(SHOT_DIR, "03c-command-palette-light.png") });
 		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[data-testid="search-history-modal"]'));
+		await win.waitForFunction(() => !document.querySelector('[data-testid="command-palette"]'));
 		console.log("SIDE_PANEL_AND_PALETTE_FOCUS_OK");
 
 		// 7. Capture Library (1 item -> no count broadcast, no empty category tabs!), Schedules, Settings
@@ -297,7 +297,7 @@ async function run() {
 		await win.waitForTimeout(250);
 		const libText = await win.getByTestId("library-view").innerText();
 		assert.equal(libText.includes("共 1 份已确认产出"), false, "Library MUST NOT broadcast count for 1 item");
-		assert.equal(await win.locator(".mb-pill-tabs").count(), 0, "Library MUST NOT show empty category tabs for 1 item");
+		assert.equal(await win.locator(".k-pill-tabs").count(), 0, "Library MUST NOT show empty category tabs for 1 item");
 		await win.screenshot({ path: path.join(SHOT_DIR, "04-library-single-light.png") });
 
 		await win.getByTestId("nav-schedules").click();

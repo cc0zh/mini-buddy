@@ -59,15 +59,15 @@ export function WorkbenchShell({
 	const showInlineSidebar = !isNarrow && !sidebarCollapsed;
 
 	return (
-		<div className="mb-workbench" data-testid="workbench-shell">
+		<div className="k-workbench" data-testid="workbench-shell">
 			{topBar}
-			<div className="mb-desk-body">
+			<div className="k-desk-body">
 				{!isNarrow && sidebarCollapsed && (
 					<>
-						<div className="mb-sidebar-hover-zone" aria-hidden="true" onMouseEnter={() => setPeekOpen(true)} />
+						<div className="k-sidebar-hover-zone" aria-hidden="true" onMouseEnter={() => setPeekOpen(true)} />
 						{peekOpen && (
 							<aside
-								className="mb-sidebar-peek"
+								className="k-sidebar-peek"
 								data-testid="sidebar-peek"
 								aria-label="侧边栏预览"
 								onMouseLeave={() => setPeekOpen(false)}
@@ -82,23 +82,23 @@ export function WorkbenchShell({
 					<>
 						<button
 							type="button"
-							className="mb-drawer-scrim"
+							className="k-drawer-scrim"
 							aria-label="关闭侧边栏"
 							onClick={() => onSetSidebarCollapsed(true)}
 						/>
-						<aside className="mb-sidebar-wrap is-overlay" aria-label="侧边栏">
+						<aside className="k-sidebar-wrap is-overlay" aria-label="侧边栏">
 							{sidebar}
 						</aside>
 					</>
 				)}
 
 				{showInlineSidebar && (
-					<aside className="mb-sidebar-wrap" aria-label="侧边栏">
+					<aside className="k-sidebar-wrap" aria-label="侧边栏">
 						{sidebar}
 					</aside>
 				)}
 
-				<main className="mb-main-sheet">{children}</main>
+				<main className="k-main-sheet">{children}</main>
 
 				{sidePanel}
 			</div>

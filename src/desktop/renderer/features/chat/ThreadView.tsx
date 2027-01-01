@@ -72,7 +72,7 @@ function CopyActionButton({ text }: { text: string }) {
 	return (
 		<button
 			type="button"
-			className="mb-msg-action"
+			className="k-msg-action"
 			title={copied ? "已复制" : "复制回复"}
 			aria-label={copied ? "已复制" : "复制回复"}
 			onClick={() => {
@@ -151,17 +151,17 @@ export function ThreadView({
 		const hasHonestNonOk =
 			d.status === "denied" || d.status === "failed" || d.status === "cancelled" || d.status === "interrupted";
 		return (
-			<div key={recordKey} className="mb-delivery-block" data-worker-card-id={d.workerSessionId}>
+			<div key={recordKey} className="k-delivery-block" data-worker-card-id={d.workerSessionId}>
 				{hasHonestNonOk && (
-					<div className="mb-delivery-status-note">
-						<span className={`mb-dot ${workerDotClass(d.status)}`} aria-hidden="true" />
+					<div className="k-delivery-status-note">
+						<span className={`k-dot ${workerDotClass(d.status)}`} aria-hidden="true" />
 						<span>
 							{d.workerTitle} · {WORKER_STATUS_LABEL[d.status]}
 						</span>
 					</div>
 				)}
 				{d.artifacts.length > 0 && (
-					<div className="mb-deliverable-list">
+					<div className="k-deliverable-list">
 						{d.artifacts.map((art) => (
 							<DeliverableRow
 								key={art.id}
@@ -191,16 +191,16 @@ export function ThreadView({
 			const hasStatusBadge =
 				item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
 			return (
-				<div key={item.id} className="mb-row is-user" data-message-id={item.id}>
-					<div className="mb-user-stack">
-						<div className="mb-user-bubble">
-							<div className="mb-user-text">{item.text}</div>
+				<div key={item.id} className="k-row is-user" data-message-id={item.id}>
+					<div className="k-user-stack">
+						<div className="k-user-bubble">
+							<div className="k-user-text">{item.text}</div>
 						</div>
-						<div className={`mb-user-foot${hasStatusBadge ? " is-visible" : ""}`}>
-							{item.status === "queued" && <span className="mb-badge is-neutral">排队中</span>}
-							{item.status === "interrupted" && <span className="mb-badge is-danger">已中断</span>}
-							{item.status === "cancelled" && <span className="mb-badge is-neutral">已停止</span>}
-							<span className="mb-msg-time">{formatShortTime(item.createdAt)}</span>
+						<div className={`k-user-foot${hasStatusBadge ? " is-visible" : ""}`}>
+							{item.status === "queued" && <span className="k-badge is-neutral">排队中</span>}
+							{item.status === "interrupted" && <span className="k-badge is-danger">已中断</span>}
+							{item.status === "cancelled" && <span className="k-badge is-neutral">已停止</span>}
+							<span className="k-msg-time">{formatShortTime(item.createdAt)}</span>
 						</div>
 					</div>
 				</div>
@@ -210,18 +210,18 @@ export function ThreadView({
 		if (item.kind === "assistant") {
 			const snippet = cleanPlainSummary(item.text).slice(0, 140);
 			return (
-				<div key={item.id} className="mb-row is-assistant" data-message-id={item.id}>
-					<div className={`mb-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
+				<div key={item.id} className="k-row is-assistant" data-message-id={item.id}>
+					<div className={`k-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
 						<SafeMarkdown text={item.text} />
 					</div>
 					{item.deliveries && item.deliveries.length > 0 && (
-						<div className="mb-delivery-stack">{item.deliveries.map((d) => renderDeliveryGroup(item.id, d))}</div>
+						<div className="k-delivery-stack">{item.deliveries.map((d) => renderDeliveryGroup(item.id, d))}</div>
 					)}
-					<div className="mb-msg-actions">
+					<div className="k-msg-actions">
 						<CopyActionButton text={item.text} />
 						<button
 							type="button"
-							className="mb-msg-action"
+							className="k-msg-action"
 							title="引用并追问"
 							aria-label="引用并追问"
 							onClick={() => {
@@ -231,7 +231,7 @@ export function ThreadView({
 						>
 							<AppIcon icon={MailReply01Icon} size={13.5} />
 						</button>
-						<span className="mb-msg-time">{formatShortTime(item.createdAt)}</span>
+						<span className="k-msg-time">{formatShortTime(item.createdAt)}</span>
 					</div>
 				</div>
 			);
@@ -239,15 +239,15 @@ export function ThreadView({
 
 		if (item.kind === "notification") {
 			return (
-				<div key={item.id} className={`mb-note-card is-${item.severity}`}>
+				<div key={item.id} className={`k-note-card is-${item.severity}`}>
 					<AppIcon
 						icon={Notification01Icon}
 						size={14}
-						className={item.severity === "error" ? "mb-tone-danger mb-shrink-0" : "mb-tone-secondary mb-shrink-0"}
+						className={item.severity === "error" ? "k-tone-danger k-shrink-0" : "k-tone-secondary k-shrink-0"}
 					/>
-					<div className="mb-note-body">
-						<div className="mb-note-title">{item.title}</div>
-						<div className="mb-note-text">{item.text}</div>
+					<div className="k-note-body">
+						<div className="k-note-title">{item.title}</div>
+						<div className="k-note-text">{item.text}</div>
 					</div>
 				</div>
 			);
@@ -261,25 +261,25 @@ export function ThreadView({
 					item.status === "cancelled" ||
 					item.status === "interrupted";
 				return (
-					<div key={item.id} className="mb-row is-assistant" data-worker-card-id={item.workerSessionId}>
-						<div className="mb-assistant-head">
-							<span className="mb-assistant-name">{item.title}</span>
+					<div key={item.id} className="k-row is-assistant" data-worker-card-id={item.workerSessionId}>
+						<div className="k-assistant-head">
+							<span className="k-assistant-name">{item.title}</span>
 							{hasNonOk && (
 								<span
-									className={`mb-badge ${item.status === "failed" || item.status === "interrupted" ? "is-danger" : "is-warn"}`}
+									className={`k-badge ${item.status === "failed" || item.status === "interrupted" ? "is-danger" : "is-warn"}`}
 								>
 									{WORKER_STATUS_LABEL[item.status]}
 								</span>
 							)}
-							<span className="mb-msg-time">{formatShortTime(item.finishedAt ?? item.createdAt)}</span>
+							<span className="k-msg-time">{formatShortTime(item.finishedAt ?? item.createdAt)}</span>
 						</div>
 						{item.summary && (
-							<div className={`mb-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
+							<div className={`k-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
 								<SafeMarkdown text={item.summary} />
 							</div>
 						)}
 						{item.artifacts.length > 0 && (
-							<div className="mb-deliverable-list">
+							<div className="k-deliverable-list">
 								{item.artifacts.map((art) => (
 									<DeliverableRow
 										key={art.id}
@@ -305,18 +305,18 @@ export function ThreadView({
 			}
 
 			return (
-				<div key={item.id} className="mb-progress-line" data-worker-card-id={item.workerSessionId}>
-					<span className={`mb-dot ${workerDotClass(item.status)}`} aria-hidden="true" />
-					<span className="mb-progress-title">
+				<div key={item.id} className="k-progress-line" data-worker-card-id={item.workerSessionId}>
+					<span className={`k-dot ${workerDotClass(item.status)}`} aria-hidden="true" />
+					<span className="k-progress-title">
 						{WORKER_STATUS_LABEL[item.status]} · {item.title}
 					</span>
-					<button type="button" className="mb-link-btn" onClick={() => onOpenWorker(item.workerSessionId)}>
+					<button type="button" className="k-link-btn" onClick={() => onOpenWorker(item.workerSessionId)}>
 						查看详情
 					</button>
 					{item.runId && onStopWorker && (item.status === "running" || item.status === "queued") && (
 						<button
 							type="button"
-							className="mb-link-btn is-danger"
+							className="k-link-btn is-danger"
 							onClick={() => void onStopWorker(item.workerSessionId, item.runId as string)}
 						>
 							停止
@@ -350,16 +350,16 @@ export function ThreadView({
 
 	if (isEmpty) {
 		return (
-			<div className="mb-welcome">
-				<div className="mb-welcome-hero">
-					<span className="mb-welcome-eyebrow">
-						<span className={`mb-dot ${snapshot.configured ? "is-accent" : ""}`} aria-hidden="true" />
+			<div className="k-welcome">
+				<div className="k-welcome-hero">
+					<span className="k-welcome-eyebrow">
+						<span className={`k-dot ${snapshot.configured ? "is-accent" : ""}`} aria-hidden="true" />
 						<span>{snapshot.configured ? "本地运行时已就绪" : "首次使用"}</span>
 					</span>
-					<h1 className="mb-welcome-title">
+					<h1 className="k-welcome-title">
 						{snapshot.configured ? "你好，今天有什么想让我先处理的？" : "欢迎使用 Mini Buddy"}
 					</h1>
-					<p className="mb-welcome-copy">
+					<p className="k-welcome-copy">
 						{snapshot.configured
 							? "把资料、提醒或待核对的事情直接交代给我；改动文件前一定会先让你确认。"
 							: "先连接你的模型服务与授权目录即可开始使用。对话与记录保存在本机；连接远程服务时，发送内容会提交给该服务。"}
@@ -367,34 +367,34 @@ export function ThreadView({
 				</div>
 
 				{snapshot.configured ? (
-					<section className="mb-starter-grid" aria-label="起步建议">
+					<section className="k-starter-grid" aria-label="起步建议">
 						{STARTERS.map((s) => (
 							<button
 								key={s.key}
 								type="button"
-								className="mb-starter-card"
+								className="k-starter-card"
 								onClick={() => onStarterPick(s.prompt)}
 							>
-								<span className="mb-starter-icon" aria-hidden="true">
+								<span className="k-starter-icon" aria-hidden="true">
 									<AppIcon icon={s.icon} size={15} />
 								</span>
-								<span className="mb-starter-text">
-									<span className="mb-starter-title">{s.title}</span>
-									<span className="mb-starter-desc">{s.desc}</span>
+								<span className="k-starter-text">
+									<span className="k-starter-title">{s.title}</span>
+									<span className="k-starter-desc">{s.desc}</span>
 								</span>
 							</button>
 						))}
 					</section>
 				) : (
-					<div className="mb-onboarding-card">
+					<div className="k-onboarding-card">
 						<div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-							<AppIcon icon={Settings01Icon} size={18} className="mb-tone-secondary mb-shrink-0" />
-							<div className="mb-onboarding-body">
+							<AppIcon icon={Settings01Icon} size={18} className="k-tone-secondary k-shrink-0" />
+							<div className="k-onboarding-body">
 								<strong>完成模型与目录设置</strong>
 								<span>支持本地回环服务（免密钥）或通过环境变量连接远程 OpenAI 兼容网关。</span>
 							</div>
 						</div>
-						<button type="button" className="mb-btn is-primary" onClick={() => onOpenSettings("model")}>
+						<button type="button" className="k-btn is-primary" onClick={() => onOpenSettings("model")}>
 							前往设置
 						</button>
 					</div>
@@ -404,11 +404,11 @@ export function ThreadView({
 	}
 
 	return (
-		<div className="mb-feed">
+		<div className="k-feed">
 			{snapshot.hasOlderChat && onLoadOlder && (
 				<button
 					type="button"
-					className="mb-older-btn"
+					className="k-older-btn"
 					data-testid="btn-load-older"
 					disabled={loadingOlder}
 					onClick={onLoadOlder}
@@ -420,29 +420,29 @@ export function ThreadView({
 			{snapshot.chat.map(renderItem)}
 
 			{streaming && (
-				<div className="mb-row is-assistant is-streaming" data-testid="streaming-preview">
-					<div className="mb-assistant-body">
+				<div className="k-row is-assistant is-streaming" data-testid="streaming-preview">
+					<div className="k-assistant-body">
 						<SafeMarkdown text={streaming.text || "正在思考…"} />
-						<span className="mb-stream-cursor" aria-hidden="true" />
+						<span className="k-stream-cursor" aria-hidden="true" />
 					</div>
 				</div>
 			)}
 
 			{blockingRun && (
-				<div className="mb-blocker-card" role="alert" data-testid="interrupted-banner">
-					<div className="mb-blocker-head">
-						<AppIcon icon={Alert02Icon} size={15} className="mb-tone-danger" />
+				<div className="k-blocker-card" role="alert" data-testid="interrupted-banner">
+					<div className="k-blocker-head">
+						<AppIcon icon={Alert02Icon} size={15} className="k-tone-danger" />
 						<strong>上次执行已中断：{blockingRun.summary}</strong>
 					</div>
-					<p className="mb-blocker-copy">
+					<p className="k-blocker-copy">
 						{blockingRun.canResume
 							? `后续还有 ${blockingRun.queuedAfterCount} 条消息在等待。你可以继续执行，或跳过这一项。`
 							: `检测到 ${blockingRun.unknownToolCount} 个操作结果待核实，为避免重复执行，请确认后选择「跳过并继续」。`}
 					</p>
-					<div className="mb-blocker-actions">
+					<div className="k-blocker-actions">
 						<button
 							type="button"
-							className="mb-btn is-sm is-danger-outline"
+							className="k-btn is-sm is-danger-outline"
 							disabled={recoveryBusy}
 							onClick={() => void onSkipBlocked(snapshot.activeSessionId, blockingRun.runId)}
 						>
@@ -451,7 +451,7 @@ export function ThreadView({
 						{blockingRun.canResume && (
 							<button
 								type="button"
-								className="mb-btn is-sm is-primary"
+								className="k-btn is-sm is-primary"
 								disabled={recoveryBusy}
 								onClick={() => void onResumeBlocked(snapshot.activeSessionId, blockingRun.runId)}
 							>

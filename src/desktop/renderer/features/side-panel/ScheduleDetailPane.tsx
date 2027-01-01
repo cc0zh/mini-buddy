@@ -26,44 +26,44 @@ export function ScheduleDetailPane({ schedule, onJumpToSession, onEdit, onCancel
 	};
 
 	return (
-		<section className="mb-pane" data-testid="schedule-detail-pane" aria-label="日程详情">
-			<div className="mb-pane-head">
-				<div className="mb-pane-head-text">
-					<div className="mb-pane-title" title={schedule.name}>
+		<section className="k-pane" data-testid="schedule-detail-pane" aria-label="日程详情">
+			<div className="k-pane-head">
+				<div className="k-pane-head-text">
+					<div className="k-pane-title" title={schedule.name}>
 						{schedule.name}
 					</div>
-					<div className="mb-pane-meta">
+					<div className="k-pane-meta">
 						<span>{describeScheduleTiming(schedule)}</span>
 						<span>· {schedule.timezone}</span>
 					</div>
 				</div>
 			</div>
 
-			<div className="mb-pane-body">
-				<section className="mb-pane-section">
-					<div className="mb-pane-section-title">提醒或检查内容</div>
-					<p className="mb-detail-copy">{schedule.message}</p>
+			<div className="k-pane-body">
+				<section className="k-pane-section">
+					<div className="k-pane-section-title">提醒或检查内容</div>
+					<p className="k-detail-copy">{schedule.message}</p>
 				</section>
 
-				<section className="mb-pane-section">
-					<div className="mb-pane-section-title">归属对话</div>
-					<button type="button" className="mb-owner-link" onClick={() => onJumpToSession(schedule.ownerSessionId)}>
+				<section className="k-pane-section">
+					<div className="k-pane-section-title">归属对话</div>
+					<button type="button" className="k-owner-link" onClick={() => onJumpToSession(schedule.ownerSessionId)}>
 						<span>{schedule.ownerTitle}</span>
 						<AppIcon icon={LinkSquare02Icon} size={13} />
 					</button>
 				</section>
 
-				<section className="mb-pane-section">
-					<div className="mb-pane-section-title">最近执行记录（{schedule.recentRuns.length}）</div>
+				<section className="k-pane-section">
+					<div className="k-pane-section-title">最近执行记录（{schedule.recentRuns.length}）</div>
 					{schedule.recentRuns.length === 0 ? (
-						<div className="mb-hint">暂无执行记录。</div>
+						<div className="k-hint">暂无执行记录。</div>
 					) : (
-						<div className="mb-run-history">
+						<div className="k-run-history">
 							{schedule.recentRuns.map((r) => (
-								<div key={r.id} className="mb-run-row">
-									<div className="mb-run-row-head">
+								<div key={r.id} className="k-run-row">
+									<div className="k-run-row-head">
 										<span
-											className={`mb-badge ${
+											className={`k-badge ${
 												r.status === "failed"
 													? "is-danger"
 													: r.status === "delivered" || r.status === "notified"
@@ -73,9 +73,9 @@ export function ScheduleDetailPane({ schedule, onJumpToSession, onEdit, onCancel
 										>
 											{r.statusLabel}
 										</span>
-										<span className="mb-hint mb-tabular">{r.scheduledForLocal}</span>
+										<span className="k-hint k-tabular">{r.scheduledForLocal}</span>
 									</div>
-									{r.detail && <div className="mb-hint">{r.detail}</div>}
+									{r.detail && <div className="k-hint">{r.detail}</div>}
 								</div>
 							))}
 						</div>
@@ -84,29 +84,29 @@ export function ScheduleDetailPane({ schedule, onJumpToSession, onEdit, onCancel
 			</div>
 
 			{(schedule.state === "active" || schedule.state === "paused") && (
-				<div className="mb-pane-footer is-row">
-					<button type="button" className="mb-btn is-sm" onClick={() => onEdit(schedule)}>
+				<div className="k-pane-footer is-row">
+					<button type="button" className="k-btn is-sm" onClick={() => onEdit(schedule)}>
 						<AppIcon icon={PencilEdit02Icon} size={13.5} />
 						<span>编辑</span>
 					</button>
 					{confirmCancel ? (
-						<div className="mb-confirm-inline">
+						<div className="k-confirm-inline">
 							<button
 								type="button"
-								className="mb-btn is-sm is-danger"
+								className="k-btn is-sm is-danger"
 								disabled={busy}
 								onClick={() => void handleConfirmCancel()}
 							>
 								确认删除
 							</button>
-							<button type="button" className="mb-btn is-sm" onClick={() => setConfirmCancel(false)}>
+							<button type="button" className="k-btn is-sm" onClick={() => setConfirmCancel(false)}>
 								取消
 							</button>
 						</div>
 					) : (
 						<button
 							type="button"
-							className="mb-btn is-sm is-danger-outline"
+							className="k-btn is-sm is-danger-outline"
 							onClick={() => setConfirmCancel(true)}
 						>
 							<AppIcon icon={Delete02Icon} size={13.5} />

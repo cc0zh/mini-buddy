@@ -66,38 +66,38 @@ function SessionGroups({
 	const groups = useMemo(() => groupConversations(conversations), [conversations]);
 
 	if (conversations.length === 0) {
-		return <div className="mb-empty-inline">暂无历史对话</div>;
+		return <div className="k-empty-inline">暂无历史对话</div>;
 	}
 
 	return (
-		<div className="mb-sidebar-sessions">
+		<div className="k-sidebar-sessions">
 			{groups.map((g) => (
 				<div key={g.key}>
-					<div className="mb-session-group-label">{g.label}</div>
-					<div className="mb-session-list">
+					<div className="k-session-group-label">{g.label}</div>
+					<div className="k-session-list">
 						{g.items.map((c) => {
 							const active = c.sessionId === activeSessionId;
 							return (
 								<button
 									key={c.sessionId}
 									type="button"
-									className={`mb-session-row${active ? " is-active" : ""}`}
+									className={`k-session-row${active ? " is-active" : ""}`}
 									title={c.title}
 									onClick={() => onSelectConversation(c.sessionId)}
 								>
 									{c.pendingCount > 0 ? (
 										<span
-											className="mb-dot is-attention"
+											className="k-dot is-attention"
 											title={`${c.pendingCount} 项待确认`}
 											aria-hidden="true"
 										/>
 									) : c.status === "running" ? (
-										<span className="mb-dot is-live" aria-hidden="true" />
+										<span className="k-dot is-live" aria-hidden="true" />
 									) : c.status === "interrupted" ? (
-										<span className="mb-dot is-danger" aria-hidden="true" />
+										<span className="k-dot is-danger" aria-hidden="true" />
 									) : null}
-									<span className="mb-session-title">{c.title}</span>
-									<span className="mb-session-time">{formatRelativeTime(c.updatedAt)}</span>
+									<span className="k-session-title">{c.title}</span>
+									<span className="k-session-time">{formatRelativeTime(c.updatedAt)}</span>
 								</button>
 							);
 						})}
@@ -123,9 +123,9 @@ export function Sidebar({
 }: SidebarProps) {
 	if (mode === "activity") {
 		return (
-			<div className="mb-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="activity">
-				<nav className="mb-activity-bar" aria-label="活动栏">
-					<div className="mb-activity-group">
+			<div className="k-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="activity">
+				<nav className="k-activity-bar" aria-label="活动栏">
+					<div className="k-activity-group">
 						{NAV_ITEMS.map((item) => {
 							const active = route === item.id;
 							return (
@@ -133,7 +133,7 @@ export function Sidebar({
 									key={item.id}
 									type="button"
 									data-testid={`nav-${item.id}`}
-									className={`mb-activity-btn${active ? " is-active" : ""}`}
+									className={`k-activity-btn${active ? " is-active" : ""}`}
 									title={item.label}
 									aria-label={item.label}
 									aria-current={active ? "page" : undefined}
@@ -141,16 +141,16 @@ export function Sidebar({
 								>
 									<AppIcon icon={item.icon} size={16} />
 									{item.id === "chat" && totalPendingCount > 0 && (
-										<span className="mb-activity-dot" aria-hidden="true" />
+										<span className="k-activity-dot" aria-hidden="true" />
 									)}
 								</button>
 							);
 						})}
 					</div>
-					<div className="mb-activity-group">
+					<div className="k-activity-group">
 						<button
 							type="button"
-							className={`mb-activity-btn${explorerOpen ? " is-active" : ""}`}
+							className={`k-activity-btn${explorerOpen ? " is-active" : ""}`}
 							title={explorerOpen ? "收起会话列表" : "展开会话列表"}
 							aria-label={explorerOpen ? "收起会话列表" : "展开会话列表"}
 							onClick={onToggleExplorer}
@@ -159,7 +159,7 @@ export function Sidebar({
 						</button>
 						<button
 							type="button"
-							className="mb-activity-btn"
+							className="k-activity-btn"
 							data-testid="btn-sidebar-mode"
 							title="切换为经典侧边栏"
 							aria-label="切换为经典侧边栏"
@@ -171,13 +171,13 @@ export function Sidebar({
 				</nav>
 
 				{explorerOpen && (
-					<div className="mb-explorer-pane" data-testid="sidebar-explorer">
-						<div className="mb-sidebar-head">
-							<span className="mb-sidebar-brand">会话</span>
-							<div className="mb-sidebar-head-actions">
+					<div className="k-explorer-pane" data-testid="sidebar-explorer">
+						<div className="k-sidebar-head">
+							<span className="k-sidebar-brand">会话</span>
+							<div className="k-sidebar-head-actions">
 								<button
 									type="button"
-									className="mb-icon-btn"
+									className="k-icon-btn"
 									title="新对话"
 									aria-label="新对话"
 									onClick={onNewChat}
@@ -198,14 +198,14 @@ export function Sidebar({
 	}
 
 	return (
-		<div className="mb-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="classic">
-			<div className="mb-sidebar-classic">
-				<div className="mb-sidebar-head">
-					<span className="mb-sidebar-brand">Mini Buddy</span>
-					<div className="mb-sidebar-head-actions">
+		<div className="k-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="classic">
+			<div className="k-sidebar-classic">
+				<div className="k-sidebar-head">
+					<span className="k-sidebar-brand">Mini Buddy</span>
+					<div className="k-sidebar-head-actions">
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							data-testid="btn-sidebar-mode"
 							title="切换为活动栏模式"
 							aria-label="切换为活动栏模式"
@@ -213,13 +213,10 @@ export function Sidebar({
 						>
 							<AppIcon icon={LayoutLeftIcon} size={14.5} />
 						</button>
-						<button type="button" className="mb-icon-btn" title="新对话" aria-label="新对话" onClick={onNewChat}>
-							<AppIcon icon={Add01Icon} size={14.5} />
-						</button>
 					</div>
 				</div>
 
-				<nav className="mb-sidebar-nav" aria-label="主导航">
+				<nav className="k-sidebar-nav" aria-label="主导航">
 					{NAV_ITEMS.map((item) => {
 						const active = route === item.id;
 						return (
@@ -227,15 +224,15 @@ export function Sidebar({
 								key={item.id}
 								type="button"
 								data-testid={`nav-${item.id}`}
-								className={`mb-nav-item${active ? " is-active" : ""}`}
+								className={`k-nav-item${active ? " is-active" : ""}`}
 								aria-current={active ? "page" : undefined}
 								onClick={() => onNavigate(item.id)}
 							>
 								<AppIcon icon={item.icon} size={15} />
-								<span className="mb-nav-item-label">{item.label}</span>
+								<span className="k-nav-item-label">{item.label}</span>
 								{item.id === "chat" && totalPendingCount > 0 && (
 									<span
-										className="mb-dot is-attention"
+										className="k-dot is-attention"
 										title={`${totalPendingCount} 项待确认`}
 										aria-hidden="true"
 									/>

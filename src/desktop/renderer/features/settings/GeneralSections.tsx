@@ -28,14 +28,14 @@ export function AppearanceSection({
 	onUiScaleChange: (scale: UiScaleId) => void;
 }) {
 	return (
-		<div className="mb-settings-sections">
-			<section className="mb-card-section">
-				<div className="mb-setting-row">
+		<div className="k-settings-sections">
+			<section className="k-card-section">
+				<div className="k-setting-row">
 					<div>
-						<div className="mb-setting-label">主题配色</div>
-						<div className="mb-setting-desc">即时应用到整个桌面窗口，无需重启。</div>
+						<div className="k-setting-label">主题配色</div>
+						<div className="k-setting-desc">即时应用到整个桌面窗口，无需重启。</div>
 					</div>
-					<div className="mb-segmented">
+					<div className="k-segmented">
 						{THEME_OPTIONS.map((opt) => {
 							const active = theme === opt.value;
 							return (
@@ -43,7 +43,7 @@ export function AppearanceSection({
 									key={opt.value}
 									type="button"
 									data-testid={`theme-btn-${opt.value}`}
-									className={`mb-seg-btn${active ? " is-active" : ""}`}
+									className={`k-seg-btn${active ? " is-active" : ""}`}
 									aria-pressed={active}
 									onClick={() => void onSetTheme(opt.value)}
 								>
@@ -55,19 +55,19 @@ export function AppearanceSection({
 					</div>
 				</div>
 
-				<div className="mb-divider" />
+				<div className="k-divider" />
 
-				<div className="mb-setting-row">
+				<div className="k-setting-row">
 					<div>
-						<div className="mb-setting-label">界面缩放</div>
-						<div className="mb-setting-desc">按比例调整全应用文字与控件尺寸。</div>
+						<div className="k-setting-label">界面缩放</div>
+						<div className="k-setting-desc">按比例调整全应用文字与控件尺寸。</div>
 					</div>
-					<div className="mb-segmented">
+					<div className="k-segmented">
 						{SCALE_OPTIONS.map((opt) => (
 							<button
 								key={opt.value}
 								type="button"
-								className={`mb-seg-btn${uiScale === opt.value ? " is-active" : ""}`}
+								className={`k-seg-btn${uiScale === opt.value ? " is-active" : ""}`}
 								aria-pressed={uiScale === opt.value}
 								onClick={() => onUiScaleChange(opt.value)}
 							>
@@ -83,30 +83,30 @@ export function AppearanceSection({
 
 export function TraySection({ trayAvailable }: { trayAvailable: boolean | null }) {
 	return (
-		<div className="mb-settings-sections">
-			<section className="mb-card-section">
-				<div className="mb-setting-row">
+		<div className="k-settings-sections">
+			<section className="k-card-section">
+				<div className="k-setting-row">
 					<div>
-						<div className="mb-setting-label">系统托盘状态</div>
-						<div className="mb-setting-desc">
+						<div className="k-setting-label">系统托盘状态</div>
+						<div className="k-setting-desc">
 							{trayAvailable === false
 								? "当前环境未启用托盘，关闭窗口将直接退出应用。"
 								: "关闭主窗口后会保留在系统托盘中继续运行，以便定时提醒准时送达。"}
 						</div>
 					</div>
-					<span className={`mb-badge ${trayAvailable ? "is-ok" : "is-neutral"}`}>
+					<span className={`k-badge ${trayAvailable ? "is-ok" : "is-neutral"}`}>
 						{trayAvailable ? "运行中" : "未启用"}
 					</span>
 				</div>
-				<div className="mb-divider" />
-				<div className="mb-setting-row">
+				<div className="k-divider" />
+				<div className="k-setting-row">
 					<div>
-						<div className="mb-setting-label">彻底退出 Mini Buddy</div>
-						<div className="mb-setting-desc">停止后台任务与定时调度器并释放数据库锁。</div>
+						<div className="k-setting-label">彻底退出 Mini Buddy</div>
+						<div className="k-setting-desc">停止后台任务与定时调度器并释放数据库锁。</div>
 					</div>
 					<button
 						type="button"
-						className="mb-btn is-danger-outline"
+						className="k-btn is-danger-outline"
 						onClick={() => void window.miniBuddy.quitApp()}
 					>
 						<AppIcon icon={ShutDownIcon} size={14} />
@@ -120,22 +120,22 @@ export function TraySection({ trayAvailable }: { trayAvailable: boolean | null }
 
 export function AboutSection({ config }: { config: DesktopConfigView }) {
 	return (
-		<div className="mb-settings-sections">
-			<section className="mb-card-section">
-				<div className="mb-setting-row">
+		<div className="k-settings-sections">
+			<section className="k-card-section">
+				<div className="k-setting-row">
 					<div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-						<AppIcon icon={InformationCircleIcon} size={16} className="mb-tone-muted" />
+						<AppIcon icon={InformationCircleIcon} size={16} className="k-tone-muted" />
 						<div>
-							<div className="mb-setting-label">Mini Buddy 桌面版</div>
-							<div className="mb-setting-desc">个人 AI 秘书 · 本地运行时 · 仅在授权范围内执行</div>
+							<div className="k-setting-label">Mini Buddy 桌面版</div>
+							<div className="k-setting-desc">个人 AI 秘书 · 本地运行时 · 仅在授权范围内执行</div>
 						</div>
 					</div>
-					<span className="mb-badge is-neutral">v0.1.0</span>
+					<span className="k-badge is-neutral">v0.1.0</span>
 				</div>
-				<div className="mb-divider" />
-				<div className="mb-field">
+				<div className="k-divider" />
+				<div className="k-field">
 					<span>本地数据库路径</span>
-					<code className="mb-path-code">{config.dbPath}</code>
+					<code className="k-path-code">{config.dbPath}</code>
 				</div>
 			</section>
 		</div>

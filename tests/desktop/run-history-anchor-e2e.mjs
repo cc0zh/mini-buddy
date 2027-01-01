@@ -112,13 +112,13 @@ async function run() {
 
 		// Scroll to top where older button and first visible message (#15) sit
 		await win.evaluate(() => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			if (sc) sc.scrollTop = 0;
 		});
 		await win.waitForTimeout(200);
 
 		const before = await win.evaluate(() => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			const scRect = sc.getBoundingClientRect();
 			const msg = Array.from(sc.querySelectorAll("[data-message-id]")).find(
 				(el) => el.getBoundingClientRect().top > scRect.top + 40,
@@ -142,7 +142,7 @@ async function run() {
 		await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 		const after = await win.evaluate((mid) => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			const scRect = sc.getBoundingClientRect();
 			const msg = sc.querySelector(`[data-message-id="${mid}"]`);
 			const mRect = msg?.getBoundingClientRect();

@@ -42,8 +42,8 @@ export function WorkerPane({
 
 	if (!detail) {
 		return (
-			<div className="mb-pane" data-testid="task-drawer">
-				<div className="mb-empty-inline">正在加载任务详情…</div>
+			<div className="k-pane" data-testid="worker-pane">
+				<div className="k-empty-inline">正在加载任务详情…</div>
 			</div>
 		);
 	}
@@ -66,15 +66,15 @@ export function WorkerPane({
 	};
 
 	return (
-		<section className="mb-pane" data-testid="task-drawer" aria-label="任务详情">
-			<div className="mb-pane-head">
-				<div className="mb-pane-head-text">
-					<div className="mb-pane-title" title={detail.title}>
+		<section className="k-pane" data-testid="worker-pane" aria-label="任务详情">
+			<div className="k-pane-head">
+				<div className="k-pane-head-text">
+					<div className="k-pane-title" title={detail.title}>
 						{detail.title}
 					</div>
-					<div className="mb-pane-meta">
+					<div className="k-pane-meta">
 						<span
-							className={`mb-badge ${
+							className={`k-badge ${
 								isWaiting
 									? "is-warn"
 									: detail.status === "completed"
@@ -90,10 +90,10 @@ export function WorkerPane({
 					</div>
 				</div>
 				{activeRun && (
-					<div className="mb-pane-head-actions">
+					<div className="k-pane-head-actions">
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							title="停止该后台任务"
 							aria-label="停止该后台任务"
 							onClick={() => void onStopRun(detail.sessionId, activeRun.runId)}
@@ -104,14 +104,14 @@ export function WorkerPane({
 				)}
 			</div>
 
-			<div className="mb-pane-body">
+			<div className="k-pane-body">
 				{detail.pendingDecisions.length > 0 && (
-					<div className="mb-alert-strip is-warn">
-						<AppIcon icon={Alert02Icon} size={14} className="mb-shrink-0" />
+					<div className="k-alert-strip is-warn">
+						<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
 						<span style={{ flex: 1 }}>有 {detail.pendingDecisions.length} 项待你在主对话中确认</span>
 						<button
 							type="button"
-							className="mb-link-btn"
+							className="k-link-btn"
 							onClick={() =>
 								onJumpToDecision(detail.pendingDecisions[0].sessionId, detail.pendingDecisions[0].askId)
 							}
@@ -122,28 +122,28 @@ export function WorkerPane({
 				)}
 
 				{detail.artifacts.length > 0 && (
-					<section className="mb-pane-section">
-						<div className="mb-pane-section-title">产出文件（{detail.artifacts.length}）</div>
-						<div className="mb-pane-artifacts">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">产出文件（{detail.artifacts.length}）</div>
+						<div className="k-pane-artifacts">
 							{detail.artifacts.map((art) => (
-								<div key={art.id} className="mb-file-card">
-									<span className="mb-deliverable-icon" aria-hidden="true">
+								<div key={art.id} className="k-file-card">
+									<span className="k-deliverable-icon" aria-hidden="true">
 										<AppIcon icon={fileIconForName(art.label)} size={14.5} />
 									</span>
-									<div className="mb-file-card-meta">
-										<div className="mb-file-card-name" title={art.fullPath ?? art.path}>
+									<div className="k-file-card-meta">
+										<div className="k-file-card-name" title={art.fullPath ?? art.path}>
 											{art.label}
 										</div>
-										<div className="mb-file-card-sub">
+										<div className="k-file-card-sub">
 											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
 											{art.kind === "created" ? "新建" : "已修订"}
 											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
 										</div>
 									</div>
-									<div className="mb-file-card-actions">
+									<div className="k-file-card-actions">
 										<button
 											type="button"
-											className="mb-icon-btn"
+											className="k-icon-btn"
 											title="预览文件"
 											aria-label={`预览 ${art.label}`}
 											onClick={() => onPreviewArtifact(art)}
@@ -152,7 +152,7 @@ export function WorkerPane({
 										</button>
 										<button
 											type="button"
-											className="mb-icon-btn"
+											className="k-icon-btn"
 											title="在文件夹中定位"
 											aria-label={`定位 ${art.label}`}
 											onClick={() => onRevealArtifact(art)}
@@ -167,19 +167,19 @@ export function WorkerPane({
 				)}
 
 				{detail.latestResultText && (
-					<section className="mb-pane-section">
-						<div className="mb-pane-section-title">最新结论</div>
-						<div className="mb-drawer-result">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">最新结论</div>
+						<div className="k-drawer-result">
 							<SafeMarkdown text={detail.latestResultText} />
 						</div>
 					</section>
 				)}
 
 				{detail.tools.length > 0 && (
-					<section className="mb-pane-section">
+					<section className="k-pane-section">
 						<button
 							type="button"
-							className="mb-collapse-head"
+							className="k-collapse-head"
 							aria-expanded={showSteps}
 							onClick={() => setShowSteps((v) => !v)}
 						>
@@ -187,25 +187,25 @@ export function WorkerPane({
 							<span>处理过程（{detail.tools.length} 步）</span>
 						</button>
 						{showSteps && (
-							<div className="mb-pane-steps">
+							<div className="k-pane-steps">
 								<div>
-									<button type="button" className="mb-link-btn" onClick={() => setShowTech((v) => !v)}>
+									<button type="button" className="k-link-btn" onClick={() => setShowTech((v) => !v)}>
 										{showTech ? "隐藏技术参数" : "展开技术细节"}
 									</button>
 								</div>
 								{detail.tools.map((t) => (
-									<div key={`${t.runId}-${t.toolCallId}`} className="mb-step-row">
+									<div key={`${t.runId}-${t.toolCallId}`} className="k-step-row">
 										<AppIcon
 											icon={t.isError ? CancelCircleIcon : CheckmarkCircle02Icon}
 											size={13}
-											className={t.isError ? "mb-tone-danger mb-shrink-0" : "mb-tone-success mb-shrink-0"}
+											className={t.isError ? "k-tone-danger k-shrink-0" : "k-tone-success k-shrink-0"}
 										/>
-										<span className="mb-step-label">{resolveToolLabel(t.toolName, t.isError)}</span>
-										<span className="mb-step-path" title={t.targetPath ?? t.errorSummary ?? ""}>
+										<span className="k-step-label">{resolveToolLabel(t.toolName, t.isError)}</span>
+										<span className="k-step-path" title={t.targetPath ?? t.errorSummary ?? ""}>
 											{t.targetPath ?? t.errorSummary ?? ""}
 										</span>
 										{showTech && (
-											<span className="mb-step-tech">
+											<span className="k-step-tech">
 												{t.toolName}
 												{t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
 											</span>
@@ -218,13 +218,13 @@ export function WorkerPane({
 				)}
 
 				{detail.resolvedDecisions.length > 0 && (
-					<section className="mb-pane-section">
-						<div className="mb-pane-section-title">历史确认</div>
-						<div className="mb-pane-steps">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">历史确认</div>
+						<div className="k-pane-steps">
 							{detail.resolvedDecisions.map((d) => (
-								<div key={d.askId} className="mb-step-row">
+								<div key={d.askId} className="k-step-row">
 									<span
-										className={`mb-badge ${d.status === "approved" || d.status === "answered" ? "is-success" : "is-neutral"}`}
+										className={`k-badge ${d.status === "approved" || d.status === "answered" ? "is-success" : "is-neutral"}`}
 									>
 										{d.status === "approved"
 											? "已允许"
@@ -234,7 +234,7 @@ export function WorkerPane({
 													? "已回答"
 													: d.status}
 									</span>
-									<span className="mb-step-path" title={d.targetPath ?? d.summary}>
+									<span className="k-step-path" title={d.targetPath ?? d.summary}>
 										{d.targetPath ?? d.summary}
 									</span>
 								</div>
@@ -244,12 +244,12 @@ export function WorkerPane({
 				)}
 			</div>
 
-			<div className="mb-pane-footer">
-				<div className="mb-pane-section-title">{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}</div>
-				<div className="mb-drawer-input-row">
+			<div className="k-pane-footer">
+				<div className="k-pane-section-title">{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}</div>
+				<div className="k-drawer-input-row">
 					<textarea
 						rows={2}
-						className="mb-textarea"
+						className="k-textarea"
 						placeholder={canSteer ? "补充要求或修正方向…" : "例如：把重点行动项再精简为 3 条"}
 						value={followText}
 						disabled={sending}
@@ -263,7 +263,7 @@ export function WorkerPane({
 					/>
 					<button
 						type="button"
-						className="mb-send-btn"
+						className="k-send-btn"
 						aria-label={canSteer ? "补充说明" : "继续修改"}
 						disabled={sending || !followText.trim()}
 						onClick={() => void submitFollow()}

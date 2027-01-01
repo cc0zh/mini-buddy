@@ -24,28 +24,23 @@ export function TimelineRail({
 }: TimelineRailProps) {
 	if (records.length === 0 && toolCount === 0) return null;
 	return (
-		<div className="mb-timeline-rail" data-record-key={recordKey}>
-			<button
-				type="button"
-				className="mb-record-toggle"
-				aria-expanded={expanded}
-				onClick={() => onToggle(recordKey)}
-			>
+		<div className="k-timeline-rail" data-record-key={recordKey}>
+			<button type="button" className="k-record-toggle" aria-expanded={expanded} onClick={() => onToggle(recordKey)}>
 				<AppIcon icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
 				<span>查看记录{toolCount > 0 ? ` · ${toolCount} 步` : ""}</span>
 			</button>
 			{expanded && (
-				<div className="mb-timeline-body">
+				<div className="k-timeline-body">
 					{records.map((rec) =>
 						rec.kind === "message" ? (
-							<div key={rec.id} className="mb-timeline-entry" data-message-id={rec.id}>
-								<span className="mb-timeline-time">{formatShortTime(rec.createdAt)}</span>
-								<span className="mb-timeline-text">{rec.text}</span>
+							<div key={rec.id} className="k-timeline-entry" data-message-id={rec.id}>
+								<span className="k-timeline-time">{formatShortTime(rec.createdAt)}</span>
+								<span className="k-timeline-text">{rec.text}</span>
 							</div>
 						) : (
-							<div key={rec.id} className="mb-timeline-entry is-approval" data-record-id={rec.id}>
-								<span className="mb-timeline-time">{formatShortTime(rec.createdAt)}</span>
-								<span className="mb-timeline-text" title={rec.targetPath ?? undefined}>
+							<div key={rec.id} className="k-timeline-entry is-approval" data-record-id={rec.id}>
+								<span className="k-timeline-time">{formatShortTime(rec.createdAt)}</span>
+								<span className="k-timeline-text" title={rec.targetPath ?? undefined}>
 									{rec.status === "approved" && rec.outcome === "succeeded"
 										? `已写入 · ${formatActionTitle(rec.toolName)}`
 										: rec.status === "answered"
@@ -57,8 +52,8 @@ export function TimelineRail({
 							</div>
 						),
 					)}
-					<div className="mb-timeline-foot">
-						<button type="button" className="mb-link-btn" onClick={() => onOpenWorker(workerSessionId)}>
+					<div className="k-timeline-foot">
+						<button type="button" className="k-link-btn" onClick={() => onOpenWorker(workerSessionId)}>
 							查看完整执行详情{toolCount > 0 ? `（${toolCount} 步）` : ""}
 						</button>
 					</div>

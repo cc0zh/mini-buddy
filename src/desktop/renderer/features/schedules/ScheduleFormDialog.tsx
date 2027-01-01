@@ -148,10 +148,10 @@ export function ScheduleFormDialog({
 	};
 
 	return (
-		<div className="mb-modal-scrim">
+		<div className="k-modal-scrim">
 			<button
 				type="button"
-				className="mb-modal-backdrop"
+				className="k-modal-backdrop"
 				aria-label="关闭日程窗口"
 				tabIndex={-1}
 				disabled={saving}
@@ -160,43 +160,43 @@ export function ScheduleFormDialog({
 			<div
 				ref={modalRef}
 				tabIndex={-1}
-				className="mb-form-modal"
+				className="k-form-modal"
 				role="dialog"
 				aria-modal="true"
 				aria-label={editing ? "编辑日程" : "新建日程"}
 			>
-				<div className="mb-modal-head">
+				<div className="k-modal-head">
 					<h2>{editing ? "编辑日程" : "新建日程"}</h2>
-					<button type="button" className="mb-icon-btn" aria-label="关闭" onClick={onClose}>
+					<button type="button" className="k-icon-btn" aria-label="关闭" onClick={onClose}>
 						<AppIcon icon={Cancel01Icon} size={15} />
 					</button>
 				</div>
-				<div className="mb-modal-body">
-					<label className="mb-field">
+				<div className="k-modal-body">
+					<label className="k-field">
 						<span>名称</span>
 						<input
 							type="text"
-							className="mb-input"
+							className="k-input"
 							placeholder="例如：工作日下班前核对"
 							value={name}
 							onChange={(e) => setName(e.target.value)}
 						/>
 					</label>
-					<label className="mb-field">
+					<label className="k-field">
 						<span>内容或检查条件</span>
 						<textarea
 							rows={3}
-							className="mb-textarea"
+							className="k-textarea"
 							placeholder="到期提醒你做什么，或让 Mini Buddy 检查什么"
 							value={message}
 							onChange={(e) => setMessage(e.target.value)}
 						/>
 					</label>
-					<div className="mb-field-row">
-						<label className="mb-field">
+					<div className="k-field-row">
+						<label className="k-field">
 							<span>执行方式</span>
 							<select
-								className="mb-input"
+								className="k-input"
 								value={action}
 								onChange={(e) => setAction(e.target.value === "run" ? "run" : "notify")}
 							>
@@ -205,10 +205,10 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 						{!editing && conversations.length > 0 && (
-							<label className="mb-field">
+							<label className="k-field">
 								<span>归属对话</span>
 								<select
-									className="mb-input"
+									className="k-input"
 									value={ownerSessionId}
 									onChange={(e) => setOwnerSessionId(e.target.value)}
 								>
@@ -221,11 +221,11 @@ export function ScheduleFormDialog({
 							</label>
 						)}
 					</div>
-					<div className="mb-field-row">
-						<label className="mb-field">
+					<div className="k-field-row">
+						<label className="k-field">
 							<span>触发频率</span>
 							<select
-								className="mb-input"
+								className="k-input"
 								value={preset}
 								onChange={(e) => setPreset(e.target.value as ScheduleFormInput["preset"])}
 							>
@@ -237,24 +237,24 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 						{preset === "once_after" && (
-							<label className="mb-field">
+							<label className="k-field">
 								<span>多少分钟后</span>
 								<input
 									type="number"
 									min={1}
 									max={10080}
-									className="mb-input"
+									className="k-input"
 									value={afterMinutes}
 									onChange={(e) => setAfterMinutes(Number(e.target.value))}
 								/>
 							</label>
 						)}
 						{preset === "once_at" && (
-							<label className="mb-field">
+							<label className="k-field">
 								<span>本地时间</span>
 								<input
 									type="text"
-									className="mb-input"
+									className="k-input"
 									placeholder="2027-01-02 09:30"
 									value={at}
 									onChange={(e) => setAt(e.target.value)}
@@ -262,22 +262,22 @@ export function ScheduleFormDialog({
 							</label>
 						)}
 						{(preset === "daily" || preset === "weekdays" || preset === "weekly") && (
-							<label className="mb-field">
+							<label className="k-field">
 								<span>时间（HH:MM）</span>
 								<input
 									type="time"
-									className="mb-input"
+									className="k-input"
 									value={timeOfDay}
 									onChange={(e) => setTimeOfDay(e.target.value)}
 								/>
 							</label>
 						)}
 						{preset === "custom_cron" && (
-							<label className="mb-field">
+							<label className="k-field">
 								<span>Cron 表达式</span>
 								<input
 									type="text"
-									className="mb-input"
+									className="k-input"
 									placeholder="0 9 * * 1-5"
 									value={cron}
 									onChange={(e) => setCron(e.target.value)}
@@ -286,10 +286,10 @@ export function ScheduleFormDialog({
 						)}
 					</div>
 					{preset === "weekly" && (
-						<label className="mb-field">
+						<label className="k-field">
 							<span>星期几</span>
 							<select
-								className="mb-input"
+								className="k-input"
 								value={dayOfWeek}
 								onChange={(e) => setDayOfWeek(Number(e.target.value))}
 							>
@@ -303,18 +303,13 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 					)}
-					{formError && <div className="mb-alert-strip is-danger">{formError}</div>}
+					{formError && <div className="k-alert-strip is-danger">{formError}</div>}
 				</div>
-				<div className="mb-modal-foot">
-					<button type="button" className="mb-btn" disabled={saving} onClick={onClose}>
+				<div className="k-modal-foot">
+					<button type="button" className="k-btn" disabled={saving} onClick={onClose}>
 						取消
 					</button>
-					<button
-						type="button"
-						className="mb-btn is-primary"
-						disabled={saving}
-						onClick={() => void handleSubmit()}
-					>
+					<button type="button" className="k-btn is-primary" disabled={saving} onClick={() => void handleSubmit()}>
 						{saving ? "保存中…" : editing ? "保存修改" : "创建日程"}
 					</button>
 				</div>

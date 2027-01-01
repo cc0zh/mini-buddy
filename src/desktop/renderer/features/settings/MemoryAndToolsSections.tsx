@@ -33,12 +33,12 @@ export function MemorySection({
 	const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
 	return (
-		<div className="mb-settings-sections">
-			<section className="mb-card-section">
-				<div className="mb-setting-row">
+		<div className="k-settings-sections">
+			<section className="k-card-section">
+				<div className="k-setting-row">
 					<div>
-						<div className="mb-setting-label">启用个人记忆</div>
-						<div className="mb-setting-desc">允许 Mini Buddy 记住你的长期偏好与背景，以便跨对话沿用。</div>
+						<div className="k-setting-label">启用个人记忆</div>
+						<div className="k-setting-desc">允许 Mini Buddy 记住你的长期偏好与背景，以便跨对话沿用。</div>
 					</div>
 					<Switch
 						checked={Boolean(memoryView?.enabled ?? config.memoryEnabled ?? true)}
@@ -56,9 +56,9 @@ export function MemorySection({
 				</div>
 			</section>
 
-			<section className="mb-card-section">
-				<div className="mb-filter-search" style={{ width: "100%" }}>
-					<AppIcon icon={Search01Icon} size={13.5} className="mb-tone-muted" />
+			<section className="k-card-section">
+				<div className="k-filter-search" style={{ width: "100%" }}>
+					<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
 					<input
 						type="text"
 						placeholder="搜索已记住的偏好或背景…"
@@ -72,7 +72,7 @@ export function MemorySection({
 					{memQuery && (
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							aria-label="清空搜索"
 							onClick={() => {
 								onMemQueryChange("");
@@ -85,23 +85,23 @@ export function MemorySection({
 				</div>
 
 				{!memoryView || memoryView.items.length === 0 ? (
-					<div className="mb-hint">
+					<div className="k-hint">
 						{memQuery ? "没有匹配的记忆条目。" : "暂时还没有记住的个人偏好。你可以在对话里直接告诉我你的习惯。"}
 					</div>
 				) : (
-					<div className="mb-memory-list">
+					<div className="k-memory-list">
 						{memoryView.items.map((m) => (
-							<div key={m.key} className="mb-memory-card" data-testid={`memory-card-${m.key}`}>
-								<div className="mb-memory-head">
+							<div key={m.key} className="k-memory-card" data-testid={`memory-card-${m.key}`}>
+								<div className="k-memory-head">
 									<strong>{m.title}</strong>
-									<span className="mb-badge is-neutral">{m.kind === "preference" ? "偏好" : "事实"}</span>
-									{m.pinned && <span className="mb-badge is-ok">置顶</span>}
+									<span className="k-badge is-neutral">{m.kind === "preference" ? "偏好" : "事实"}</span>
+									{m.pinned && <span className="k-badge is-ok">置顶</span>}
 									<div style={{ flex: 1 }} />
 									{confirmDeleteKey === m.key ? (
 										<div style={{ display: "flex", gap: 6 }}>
 											<button
 												type="button"
-												className="mb-btn is-sm is-danger"
+												className="k-btn is-sm is-danger"
 												onClick={() => {
 													void window.miniBuddy.deleteMemory(m.key).then(() => {
 														setConfirmDeleteKey(null);
@@ -113,7 +113,7 @@ export function MemorySection({
 											</button>
 											<button
 												type="button"
-												className="mb-btn is-sm"
+												className="k-btn is-sm"
 												onClick={() => setConfirmDeleteKey(null)}
 											>
 												取消
@@ -122,7 +122,7 @@ export function MemorySection({
 									) : (
 										<button
 											type="button"
-											className="mb-icon-btn"
+											className="k-icon-btn"
 											aria-label={`删除记忆 ${m.title}`}
 											onClick={() => setConfirmDeleteKey(m.key)}
 										>
@@ -130,8 +130,8 @@ export function MemorySection({
 										</button>
 									)}
 								</div>
-								<p className="mb-memory-content">{m.content}</p>
-								<details className="mb-memory-tech">
+								<p className="k-memory-content">{m.content}</p>
+								<details className="k-memory-tech">
 									<summary>技术标识</summary>
 									<code>
 										{m.key} · v{m.version}
@@ -160,46 +160,46 @@ export function ToolsSection({
 	onExecuteHostAction: (opts: ExecuteHostActionOpts) => Promise<void>;
 }) {
 	return (
-		<div className="mb-settings-sections">
-			<section className="mb-card-section">
-				<div className="mb-card-section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-					<AppIcon icon={BookOpen01Icon} size={14} className="mb-tone-muted" />
+		<div className="k-settings-sections">
+			<section className="k-card-section">
+				<div className="k-card-section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+					<AppIcon icon={BookOpen01Icon} size={14} className="k-tone-muted" />
 					<span>内置参考技能</span>
 				</div>
 				{!caps || caps.skills.length === 0 ? (
-					<div className="mb-hint">暂无可用内置技能。</div>
+					<div className="k-hint">暂无可用内置技能。</div>
 				) : (
-					<div className="mb-tool-rows">
+					<div className="k-tool-rows">
 						{caps.skills.map((s) => (
-							<div key={s.name} className="mb-tool-row" data-testid={`skill-item-${s.name}`}>
+							<div key={s.name} className="k-tool-row" data-testid={`skill-item-${s.name}`}>
 								<div>
-									<div className="mb-setting-label">{SKILL_LABEL[s.name] ?? s.name}</div>
-									<div className="mb-setting-desc">{s.description}</div>
+									<div className="k-setting-label">{SKILL_LABEL[s.name] ?? s.name}</div>
+									<div className="k-setting-desc">{s.description}</div>
 								</div>
-								<span className="mb-badge is-neutral">只读可用</span>
+								<span className="k-badge is-neutral">只读可用</span>
 							</div>
 						))}
 					</div>
 				)}
 			</section>
 
-			<section className="mb-card-section">
-				<div className="mb-card-section-title">扩展服务（MCP）</div>
+			<section className="k-card-section">
+				<div className="k-card-section-title">扩展服务（MCP）</div>
 				{!caps || caps.mcpServers.length === 0 ? (
-					<div className="mb-hint">当前未注册扩展服务。</div>
+					<div className="k-hint">当前未注册扩展服务。</div>
 				) : (
-					<div className="mb-tool-rows">
+					<div className="k-tool-rows">
 						{caps.mcpServers.map((srv) => (
-							<div key={srv.id} className="mb-mcp-card" data-testid={`mcp-server-${srv.id}`}>
-								<div className="mb-setting-row">
+							<div key={srv.id} className="k-mcp-card" data-testid={`mcp-server-${srv.id}`}>
+								<div className="k-setting-row">
 									<div>
 										<div
-											className="mb-setting-label"
+											className="k-setting-label"
 											style={{ display: "flex", alignItems: "center", gap: 6 }}
 										>
 											<span>{srv.label}</span>
 											<span
-												className={`mb-badge ${
+												className={`k-badge ${
 													srv.status === "connected"
 														? "is-ok"
 														: srv.status === "error"
@@ -210,13 +210,13 @@ export function ToolsSection({
 												{MCP_STATUS_LABEL[srv.status]}
 											</span>
 										</div>
-										<div className="mb-setting-desc">{srv.description}</div>
+										<div className="k-setting-desc">{srv.description}</div>
 									</div>
 									<div style={{ display: "flex", alignItems: "center", gap: 8 }}>
 										{srv.enabled && (
 											<button
 												type="button"
-												className="mb-icon-btn"
+												className="k-icon-btn"
 												title="重新连接"
 												aria-label={`重启 ${srv.label}`}
 												onClick={() => {
@@ -246,7 +246,7 @@ export function ToolsSection({
 										/>
 									</div>
 								</div>
-								{srv.error && <div className="mb-hint mb-tone-danger">{srv.error}</div>}
+								{srv.error && <div className="k-hint k-tone-danger">{srv.error}</div>}
 							</div>
 						))}
 					</div>
