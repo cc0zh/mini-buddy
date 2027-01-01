@@ -1263,11 +1263,15 @@ button:disabled {
 	gap: 8px;
 	padding: 0 12px 12px;
 }
+.mb-worker-artifacts > .mb-file-card {
+	flex: 1 1 260px;
+	max-width: 440px;
+}
 
 .mb-file-card {
 	display: flex;
-	flex: 1 1 260px;
-	max-width: 440px;
+	flex: 0 0 auto;
+	width: 100%;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 11px;

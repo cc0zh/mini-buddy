@@ -160,6 +160,39 @@ function extractWorkerArtifacts(
 	return [...byPath.values()];
 }
 
+function normalizeFsKey(p: string): string {
+	const norm = path.normalize(p).replace(/\\/g, "/");
+	return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function isAbsPathLike(p: string): boolean {
+	return path.isAbsolute(p) || /^[a-zA-Z]:[\\/]/.test(p);
+}
+
+/**
+ * Resolve an exact canonical target key strictly from structured path + authorized root.
+ * Returns `undefined` when identity is ambiguous (e.g., relative path with multiple roots and no root hint).
+ * NEVER falls back to basename or trailing path suffix.
+ */
+function canonicalizeExactTarget(
+	rawPath: string | undefined,
+	rootPath: string | undefined,
+	allowedRoots?: readonly string[],
+): string | undefined {
+	const trimmed = rawPath?.trim();
+	if (!trimmed) return undefined;
+	if (isAbsPathLike(trimmed)) {
+		return normalizeFsKey(path.resolve(trimmed));
+	}
+	if (rootPath?.trim()) {
+		return normalizeFsKey(path.resolve(rootPath, trimmed));
+	}
+	if (allowedRoots && allowedRoots.length === 1) {
+		return normalizeFsKey(path.resolve(allowedRoots[0], trimmed));
+	}
+	return undefined;
+}
+
 function computeWorkerBadgeStatus(
 	runs: readonly RunRecord[],
 	pending: readonly PendingRequestRecord[],
@@ -167,6 +200,7 @@ function computeWorkerBadgeStatus(
 	artifacts?: readonly ArtifactRef[],
 	runtime?: Runtime,
 	workerSessionId?: string,
+	allowedRoots?: readonly string[],
 ): WorkerBadgeStatus {
 	if (pending.some((p) => p.kind === "approval" && p.status === "pending")) return "awaiting_approval";
 	if (pending.some((p) => p.kind === "question" && p.status === "pending")) return "awaiting_input";
@@ -180,13 +214,14 @@ function computeWorkerBadgeStatus(
 	if (latest.status === "cancelled") return "cancelled";
 	if (latest.status === "interrupted") return "interrupted";
 	// Never show green "completed" when latest run's approval was denied or failed
-	// and no subsequent write succeeded on the same target.
+	// and no subsequent write succeeded on the EXACT same target identity.
 	if (latest.status === "completed" && allReqs) {
 		const latestReqs = allReqs.filter((r) => r.runId === latest.id && r.kind === "approval");
-		const artTimesByFile = new Map<string, number>();
+		const artTimesByExactKey = new Map<string, number>();
 		for (const art of artifacts ?? []) {
-			const key = (art.fullPath ?? art.path).toLowerCase();
-			artTimesByFile.set(key, Math.max(artTimesByFile.get(key) ?? 0, art.updatedAt ?? 0));
+			const exactKey = canonicalizeExactTarget(art.fullPath ?? art.path, art.rootPath, allowedRoots);
+			if (!exactKey) continue;
+			artTimesByExactKey.set(exactKey, Math.max(artTimesByExactKey.get(exactKey) ?? 0, art.updatedAt ?? 0));
 		}
 		const hasUnresolvedFail = latestReqs.some((req) => {
 			if (req.status !== "approved" || !runtime || !workerSessionId) return false;
@@ -194,25 +229,21 @@ function computeWorkerBadgeStatus(
 			const linked =
 				execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
 			if (!linked || linked.status === "completed") return Boolean(linked?.isError);
-			const reqTarget = (extractTargetPath(req) ?? "").toLowerCase();
-			const laterSuccess = reqTarget
-				? (artTimesByFile.get(reqTarget) ?? 0) > (req.resolvedAt ?? req.createdAt)
-				: false;
+			const reqKey = canonicalizeExactTarget(extractTargetPath(req), undefined, allowedRoots);
+			if (!reqKey) return true;
+			const laterSuccess = (artTimesByExactKey.get(reqKey) ?? 0) > (req.resolvedAt ?? req.createdAt);
 			return !laterSuccess;
 		});
 		if (hasUnresolvedFail) return "failed";
 		const hasUnresolvedDenial = latestReqs.some((req) => {
 			if (req.status !== "denied" && req.status !== "revoked") return false;
 			const reqTime = req.resolvedAt ?? req.createdAt;
-			const rawTarget = (extractTargetPath(req) ?? "").toLowerCase();
-			const baseTarget = rawTarget ? path.basename(rawTarget) : "";
-			const laterArtifact = (artifacts ?? []).some((art) => {
-				if ((art.updatedAt ?? 0) <= reqTime) return false;
-				if (!rawTarget) return true;
-				const full = (art.fullPath ?? "").toLowerCase();
-				const rel = art.path.toLowerCase();
-				return full === rawTarget || rel === rawTarget || path.basename(rel) === baseTarget;
-			});
+			const reqKey = canonicalizeExactTarget(extractTargetPath(req), undefined, allowedRoots);
+			// Insufficient target identity MUST NOT optimistically clear a real denial!
+			if (!reqKey) return true;
+			const laterArtifactTime = artTimesByExactKey.get(reqKey);
+			if (laterArtifactTime === undefined) return true;
+			const laterArtifact = laterArtifactTime > reqTime;
 			return !laterArtifact;
 		});
 		if (hasUnresolvedDenial) return "denied";
@@ -380,7 +411,8 @@ export function buildDesktopSnapshot(opts: {
 	chatLimit?: number;
 }): DesktopSnapshot {
 	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit } = opts;
-	const displayRootByPath = disambiguateRootLabels([...config.writeDirs, ...config.readDirs]);
+	const allRoots = [...config.writeDirs, ...config.readDirs];
+	const displayRootByPath = disambiguateRootLabels(allRoots);
 	const conversations = listSecretaryConversations(runtime);
 	const secRuns = runtime.listRuns(secretarySessionId);
 	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
@@ -415,7 +447,7 @@ export function buildDesktopSnapshot(opts: {
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
 		const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
-		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id);
+		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allRoots);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const summaryText = latest?.resultText
 			? redact(runtime, latest.resultText, MAX_WORKER_SUMMARY_CHARS)
@@ -662,7 +694,7 @@ export function buildWorkerDetail(
 	const tools = runtime.getToolExecutions(w.id);
 	const displayRootByPath = allowedRoots && allowedRoots.length > 0 ? disambiguateRootLabels(allowedRoots) : undefined;
 	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
-	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id);
+	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allowedRoots);
 	const latestRun = runs[runs.length - 1];
 	const activeRun = [...runs]
 		.reverse()

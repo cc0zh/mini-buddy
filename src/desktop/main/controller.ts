@@ -486,26 +486,27 @@ export class DesktopController {
 		const sigParts: string[] = [];
 
 		for (const sess of sessions) {
+			const ownerConversationId = sess.parentSessionId ?? sess.id;
 			const runs = runtime.listRuns(sess.id);
 			for (const r of runs) {
 				if (r.status === "running" || r.status === "ready") {
 					runningCount++;
-					affectedIds.add(sess.id);
+					affectedIds.add(ownerConversationId);
 					sigParts.push(`r:${sess.id}:${r.id}:${r.status}`);
 				} else if (r.status === "queued") {
 					queuedCount++;
-					affectedIds.add(sess.id);
+					affectedIds.add(ownerConversationId);
 					sigParts.push(`q:${sess.id}:${r.id}`);
 				} else if (r.status === "interrupted") {
 					interruptedCount++;
-					affectedIds.add(sess.id);
+					affectedIds.add(ownerConversationId);
 					sigParts.push(`i:${sess.id}:${r.id}`);
 				}
 			}
 			const pending = runtime.getPendingRequests(sess.id, false);
 			for (const p of pending) {
 				pendingCount++;
-				affectedIds.add(sess.id);
+				affectedIds.add(ownerConversationId);
 				sigParts.push(`p:${sess.id}:${p.id}:${p.kind}`);
 			}
 		}
@@ -545,8 +546,8 @@ export class DesktopController {
 			needsRestartConfirm: true,
 			impact,
 			error: stale
-				? `待确认期间工作状态已变化（现有 ${impact.affectedSessions} 个会话受影响：${summary}），请重新确认后再重启运行时。`
-				: `此操作需重启共享运行时，可能影响 ${impact.affectedSessions} 个会话（${summary}），请确认后再继续。`,
+				? `待确认期间工作状态已变化（涉及 ${impact.affectedSessions} 个对话：${summary}），请重新确认后再重启运行时。`
+				: `此操作需重启共享运行时，将影响 ${impact.affectedSessions} 个对话中的工作（${summary}），请确认后再继续。`,
 		};
 	}
 
@@ -635,7 +636,7 @@ export class DesktopController {
 				workers: [],
 			};
 		}
-		return buildDesktopSnapshot({
+		const snap = buildDesktopSnapshot({
 			runtime: this.host.runtime,
 			secretarySessionId: this.activeSessionId,
 			config: configView,
@@ -643,6 +644,10 @@ export class DesktopController {
 			streaming: this.streamingState,
 			chatLimit: this.chatLimitBySession.get(this.activeSessionId),
 		});
+		return {
+			...snap,
+			restartImpact: this.getHostRestartImpact(),
+		};
 	}
 
 	loadOlderChat(): ActionResult {

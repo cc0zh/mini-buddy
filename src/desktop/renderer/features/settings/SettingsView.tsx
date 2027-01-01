@@ -50,7 +50,7 @@ interface SettingsViewProps {
 	config: DesktopConfigView;
 	initialPage?: SettingsPageId;
 	uiScale: UiScaleId;
-	activeWorkCount?: number;
+	restartImpact?: HostRestartImpact;
 	onUiScaleChange: (scale: UiScaleId) => void;
 	onSaveConfig: (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) => Promise<ActionResult>;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
@@ -194,7 +194,7 @@ export function SettingsView({
 	config,
 	initialPage = "appearance",
 	uiScale,
-	activeWorkCount = 0,
+	restartImpact,
 	onUiScaleChange,
 	onSaveConfig,
 	onSetTheme,
@@ -404,6 +404,17 @@ export function SettingsView({
 		});
 	};
 
+	const impactParts = restartImpact
+		? [
+				restartImpact.runningCount > 0 ? `运行中 ${restartImpact.runningCount}` : "",
+				restartImpact.queuedCount > 0 ? `排队 ${restartImpact.queuedCount}` : "",
+				restartImpact.pendingCount > 0 ? `待确认 ${restartImpact.pendingCount}` : "",
+				restartImpact.interruptedCount > 0 ? `已中断 ${restartImpact.interruptedCount}` : "",
+			]
+				.filter(Boolean)
+				.join("、")
+		: "";
+
 	const meta = PAGE_META[page];
 
 	return (
@@ -462,16 +473,16 @@ export function SettingsView({
 							<span>{feedback.text}</span>
 						</div>
 					)}
-					{activeWorkCount > 0 &&
+					{!pendingRestart &&
+						(restartImpact?.totalAffected ?? 0) > 0 &&
 						(page === "model" ||
 							page === "folders" ||
+							page === "web" ||
 							page === "execution" ||
 							page === "tools" ||
 							page === "memory") && (
 							<output className="mb-alert-strip is-warn">
-								<span>
-									当前有 {activeWorkCount} 项进行中或待确认工作，修改需重启运行时的设置前会先请你确认。
-								</span>
+								<span>当前有未完成工作（{impactParts}），修改需重启共享运行时的设置前会先请你确认。</span>
 							</output>
 						)}
 					{pendingRestart && (

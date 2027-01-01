@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-34ff8e0-v4";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-7eb088e-v5";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -473,6 +473,9 @@ async function run() {
 		await win2.waitForSelector('[data-testid="task-drawer"]');
 		const drawerText = await win2.getByTestId("task-drawer").innerText();
 		assert.ok(drawerText.includes(dirATag) && drawerText.includes(dirBTag), `TaskDrawer must display disambiguated parent/root labels: ${drawerText}`);
+		const drawerCardH = await win2.getByTestId("task-drawer").locator(".mb-file-card").first().evaluate((el) => el.getBoundingClientRect().height);
+		assert.ok(drawerCardH > 36 && drawerCardH < 100, `TaskDrawer file card must stay compact (<100px), got ${drawerCardH}px`);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-task-drawer-compact-card.png") });
 		await win2.getByTestId("task-drawer").locator(".mb-file-card", { hasText: dirBTag }).getByRole("button", { name: /预览/ }).click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
 		const modalSub = await win2.locator('[data-testid="artifact-preview-modal"] .mb-preview-sub').innerText();
@@ -678,7 +681,19 @@ async function run() {
 		await win2.getByTestId("settings-nav-memory").click();
 		await win2.getByRole("switch", { name: "启用个人记忆" }).click();
 		await win2.waitForSelector('[data-testid="restart-confirm-dialog"]', { timeout: 5_000 });
-		await win2.screenshot({ path: path.join(SHOT_DIR, "04-cross-session-restart-confirm-light.png") });
+		const warningBannerCount = await win2.locator("output.mb-alert-strip").count();
+		assert.equal(warningBannerCount, 0, "Duplicate top warning banner MUST hide while restart-confirm-dialog is open");
+		const liveImpact = await win2.evaluate(() => window.miniBuddy.getHostRestartImpact());
+		const dialogText = await win2.getByTestId("restart-confirm-dialog").innerText();
+		assert.ok(
+			dialogText.includes(`涉及 ${liveImpact.affectedSessions} 个对话`) || dialogText.includes(`影响 ${liveImpact.affectedSessions} 个对话`),
+			`Confirm dialog must report exact affected conversation count ${liveImpact.affectedSessions}, got: ${dialogText}`,
+		);
+		assert.ok(
+			dialogText.includes(`待确认 ${liveImpact.pendingCount}`),
+			`Confirm dialog must report exact live pendingCount ${liveImpact.pendingCount}, got: ${dialogText}`,
+		);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "01-restart-confirm-single-banner.png") });
 		await win2.getByTestId("restart-confirm-dialog").getByRole("button", { name: "取消" }).click();
 		await win2.waitForFunction(() => !document.querySelector('[data-testid="restart-confirm-dialog"]'));
 		const snapAfterCancel = await win2.evaluate(() => window.miniBuddy.getSnapshot());

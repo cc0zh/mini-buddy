@@ -489,8 +489,6 @@ export function App() {
 	const hasRunningTask =
 		snapshot.secretary.status === "running" ||
 		snapshot.workers.some((w) => w.status === "running" || w.status === "queued");
-	const activeWorkCount = snapshot.conversations.filter((c) => c.status !== "idle").length + totalPendingCount;
-
 	return (
 		<div className="mb-app-shell">
 			<NavRail
@@ -654,7 +652,7 @@ export function App() {
 							config={snapshot.config}
 							initialPage={settingsPage}
 							uiScale={uiScale}
-							activeWorkCount={activeWorkCount}
+							restartImpact={snapshot.restartImpact}
 							onUiScaleChange={setUiScale}
 							onSaveConfig={handleSaveConfig}
 							onSetTheme={handleSetTheme}

@@ -18,7 +18,7 @@ import {
 	Square,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
 	ArtifactRef,
 	ChatItem,
@@ -170,6 +170,12 @@ export function ChatView({
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
 	const [pendingOffscreen, setPendingOffscreen] = useState(false);
 	const [loadingOlder, setLoadingOlder] = useState(false);
+	const olderAnchorRef = useRef<{
+		sessionId: string;
+		selector: string;
+		topOffset: number;
+		prevLength: number;
+	} | null>(null);
 
 	const pendingDecisions = useMemo(
 		() => snapshot.chat.filter((i): i is Extract<ChatItem, { kind: "decision" }> => i.kind === "decision"),
@@ -204,6 +210,29 @@ export function ChatView({
 			setPendingOffscreen(false);
 		}
 	}, [firstPending, scrollRef, stickToBottomRef]);
+
+	useLayoutEffect(() => {
+		const anchor = olderAnchorRef.current;
+		if (!anchor) return;
+		if (anchor.sessionId !== snapshot.activeSessionId) {
+			// User switched conversation while older history was loading; NEVER hijack scroll!
+			olderAnchorRef.current = null;
+			return;
+		}
+		if (snapshot.chat.length <= anchor.prevLength) return;
+		const sc = scrollRef.current;
+		if (!sc) {
+			olderAnchorRef.current = null;
+			return;
+		}
+		const target = sc.querySelector<HTMLElement>(anchor.selector);
+		if (target) {
+			const curOffset = target.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+			sc.scrollTop += curOffset - anchor.topOffset;
+		}
+		olderAnchorRef.current = null;
+		checkScrollHints();
+	}, [snapshot.chat, snapshot.activeSessionId, scrollRef, checkScrollHints]);
 
 	const jumpToDecision = (targetSessionId: string, askId: string) => {
 		window.requestAnimationFrame(() => {
@@ -519,14 +548,39 @@ export function ChatView({
 									disabled={loadingOlder}
 									onClick={() => {
 										const sc = scrollRef.current;
-										const prevH = sc?.scrollHeight ?? 0;
-										const prevTop = sc?.scrollTop ?? 0;
+										if (sc) {
+											const scRect = sc.getBoundingClientRect();
+											const candidates = sc.querySelectorAll<HTMLElement>(
+												"[data-message-id], [data-ask-id], [data-worker-card-id]",
+											);
+											for (const el of candidates) {
+												const r = el.getBoundingClientRect();
+												if (r.bottom > scRect.top + 4) {
+													const mid = el.getAttribute("data-message-id");
+													const aid = el.getAttribute("data-ask-id");
+													const wid = el.getAttribute("data-worker-card-id");
+													const selector = mid
+														? `[data-message-id="${mid}"]`
+														: aid
+															? `[data-ask-id="${aid}"]`
+															: wid
+																? `[data-worker-card-id="${wid}"]`
+																: "";
+													if (selector) {
+														olderAnchorRef.current = {
+															sessionId: snapshot.activeSessionId,
+															selector,
+															topOffset: r.top - scRect.top,
+															prevLength: snapshot.chat.length,
+														};
+														break;
+													}
+												}
+											}
+										}
 										setLoadingOlder(true);
 										void onLoadOlderChat().finally(() => {
 											setLoadingOlder(false);
-											window.requestAnimationFrame(() => {
-												if (sc) sc.scrollTop = prevTop + (sc.scrollHeight - prevH);
-											});
 										});
 									}}
 								>

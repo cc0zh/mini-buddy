@@ -438,6 +438,7 @@ export interface DesktopSnapshot {
 		errorSummary?: string;
 	};
 	pendingDecisionCount: number;
+	restartImpact?: HostRestartImpact;
 	chat: ChatItem[];
 	hasOlderChat?: boolean;
 	olderChatCount?: number;
