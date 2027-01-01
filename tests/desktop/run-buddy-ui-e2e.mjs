@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-023820f-v3";
+const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-34ff8e0-v4";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -154,21 +154,60 @@ async function startMockGateway(dirA, dirB) {
 					return;
 				}
 				if (lastStr.includes("CHILD_SESSION_UPDATE")) {
-					if (lastStr.includes("completed") || lastStr.includes("两份同名简报")) {
-						writeSse(
-							res,
-							textResp(
-								"两份同名简报都已确认落盘，内容已分开保存：\n\n- **项目 A**（`alpha/notes/notes.md`）：保留目录 A 独立结论与下周一确认事项。\n- **项目 B**（`beta/notes/notes.md`）：保留目录 B 独立结论，负责人陈默。\n\n可以直接点击上方文件卡片预览或继续修改。",
-							),
-						);
+					const rawText = Array.isArray(last?.content) ? last.content.map((c) => c.text ?? "").join("\n") : String(last?.content ?? "");
+					const lines = rawText.split("\n");
+					let parsedPayload = null;
+					try {
+						parsedPayload = JSON.parse(lines[lines.length - 1]);
+					} catch {}
+					const eventType = parsedPayload?.eventType;
+					const childTitle = String(parsedPayload?.childTitle ?? "");
+					const artifacts = Array.isArray(parsedPayload?.deliveredArtifacts) ? parsedPayload.deliveredArtifacts : [];
+					const receipts = Array.isArray(parsedPayload?.toolReceipts) ? parsedPayload.toolReceipts : [];
+					const outcomes = Array.isArray(parsedPayload?.approvalOutcomes) ? parsedPayload.approvalOutcomes : [];
+					const succeededWrites =
+						artifacts.length > 0
+							? artifacts.filter((a) => a?.kind === "created").length
+							: Math.max(
+									outcomes.filter(
+										(o) =>
+											o?.toolName === "file_write" &&
+											o?.status === "approved" &&
+											o?.outcomeStatus === "succeeded",
+									).length,
+									receipts.filter((r) => r?.toolName === "file_write" && r?.status === "completed").length,
+								);
+					const deniedOutcome = outcomes.find((o) => o?.status === "denied");
+					const failedOutcome = outcomes.find((o) => o?.outcomeStatus === "failed" || o?.resultCode === "VERSION_CONFLICT" || o?.resultCode === "APPROVAL_RESOURCE_CHANGED");
+
+					if (eventType === "run.waiting_approval") {
+						const msg = "后台已提交文件写入请求，请核对上方审批卡片后决定是否允许。";
+						writeSse(res, textResp(msg));
 						return;
 					}
-					if (lastStr.includes("waiting_approval")) {
-						writeSse(res, textResp("后台已准备好草稿，请核对上方审批卡片后决定是否写入。"));
+					if (eventType === "run.completed") {
+						if (deniedOutcome) {
+							writeSse(res, textResp("已按你的决定拒绝写入，磁盘未创建该文件。"));
+							return;
+						}
+						if (failedOutcome) {
+							writeSse(res, textResp("检测到文件已被外部修改或校验未通过，未覆盖原文件。"));
+							return;
+						}
+						if (childTitle === "双目录会议简报整理" && succeededWrites >= 2) {
+							writeSse(
+								res,
+								textResp(
+									"两份同名简报都已确认落盘，内容已分开保存：\n\n- **项目 A**（`alpha/notes/notes.md`）：保留目录 A 独立结论与下周一确认事项。\n- **项目 B**（`beta/notes/notes.md`）：保留目录 B 独立结论，负责人陈默。\n\n可以直接点击上方任务卡中的文件卡片预览或继续修改。",
+								),
+							);
+							return;
+						}
+						writeSse(res, textResp(`任务「${childTitle || "后台任务"}」已结束。`));
 						return;
 					}
 				}
-				writeSse(res, textResp("收到，我继续跟进。"));
+				writeSse(res, textResp("收到，正在跟进状态。"));
 				return;
 			}
 
@@ -384,9 +423,30 @@ async function run() {
 
 		// Wait for second approval card (dirB/notes.md) — capture active chat shot showing approval card + stream!
 		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
-		await win2.waitForTimeout(250);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-approval-light.png") });
-		console.log("SHOT 02-chat-approval-light.png saved");
+		await win2.waitForFunction(
+			() =>
+				document.querySelectorAll('[data-testid^="settled-decision-"]').length === 1 &&
+				document.querySelectorAll('[data-testid^="approval-card-"]').length === 1 &&
+				document.body.innerText.includes("请核对上方审批卡片"),
+			null,
+			{ timeout: 10_000 },
+		);
+		// Assert B's approval card actually targets dirB (beta/notes/notes.md), not stale A!
+		const bCardTarget = await win2.locator('[data-testid^="approval-card-"] .mb-approval-target').innerText();
+		assert.ok(bCardTarget.includes(path.basename(parentB)), `Pending approval must target beta/notes, got: ${bCardTarget}`);
+		// Verify B is NOT written yet and UI does NOT prematurely claim both briefs are saved!
+		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must exist once A is approved");
+		assert.equal(fs.existsSync(gw.briefB), false, "dirB/notes.md MUST NOT exist while B approval is pending");
+		const pendingBodyText = await win2.locator("body").innerText();
+		assert.equal(
+			pendingBodyText.includes("两份同名简报都已确认落盘"),
+			false,
+			"MUST NOT claim both briefs saved while B is still pending approval!",
+		);
+		assert.ok(pendingBodyText.includes("1 项待处理"), "Status capsule must show 1 项待处理 while B is pending");
+		await win2.waitForTimeout(200);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-approval-pending-light.png") });
+		console.log("SHOT 01-chat-approval-pending-light.png saved (A=exists, B=absent, 0 premature completion)");
 
 		await win2.getByRole("button", { name: "允许本次" }).click();
 		await win2.waitForFunction(
@@ -394,19 +454,33 @@ async function run() {
 			null,
 			{ timeout: 10_000 },
 		);
-		// Scroll slightly so user prompt + assistant conclusion + clickable deliverable cards are clearly verifiable together
-		await win2.evaluate(() => {
-			const el = document.querySelector(".mb-chat-scroll");
-			if (el) el.scrollTop = 0;
-		});
+		await win2.waitForFunction(
+			() => document.querySelector('[data-testid="status-capsule"]')?.textContent?.includes("在线"),
+			null,
+			{ timeout: 5_000 },
+		);
 		await win2.waitForTimeout(250);
-		// Verify normal user bubble + assistant answer + clickable deliverable cards exist in DOM
+		// Keep natural bottom reading position so the full final conclusion & top Online status are visible (zero scrollTop=0 clip!)
 		assert.ok((await win2.locator(".mb-row.is-user").count()) >= 1, "Chat must display user bubble");
 		assert.ok((await win2.locator(".mb-file-card-main").count()) === 2, "Chat must display 2 deliverable cards");
-		// Capture clean completed chat view showing user bubble, assistant reply & clickable deliverable file cards!
-		await win2.screenshot({ path: path.join(SHOT_DIR, "01-chat-content-light.png") });
-		console.log("SHOT 01-chat-content-light.png saved");
+		assert.equal(await win2.locator('[data-testid^="approval-card-"]').count(), 0, "No pending approval card may remain after both approved");
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-completed-light.png") });
+		console.log("SHOT 02-chat-completed-light.png saved");
 		// Verify direct preview + continue-edit directly from chat deliverable card
+		const dirATag = `${path.basename(parentA)}/notes`;
+		const dirBTag = `${path.basename(parentB)}/notes`;
+		await win2.locator(".mb-worker-card-head").first().click();
+		await win2.waitForSelector('[data-testid="task-drawer"]');
+		const drawerText = await win2.getByTestId("task-drawer").innerText();
+		assert.ok(drawerText.includes(dirATag) && drawerText.includes(dirBTag), `TaskDrawer must display disambiguated parent/root labels: ${drawerText}`);
+		await win2.getByTestId("task-drawer").locator(".mb-file-card", { hasText: dirBTag }).getByRole("button", { name: /预览/ }).click();
+		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		const modalSub = await win2.locator('[data-testid="artifact-preview-modal"] .mb-preview-sub').innerText();
+		assert.ok(modalSub.includes(dirBTag), `ArtifactPreviewModal subtitle must display ${dirBTag}, got: ${modalSub}`);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "03-same-name-preview-light.png") });
+		await win2.keyboard.press("Escape");
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
+		await win2.getByRole("button", { name: "关闭任务详情" }).click();
 		await win2.locator(".mb-file-card-main").first().click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
 		await win2.keyboard.press("Escape");
@@ -431,7 +505,6 @@ async function run() {
 		console.log("SHOT 03-library-light.png saved");
 
 		// Preview dirB/notes.md and assert exact content B
-		const dirBTag = `${path.basename(parentB)}/notes`;
 		await win2.locator(".mb-library-row").filter({ hasText: dirBTag }).locator(".mb-library-row-btn").click();
 		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
 		await win2.waitForFunction(
@@ -492,6 +565,11 @@ async function run() {
 		await win2.waitForTimeout(250);
 		await win2.getByRole("button", { name: /进行中\s*2/ }).click();
 		assert.equal(await win2.locator(".mb-schedule-card").count(), 2, "Re-enabled schedule must return to Active tab");
+		// Test inline cancel confirmation inside Schedule detail drawer
+		await win2.locator(`[data-testid="${targetCardId}"] .mb-schedule-main`).click();
+		await win2.getByRole("button", { name: "取消日程" }).click();
+		await win2.getByRole("button", { name: "确认删除" }).click();
+		await win2.waitForFunction(() => document.querySelectorAll(".mb-schedule-card").length === 1, null, { timeout: 5_000 });
 		// Quick dark-theme check & readback (zero regression)
 		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
 		await win2.waitForTimeout(150);
@@ -540,11 +618,19 @@ async function run() {
 		await win2.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 		const narrowOverflow = await win2.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
 		assert.equal(narrowOverflow, false, "720x520 approval view must not overflow horizontally");
-		const denyBox = await denyBtn.boundingBox();
-		const allowBox = await allowBtn.boundingBox();
-		assert.ok(denyBox && allowBox, `Approval buttons missing boundingBox: deny=${JSON.stringify(denyBox)} allow=${JSON.stringify(allowBox)}`);
-		assert.ok(Math.abs(denyBox.y - allowBox.y) < 3, `Approval buttons split rows at 720x520: deny=${JSON.stringify(denyBox)} allow=${JSON.stringify(allowBox)}`);
-		assert.ok(allowBox.x + allowBox.width <= 721, "Allow button must stay visible inside 720px viewport");
+		const boxes = await win2.evaluate(() => {
+			const card = document.querySelector('[data-testid^="approval-card-"]');
+			const btns = card ? Array.from(card.querySelectorAll("button")) : [];
+			const d = btns.find((b) => b.textContent?.trim() === "拒绝")?.getBoundingClientRect();
+			const a = btns.find((b) => b.textContent?.trim() === "允许本次")?.getBoundingClientRect();
+			return {
+				deny: d ? { x: d.x, y: d.y, width: d.width, height: d.height } : null,
+				allow: a ? { x: a.x, y: a.y, width: a.width, height: a.height } : null,
+			};
+		});
+		assert.ok(boxes.deny && boxes.allow, `Approval buttons missing rect: ${JSON.stringify(boxes)}`);
+		assert.ok(Math.abs(boxes.deny.y - boxes.allow.y) < 3, `Approval buttons split rows at 720x520: ${JSON.stringify(boxes)}`);
+		assert.ok(boxes.allow.x + boxes.allow.width <= 721, "Allow button must stay visible inside 720px viewport");
 		await denyBtn.click();
 		await win2.waitForSelector('[data-testid^="settled-decision-"]', { timeout: 10_000 });
 		assert.equal(
@@ -552,6 +638,14 @@ async function run() {
 			false,
 			"Denied write must NOT touch disk",
 		);
+		await win2.waitForTimeout(300);
+		assert.equal(
+			(await win2.locator("body").innerText()).includes("两份同名简报都已确认落盘"),
+			false,
+			"Denied write conversation MUST NOT claim success",
+		);
+		// Denied worker card MUST show 已拒绝 (NOT green 已完成!)
+		await win2.waitForFunction(() => document.querySelector(".mb-worker-card-meta")?.textContent?.includes("已拒绝"), null, { timeout: 5_000 });
 		console.log("NARROW_720_DENY_OK");
 
 		// External edit conflict test
@@ -565,7 +659,32 @@ async function run() {
 		await win2.getByRole("button", { name: "允许本次" }).click();
 		await win2.waitForTimeout(500);
 		assert.equal(fs.readFileSync(gw.conflictFile, "utf8"), externalEdit, "Conflict must NOT overwrite external edit");
+		assert.equal(
+			(await win2.locator("body").innerText()).includes("两份同名简报都已确认落盘"),
+			false,
+			"Conflict conversation MUST NOT claim success",
+		);
 		console.log("EXTERNAL_CONFLICT_BLOCK_OK");
+
+		// Cross-session restart confirmation in real Electron:
+		// Session A holds a live pending approval -> switch to idle Session B -> Settings -> Memory toggle
+		// -> MUST show restart-confirm-dialog -> Cancel leaves config untouched & pending approval alive!
+		await win2.getByTestId("btn-new-chat").click();
+		await win2.getByTestId("composer-input").fill("冲突测试修改");
+		await win2.getByTestId("btn-send").click();
+		await win2.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
+		await win2.getByTestId("btn-new-chat").click();
+		await win2.getByTestId("nav-settings").click();
+		await win2.getByTestId("settings-nav-memory").click();
+		await win2.getByRole("switch", { name: "启用个人记忆" }).click();
+		await win2.waitForSelector('[data-testid="restart-confirm-dialog"]', { timeout: 5_000 });
+		await win2.screenshot({ path: path.join(SHOT_DIR, "04-cross-session-restart-confirm-light.png") });
+		await win2.getByTestId("restart-confirm-dialog").getByRole("button", { name: "取消" }).click();
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="restart-confirm-dialog"]'));
+		const snapAfterCancel = await win2.evaluate(() => window.miniBuddy.getSnapshot());
+		assert.equal(snapAfterCancel.config.memoryEnabled, true, "Cancelled memory toggle must NOT change config");
+		assert.ok(snapAfterCancel.conversations.some((c) => c.pendingCount >= 1), "Cancelled restart must leave pending approval intact");
+		console.log("CROSS_SESSION_RESTART_GUARD_ELECTRON_OK");
 
 		// Ctrl+K search modal finds message across conversations
 		await win2.keyboard.press("Control+k");

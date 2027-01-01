@@ -74,6 +74,7 @@ interface ChatViewProps {
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
+	onLoadOlderChat?: () => Promise<void>;
 	scrollRef: React.RefObject<HTMLDivElement | null>;
 	composerRef: React.RefObject<HTMLTextAreaElement | null>;
 	stickToBottomRef: React.MutableRefObject<boolean>;
@@ -109,6 +110,7 @@ function workerDotClass(status: WorkerBadgeStatus): string {
 	if (status === "running" || status === "queued") return "is-live";
 	if (status === "completed") return "is-accent";
 	if (status === "failed" || status === "interrupted") return "is-danger";
+	if (status === "denied") return "is-warn";
 	return "is-muted";
 }
 
@@ -158,6 +160,7 @@ export function ChatView({
 	onPreviewArtifact,
 	onRevealArtifact,
 	onOpenSettings,
+	onLoadOlderChat,
 	scrollRef,
 	composerRef,
 	stickToBottomRef,
@@ -166,6 +169,7 @@ export function ChatView({
 }: ChatViewProps) {
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
 	const [pendingOffscreen, setPendingOffscreen] = useState(false);
+	const [loadingOlder, setLoadingOlder] = useState(false);
 
 	const pendingDecisions = useMemo(
 		() => snapshot.chat.filter((i): i is Extract<ChatItem, { kind: "decision" }> => i.kind === "decision"),
@@ -507,6 +511,28 @@ export function ChatView({
 						</div>
 					) : (
 						<div className="mb-feed">
+							{snapshot.hasOlderChat && onLoadOlderChat && (
+								<button
+									type="button"
+									className="mb-older-btn"
+									data-testid="btn-load-older"
+									disabled={loadingOlder}
+									onClick={() => {
+										const sc = scrollRef.current;
+										const prevH = sc?.scrollHeight ?? 0;
+										const prevTop = sc?.scrollTop ?? 0;
+										setLoadingOlder(true);
+										void onLoadOlderChat().finally(() => {
+											setLoadingOlder(false);
+											window.requestAnimationFrame(() => {
+												if (sc) sc.scrollTop = prevTop + (sc.scrollHeight - prevH);
+											});
+										});
+									}}
+								>
+									{loadingOlder ? "正在加载更早记录…" : `查看更早的 ${snapshot.olderChatCount ?? ""} 条记录`}
+								</button>
+							)}
 							{snapshot.chat.map(renderItem)}
 
 							{streaming && (

@@ -22,6 +22,7 @@ import type {
 import { extractApprovalPreview } from "./diff.ts";
 
 const MAX_CHAT_ITEMS = 160;
+const MAX_VISIBLE_NOTIFICATIONS = 20;
 const MAX_MESSAGE_CHARS = 24_000;
 const MAX_WORKER_SUMMARY_CHARS = 240;
 const MAX_RESULT_CHARS = 16_000;
@@ -162,6 +163,10 @@ function extractWorkerArtifacts(
 function computeWorkerBadgeStatus(
 	runs: readonly RunRecord[],
 	pending: readonly PendingRequestRecord[],
+	allReqs?: readonly PendingRequestRecord[],
+	artifacts?: readonly ArtifactRef[],
+	runtime?: Runtime,
+	workerSessionId?: string,
 ): WorkerBadgeStatus {
 	if (pending.some((p) => p.kind === "approval" && p.status === "pending")) return "awaiting_approval";
 	if (pending.some((p) => p.kind === "question" && p.status === "pending")) return "awaiting_input";
@@ -174,6 +179,44 @@ function computeWorkerBadgeStatus(
 	if (latest.status === "failed") return "failed";
 	if (latest.status === "cancelled") return "cancelled";
 	if (latest.status === "interrupted") return "interrupted";
+	// Never show green "completed" when latest run's approval was denied or failed
+	// and no subsequent write succeeded on the same target.
+	if (latest.status === "completed" && allReqs) {
+		const latestReqs = allReqs.filter((r) => r.runId === latest.id && r.kind === "approval");
+		const artTimesByFile = new Map<string, number>();
+		for (const art of artifacts ?? []) {
+			const key = (art.fullPath ?? art.path).toLowerCase();
+			artTimesByFile.set(key, Math.max(artTimesByFile.get(key) ?? 0, art.updatedAt ?? 0));
+		}
+		const hasUnresolvedFail = latestReqs.some((req) => {
+			if (req.status !== "approved" || !runtime || !workerSessionId) return false;
+			const execs = runtime.getToolExecutions(workerSessionId, req.runId);
+			const linked =
+				execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
+			if (!linked || linked.status === "completed") return Boolean(linked?.isError);
+			const reqTarget = (extractTargetPath(req) ?? "").toLowerCase();
+			const laterSuccess = reqTarget
+				? (artTimesByFile.get(reqTarget) ?? 0) > (req.resolvedAt ?? req.createdAt)
+				: false;
+			return !laterSuccess;
+		});
+		if (hasUnresolvedFail) return "failed";
+		const hasUnresolvedDenial = latestReqs.some((req) => {
+			if (req.status !== "denied" && req.status !== "revoked") return false;
+			const reqTime = req.resolvedAt ?? req.createdAt;
+			const rawTarget = (extractTargetPath(req) ?? "").toLowerCase();
+			const baseTarget = rawTarget ? path.basename(rawTarget) : "";
+			const laterArtifact = (artifacts ?? []).some((art) => {
+				if ((art.updatedAt ?? 0) <= reqTime) return false;
+				if (!rawTarget) return true;
+				const full = (art.fullPath ?? "").toLowerCase();
+				const rel = art.path.toLowerCase();
+				return full === rawTarget || rel === rawTarget || path.basename(rel) === baseTarget;
+			});
+			return !laterArtifact;
+		});
+		if (hasUnresolvedDenial) return "denied";
+	}
 	return "completed";
 }
 
@@ -334,8 +377,9 @@ export function buildDesktopSnapshot(opts: {
 	config: DesktopConfigView;
 	notifications: readonly NotificationChatItem[];
 	streaming?: { runId: string; text: string };
+	chatLimit?: number;
 }): DesktopSnapshot {
-	const { runtime, secretarySessionId, config, notifications, streaming } = opts;
+	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit } = opts;
 	const displayRootByPath = disambiguateRootLabels([...config.writeDirs, ...config.readDirs]);
 	const conversations = listSecretaryConversations(runtime);
 	const secRuns = runtime.listRuns(secretarySessionId);
@@ -370,8 +414,8 @@ export function buildDesktopSnapshot(opts: {
 		if (isScheduledOnly && !hasFailure) continue;
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
-		const status = computeWorkerBadgeStatus(runs, pending);
 		const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
+		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const summaryText = latest?.resultText
 			? redact(runtime, latest.resultText, MAX_WORKER_SUMMARY_CHARS)
@@ -515,21 +559,29 @@ export function buildDesktopSnapshot(opts: {
 		}
 	}
 
-	for (const note of notifications) {
-		timeline.push({ sortAt: note.createdAt, seq: 1_500_000_000 + note.createdAt, item: note });
-	}
 	for (const wc of workerCards) {
 		timeline.push({ sortAt: wc.sortAt, seq: 1_600_000_000 + wc.sortAt, item: wc.item });
 	}
 	for (const sd of settledDecisions) {
 		timeline.push({ sortAt: sd.resolvedAt, seq: 1_750_000_000 + sd.resolvedAt, item: sd });
 	}
-	for (const dec of pendingDecisions) {
-		timeline.push({ sortAt: dec.createdAt, seq: 1_900_000_000 + dec.createdAt, item: dec });
-	}
-
 	timeline.sort((a, b) => (a.sortAt !== b.sortAt ? a.sortAt - b.sortAt : a.seq - b.seq));
-	const chat = timeline.slice(-MAX_CHAT_ITEMS).map((t) => t.item);
+
+	const effectiveLimit = Math.max(MAX_CHAT_ITEMS, chatLimit ?? MAX_CHAT_ITEMS);
+	const olderChatCount = Math.max(0, timeline.length - effectiveLimit);
+	const visibleCore = timeline.slice(-effectiveLimit);
+	const visibleNotes = [...notifications]
+		.sort((a, b) => a.createdAt - b.createdAt)
+		.slice(-MAX_VISIBLE_NOTIFICATIONS)
+		.map((note) => ({ sortAt: note.createdAt, seq: 1_500_000_000 + note.createdAt, item: note as ChatItem }));
+	const visiblePending = pendingDecisions.map((dec) => ({
+		sortAt: dec.createdAt,
+		seq: 1_900_000_000 + dec.createdAt,
+		item: dec as ChatItem,
+	}));
+	const merged = [...visibleCore, ...visibleNotes, ...visiblePending];
+	merged.sort((a, b) => (a.sortAt !== b.sortAt ? a.sortAt - b.sortAt : a.seq - b.seq));
+	const chat = merged.map((t) => t.item);
 
 	const headBlockingRun = findHeadBlockingRun(secRuns);
 	const interruptedBlocker = headBlockingRun?.status === "interrupted" ? headBlockingRun : undefined;
@@ -588,6 +640,7 @@ export function buildDesktopSnapshot(opts: {
 		},
 		pendingDecisionCount: pendingDecisions.length,
 		chat,
+		...(olderChatCount > 0 ? { hasOlderChat: true, olderChatCount } : {}),
 		workers,
 		...(streaming ? { streaming } : {}),
 	};
@@ -597,6 +650,7 @@ export function buildWorkerDetail(
 	runtime: Runtime,
 	secretarySessionId: string,
 	workerSessionId: string,
+	allowedRoots?: readonly string[],
 ): WorkerDetailView | null {
 	const w = runtime.getSession(workerSessionId);
 	if (!w || w.role !== "worker" || w.parentSessionId !== secretarySessionId) return null;
@@ -606,8 +660,9 @@ export function buildWorkerDetail(
 	const pending = allReqs.filter((p) => p.status === "pending");
 	const resolved = allReqs.filter((p) => p.status !== "pending").slice(-20);
 	const tools = runtime.getToolExecutions(w.id);
-	const artifacts = extractWorkerArtifacts(runtime, w.id);
-	const status = computeWorkerBadgeStatus(runs, pending);
+	const displayRootByPath = allowedRoots && allowedRoots.length > 0 ? disambiguateRootLabels(allowedRoots) : undefined;
+	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
+	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id);
 	const latestRun = runs[runs.length - 1];
 	const activeRun = [...runs]
 		.reverse()

@@ -282,7 +282,7 @@ export function SchedulesView({
 	};
 
 	return (
-		<div className="mb-page-scroll" data-testid="schedules-view">
+		<div className="mb-page-scroll is-schedules-bg" data-testid="schedules-view">
 			<div className="mb-page-container is-schedules">
 				<div className="mb-page-header">
 					<div>

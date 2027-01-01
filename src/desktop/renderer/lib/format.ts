@@ -8,6 +8,7 @@ export const WORKER_STATUS_LABEL: Record<WorkerBadgeStatus, string> = {
 	completed: "已完成",
 	failed: "未完成",
 	cancelled: "已停止",
+	denied: "已拒绝",
 	interrupted: "已中断",
 };
 

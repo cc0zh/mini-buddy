@@ -19,12 +19,15 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type {
+	ActionResult,
 	AuthMode,
 	CapabilitiesView,
 	DesktopConfig,
 	DesktopConfigView,
+	HostRestartImpact,
 	McpServerView,
 	MemoryListView,
+	RestartConfirmToken,
 	ThemeMode,
 } from "../../../shared/contracts.ts";
 import { SKILL_LABEL } from "../../lib/format.ts";
@@ -49,7 +52,7 @@ interface SettingsViewProps {
 	uiScale: UiScaleId;
 	activeWorkCount?: number;
 	onUiScaleChange: (scale: UiScaleId) => void;
-	onSaveConfig: (patch: Partial<DesktopConfig>) => Promise<{ ok: boolean; error?: string }>;
+	onSaveConfig: (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) => Promise<ActionResult>;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
 }
 
@@ -213,17 +216,82 @@ export function SettingsView({
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [saving, setSaving] = useState(false);
 	const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-	const [pendingRestartAction, setPendingRestartAction] = useState<{
+	const [pendingRestart, setPendingRestart] = useState<{
 		label: string;
-		run: () => Promise<void>;
+		impact: HostRestartImpact;
+		message: string;
+		retry: (token?: RestartConfirmToken) => Promise<ActionResult>;
+		onSuccess?: () => Promise<void> | void;
+		onCancel?: () => void;
+		successText: string;
 	} | null>(null);
 
-	const runWithRestartGuard = (label: string, action: () => Promise<void>) => {
-		if (activeWorkCount > 0) {
-			setPendingRestartAction({ label, run: action });
-			return;
+	const executeHostAction = useCallback(
+		async (opts: {
+			label: string;
+			successText: string;
+			invoke: (confirm?: RestartConfirmToken) => Promise<ActionResult>;
+			onSuccess?: () => Promise<void> | void;
+			onCancel?: () => void;
+			busySetter?: (busy: boolean) => void;
+			confirm?: RestartConfirmToken;
+		}) => {
+			opts.busySetter?.(true);
+			setSaving(true);
+			setFeedback(null);
+			try {
+				const res = await opts.invoke(opts.confirm);
+				if (res.needsRestartConfirm && res.impact) {
+					setPendingRestart({
+						label: opts.label,
+						impact: res.impact,
+						message: res.error ?? `「${opts.label}」需要重启共享运行时，请确认后再继续。`,
+						retry: opts.invoke,
+						onSuccess: opts.onSuccess,
+						onCancel: opts.onCancel,
+						successText: opts.successText,
+					});
+					return;
+				}
+				setPendingRestart(null);
+				if (res.ok) {
+					await opts.onSuccess?.();
+					setFeedback({ kind: "ok", text: opts.successText });
+				} else {
+					opts.onCancel?.();
+					setFeedback({ kind: "error", text: res.error ?? `${opts.label}失败。` });
+				}
+			} catch (err) {
+				setPendingRestart(null);
+				opts.onCancel?.();
+				setFeedback({ kind: "error", text: err instanceof Error ? err.message : `${opts.label}失败。` });
+			} finally {
+				setSaving(false);
+				opts.busySetter?.(false);
+			}
+		},
+		[],
+	);
+
+	const confirmPendingRestart = async () => {
+		if (!pendingRestart) return;
+		const cur = pendingRestart;
+		await executeHostAction({
+			label: cur.label,
+			successText: cur.successText,
+			invoke: cur.retry,
+			onSuccess: cur.onSuccess,
+			onCancel: cur.onCancel,
+			confirm: { forceRestart: true, expectedSignature: cur.impact.signature },
+		});
+	};
+
+	const cancelPendingRestart = () => {
+		if (pendingRestart) {
+			pendingRestart.onCancel?.();
+			setPendingRestart(null);
+			setFeedback({ kind: "ok", text: "已取消更改，原设置与进行中的任务未受影响。" });
 		}
-		void action();
 	};
 
 	// Web draft
@@ -279,33 +347,27 @@ export function SettingsView({
 	}, [page, loadCaps, loadMemories]);
 
 	const saveModel = async () => {
-		setSaving(true);
-		setFeedback(null);
-		try {
-			const res = await onSaveConfig({ baseUrl, modelId, api, authMode, apiKeyEnv, supportsVision });
-			setFeedback(
-				res.ok
-					? { kind: "ok", text: "已保存模型设置并重新连接运行时。" }
-					: { kind: "error", text: res.error ?? "保存失败。" },
-			);
-		} finally {
-			setSaving(false);
-		}
+		await executeHostAction({
+			label: "保存模型连接",
+			successText: "已保存模型设置并重新连接运行时。",
+			invoke: (confirm) => onSaveConfig({ baseUrl, modelId, api, authMode, apiKeyEnv, supportsVision }, confirm),
+		});
 	};
 
 	const saveFolders = async (nextRead = readDirs, nextWrite = writeDirs) => {
-		setSaving(true);
-		setFeedback(null);
-		try {
-			const res = await onSaveConfig({ readDirs: nextRead, writeDirs: nextWrite });
-			setFeedback(
-				res.ok
-					? { kind: "ok", text: "已更新授权目录并立即生效。" }
-					: { kind: "error", text: res.error ?? "目录校验未通过。" },
-			);
-		} finally {
-			setSaving(false);
-		}
+		await executeHostAction({
+			label: "更新授权目录",
+			successText: "已更新授权目录并立即生效。",
+			invoke: (confirm) => onSaveConfig({ readDirs: nextRead, writeDirs: nextWrite }, confirm),
+			onSuccess: () => {
+				setReadDirs(nextRead);
+				setWriteDirs(nextWrite);
+			},
+			onCancel: () => {
+				setReadDirs(config.readDirs);
+				setWriteDirs(config.writeDirs);
+			},
+		});
 	};
 
 	const pickDir = async (kind: "read" | "write") => {
@@ -313,36 +375,33 @@ export function SettingsView({
 		if (!res.ok || res.paths.length === 0) return;
 		if (kind === "read") {
 			const next = Array.from(new Set([...readDirs, ...res.paths]));
-			setReadDirs(next);
 			if (config.configured) await saveFolders(next, writeDirs);
+			else setReadDirs(next);
 		} else {
 			const next = Array.from(new Set([...writeDirs, ...res.paths]));
-			setWriteDirs(next);
 			if (config.configured) await saveFolders(readDirs, next);
+			else setWriteDirs(next);
 		}
 	};
 
 	const saveWeb = async (nextEnabled = webEnabled) => {
-		setSaving(true);
-		setFeedback(null);
-		try {
-			const domains = domainsText
-				.split(/[\n,;]+/)
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const res = await onSaveConfig({ webEnabled: nextEnabled, webAllowedDomains: domains });
-			setFeedback(
-				res.ok
-					? {
-							kind: "ok",
-							text: nextEnabled ? "已开启联网并应用到后台任务。" : "已关闭联网访问，撤销立即生效。",
-						}
-					: { kind: "error", text: res.error ?? "保存联网设置失败。" },
-			);
-			await loadCaps();
-		} finally {
-			setSaving(false);
-		}
+		const domains = domainsText
+			.split(/[\n,;]+/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		await executeHostAction({
+			label: nextEnabled ? "启用联网并应用白名单" : "关闭联网访问",
+			successText: nextEnabled ? "已开启联网并应用到后台任务。" : "已关闭联网访问，撤销立即生效。",
+			invoke: (confirm) => onSaveConfig({ webEnabled: nextEnabled, webAllowedDomains: domains }, confirm),
+			onSuccess: async () => {
+				setWebEnabled(nextEnabled);
+				await loadCaps();
+			},
+			onCancel: () => {
+				setWebEnabled(config.webEnabled === true);
+				setDomainsText((config.webAllowedDomains ?? []).join("\n"));
+			},
+		});
 	};
 
 	const meta = PAGE_META[page];
@@ -415,24 +474,25 @@ export function SettingsView({
 								</span>
 							</output>
 						)}
-					{pendingRestartAction && (
-						<div className="mb-alert-strip is-warn" role="alertdialog" aria-label="确认重启运行时">
-							<span style={{ flex: 1 }}>
-								「{pendingRestartAction.label}」需要重新连接运行时，可能中断进行中的任务，是否继续？
-							</span>
-							<button type="button" className="mb-btn is-sm" onClick={() => setPendingRestartAction(null)}>
+					{pendingRestart && (
+						<div
+							className="mb-alert-strip is-warn"
+							role="alertdialog"
+							aria-label="确认重启运行时"
+							data-testid="restart-confirm-dialog"
+						>
+							<span style={{ flex: 1 }}>{pendingRestart.message}</span>
+							<button type="button" className="mb-btn is-sm" disabled={saving} onClick={cancelPendingRestart}>
 								取消
 							</button>
 							<button
 								type="button"
 								className="mb-btn is-sm is-primary"
-								onClick={() => {
-									const fn = pendingRestartAction.run;
-									setPendingRestartAction(null);
-									void fn();
-								}}
+								disabled={saving}
+								data-testid="restart-confirm-btn"
+								onClick={() => void confirmPendingRestart()}
 							>
-								确认继续
+								确认重启并应用
 							</button>
 						</div>
 					)}
@@ -637,7 +697,7 @@ export function SettingsView({
 											data-testid="btn-save-model"
 											className="mb-btn is-primary"
 											disabled={saving}
-											onClick={() => runWithRestartGuard("保存模型连接", saveModel)}
+											onClick={() => void saveModel()}
 										>
 											{saving ? "连接中…" : "保存并连接"}
 										</button>
@@ -676,8 +736,8 @@ export function SettingsView({
 													aria-label={`移除目录 ${dir}`}
 													onClick={() => {
 														const next = readDirs.filter((d) => d !== dir);
-														setReadDirs(next);
 														if (config.configured) void saveFolders(next, writeDirs);
+														else setReadDirs(next);
 													}}
 												>
 													<Trash2 size={13.5} />
@@ -717,8 +777,8 @@ export function SettingsView({
 													aria-label={`移除目录 ${dir}`}
 													onClick={() => {
 														const next = writeDirs.filter((d) => d !== dir);
-														setWriteDirs(next);
 														if (config.configured) void saveFolders(readDirs, next);
+														else setWriteDirs(next);
 													}}
 												>
 													<Trash2 size={13.5} />
@@ -763,10 +823,7 @@ export function SettingsView({
 											checked={webEnabled}
 											disabled={saving}
 											label="启用公开联网检索"
-											onChange={(next) => {
-												setWebEnabled(next);
-												void saveWeb(next);
-											}}
+											onChange={(next) => void saveWeb(next)}
 										/>
 									</div>
 								</div>
@@ -826,15 +883,12 @@ export function SettingsView({
 											disabled={capBusyId === "shell"}
 											label="允许调用本机命令行"
 											onChange={(next) =>
-												runWithRestartGuard(next ? "启用命令行" : "关闭命令行", async () => {
-													setCapBusyId("shell");
-													try {
-														const res = await window.miniBuddy.setShellEnabled(next);
-														if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
-														await loadCaps();
-													} finally {
-														setCapBusyId(null);
-													}
+												void executeHostAction({
+													label: next ? "启用命令行" : "关闭命令行",
+													successText: next ? "已启用本机命令行（逐次审批）。" : "已关闭本机命令行。",
+													invoke: (confirm) => window.miniBuddy.setShellEnabled(next, confirm),
+													onSuccess: () => loadCaps(),
+													busySetter: (b) => setCapBusyId(b ? "shell" : null),
 												})
 											}
 										/>
@@ -864,15 +918,12 @@ export function SettingsView({
 											disabled={capBusyId === "code"}
 											label="允许运行隔离脚本"
 											onChange={(next) =>
-												runWithRestartGuard(next ? "启用隔离脚本" : "关闭隔离脚本", async () => {
-													setCapBusyId("code");
-													try {
-														const res = await window.miniBuddy.setCodeExecutionEnabled(next);
-														if (!res.ok) setFeedback({ kind: "error", text: res.error ?? "切换失败" });
-														await loadCaps();
-													} finally {
-														setCapBusyId(null);
-													}
+												void executeHostAction({
+													label: next ? "启用隔离脚本" : "关闭隔离脚本",
+													successText: next ? "已启用隔离脚本。" : "已关闭隔离脚本。",
+													invoke: (confirm) => window.miniBuddy.setCodeExecutionEnabled(next, confirm),
+													onSuccess: () => loadCaps(),
+													busySetter: (b) => setCapBusyId(b ? "code" : null),
 												})
 											}
 										/>
@@ -894,9 +945,15 @@ export function SettingsView({
 									</div>
 									<Switch
 										checked={Boolean(memoryView?.enabled ?? config.memoryEnabled ?? true)}
+										disabled={saving}
 										label="启用个人记忆"
 										onChange={(next) => {
-											void window.miniBuddy.setMemoryEnabled(next).then(() => loadMemories(memQuery));
+											void executeHostAction({
+												label: next ? "启用个人记忆" : "停用个人记忆",
+												successText: next ? "已启用个人记忆。" : "已停用个人记忆。",
+												invoke: (confirm) => window.miniBuddy.setMemoryEnabled(next, confirm),
+												onSuccess: () => loadMemories(memQuery),
+											});
 										}}
 									/>
 								</div>
@@ -1074,18 +1131,16 @@ export function SettingsView({
 															disabled={capBusyId === srv.id}
 															label={`启用 ${srv.label}`}
 															onChange={(next) =>
-																runWithRestartGuard(
-																	next ? `启用 ${srv.label}` : `停用 ${srv.label}`,
-																	async () => {
-																		setCapBusyId(srv.id);
-																		try {
-																			await window.miniBuddy.setMcpServerEnabled(srv.id, next);
-																			await loadCaps();
-																		} finally {
-																			setCapBusyId(null);
-																		}
-																	},
-																)
+																void executeHostAction({
+																	label: next ? `启用 ${srv.label}` : `停用 ${srv.label}`,
+																	successText: next
+																		? `已启用 ${srv.label}。`
+																		: `已停用 ${srv.label}。`,
+																	invoke: (confirm) =>
+																		window.miniBuddy.setMcpServerEnabled(srv.id, next, confirm),
+																	onSuccess: () => loadCaps(),
+																	busySetter: (b) => setCapBusyId(b ? srv.id : null),
+																})
 															}
 														/>
 													</div>

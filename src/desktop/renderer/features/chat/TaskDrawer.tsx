@@ -128,7 +128,7 @@ export function TaskDrawer({
 											{art.label}
 										</div>
 										<div className="mb-file-card-sub">
-											{art.rootLabel ? `${art.rootLabel} · ` : ""}
+											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
 											{art.kind === "created" ? "新建" : "已修订"}
 											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
 										</div>

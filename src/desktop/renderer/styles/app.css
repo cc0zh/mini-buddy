@@ -2192,6 +2192,25 @@ button:disabled {
 	overflow-y: auto;
 	padding: 46px 28px 36px;
 }
+.mb-page-scroll.is-schedules-bg {
+	background: radial-gradient(70% 240px at 78% 0%, rgba(147, 197, 253, 0.16) 0%, rgba(219, 234, 254, 0.06) 52%, transparent 100%), var(--panel-bg);
+}
+[data-theme="dark"] .mb-page-scroll.is-schedules-bg {
+	background: radial-gradient(70% 240px at 78% 0%, rgba(56, 189, 248, 0.09) 0%, rgba(59, 130, 246, 0.03) 52%, transparent 100%), var(--panel-bg);
+}
+.mb-older-btn {
+	align-self: center;
+	padding: 5px 14px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--surface);
+	font-size: 0.75rem;
+	color: var(--text-secondary);
+}
+.mb-older-btn:hover {
+	background: var(--surface-hover);
+	color: var(--text-primary);
+}
 .mb-page-container {
 	width: 100%;
 	margin: 0 auto;

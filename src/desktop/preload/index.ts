@@ -3,13 +3,17 @@ import type {
 	DesktopConfig,
 	DesktopPushEvent,
 	MiniBuddyDesktopApi,
+	RestartConfirmToken,
 	ScheduleFormInput,
 	ThemeMode,
 } from "../shared/contracts.ts";
 
 const api: MiniBuddyDesktopApi = {
 	getSnapshot: () => ipcRenderer.invoke("mb:getSnapshot"),
-	saveConfig: (input: Partial<DesktopConfig>) => ipcRenderer.invoke("mb:saveConfig", input),
+	loadOlderChat: () => ipcRenderer.invoke("mb:loadOlderChat"),
+	getHostRestartImpact: () => ipcRenderer.invoke("mb:getHostRestartImpact"),
+	saveConfig: (input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:saveConfig", input, restartConfirm),
 	pickDirectory: (kind: "read" | "write") => ipcRenderer.invoke("mb:pickDirectory", kind),
 	sendMessage: (text: string, targetSessionId?: string) => ipcRenderer.invoke("mb:sendMessage", text, targetSessionId),
 	stopRun: (sessionId: string, runId: string) => ipcRenderer.invoke("mb:stopRun", sessionId, runId),
@@ -50,12 +54,15 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:cancelSchedule", ownerSessionId, scheduleId),
 	listMemories: (query?: string) => ipcRenderer.invoke("mb:listMemories", query),
 	deleteMemory: (key: string) => ipcRenderer.invoke("mb:deleteMemory", key),
-	setMemoryEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setMemoryEnabled", enabled),
-	setShellEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setShellEnabled", enabled),
-	setCodeExecutionEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setCodeExecutionEnabled", enabled),
+	setMemoryEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:setMemoryEnabled", enabled, restartConfirm),
+	setShellEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:setShellEnabled", enabled, restartConfirm),
+	setCodeExecutionEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:setCodeExecutionEnabled", enabled, restartConfirm),
 	getCapabilities: () => ipcRenderer.invoke("mb:getCapabilities"),
-	setMcpServerEnabled: (serverId: string, enabled: boolean) =>
-		ipcRenderer.invoke("mb:setMcpServerEnabled", serverId, enabled),
+	setMcpServerEnabled: (serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:setMcpServerEnabled", serverId, enabled, restartConfirm),
 	restartMcpServer: (serverId: string) => ipcRenderer.invoke("mb:restartMcpServer", serverId),
 	getTrayStatus: () => ipcRenderer.invoke("mb:getTrayStatus"),
 	quitApp: () => ipcRenderer.invoke("mb:quitApp"),

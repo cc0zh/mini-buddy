@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
-import type { DesktopConfig, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
+import type { DesktopConfig, RestartConfirmToken, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
 import { DesktopController } from "./controller.ts";
 import { TrayAndNotifier } from "./tray-notify.ts";
 
@@ -134,7 +134,11 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 
 function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:getSnapshot", () => ctrl.getSnapshot());
-	ipcMain.handle("mb:saveConfig", (_e, input: Partial<DesktopConfig>) => ctrl.saveConfig(input ?? {}));
+	ipcMain.handle("mb:loadOlderChat", () => ctrl.loadOlderChat());
+	ipcMain.handle("mb:getHostRestartImpact", () => ctrl.getHostRestartImpact());
+	ipcMain.handle("mb:saveConfig", (_e, input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+		ctrl.saveConfig(input ?? {}, restartConfirm),
+	);
 	ipcMain.handle("mb:pickDirectory", async (_e, kind: "read" | "write") => {
 		const target = mainWindow;
 		if (!target) return { ok: false, paths: [] };
@@ -280,14 +284,20 @@ function registerIpc(ctrl: DesktopController): void {
 		ctrl.listMemories(typeof query === "string" ? query : undefined),
 	);
 	ipcMain.handle("mb:deleteMemory", (_e, key: string) => ctrl.deleteMemory(String(key ?? "")));
-	ipcMain.handle("mb:setMemoryEnabled", (_e, enabled: boolean) => ctrl.setMemoryEnabled(Boolean(enabled)));
-	ipcMain.handle("mb:setShellEnabled", (_e, enabled: boolean) => ctrl.setShellEnabled(Boolean(enabled)));
-	ipcMain.handle("mb:setCodeExecutionEnabled", (_e, enabled: boolean) =>
-		ctrl.setCodeExecutionEnabled(Boolean(enabled)),
+	ipcMain.handle("mb:setMemoryEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ctrl.setMemoryEnabled(Boolean(enabled), restartConfirm),
+	);
+	ipcMain.handle("mb:setShellEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ctrl.setShellEnabled(Boolean(enabled), restartConfirm),
+	);
+	ipcMain.handle("mb:setCodeExecutionEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ctrl.setCodeExecutionEnabled(Boolean(enabled), restartConfirm),
 	);
 	ipcMain.handle("mb:getCapabilities", () => ctrl.getCapabilities());
-	ipcMain.handle("mb:setMcpServerEnabled", (_e, serverId: string, enabled: boolean) =>
-		ctrl.setMcpServerEnabled(String(serverId ?? ""), Boolean(enabled)),
+	ipcMain.handle(
+		"mb:setMcpServerEnabled",
+		(_e, serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+			ctrl.setMcpServerEnabled(String(serverId ?? ""), Boolean(enabled), restartConfirm),
 	);
 	ipcMain.handle("mb:restartMcpServer", (_e, serverId: string) => ctrl.restartMcpServer(String(serverId ?? "")));
 	ipcMain.handle("mb:getTrayStatus", () => ({

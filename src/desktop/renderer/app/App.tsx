@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+	ActionResult,
 	ArtifactRef,
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
 	ReferenceFileItem,
+	RestartConfirmToken,
 	ThemeMode,
 	WorkerDetailView,
 } from "../../shared/contracts.ts";
@@ -443,11 +445,19 @@ export function App() {
 		[snapshot?.activeSessionId],
 	);
 
-	const handleSaveConfig = useCallback(async (patch: Partial<DesktopConfig>) => {
-		const res = await window.miniBuddy.saveConfig(patch);
-		if (res.snapshot) setSnapshot(res.snapshot);
-		return { ok: res.ok, error: res.error };
-	}, []);
+	const handleSaveConfig = useCallback(
+		async (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
+			const res = await window.miniBuddy.saveConfig(patch, restartConfirm);
+			if (res.snapshot) setSnapshot(res.snapshot);
+			return {
+				ok: res.ok,
+				error: res.error,
+				needsRestartConfirm: res.needsRestartConfirm,
+				impact: res.impact,
+			};
+		},
+		[],
+	);
 
 	const handleSetTheme = useCallback(async (nextTheme: ThemeMode) => {
 		const res = await window.miniBuddy.setTheme(nextTheme);
@@ -479,7 +489,7 @@ export function App() {
 	const hasRunningTask =
 		snapshot.secretary.status === "running" ||
 		snapshot.workers.some((w) => w.status === "running" || w.status === "queued");
-	const activeWorkCount = snapshot.conversations.filter((c) => c.status === "running").length + totalPendingCount;
+	const activeWorkCount = snapshot.conversations.filter((c) => c.status !== "idle").length + totalPendingCount;
 
 	return (
 		<div className="mb-app-shell">
@@ -577,6 +587,10 @@ export function App() {
 								onPreviewArtifact={(art) => setPreviewArtifact(art)}
 								onRevealArtifact={(art) => void handleRevealArtifact(art)}
 								onOpenSettings={(p) => openSettings(p ?? "model")}
+								onLoadOlderChat={async () => {
+									const res = await window.miniBuddy.loadOlderChat();
+									if (!res.ok && res.error) setBannerError(res.error);
+								}}
 								scrollRef={scrollRef}
 								composerRef={composerRef}
 								stickToBottomRef={stickToBottomRef}

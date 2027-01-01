@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
@@ -26,10 +26,12 @@ import type {
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
+	HostRestartImpact,
 	LibraryArtifactView,
 	MemoryListView,
 	MessageSearchResultView,
 	NotificationChatItem,
+	RestartConfirmToken,
 	ScheduleFormInput,
 	ScheduleItemView,
 	ThemeMode,
@@ -95,6 +97,7 @@ export class DesktopController {
 	private unsubStream?: () => void;
 	private lastError?: string;
 	private notificationsBySession = new Map<string, NotificationChatItem[]>();
+	private chatLimitBySession = new Map<string, number>();
 	private streamingState?: { runId: string; text: string };
 	private pushTimer?: NodeJS.Timeout;
 	private disposed = false;
@@ -461,11 +464,105 @@ export class DesktopController {
 		};
 	}
 
-	async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<ActionResult> {
+	getHostRestartImpact(): HostRestartImpact {
+		if (!this.host) {
+			return {
+				totalAffected: 0,
+				affectedSessions: 0,
+				runningCount: 0,
+				queuedCount: 0,
+				pendingCount: 0,
+				interruptedCount: 0,
+				signature: "no-host",
+			};
+		}
+		const runtime = this.host.runtime;
+		const sessions = runtime.listSessions({});
+		let runningCount = 0;
+		let queuedCount = 0;
+		let pendingCount = 0;
+		let interruptedCount = 0;
+		const affectedIds = new Set<string>();
+		const sigParts: string[] = [];
+
+		for (const sess of sessions) {
+			const runs = runtime.listRuns(sess.id);
+			for (const r of runs) {
+				if (r.status === "running" || r.status === "ready") {
+					runningCount++;
+					affectedIds.add(sess.id);
+					sigParts.push(`r:${sess.id}:${r.id}:${r.status}`);
+				} else if (r.status === "queued") {
+					queuedCount++;
+					affectedIds.add(sess.id);
+					sigParts.push(`q:${sess.id}:${r.id}`);
+				} else if (r.status === "interrupted") {
+					interruptedCount++;
+					affectedIds.add(sess.id);
+					sigParts.push(`i:${sess.id}:${r.id}`);
+				}
+			}
+			const pending = runtime.getPendingRequests(sess.id, false);
+			for (const p of pending) {
+				pendingCount++;
+				affectedIds.add(sess.id);
+				sigParts.push(`p:${sess.id}:${p.id}:${p.kind}`);
+			}
+		}
+		sigParts.sort();
+		const totalAffected = runningCount + queuedCount + pendingCount + interruptedCount;
+		const signature =
+			totalAffected === 0
+				? "idle"
+				: createHash("sha256").update(sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
+		return {
+			totalAffected,
+			affectedSessions: affectedIds.size,
+			runningCount,
+			queuedCount,
+			pendingCount,
+			interruptedCount,
+			signature,
+		};
+	}
+
+	private checkRestartGuard(confirm?: RestartConfirmToken): ActionResult | null {
+		if (!this.host) return null;
+		const impact = this.getHostRestartImpact();
+		if (impact.totalAffected === 0) return null;
+		if (confirm?.forceRestart && confirm.expectedSignature === impact.signature) return null;
+		const stale = Boolean(confirm?.forceRestart && confirm.expectedSignature !== impact.signature);
+		const summary = [
+			impact.runningCount > 0 ? `运行中 ${impact.runningCount}` : "",
+			impact.queuedCount > 0 ? `排队 ${impact.queuedCount}` : "",
+			impact.pendingCount > 0 ? `待确认 ${impact.pendingCount}` : "",
+			impact.interruptedCount > 0 ? `已中断 ${impact.interruptedCount}` : "",
+		]
+			.filter(Boolean)
+			.join("、");
+		return {
+			ok: false,
+			needsRestartConfirm: true,
+			impact,
+			error: stale
+				? `待确认期间工作状态已变化（现有 ${impact.affectedSessions} 个会话受影响：${summary}），请重新确认后再重启运行时。`
+				: `此操作需重启共享运行时，可能影响 ${impact.affectedSessions} 个会话（${summary}），请确认后再继续。`,
+		};
+	}
+
+	async setMcpServerEnabled(
+		serverId: string,
+		enabled: boolean,
+		restartConfirm?: RestartConfirmToken,
+	): Promise<ActionResult> {
 		const defs = this.getTrustedMcpDefinitions();
 		if (!defs.some((d) => d.id === serverId)) {
 			return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
 		}
+		const currentEnabled = this.config.mcpEnabled?.[serverId] ?? defs.find((d) => d.id === serverId)?.defaultEnabled;
+		if (currentEnabled === Boolean(enabled)) return { ok: true };
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
 		const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
 		this.config = { ...this.config, mcpEnabled: nextOverrides };
 		saveDesktopConfig(this.userDataDir, this.config);
@@ -484,21 +581,30 @@ export class DesktopController {
 		return res;
 	}
 
-	async setMemoryEnabled(enabled: boolean): Promise<ActionResult> {
+	async setMemoryEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
+		if ((this.config.memoryEnabled ?? true) === Boolean(enabled)) return { ok: true };
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
 		this.config = { ...this.config, memoryEnabled: Boolean(enabled) };
 		saveDesktopConfig(this.userDataDir, this.config);
 		if (!this.host) return { ok: true };
 		return this.restartHost();
 	}
 
-	async setShellEnabled(enabled: boolean): Promise<ActionResult> {
+	async setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
+		if ((this.config.shellEnabled ?? false) === Boolean(enabled)) return { ok: true };
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
 		this.config = { ...this.config, shellEnabled: Boolean(enabled) };
 		saveDesktopConfig(this.userDataDir, this.config);
 		if (!this.host) return { ok: true };
 		return this.restartHost();
 	}
 
-	async setCodeExecutionEnabled(enabled: boolean): Promise<ActionResult> {
+	async setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
+		if ((this.config.codeExecutionEnabled ?? false) === Boolean(enabled)) return { ok: true };
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
 		this.config = { ...this.config, codeExecutionEnabled: Boolean(enabled) };
 		saveDesktopConfig(this.userDataDir, this.config);
 		if (!this.host) return { ok: true };
@@ -535,7 +641,16 @@ export class DesktopController {
 			config: configView,
 			notifications: notes,
 			streaming: this.streamingState,
+			chatLimit: this.chatLimitBySession.get(this.activeSessionId),
 		});
+	}
+
+	loadOlderChat(): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const cur = this.chatLimitBySession.get(this.activeSessionId) ?? 160;
+		this.chatLimitBySession.set(this.activeSessionId, cur + 160);
+		this.pushSnapshotNow();
+		return { ok: true };
 	}
 
 	createConversation(excludeSessionIds?: readonly string[]): ActionResult & { sessionId?: string } {
@@ -593,17 +708,43 @@ export class DesktopController {
 		return { ok: true };
 	}
 
-	async saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
+	async saveConfig(
+		input: Partial<DesktopConfig>,
+		restartConfirm?: RestartConfirmToken,
+	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
 		const next = normalizeDesktopConfig(input, this.config);
+		const validationError = validateDesktopConfigForConnection(next);
+		if (validationError) {
+			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
+		}
+		const hostConfigChanged =
+			next.baseUrl !== this.config.baseUrl ||
+			next.modelId !== this.config.modelId ||
+			next.api !== this.config.api ||
+			next.authMode !== this.config.authMode ||
+			next.apiKeyEnv !== this.config.apiKeyEnv ||
+			next.supportsVision !== this.config.supportsVision ||
+			next.memoryEnabled !== this.config.memoryEnabled ||
+			next.shellEnabled !== this.config.shellEnabled ||
+			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
+			next.webEnabled !== this.config.webEnabled ||
+			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
+			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
+			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
+		if (!hostConfigChanged && this.host) {
+			this.config = next;
+			saveDesktopConfig(this.userDataDir, this.config);
+			this.pushSnapshotNow();
+			return { ok: true, snapshot: this.getSnapshot() };
+		}
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) {
+			return { ...guard, snapshot: this.getSnapshot() };
+		}
 		// Synchronously revoke live web access right away when turning webEnabled off.
 		if (next.webEnabled === false) {
 			this.webEnabledLive = false;
-		}
-		const validationError = validateDesktopConfigForConnection(next);
-		if (validationError) {
-			// Restore live flag only if current config was still enabled and save was rejected.
-			this.webEnabledLive = this.config.webEnabled === true;
-			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
 		}
 		this.config = next;
 		this.webEnabledLive = next.webEnabled === true;
@@ -796,7 +937,10 @@ export class DesktopController {
 
 	getWorkerDetail(workerSessionId: string): WorkerDetailView | null {
 		if (!this.host) return null;
-		return buildWorkerDetail(this.host.runtime, this.activeSessionId, workerSessionId);
+		return buildWorkerDetail(this.host.runtime, this.activeSessionId, workerSessionId, [
+			...this.config.writeDirs,
+			...this.config.readDirs,
+		]);
 	}
 
 	private async authorizeArtifactTarget(
@@ -917,11 +1061,14 @@ export class DesktopController {
 			? this.host.runtime.getRedactor().text(rawText, MAX_PREVIEW_CHARS)
 			: rawText.slice(0, MAX_PREVIEW_CHARS);
 		const isMarkdown = /\.(md|mdx|markdown)$/i.test(auth.target.displayPath);
+		const displayRootMap = disambiguateRootLabels([...this.config.writeDirs, ...this.config.readDirs]);
+		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+		const resolvedRootLabel = displayRootMap.get(normKey(auth.target.root)) ?? path.basename(auth.target.root);
 		return {
 			ok: true,
 			path: auth.target.realPath,
 			displayPath: auth.target.displayPath,
-			rootLabel: path.basename(auth.target.root),
+			rootLabel: resolvedRootLabel,
 			contentKind: isMarkdown ? "markdown" : "text",
 			content: safeText,
 			bytes: loaded.raw.length,

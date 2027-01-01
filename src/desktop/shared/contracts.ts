@@ -174,6 +174,7 @@ export type WorkerBadgeStatus =
 	| "queued"
 	| "failed"
 	| "cancelled"
+	| "denied"
 	| "completed"
 	| "interrupted";
 
@@ -388,11 +389,28 @@ export type ArtifactPreviewResult =
 	  }
 	| { ok: false; error: string };
 
+export interface HostRestartImpact {
+	totalAffected: number;
+	affectedSessions: number;
+	runningCount: number;
+	queuedCount: number;
+	pendingCount: number;
+	interruptedCount: number;
+	signature: string;
+}
+
+export interface RestartConfirmToken {
+	forceRestart: boolean;
+	expectedSignature: string;
+}
+
 export interface ActionResult {
 	ok: boolean;
 	error?: string;
 	runId?: string;
 	status?: string;
+	needsRestartConfirm?: boolean;
+	impact?: HostRestartImpact;
 }
 
 export interface BlockingRunView {
@@ -421,6 +439,8 @@ export interface DesktopSnapshot {
 	};
 	pendingDecisionCount: number;
 	chat: ChatItem[];
+	hasOlderChat?: boolean;
+	olderChatCount?: number;
 	workers: WorkerSummaryView[];
 	streaming?: {
 		runId: string;
@@ -436,7 +456,12 @@ export type DesktopPushEvent =
 
 export interface MiniBuddyDesktopApi {
 	getSnapshot(): Promise<DesktopSnapshot>;
-	saveConfig(input: Partial<DesktopConfig>): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
+	loadOlderChat(): Promise<ActionResult>;
+	getHostRestartImpact(): Promise<HostRestartImpact>;
+	saveConfig(
+		input: Partial<DesktopConfig>,
+		restartConfirm?: RestartConfirmToken,
+	): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
 	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
 	sendMessage(text: string, targetSessionId?: string): Promise<ActionResult>;
 	stopRun(sessionId: string, runId: string): Promise<ActionResult>;
@@ -478,11 +503,11 @@ export interface MiniBuddyDesktopApi {
 	cancelSchedule(ownerSessionId: string, scheduleId: string): Promise<ActionResult>;
 	listMemories(query?: string): Promise<MemoryListView>;
 	deleteMemory(key: string): Promise<ActionResult>;
-	setMemoryEnabled(enabled: boolean): Promise<ActionResult>;
-	setShellEnabled(enabled: boolean): Promise<ActionResult>;
-	setCodeExecutionEnabled(enabled: boolean): Promise<ActionResult>;
+	setMemoryEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
+	setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
+	setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	getCapabilities(): Promise<CapabilitiesView>;
-	setMcpServerEnabled(serverId: string, enabled: boolean): Promise<ActionResult>;
+	setMcpServerEnabled(serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	restartMcpServer(serverId: string): Promise<ActionResult>;
 	getTrayStatus(): Promise<{ trayAvailable: boolean; hideHintShown: boolean }>;
 	quitApp(): Promise<void>;

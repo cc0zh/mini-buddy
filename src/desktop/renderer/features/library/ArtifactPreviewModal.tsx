@@ -70,7 +70,9 @@ export function ArtifactPreviewModal({ artifact, onClose, onReveal, onContinueEd
 					<div className="mb-preview-head-meta">
 						<div className="mb-preview-title">{artifact.label}</div>
 						<div className="mb-preview-sub" title={displayPath}>
-							{artifact.rootLabel ? `${artifact.rootLabel} · ` : ""}
+							{artifact.displayRoot || (result?.ok ? result.rootLabel : artifact.rootLabel)
+								? `${artifact.displayRoot ?? (result?.ok ? result.rootLabel : artifact.rootLabel)} · `
+								: ""}
 							{artifact.path}
 							{result?.ok ? ` · ${formatFileSize(result.bytes)}` : ""}
 						</div>
