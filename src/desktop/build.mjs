@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
@@ -39,11 +40,17 @@ async function run() {
 		external: ["electron"],
 	});
 
-	// Renderer (React 19 + Vite static assets, base "./" for file:// loading).
+	// Renderer (React 19 + Vite + Tailwind CSS v4 static assets, base "./" for file:// loading).
+	const rendererRoot = path.join(__dirname, "renderer");
 	await viteBuild({
-		root: path.join(__dirname, "renderer"),
+		root: rendererRoot,
 		base: "./",
-		plugins: [react()],
+		plugins: [tailwindcss(), react()],
+		resolve: {
+			alias: {
+				"@": rendererRoot,
+			},
+		},
 		build: {
 			outDir: path.join(outDir, "renderer"),
 			emptyOutDir: true,
