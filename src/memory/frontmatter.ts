@@ -1,4 +1,5 @@
 import path from "node:path";
+import YAML from "yaml";
 import {
 	MEMORY_CATEGORIES,
 	type MemoryCategory,
@@ -42,74 +43,6 @@ export function normalizeMemoryRelativePath(raw: string): string | undefined {
 	return normalized;
 }
 
-function escapeYamlString(value: string): string {
-	return JSON.stringify(value.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
-}
-
-function parseYamlScalar(raw: string): string | boolean | number {
-	const trimmed = raw.trim();
-	if (trimmed === "true") return true;
-	if (trimmed === "false") return false;
-	if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
-	if (
-		(trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-		(trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-	) {
-		if (trimmed.startsWith('"')) {
-			try {
-				const parsed = JSON.parse(trimmed);
-				if (typeof parsed === "string") return parsed;
-			} catch {
-				// fall through to strip quotes
-			}
-		}
-		return trimmed.slice(1, -1).replace(/''/g, "'");
-	}
-	return trimmed;
-}
-
-function parseInlineYamlArray(raw: string): string[] {
-	const inner = raw.slice(1, -1).trim();
-	if (!inner) return [];
-	const items: string[] = [];
-	let cur = "";
-	let quote: '"' | "'" | null = null;
-	let escaped = false;
-	for (let i = 0; i < inner.length; i++) {
-		const ch = inner[i]!;
-		if (escaped) {
-			cur += ch;
-			escaped = false;
-			continue;
-		}
-		if (quote === '"' && ch === "\\") {
-			cur += ch;
-			escaped = true;
-			continue;
-		}
-		if (quote) {
-			cur += ch;
-			if (ch === quote) quote = null;
-			continue;
-		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
-			cur += ch;
-			continue;
-		}
-		if (ch === ",") {
-			const val = String(parseYamlScalar(cur)).trim();
-			if (val) items.push(val);
-			cur = "";
-			continue;
-		}
-		cur += ch;
-	}
-	const tail = String(parseYamlScalar(cur)).trim();
-	if (tail) items.push(tail);
-	return items;
-}
-
 function normalizeStringArray(value: unknown): string[] {
 	if (Array.isArray(value)) {
 		return Array.from(new Set(value.map((v) => String(v).trim()).filter(Boolean)));
@@ -127,37 +60,34 @@ function normalizeStringArray(value: unknown): string[] {
 	return [];
 }
 
+function trimNonEmpty(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	return trimmed || undefined;
+}
+
 /**
  * Serialize a structured memory entry into Markdown with YAML frontmatter.
  */
 export function serializeStructuredMemory(frontmatter: StructuredMemoryFrontmatter, body: string): string {
-	const lines: string[] = ["---"];
-	lines.push(`title: ${escapeYamlString(frontmatter.title)}`);
-	lines.push(`abstract: ${escapeYamlString(frontmatter.abstract)}`);
-	lines.push(`keywords: [${frontmatter.keywords.map(escapeYamlString).join(", ")}]`);
-	lines.push(`aliases: [${frontmatter.aliases.map(escapeYamlString).join(", ")}]`);
-	lines.push(`source: ${escapeYamlString(frontmatter.source)}`);
-	lines.push(`status: ${frontmatter.status === "deprecated" ? "deprecated" : "active"}`);
-	if (frontmatter.supersededBy) {
-		lines.push(`supersededBy: ${escapeYamlString(frontmatter.supersededBy)}`);
-	}
-	if (frontmatter.verifiedAt) {
-		lines.push(`verifiedAt: ${escapeYamlString(frontmatter.verifiedAt)}`);
-	}
-	lines.push(`createdAt: ${escapeYamlString(frontmatter.createdAt)}`);
-	lines.push(`updatedAt: ${escapeYamlString(frontmatter.updatedAt)}`);
-	if (frontmatter.key) {
-		lines.push(`key: ${escapeYamlString(frontmatter.key)}`);
-	}
-	if (frontmatter.pinned !== undefined) {
-		lines.push(`pinned: ${frontmatter.pinned ? "true" : "false"}`);
-	}
-	if (frontmatter.version !== undefined) {
-		lines.push(`version: ${Math.max(1, Math.floor(frontmatter.version))}`);
-	}
-	lines.push("---");
+	const doc: Record<string, unknown> = {
+		title: frontmatter.title,
+		abstract: frontmatter.abstract,
+		keywords: frontmatter.keywords,
+		aliases: frontmatter.aliases,
+		source: frontmatter.source,
+		status: frontmatter.status === "deprecated" ? "deprecated" : "active",
+		...(frontmatter.supersededBy ? { supersededBy: frontmatter.supersededBy } : {}),
+		...(frontmatter.verifiedAt ? { verifiedAt: frontmatter.verifiedAt } : {}),
+		createdAt: frontmatter.createdAt,
+		updatedAt: frontmatter.updatedAt,
+		...(frontmatter.key ? { key: frontmatter.key } : {}),
+		...(frontmatter.pinned !== undefined ? { pinned: Boolean(frontmatter.pinned) } : {}),
+		...(frontmatter.version !== undefined ? { version: Math.max(1, Math.floor(frontmatter.version)) } : {}),
+	};
+	const yamlBlock = YAML.stringify(doc, { lineWidth: 0 }).trimEnd();
 	const cleanBody = body.replace(/\r\n/g, "\n").trim();
-	return cleanBody ? `${lines.join("\n")}\n\n${cleanBody}\n` : `${lines.join("\n")}\n`;
+	return cleanBody ? `---\n${yamlBlock}\n---\n\n${cleanBody}\n` : `---\n${yamlBlock}\n---\n`;
 }
 
 /**
@@ -182,61 +112,38 @@ export function parseStructuredMemoryMarkdown(
 	if (normalizedText[bodyStart] === "\n") bodyStart++;
 	const body = normalizedText.slice(bodyStart).trim();
 
-	const data: Record<string, unknown> = {};
-	const lines = fmBlock.split("\n");
-	let activeArrayKey: string | undefined;
-
-	for (const rawLine of lines) {
-		const line = rawLine.trimEnd();
-		if (!line.trim() || line.trim().startsWith("#")) continue;
-
-		if (activeArrayKey && /^\s*-\s+/.test(line)) {
-			const itemRaw = line.replace(/^\s*-\s+/, "");
-			const arr = (data[activeArrayKey] as string[]) ?? [];
-			const parsed = String(parseYamlScalar(itemRaw)).trim();
-			if (parsed) arr.push(parsed);
-			data[activeArrayKey] = arr;
-			continue;
-		}
-		activeArrayKey = undefined;
-
-		const colonIdx = line.indexOf(":");
-		if (colonIdx <= 0) continue;
-		const key = line.slice(0, colonIdx).trim();
-		const valueRaw = line.slice(colonIdx + 1).trim();
-		if (!valueRaw) {
-			data[key] = [];
-			activeArrayKey = key;
-			continue;
-		}
-		if (valueRaw.startsWith("[") && valueRaw.endsWith("]")) {
-			data[key] = parseInlineYamlArray(valueRaw);
-			continue;
-		}
-		data[key] = parseYamlScalar(valueRaw);
+	let parsed: unknown;
+	try {
+		parsed = YAML.parse(fmBlock);
+	} catch {
+		return undefined;
 	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+	const data = parsed as Record<string, unknown>;
 
-	const title = typeof data.title === "string" ? data.title.trim() : "";
+	const title = trimNonEmpty(data.title);
 	if (!title) return undefined;
 
 	const status: StructuredMemoryStatus = data.status === "deprecated" ? "deprecated" : "active";
 	const nowIso = new Date().toISOString();
-	const createdAt = typeof data.createdAt === "string" && data.createdAt.trim() ? data.createdAt.trim() : nowIso;
-	const updatedAt = typeof data.updatedAt === "string" && data.updatedAt.trim() ? data.updatedAt.trim() : createdAt;
+	const createdAt = trimNonEmpty(data.createdAt) ?? nowIso;
+	const updatedAt = trimNonEmpty(data.updatedAt) ?? createdAt;
+	const supersededBy = trimNonEmpty(data.supersededBy);
+	const verifiedAt = trimNonEmpty(data.verifiedAt);
+	const key = trimNonEmpty(data.key);
+
 	const frontmatter: StructuredMemoryFrontmatter = {
 		title,
 		abstract: typeof data.abstract === "string" ? data.abstract.trim() : "",
 		keywords: normalizeStringArray(data.keywords),
 		aliases: normalizeStringArray(data.aliases),
-		source: typeof data.source === "string" && data.source.trim() ? data.source.trim() : "unknown",
+		source: trimNonEmpty(data.source) ?? "unknown",
 		status,
-		...(typeof data.supersededBy === "string" && data.supersededBy.trim()
-			? { supersededBy: data.supersededBy.trim() }
-			: {}),
-		...(typeof data.verifiedAt === "string" && data.verifiedAt.trim() ? { verifiedAt: data.verifiedAt.trim() } : {}),
+		...(supersededBy ? { supersededBy } : {}),
+		...(verifiedAt ? { verifiedAt } : {}),
 		createdAt,
 		updatedAt,
-		...(typeof data.key === "string" && data.key.trim() ? { key: data.key.trim() } : {}),
+		...(key ? { key } : {}),
 		...(typeof data.pinned === "boolean" ? { pinned: data.pinned } : {}),
 		...(typeof data.version === "number" && Number.isFinite(data.version) ? { version: data.version } : {}),
 	};

@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopController } from "../src/desktop/main/controller.ts";
-import { parseMermaidDiagram } from "../src/desktop/shared/mermaid-render.ts";
+import {
+	detectMermaidDiagramKind,
+	MAX_MERMAID_SOURCE_CHARS,
+	sanitizeMermaidSvg,
+	validateMermaidSource,
+} from "../src/desktop/shared/mermaid-render.ts";
 import { parseDelimitedTable, parseMarkdownTable } from "../src/desktop/shared/preview-parsers.ts";
 import { buildSyntheticPdf } from "./helpers/synthetic-pdf.ts";
 
@@ -39,6 +44,13 @@ describe("Phase 3: Read-only previews (PDF / Table / Mermaid)", () => {
 		expect(parsedTsv.rows).toHaveLength(2);
 		expect(parsedTsv.totalRows).toBe(3);
 		expect(parsedTsv.truncatedRows).toBe(true);
+
+		const multiLineCsv = 'A,B,C\n"line1\nline2",val2,val3\n';
+		const parsedMulti = parseDelimitedTable(multiLineCsv, ",", { maxCols: 2 });
+		expect(parsedMulti.headers).toEqual(["A", "B"]);
+		expect(parsedMulti.rows).toEqual([["line1\nline2", "val2"]]);
+		expect(parsedMulti.totalCols).toBe(3);
+		expect(parsedMulti.truncatedCols).toBe(true);
 	});
 
 	it("parses GFM Markdown tables", () => {
@@ -52,8 +64,8 @@ describe("Phase 3: Read-only previews (PDF / Table / Mermaid)", () => {
 		]);
 	});
 
-	it("parses flowchart, sequence, pie, and state Mermaid diagrams into SVG scenes", () => {
-		const flow = parseMermaidDiagram(`
+	it("validates Mermaid diagrams, detects diagram kinds, and sanitizes SVG output", () => {
+		const flow = validateMermaidSource(`
 flowchart LR
   A[User Request] --> B{Secretary}
   B -->|Delegate| C[Worker Browser]
@@ -61,52 +73,28 @@ flowchart LR
 `);
 		expect(flow.ok).toBe(true);
 		if (flow.ok) {
-			expect(flow.scene.kind).toBe("flowchart");
-			expect(flow.scene.nodes.length).toBe(4);
-			expect(flow.scene.edges.length).toBe(3);
-			expect(flow.scene.width).toBeGreaterThan(0);
-			expect(flow.scene.height).toBeGreaterThan(0);
+			expect(flow.kind).toBe("flowchart");
 		}
 
-		const seq = parseMermaidDiagram(`
-sequenceDiagram
-  User->>Secretary: Inspect docs
-  Secretary->>Worker: Run browser tool
-  Worker-->>Secretary: Extracted summary
-`);
-		expect(seq.ok).toBe(true);
-		if (seq.ok) {
-			expect(seq.scene.kind).toBe("sequence");
-			expect(seq.scene.lifelines?.length).toBe(3);
-			expect(seq.scene.edges.length).toBe(3);
-		}
+		expect(detectMermaidDiagramKind("sequenceDiagram\n  User->>Secretary: Inspect docs")).toBe("sequence");
+		expect(detectMermaidDiagramKind('pie title Budget Split\n  "Compute" : 60')).toBe("pie");
+		expect(detectMermaidDiagramKind("stateDiagram-v2\n  [*] --> Idle")).toBe("state");
+		expect(detectMermaidDiagramKind("gantt\n  title Roadmap")).toBe("gantt");
+		expect(detectMermaidDiagramKind("---\ntitle: Demo\n---\nclassDiagram\n  A <|-- B")).toBe("class");
 
-		const pie = parseMermaidDiagram(`
-pie title Budget Split
-  "Compute" : 60
-  "Storage" : 40
-`);
-		expect(pie.ok).toBe(true);
-		if (pie.ok) {
-			expect(pie.scene.kind).toBe("pie");
-			expect(pie.scene.title).toBe("Budget Split");
-			expect(pie.scene.pieSlices?.length).toBe(2);
-		}
+		expect(validateMermaidSource("").ok).toBe(false);
+		expect(validateMermaidSource("%% only comment\n").ok).toBe(false);
+		expect(validateMermaidSource("a".repeat(MAX_MERMAID_SOURCE_CHARS + 1)).ok).toBe(false);
 
-		const state = parseMermaidDiagram(`
-stateDiagram-v2
-  [*] --> Idle
-  Idle --> Running : start
-  Running --> [*]
-`);
-		expect(state.ok).toBe(true);
-		if (state.ok) {
-			expect(state.scene.kind).toBe("state");
-			expect(state.scene.nodes.length).toBeGreaterThanOrEqual(3);
-		}
-
-		const invalid = parseMermaidDiagram("gantt\n  title Unsupported");
-		expect(invalid.ok).toBe(false);
+		const dirtySvg =
+			'<svg onload="alert(1)"><script>alert(1)</script><a href="javascript:alert(1)"><text onclick="x()">hi</text></a></svg>';
+		const cleanSvg = sanitizeMermaidSvg(dirtySvg);
+		expect(cleanSvg).not.toContain("<script");
+		expect(cleanSvg).not.toContain("onload=");
+		expect(cleanSvg).not.toContain("onclick=");
+		expect(cleanSvg).not.toContain("javascript:");
+		expect(cleanSvg).toContain("<svg");
+		expect(cleanSvg).toContain("hi");
 	});
 
 	it("returns structured read-only preview payloads for PDF, CSV, TSV, Mermaid, and Markdown via DesktopController", async () => {

@@ -904,15 +904,3 @@ export function buildEphemeralViewMessage(text: string): AgentMessage {
 		timestamp: 0,
 	};
 }
-
-/**
- * Insert an ephemeral runtime view right after the leading `system` message (matching the repo's
- * MEMORY_VIEW / CURRENT_TIME_VIEW convention) so it never masquerades as the latest user turn
- * after `toolResult` messages.
- */
-export function insertViewAfterSystem(messages: readonly AgentMessage[], view: AgentMessage): AgentMessage[] {
-	const out = messages.slice();
-	const idx = out[0]?.role === "system" ? 1 : 0;
-	out.splice(idx, 0, view);
-	return out;
-}

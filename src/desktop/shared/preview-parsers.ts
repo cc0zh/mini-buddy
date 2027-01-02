@@ -1,3 +1,5 @@
+import Papa from "papaparse";
+
 export interface ParsedTableData {
 	headers: string[];
 	rows: string[][];
@@ -16,71 +18,68 @@ export interface TableParseLimits {
 export const DEFAULT_TABLE_MAX_ROWS = 500;
 export const DEFAULT_TABLE_MAX_COLS = 50;
 
+function buildBoundedTable(
+	headerRow: string[],
+	dataRows: string[][],
+	limits: TableParseLimits,
+	alignments?: Array<"left" | "center" | "right" | null>,
+): ParsedTableData {
+	const maxRows = Math.max(1, limits.maxRows ?? DEFAULT_TABLE_MAX_ROWS);
+	const maxCols = Math.max(1, limits.maxCols ?? DEFAULT_TABLE_MAX_COLS);
+
+	const totalCols = Math.max(
+		headerRow.length,
+		alignments?.length ?? 0,
+		dataRows.reduce((max, r) => Math.max(max, r.length), 0),
+	);
+	const colCount = Math.min(totalCols, maxCols);
+
+	const headers: string[] = [];
+	const outAlign: Array<"left" | "center" | "right" | null> | undefined = alignments ? [] : undefined;
+	for (let c = 0; c < colCount; c++) {
+		const h = (headerRow[c] ?? "").trim();
+		headers.push(h || `列 ${c + 1}`);
+		outAlign?.push(alignments?.[c] ?? null);
+	}
+
+	const totalRows = dataRows.length;
+	const rows = dataRows.slice(0, maxRows).map((r) => {
+		const padded: string[] = [];
+		for (let c = 0; c < colCount; c++) {
+			padded.push(r[c] ?? "");
+		}
+		return padded;
+	});
+
+	return {
+		headers,
+		rows,
+		...(outAlign ? { alignments: outAlign } : {}),
+		totalRows,
+		totalCols,
+		truncatedRows: totalRows > maxRows,
+		truncatedCols: totalCols > maxCols,
+	};
+}
+
 /**
- * RFC-4180-compatible CSV / TSV parser supporting quoted fields, escaped quotes (""),
- * embedded delimiters/newlines, BOM stripping, and bounded row/column limits.
+ * RFC-4180-compatible CSV / TSV parser backed by `papaparse`, supporting quoted fields,
+ * escaped quotes (""), embedded delimiters/newlines, BOM stripping, and bounded row/column limits.
  */
 export function parseDelimitedTable(
 	rawText: string,
 	delimiter: "," | "\t",
 	limits: TableParseLimits = {},
 ): ParsedTableData {
-	const maxRows = Math.max(1, limits.maxRows ?? DEFAULT_TABLE_MAX_ROWS);
-	const maxCols = Math.max(1, limits.maxCols ?? DEFAULT_TABLE_MAX_COLS);
-	const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-
-	const rawRows: string[][] = [];
-	let currentRow: string[] = [];
-	let field = "";
-	let inQuotes = false;
-	let i = 0;
-
-	while (i < text.length) {
-		const ch = text[i]!;
-		if (inQuotes) {
-			if (ch === '"') {
-				if (text[i + 1] === '"') {
-					field += '"';
-					i += 2;
-					continue;
-				}
-				inQuotes = false;
-				i++;
-				continue;
-			}
-			field += ch;
-			i++;
-			continue;
-		}
-
-		if (ch === '"' && field.length === 0) {
-			inQuotes = true;
-			i++;
-			continue;
-		}
-		if (ch === delimiter) {
-			currentRow.push(field);
-			field = "";
-			i++;
-			continue;
-		}
-		if (ch === "\r" || ch === "\n") {
-			currentRow.push(field);
-			field = "";
-			rawRows.push(currentRow);
-			currentRow = [];
-			if (ch === "\r" && text[i + 1] === "\n") i += 2;
-			else i++;
-			continue;
-		}
-		field += ch;
-		i++;
-	}
-
-	if (field.length > 0 || currentRow.length > 0) {
-		currentRow.push(field);
-		rawRows.push(currentRow);
-	}
+	const stripped = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+	const text = stripped.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+	const parsed = Papa.parse<string[]>(text, {
+		delimiter,
+		newline: "\n",
+		header: false,
+		skipEmptyLines: false,
+	});
+	const rawRows = parsed.data.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? "")) : []));
 
 	// Trim trailing completely empty lines
 	while (rawRows.length > 0 && rawRows[rawRows.length - 1]!.every((cell) => cell.trim() === "")) {
@@ -98,36 +97,7 @@ export function parseDelimitedTable(
 		};
 	}
 
-	const totalCols = rawRows.reduce((max, r) => Math.max(max, r.length), 0);
-	const colCount = Math.min(totalCols, maxCols);
-	const truncatedCols = totalCols > maxCols;
-
-	const headerRow = rawRows[0]!;
-	const headers: string[] = [];
-	for (let c = 0; c < colCount; c++) {
-		const h = (headerRow[c] ?? "").trim();
-		headers.push(h || `列 ${c + 1}`);
-	}
-
-	const dataRows = rawRows.slice(1);
-	const totalRows = dataRows.length;
-	const truncatedRows = totalRows > maxRows;
-	const rows = dataRows.slice(0, maxRows).map((r) => {
-		const padded: string[] = [];
-		for (let c = 0; c < colCount; c++) {
-			padded.push(r[c] ?? "");
-		}
-		return padded;
-	});
-
-	return {
-		headers,
-		rows,
-		totalRows,
-		totalCols,
-		truncatedRows,
-		truncatedCols,
-	};
+	return buildBoundedTable(rawRows[0]!, rawRows.slice(1), limits);
 }
 
 function splitMarkdownRow(line: string): string[] {
@@ -170,8 +140,6 @@ function parseSeparatorCell(cell: string): "left" | "center" | "right" | null | 
  * Returns null if the input does not contain a valid GFM table header + separator.
  */
 export function parseMarkdownTable(markdown: string, limits: TableParseLimits = {}): ParsedTableData | null {
-	const maxRows = Math.max(1, limits.maxRows ?? DEFAULT_TABLE_MAX_ROWS);
-	const maxCols = Math.max(1, limits.maxCols ?? DEFAULT_TABLE_MAX_COLS);
 	const lines = markdown
 		.replace(/\r\n/g, "\n")
 		.split("\n")
@@ -205,35 +173,5 @@ export function parseMarkdownTable(markdown: string, limits: TableParseLimits = 
 		rawDataRows.push(splitMarkdownRow(line));
 	}
 
-	const totalCols = Math.max(
-		headerCells.length,
-		alignments.length,
-		rawDataRows.reduce((m, r) => Math.max(m, r.length), 0),
-	);
-	const colCount = Math.min(totalCols, maxCols);
-	const headers: string[] = [];
-	const outAlign: Array<"left" | "center" | "right" | null> = [];
-	for (let c = 0; c < colCount; c++) {
-		headers.push(headerCells[c] || `列 ${c + 1}`);
-		outAlign.push(alignments[c] ?? null);
-	}
-
-	const totalRows = rawDataRows.length;
-	const rows = rawDataRows.slice(0, maxRows).map((r) => {
-		const padded: string[] = [];
-		for (let c = 0; c < colCount; c++) {
-			padded.push(r[c] ?? "");
-		}
-		return padded;
-	});
-
-	return {
-		headers,
-		rows,
-		alignments: outAlign,
-		totalRows,
-		totalCols,
-		truncatedRows: totalRows > maxRows,
-		truncatedCols: totalCols > maxCols,
-	};
+	return buildBoundedTable(headerCells, rawDataRows, limits, alignments);
 }
