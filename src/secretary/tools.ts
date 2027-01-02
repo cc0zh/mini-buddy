@@ -23,7 +23,6 @@ import {
 	sha256Hex,
 	summarizePlanStatus,
 } from "../runtime/index.ts";
-import { resolveWorkerToolScope, WORKER_TOOL_GROUPS, type WorkerToolScope } from "./tool-scoping.ts";
 
 export const DEFAULT_MAX_REWORK_DEPTH = 3;
 
@@ -31,7 +30,7 @@ export interface SecretaryToolsOptions {
 	runtime: Runtime;
 	secretarySessionId: string;
 	workerSystemPrompt: string;
-	createWorkerBinding: (scope?: WorkerToolScope) => SessionExecutionBinding;
+	createWorkerBinding: () => SessionExecutionBinding;
 	/** Max characters returned per text summary field in session_read (default 1,200). */
 	maxPreviewChars?: number;
 	/** Total JSON character budget for session_read overview responses (default 16,000, hard max 32,000). */
@@ -420,8 +419,6 @@ function ensureWorkerBoundAndDispatched(
 		dependsOn?: readonly RunRef[];
 		supersedes?: readonly RunRef[];
 		waitingForDeps?: boolean;
-		toolGroups?: readonly string[];
-		skills?: readonly string[];
 	},
 	originRunId: string,
 	toolCallId: string,
@@ -430,11 +427,10 @@ function ensureWorkerBoundAndDispatched(
 	const { workerId, childRunId } = getIdsForToolCall(secretarySessionId, originRunId, toolCallId);
 	const origin = findOrigin(runtime, secretarySessionId, originRunId);
 	const existingSession = runtime.getSession(workerId);
-	const scope = resolveWorkerToolScope({ toolGroups: params.toolGroups, skills: params.skills });
 	let createdSession = false;
 
 	if (!existingSession) {
-		const binding = createWorkerBinding(scope);
+		const binding = createWorkerBinding();
 		runtime.createSession({
 			...binding,
 			id: workerId,
@@ -473,8 +469,6 @@ function ensureWorkerBoundAndDispatched(
 		reused: Boolean(submitted.reused),
 		...(params.waitingForDeps ? { waitingForDeps: true, dependsOn: params.dependsOn } : {}),
 		...(params.supersedes && params.supersedes.length > 0 ? { supersedes: params.supersedes } : {}),
-		...(scope?.toolGroups ? { scopedToolGroups: scope.toolGroups } : {}),
-		...(scope?.skills ? { scopedSkills: scope.skills } : {}),
 		...(origin.originMessageId !== undefined ? { originMessageId: origin.originMessageId } : {}),
 		note: params.waitingForDeps
 			? "已受理并等待前置依赖就绪后自动启动；期间若前置失败或被替换会保持阻塞并通知，请结束本轮释放名额。"
@@ -510,18 +504,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 		acceptance: opt(str({ description: "验收标准" })),
 		dependsOn: opt(arr(runRefSchema, { maxItems: 12, description: "前置依赖（等待并注入摘录）" })),
 		supersedes: opt(arr(runRefSchema, { maxItems: 12, description: "明确替代的旧运行" })),
-		toolGroups: opt(
-			arr(str({ minLength: 1, maxLength: 32 }), {
-				maxItems: WORKER_TOOL_GROUPS.length,
-				description: `按任务最小化授予 Worker 工具组（可选：${WORKER_TOOL_GROUPS.join(", ")}）`,
-			}),
-		),
-		skills: opt(
-			arr(str({ minLength: 1, maxLength: 80 }), {
-				maxItems: 12,
-				description: "按任务仅暴露给 Worker 的技能名称列表（省略则沿用全部已加载技能）",
-			}),
-		),
 		endTurn: opt(union([lit(true), lit(false)], { description: "纯派工且无需续答时设 true" })),
 	});
 

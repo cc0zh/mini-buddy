@@ -27,14 +27,12 @@ import {
 	type ScheduleMutationAuthority,
 	type Scheduler,
 } from "../scheduler/index.ts";
-import { createSecretaryReadOnlyFastPathTools, type SecretaryReadOnlyFastPathOptions } from "./fast-path.ts";
 import {
 	buildSecretarySystemPrompt,
 	buildWorkerSystemPrompt,
 	type RoleCapabilities,
 	syncSecretaryMemoryPrompt,
 } from "./prompts.ts";
-import type { WorkerToolScope } from "./tool-scoping.ts";
 import { computeOutputVersion, createSecretaryTools } from "./tools.ts";
 
 /** Both local entry points run synchronously under the Runtime's single-writer lock. */
@@ -136,10 +134,8 @@ export interface SecretaryMemoryOptions extends MemoryViewBudget {
 export interface SecretaryCoordinatorOptions {
 	runtime: Runtime;
 	capabilities: RoleCapabilities;
-	createWorkerBinding: (scope?: WorkerToolScope) => SessionExecutionBinding;
+	createWorkerBinding: () => SessionExecutionBinding;
 	secretaryBinding?: Omit<SessionExecutionBinding, "tools">;
-	/** Optional strictly bounded read-only fast-path tools (file_list, small file_read, calculate) for 1-turn replies. */
-	readOnlyFastPath?: SecretaryReadOnlyFastPathOptions;
 	/** Optional trailing turn-state view (active workers / schedules) placed before the latest boundary. */
 	enableTurnStateView?: boolean;
 	memory?: SecretaryMemoryOptions;
@@ -241,9 +237,8 @@ interface CandidateNotice {
 export class SecretaryCoordinator {
 	private readonly runtime: Runtime;
 	private readonly capabilities: RoleCapabilities;
-	private readonly createWorkerBinding: (scope?: WorkerToolScope) => SessionExecutionBinding;
+	private readonly createWorkerBinding: () => SessionExecutionBinding;
 	private readonly secretaryBinding: Omit<SessionExecutionBinding, "tools">;
-	private readonly readOnlyFastPath?: SecretaryReadOnlyFastPathOptions;
 	private readonly enableTurnStateView: boolean;
 	private readonly memory?: SecretaryMemoryOptions;
 	private readonly scheduler?: Scheduler;
@@ -264,7 +259,6 @@ export class SecretaryCoordinator {
 		this.capabilities = options.capabilities;
 		this.createWorkerBinding = options.createWorkerBinding;
 		this.secretaryBinding = options.secretaryBinding ?? {};
-		this.readOnlyFastPath = options.readOnlyFastPath;
 		this.enableTurnStateView = options.enableTurnStateView === true;
 		this.memory = options.memory;
 		this.scheduler = options.scheduler;
@@ -445,7 +439,7 @@ export class SecretaryCoordinator {
 
 	/**
 	 * Ensure a dedicated `role="secretary"` session exists and rebind ONLY:
-	 * - this secretary's coordination tools (plus optional bounded read-only fast-path tools)
+	 * - this secretary's coordination tools (zero execution tools)
 	 * - its owned `role="worker"` sessions' execution tools (zero delegation tools)
 	 * Never promotes existing plain M2 sessions (`role === undefined`).
 	 */
@@ -459,7 +453,6 @@ export class SecretaryCoordinator {
 			...this.capabilities,
 			memoryEnabled,
 			pointerMemoryRecall,
-			readOnlyFastPathEnabled: Boolean(this.readOnlyFastPath),
 			schedulerEnabled,
 		});
 		const workerPrompt = buildWorkerSystemPrompt(this.capabilities);
@@ -510,9 +503,6 @@ export class SecretaryCoordinator {
 					}
 				: undefined,
 		});
-		if (this.readOnlyFastPath) {
-			secretaryTools.push(...createSecretaryReadOnlyFastPathTools(this.readOnlyFastPath));
-		}
 		if (memoryEnabled && this.memory) {
 			const memStore = this.memory.store;
 			secretaryTools.push(

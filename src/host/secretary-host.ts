@@ -20,14 +20,7 @@ import {
 	type SubagentHostBridge,
 } from "../runtime/index.ts";
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
-import {
-	DEFAULT_MAX_AUTO_ROUNDS,
-	type DirectApprovalEvent,
-	filterSkillsByScope,
-	isGroupAllowedByScope,
-	SecretaryCoordinator,
-	type WorkerToolScope,
-} from "../secretary/index.ts";
+import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
 import {
 	createCalculateTool,
 	createFileListTool,
@@ -175,9 +168,7 @@ export interface WorkerBindingFactoryOptions {
 	maxNestedToolCalls?: number;
 }
 
-export function createWorkerBindingFactory(
-	opts: WorkerBindingFactoryOptions,
-): (scope?: WorkerToolScope) => SessionExecutionBinding {
+export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const shellEnabledFn = opts.isShellEnabled ?? (() => Boolean(opts.enableShell));
 	const runCodeEnabledFn = opts.isRunCodeEnabled ?? (() => Boolean(opts.enableRunCode));
@@ -185,9 +176,9 @@ export function createWorkerBindingFactory(
 	const sharedSubagentSemaphore = new SubagentSemaphore(
 		opts.maxConcurrentSubagents ?? DEFAULT_SUBAGENT_LIMITS.maxConcurrentSubagents,
 	);
-	return (scope?: WorkerToolScope): SessionExecutionBinding => {
+	return (): SessionExecutionBinding => {
 		const tools: ToolBindingEntry[] = [];
-		if (allReadRoots.length > 0 && isGroupAllowedByScope("files_read", scope)) {
+		if (allReadRoots.length > 0) {
 			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(createGlobTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(createGrepTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
@@ -198,7 +189,7 @@ export function createWorkerBindingFactory(
 				}),
 			);
 		}
-		if (opts.allowWriteDirs.length > 0 && isGroupAllowedByScope("files_write", scope)) {
+		if (opts.allowWriteDirs.length > 0) {
 			tools.push({
 				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
 				replay: "never" as const,
@@ -213,10 +204,10 @@ export function createWorkerBindingFactory(
 				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
 			});
 		}
-		if (opts.enableCalculate && isGroupAllowedByScope("calculate", scope)) {
+		if (opts.enableCalculate) {
 			tools.push(createCalculateTool());
 		}
-		if (opts.enableWeb && isGroupAllowedByScope("web", scope)) {
+		if (opts.enableWeb) {
 			const sessionUnsupported = new Set<string>();
 			const searchModel: WebSearchModel = {
 				provider: opts.model.provider,
@@ -248,11 +239,10 @@ export function createWorkerBindingFactory(
 				}),
 			);
 		}
-		const scopedSkills = filterSkillsByScope(opts.skillCatalog, scope);
-		if (scopedSkills.length > 0 && isGroupAllowedByScope("skills", scope)) {
-			tools.push(createSkillReadTool(scopedSkills));
+		if (opts.skillCatalog.length > 0) {
+			tools.push(createSkillReadTool(opts.skillCatalog));
 		}
-		if (opts.extraTools && isGroupAllowedByScope("mcp", scope)) {
+		if (opts.extraTools) {
 			const extras = typeof opts.extraTools === "function" ? opts.extraTools() : opts.extraTools;
 			const usedNames = new Set(tools.map((t) => (typeof t === "object" && "tool" in t ? t.tool.name : t.name)));
 			for (const ext of extras) {
@@ -270,7 +260,7 @@ export function createWorkerBindingFactory(
 			),
 		);
 		const getCandidateSpecs = () => candidateSpecs;
-		if (opts.enableShell && allReadRoots.length > 0 && isGroupAllowedByScope("shell", scope)) {
+		if (opts.enableShell && allReadRoots.length > 0) {
 			tools.push(
 				createShellToolSpec({
 					allowedRoots: allReadRoots,
@@ -279,7 +269,7 @@ export function createWorkerBindingFactory(
 				}),
 			);
 		}
-		if (opts.enableRunCode && isGroupAllowedByScope("code", scope)) {
+		if (opts.enableRunCode) {
 			const perScriptCap =
 				opts.maxNestedToolCalls !== undefined
 					? Math.max(1, Math.min(DEFAULT_RUN_CODE_LIMITS.maxToolCalls, opts.maxNestedToolCalls))
@@ -293,7 +283,7 @@ export function createWorkerBindingFactory(
 				}),
 			);
 		}
-		if (opts.enableSubagent !== false && opts.subagentBridge && isGroupAllowedByScope("subagent", scope)) {
+		if (opts.enableSubagent !== false && opts.subagentBridge) {
 			const eligibleReadOnly = resolveEligibleSubagentTools(getCandidateSpecs());
 			if (eligibleReadOnly.size > 0) {
 				tools.push(
@@ -343,8 +333,6 @@ export interface OpenSecretaryHostOptions {
 	mcpDefinitions?: readonly TrustedMcpServerDefinition[];
 	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
-	/** Enable Secretary's bounded read-only fast-path tools (file_list, small file_read, calculate). */
-	enableReadOnlyFastPath?: boolean;
 	/** Enable trailing turn-state view (active workers / schedules) before the latest boundary. */
 	enableTurnStateView?: boolean;
 	/** Short sibling-Worker aggregation window in ms (default 120). */
@@ -599,15 +587,6 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			authSource: secretaryBundle.authSource,
 			limits: { maxTurns, maxToolCalls },
 		},
-		...(opts.enableReadOnlyFastPath
-			? {
-					readOnlyFastPath: {
-						readRoots: allowDirs,
-						writeRoots: allowWriteDirs,
-						enableCalculate,
-					},
-				}
-			: {}),
 		...(opts.enableTurnStateView ? { enableTurnStateView: true } : {}),
 		memory: {
 			store: memoryStore,

@@ -182,7 +182,6 @@ export class DesktopController {
 				sessionId: this.activeSessionId,
 				modelBundle,
 				...(fastModelBundle ? { fastModelBundle } : {}),
-				enableReadOnlyFastPath: true,
 				enableTurnStateView: true,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,

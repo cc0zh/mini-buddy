@@ -1,20 +1,9 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { AgentMessage, StreamFn } from "../src/engine/index.ts";
-import { createWorkerBindingFactory } from "../src/host/secretary-host.ts";
 import { insertEventTimeViews, partitionEphemeralViews } from "../src/runtime/context-hook.ts";
 import { markTrailingTurnView, openRuntime } from "../src/runtime/index.ts";
-import {
-	createSecretaryReadOnlyFastPathTools,
-	filterSkillsByScope,
-	getToolBindingName,
-	resolveWorkerToolScope,
-	SecretaryCoordinator,
-} from "../src/secretary/index.ts";
-import type { SkillEntry } from "../src/tools/index.ts";
+import { SecretaryCoordinator } from "../src/secretary/index.ts";
 
 function makeFakeModel(id: string): Model<Api> {
 	return {
@@ -48,14 +37,6 @@ function makeMockStreamFn(replies: AssistantMessage[]): StreamFn {
 	};
 }
 
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
-
 function makeAssistantMessage(
 	model: Model<Api>,
 	content: AssistantMessage["content"],
@@ -80,41 +61,9 @@ function makeAssistantMessage(
 	};
 }
 
-afterEach(() => {
-	while (tempDirs.length > 0) {
-		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-	}
-});
-
 describe("Phase 1: Secretary Core Optimizations", () => {
-	it("bounds Secretary read-only fast-path tools strictly and rejects PDF/write/shell capabilities", async () => {
-		const dir = makeTempDir("mb-fastpath-");
-		fs.writeFileSync(path.join(dir, "small.txt"), "hello fast path\nline 2\n", "utf8");
-		fs.writeFileSync(path.join(dir, "doc.pdf"), "%PDF-1.4 fake", "utf8");
-
-		const specs = createSecretaryReadOnlyFastPathTools({
-			readRoots: [dir],
-			writeRoots: [],
-			enableCalculate: true,
-		});
-		const names = specs.map((s) => s.tool.name).sort();
-		expect(names).toEqual(["calculate", "file_list", "file_read"]);
-
-		// Small file read succeeds
-		const fileRead = specs.find((s) => s.tool.name === "file_read")!.tool;
-		const smallRes = await fileRead.execute("tc_small", { path: "small.txt" });
-		expect(smallRes.isError).not.toBe(true);
-		expect((smallRes.content[0] as { text: string }).text).toContain("hello fast path");
-
-		// PDF is rejected with delegation hint
-		const pdfRes = await fileRead.execute("tc_pdf", { path: "doc.pdf" });
-		expect(pdfRes.isError).toBe(true);
-		expect((pdfRes.details as { code?: string }).code).toBe("FAST_PATH_DELEGATE_REQUIRED");
-	});
-
-	it("answers trivial read-only calculation in 1 Secretary turn without spawning a Worker", async () => {
-		const dir = makeTempDir("mb-fastpath-e2e-");
-		const model = makeFakeModel("sec-fast");
+	it("preserves strict Secretary/Worker role isolation with zero execution tools on Secretary", async () => {
+		const model = makeFakeModel("sec-isolated");
 		const { runtime } = openRuntime({
 			dbPath: ":memory:",
 			defaultModel: model,
@@ -124,28 +73,42 @@ describe("Phase 1: Secretary Core Optimizations", () => {
 		const streamFn = makeMockStreamFn([
 			makeAssistantMessage(
 				model,
-				[{ type: "toolCall", id: "tc_calc_1", name: "calculate", arguments: { expression: "(12 + 8) * 3" } }],
+				[{ type: "toolCall", id: "tc_forbidden_1", name: "calculate", arguments: { expression: "1+1" } }],
 				"toolUse",
 			),
-			makeAssistantMessage(model, [{ type: "text", text: "计算结果是 60。" }], "stop"),
+			makeAssistantMessage(model, [{ type: "text", text: "delegation required" }], "stop"),
 		]);
 
 		const coordinator = new SecretaryCoordinator({
 			runtime,
-			capabilities: { hasFileRead: true, hasCalculate: true, hasFileList: true },
+			capabilities: {
+				hasFileList: true,
+				hasFileRead: true,
+				hasFileWrite: true,
+				hasCalculate: true,
+				hasShell: true,
+				hasWebFetch: true,
+			},
 			createWorkerBinding: () => ({ tools: [], model, authSource: "test" }),
 			secretaryBinding: { model, authSource: "test", streamFn },
-			readOnlyFastPath: { readRoots: [dir], writeRoots: [], enableCalculate: true },
 		});
 
 		try {
-			const sec = coordinator.ensureSecretarySession({ id: "sec-fp" });
-			const sub = coordinator.sendUserMessage(sec.id, "算一下 (12 + 8) * 3");
+			const sec = coordinator.ensureSecretarySession({ id: "sec-strict" });
+			const sub = coordinator.sendUserMessage(sec.id, "算一下 1+1");
 			const done = await runtime.waitForRun(sec.id, sub.runId);
 			expect(done?.status).toBe("completed");
-			expect(done?.resultText).toContain("60");
-			// Zero Workers spawned!
-			expect(runtime.listSessions({ parentSessionId: sec.id, role: "worker" })).toHaveLength(0);
+			// Secretary must NOT have calculate / file_read / file_list bound: tool call must error as unknown tool
+			const msgs = runtime.getHistory(sec.id);
+			const toolResults = msgs.filter((m) => m.message.role === "toolResult");
+			expect(toolResults).toHaveLength(1);
+			expect((toolResults[0]!.message as { isError?: boolean }).isError).toBe(true);
+			// System prompt must keep strict role isolation and no toolGroups/fast-path wording
+			const sysMsg = msgs.find((m) => m.message.role === "system");
+			const sysText = typeof sysMsg?.message.content === "string" ? sysMsg.message.content : "";
+			expect(sysText).toContain("你无执行工具");
+			expect(sysText).not.toContain("只读快速直答");
+			expect(sysText).not.toContain("toolGroups");
 		} finally {
 			coordinator.stop();
 			await runtime.close();
@@ -209,50 +172,6 @@ describe("Phase 1: Secretary Core Optimizations", () => {
 		expect(res2.messages.slice(0, 3)).toEqual([systemMsg, turn1User, turn1Asst]);
 		expect(res2.messages[3]).toBe(ptrView2);
 		expect(res2.messages[4]).toBe(turn2User);
-	});
-
-	it("scopes Worker toolsets and skills cleanly via resolveWorkerToolScope and createWorkerBindingFactory", () => {
-		const dir = makeTempDir("mb-scope-");
-		const model = makeFakeModel("worker-main");
-		const skills: SkillEntry[] = [
-			{ name: "research-web", description: "Web research", realPath: "/tmp/a/SKILL.md", root: "/tmp/a" },
-			{ name: "doc-edit", description: "Doc editing", realPath: "/tmp/b/SKILL.md", root: "/tmp/b" },
-		];
-		const factory = createWorkerBindingFactory({
-			allowDirs: [dir],
-			allowWriteDirs: [dir],
-			enableCalculate: true,
-			enableWeb: true,
-			enableShell: true,
-			enableRunCode: true,
-			enableSubagent: false,
-			allowDomains: [],
-			skillCatalog: skills,
-			model,
-			authSource: "test",
-			maxTurns: 8,
-			maxToolCalls: 16,
-		});
-
-		// Scoped to files_read + calculate only
-		const readCalcScope = resolveWorkerToolScope({ toolGroups: ["files_read", "calculate"] });
-		const readCalcNames = (factory(readCalcScope).tools ?? []).map(getToolBindingName).sort();
-		expect(readCalcNames).toEqual(["calculate", "file_list", "file_read", "glob", "grep"]);
-
-		// Scoped to files_write automatically includes files_read (for file_patch version checks)
-		const writeScope = resolveWorkerToolScope({ toolGroups: ["files_write"] });
-		const writeNames = (factory(writeScope).tools ?? []).map(getToolBindingName).sort();
-		expect(writeNames).toContain("file_write");
-		expect(writeNames).toContain("file_patch");
-		expect(writeNames).toContain("file_read");
-		expect(writeNames).not.toContain("web_search");
-		expect(writeNames).not.toContain("shell");
-
-		// Skill filtering
-		const skillScope = resolveWorkerToolScope({ toolGroups: ["web"], skills: ["research-web"] });
-		expect(filterSkillsByScope(skills, skillScope).map((s) => s.name)).toEqual(["research-web"]);
-		const webSkillNames = (factory(skillScope).tools ?? []).map(getToolBindingName).sort();
-		expect(webSkillNames).toEqual(["skill_read", "web_fetch", "web_search"]);
 	});
 
 	it("coalesces sibling Worker completions within siblingCoalesceWindowMs into a single aggregated batch notice", async () => {
