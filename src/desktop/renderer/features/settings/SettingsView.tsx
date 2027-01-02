@@ -66,7 +66,12 @@ const NAV_GROUPS: Array<{
 		id: "general",
 		label: "通用",
 		pages: [
-			{ id: "appearance", label: "外观与界面", icon: PaintBoardIcon, keywords: "主题 浅色 深色 缩放 theme scale" },
+			{
+				id: "appearance",
+				label: "外观与界面",
+				icon: PaintBoardIcon,
+				keywords: "主题 浅色 深色 缩放 补全 自动补全 theme scale ghost autocomplete tab",
+			},
 			{ id: "tray", label: "托盘与后台", icon: ComputerIcon, keywords: "系统托盘 退出 后台 tray quit" },
 		],
 	},
@@ -657,8 +662,20 @@ export function SettingsView({
 								<AppearanceSection
 									theme={config.theme}
 									uiScale={uiScale}
+									composerGhostTextEnabled={config.composerGhostTextEnabled !== false}
 									onSetTheme={onSetTheme}
 									onUiScaleChange={onUiScaleChange}
+									onToggleComposerGhostText={async (next) => {
+										const res = await onSaveConfig({ composerGhostTextEnabled: next });
+										if (res.ok) {
+											setFeedback({
+												kind: "ok",
+												text: next ? "已开启输入框行内 AI 补全。" : "已关闭输入框行内 AI 补全。",
+											});
+										} else {
+											setFeedback({ kind: "error", text: res.error ?? "保存行内补全设置失败。" });
+										}
+									}}
 								/>
 							)}
 

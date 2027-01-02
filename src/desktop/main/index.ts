@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type {
+	ComposerGhostCompleteRequest,
 	DesktopConfig,
 	EmbeddedBrowserBounds,
 	RestartConfirmToken,
@@ -248,6 +249,15 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:listLibraryArtifacts", (_e, query?: string) =>
 		ctrl.listLibraryArtifacts(typeof query === "string" ? query : undefined),
 	);
+	ipcMain.handle("mb:listWorkspacePaths", (_e, limit?: number) =>
+		ctrl.listWorkspacePaths(typeof limit === "number" ? limit : undefined),
+	);
+	ipcMain.handle("mb:completeComposerGhostText", (_e, req: ComposerGhostCompleteRequest) =>
+		ctrl.completeComposerGhostText(req),
+	);
+	ipcMain.handle("mb:cancelComposerGhostText", (_e, requestId?: string) => {
+		ctrl.cancelComposerGhostText(typeof requestId === "string" ? requestId : undefined);
+	});
 	ipcMain.handle("mb:searchMessages", (_e, query: string, opts?: { sessionId?: string; limit?: number }) =>
 		ctrl.searchMessages(String(query ?? ""), opts),
 	);

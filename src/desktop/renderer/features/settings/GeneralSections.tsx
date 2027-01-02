@@ -2,6 +2,7 @@ import { ComputerIcon, InformationCircleIcon, Moon02Icon, ShutDownIcon, Sun01Ico
 import type { DesktopConfigView, ThemeMode } from "../../../shared/contracts.ts";
 import type { UiScaleId } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { Switch } from "../../ui/Switch.tsx";
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string; icon: typeof Sun01Icon }> = [
 	{ value: "system", label: "跟随系统", icon: ComputerIcon },
@@ -19,13 +20,17 @@ const SCALE_OPTIONS: ReadonlyArray<{ value: UiScaleId; label: string }> = [
 export function AppearanceSection({
 	theme,
 	uiScale,
+	composerGhostTextEnabled,
 	onSetTheme,
 	onUiScaleChange,
+	onToggleComposerGhostText,
 }: {
 	theme: ThemeMode;
 	uiScale: UiScaleId;
+	composerGhostTextEnabled: boolean;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
 	onUiScaleChange: (scale: UiScaleId) => void;
+	onToggleComposerGhostText: (enabled: boolean) => Promise<void>;
 }) {
 	return (
 		<div className="k-settings-sections">
@@ -74,6 +79,25 @@ export function AppearanceSection({
 								{opt.label}
 							</button>
 						))}
+					</div>
+				</div>
+
+				<div className="k-divider" />
+
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label">输入框行内 AI 补全</div>
+						<div className="k-setting-desc">
+							输入停顿后由快速模型（未配置时回退主模型）提供纯文本续写建议，按 Tab 接受、Esc 取消；本地 @
+							路径与历史补全始终可用。
+						</div>
+					</div>
+					<div data-testid="toggle-composer-ghost-text">
+						<Switch
+							checked={composerGhostTextEnabled}
+							label="输入框行内 AI 补全"
+							onChange={(next) => void onToggleComposerGhostText(next)}
+						/>
 					</div>
 				</div>
 			</section>

@@ -8,11 +8,17 @@ import {
 	MailReply01Icon,
 	StopIcon,
 } from "@hugeicons/core-free-icons";
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReferenceFileItem, SessionContextUsageView } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { ContextMeter } from "./ContextMeter.tsx";
+import {
+	AI_GHOST_DEBOUNCE_MS,
+	canShowGhostText,
+	matchLocalGhostSuggestion,
+	shouldTriggerAiGhostText,
+} from "./ghostAutocomplete.ts";
 
 interface ComposerProps {
 	configured: boolean;
@@ -22,6 +28,11 @@ interface ComposerProps {
 	pendingCount: number;
 	contextUsage?: SessionContextUsageView;
 	onCompactSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string; coveredMessageCount?: number }>;
+	composerGhostTextEnabled?: boolean;
+	workspacePaths?: readonly string[];
+	recentFilePaths?: readonly string[];
+	recentUserPrompts?: readonly string[];
+	recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
 	draft: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
@@ -39,6 +50,8 @@ interface ComposerProps {
 	composerRef: RefObject<HTMLTextAreaElement | null>;
 }
 
+const EMPTY_LIST: readonly string[] = [];
+
 export function Composer({
 	configured,
 	modelId,
@@ -47,6 +60,11 @@ export function Composer({
 	pendingCount,
 	contextUsage,
 	onCompactSession,
+	composerGhostTextEnabled = true,
+	workspacePaths = EMPTY_LIST,
+	recentFilePaths = EMPTY_LIST,
+	recentUserPrompts = EMPTY_LIST,
+	recentTurns,
 	draft,
 	onDraftChange,
 	quote,
@@ -63,13 +81,215 @@ export function Composer({
 	onStopSecretary,
 	composerRef,
 }: ComposerProps) {
+	const ghostLayerRef = useRef<HTMLDivElement | null>(null);
+	const isComposingRef = useRef(false);
+	const aiReqSeqRef = useRef(0);
+	const inFlightReqIdRef = useRef<string | null>(null);
+	const debounceTimerRef = useRef<number | null>(null);
+	const recentTurnsRef = useRef(recentTurns);
+	recentTurnsRef.current = recentTurns;
+
+	const [isComposing, setIsComposing] = useState(false);
+	const [focused, setFocused] = useState(false);
+	const [selection, setSelection] = useState<{ start: number; end: number }>({
+		start: draft.length,
+		end: draft.length,
+	});
+	const [dismissedForDraft, setDismissedForDraft] = useState<string | null>(null);
+	const [aiSuggestion, setAiSuggestion] = useState<{ draft: string; suffix: string } | null>(null);
+
+	const cancelPendingAiGhost = useCallback(() => {
+		if (debounceTimerRef.current !== null) {
+			window.clearTimeout(debounceTimerRef.current);
+			debounceTimerRef.current = null;
+		}
+		if (inFlightReqIdRef.current) {
+			const id = inFlightReqIdRef.current;
+			inFlightReqIdRef.current = null;
+			void window.miniBuddy?.cancelComposerGhostText?.(id);
+		}
+	}, []);
+
+	// Reset ghost state & cancel in-flight requests on session switch or unmount.
 	useEffect(() => {
+		void activeSessionId;
+		aiReqSeqRef.current++;
+		cancelPendingAiGhost();
+		setAiSuggestion(null);
+		setDismissedForDraft(null);
+		return () => {
+			aiReqSeqRef.current++;
+			cancelPendingAiGhost();
+		};
+	}, [activeSessionId, cancelPendingAiGhost]);
+
+	// Keep caret selection synced when draft changes externally (e.g. quote insertion, starter pick, clear after send).
+	useEffect(() => {
+		const el = composerRef.current;
+		if (el && document.activeElement === el) {
+			setSelection({ start: el.selectionStart ?? draft.length, end: el.selectionEnd ?? draft.length });
+		} else {
+			setSelection({ start: draft.length, end: draft.length });
+		}
+		if (dismissedForDraft !== null && dismissedForDraft !== draft) {
+			setDismissedForDraft(null);
+		}
+	}, [draft, composerRef, dismissedForDraft]);
+
+	const syncSelectionFromEl = useCallback(() => {
+		const el = composerRef.current;
+		if (!el) return;
+		const start = el.selectionStart ?? el.value.length;
+		const end = el.selectionEnd ?? el.value.length;
+		setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+	}, [composerRef]);
+
+	const ghostEligible = canShowGhostText({
+		draft,
+		selectionStart: selection.start,
+		selectionEnd: selection.end,
+		isComposing,
+		dismissedForDraft,
+	});
+
+	// Tier 1: synchronous, zero-latency local completion (`@` file path or recent user prompt prefix).
+	const localMatch = useMemo(() => {
+		if (!ghostEligible) return null;
+		return matchLocalGhostSuggestion({
+			draft,
+			workspacePaths,
+			recentUserPrompts,
+			recentFilePaths,
+		});
+	}, [ghostEligible, draft, workspacePaths, recentUserPrompts, recentFilePaths]);
+
+	// Tier 2: debounced, strictly cancellable pure-text AI inline continuation.
+	useEffect(() => {
+		aiReqSeqRef.current++;
+		cancelPendingAiGhost();
+		setAiSuggestion((prev) => (prev && prev.draft === draft ? prev : null));
+
+		const canAi = shouldTriggerAiGhostText({
+			draft,
+			selectionStart: selection.start,
+			selectionEnd: selection.end,
+			isComposing,
+			dismissedForDraft,
+			enabled: composerGhostTextEnabled,
+			configured,
+			focused,
+			isBusy: sending || isSecRunning,
+			hasLocalMatch: localMatch !== null,
+		});
+		if (!canAi) return;
+
+		const seq = aiReqSeqRef.current;
+		const targetDraft = draft;
+		const targetSessionId = activeSessionId;
+		debounceTimerRef.current = window.setTimeout(() => {
+			debounceTimerRef.current = null;
+			if (aiReqSeqRef.current !== seq) return;
+			const requestId = `ghost_${Date.now()}_${seq}`;
+			inFlightReqIdRef.current = requestId;
+			void window.miniBuddy
+				?.completeComposerGhostText?.({
+					requestId,
+					sessionId: targetSessionId,
+					prefix: targetDraft,
+					recentTurns: recentTurnsRef.current,
+				})
+				.then((res) => {
+					if (inFlightReqIdRef.current === requestId) {
+						inFlightReqIdRef.current = null;
+					}
+					if (aiReqSeqRef.current !== seq || !res?.ok || res.aborted) return;
+					if (res.suggestion) {
+						setAiSuggestion({ draft: targetDraft, suffix: res.suggestion });
+					}
+				})
+				.catch(() => {
+					if (inFlightReqIdRef.current === requestId) {
+						inFlightReqIdRef.current = null;
+					}
+				});
+		}, AI_GHOST_DEBOUNCE_MS);
+
+		return () => {
+			aiReqSeqRef.current++;
+			cancelPendingAiGhost();
+		};
+	}, [
+		draft,
+		selection.start,
+		selection.end,
+		isComposing,
+		dismissedForDraft,
+		composerGhostTextEnabled,
+		configured,
+		focused,
+		sending,
+		isSecRunning,
+		localMatch,
+		activeSessionId,
+		cancelPendingAiGhost,
+	]);
+
+	const activeGhostSuffix = ghostEligible
+		? (localMatch?.suffix ?? (aiSuggestion?.draft === draft ? aiSuggestion.suffix : ""))
+		: "";
+	const activeGhostSource = localMatch
+		? localMatch.source
+		: aiSuggestion?.draft === draft && aiSuggestion.suffix
+			? "ai"
+			: null;
+
+	const syncGhostLayerGeometry = useCallback(() => {
+		const el = composerRef.current;
+		const ghost = ghostLayerRef.current;
+		if (!el || !ghost) return;
+		ghost.scrollTop = el.scrollTop;
+		ghost.scrollLeft = el.scrollLeft;
+		ghost.style.width = `${el.clientWidth}px`;
+	}, [composerRef]);
+
+	useLayoutEffect(() => {
 		void draft;
+		void activeGhostSuffix;
 		const el = composerRef.current;
 		if (!el) return;
 		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-	}, [draft, composerRef]);
+		const ghostH = activeGhostSuffix ? (ghostLayerRef.current?.scrollHeight ?? 0) : 0;
+		el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostH), 160)}px`;
+		syncGhostLayerGeometry();
+	}, [draft, activeGhostSuffix, composerRef, syncGhostLayerGeometry]);
+
+	const acceptGhostSuggestion = useCallback(() => {
+		if (!activeGhostSuffix) return;
+		const next = draft + activeGhostSuffix;
+		aiReqSeqRef.current++;
+		cancelPendingAiGhost();
+		setAiSuggestion(null);
+		setDismissedForDraft(null);
+		onDraftChange(next, next.length, next.length);
+		setSelection({ start: next.length, end: next.length });
+		window.requestAnimationFrame(() => {
+			const el = composerRef.current;
+			if (!el) return;
+			try {
+				el.setSelectionRange(next.length, next.length);
+			} catch {
+				// ignore
+			}
+			syncGhostLayerGeometry();
+		});
+	}, [activeGhostSuffix, draft, cancelPendingAiGhost, onDraftChange, composerRef, syncGhostLayerGeometry]);
+
+	const dismissGhostSuggestion = useCallback(() => {
+		aiReqSeqRef.current++;
+		cancelPendingAiGhost();
+		setAiSuggestion(null);
+		setDismissedForDraft(draft);
+	}, [draft, cancelPendingAiGhost]);
 
 	const canSubmit = Boolean(draft.trim() || attachments.length > 0);
 	const runStateText = isSecRunning
@@ -121,35 +341,115 @@ export function Composer({
 				</div>
 			)}
 
-			<textarea
-				ref={composerRef}
-				className="k-composer-input"
-				rows={1}
-				data-testid="composer-input"
-				placeholder={
-					quote?.kind === "artifact"
-						? `说明对 ${quote.label} 的修改要求…`
-						: quote
-							? "输入你的追问…"
-							: configured
-								? "和 Mini Buddy 说点什么…"
-								: "先在设置中连接模型服务后即可开始对话…"
-				}
-				value={draft}
-				onChange={(e) => onDraftChange(e.target.value, e.target.selectionStart, e.target.selectionEnd)}
-				onKeyDown={(e) => {
-					if (e.key === "Escape" && quote) {
-						e.preventDefault();
-						e.stopPropagation();
-						onSetQuote(null);
-						return;
+			<div className="k-composer-input-wrap">
+				<div
+					ref={ghostLayerRef}
+					className="k-composer-ghost-layer"
+					aria-hidden="true"
+					data-testid="composer-ghost-overlay"
+					data-ghost-source={activeGhostSource ?? ""}
+				>
+					{activeGhostSuffix ? (
+						<>
+							<span className="k-composer-ghost-prefix">{draft}</span>
+							<span className="k-composer-ghost-suffix" data-testid="composer-ghost-suffix">
+								{activeGhostSuffix}
+							</span>
+						</>
+					) : null}
+				</div>
+
+				<textarea
+					ref={composerRef}
+					className="k-composer-input"
+					rows={1}
+					data-testid="composer-input"
+					placeholder={
+						quote?.kind === "artifact"
+							? `说明对 ${quote.label} 的修改要求…`
+							: quote
+								? "输入你的追问…"
+								: configured
+									? "和 Mini Buddy 说点什么…"
+									: "先在设置中连接模型服务后即可开始对话…"
 					}
-					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-						e.preventDefault();
-						void onSend();
-					}
-				}}
-			/>
+					value={draft}
+					onFocus={() => {
+						setFocused(true);
+						syncSelectionFromEl();
+					}}
+					onBlur={() => {
+						setFocused(false);
+						aiReqSeqRef.current++;
+						cancelPendingAiGhost();
+					}}
+					onScroll={syncGhostLayerGeometry}
+					onSelect={syncSelectionFromEl}
+					onClick={syncSelectionFromEl}
+					onKeyUp={syncSelectionFromEl}
+					onCompositionStart={() => {
+						isComposingRef.current = true;
+						setIsComposing(true);
+						aiReqSeqRef.current++;
+						cancelPendingAiGhost();
+					}}
+					onCompositionEnd={(e) => {
+						isComposingRef.current = false;
+						setIsComposing(false);
+						const target = e.currentTarget;
+						setSelection({
+							start: target.selectionStart ?? target.value.length,
+							end: target.selectionEnd ?? target.value.length,
+						});
+					}}
+					onChange={(e) => {
+						const start = e.target.selectionStart ?? e.target.value.length;
+						const end = e.target.selectionEnd ?? e.target.value.length;
+						setSelection({ start, end });
+						onDraftChange(e.target.value, start, end);
+					}}
+					onKeyDown={(e) => {
+						const composing = isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
+						if (
+							e.key === "Tab" &&
+							!e.shiftKey &&
+							!e.ctrlKey &&
+							!e.altKey &&
+							!e.metaKey &&
+							!composing &&
+							activeGhostSuffix
+						) {
+							const el = e.currentTarget;
+							const atEnd = el.selectionStart === el.selectionEnd && el.selectionStart === draft.length;
+							if (atEnd) {
+								e.preventDefault();
+								e.stopPropagation();
+								acceptGhostSuggestion();
+								return;
+							}
+						}
+						if (e.key === "Escape" && activeGhostSuffix) {
+							e.preventDefault();
+							e.stopPropagation();
+							dismissGhostSuggestion();
+							return;
+						}
+						if (e.key === "Escape" && quote) {
+							e.preventDefault();
+							e.stopPropagation();
+							onSetQuote(null);
+							return;
+						}
+						if (e.key === "Enter" && !e.shiftKey && !composing) {
+							e.preventDefault();
+							aiReqSeqRef.current++;
+							cancelPendingAiGhost();
+							setAiSuggestion(null);
+							void onSend();
+						}
+					}}
+				/>
+			</div>
 
 			<div className="k-composer-footer">
 				<div className="k-composer-meta">
@@ -195,30 +495,37 @@ export function Composer({
 					)}
 				</div>
 
-				{isSecRunning && activeSecRunId ? (
-					<button
-						type="button"
-						data-testid="btn-stop-secretary"
-						className="k-send-btn is-stop"
-						title="停止当前回复（不影响后台任务）"
-						aria-label="停止当前回复"
-						onClick={() => void onStopSecretary(activeSessionId, activeSecRunId)}
-					>
-						<AppIcon icon={StopIcon} size={13} />
-					</button>
-				) : (
-					<button
-						type="button"
-						data-testid="btn-send"
-						className="k-send-btn"
-						title="发送（Enter）"
-						aria-label="发送"
-						disabled={sending || (configured && !canSubmit)}
-						onClick={() => void onSend()}
-					>
-						<AppIcon icon={ArrowUp02Icon} size={15.5} strokeWidth={2} />
-					</button>
-				)}
+				<div className="k-composer-actions">
+					{activeGhostSuffix && (
+						<span className="k-composer-tab-hint" data-testid="composer-ghost-hint" aria-hidden="true">
+							<kbd>Tab</kbd>
+						</span>
+					)}
+					{isSecRunning && activeSecRunId ? (
+						<button
+							type="button"
+							data-testid="btn-stop-secretary"
+							className="k-send-btn is-stop"
+							title="停止当前回复（不影响后台任务）"
+							aria-label="停止当前回复"
+							onClick={() => void onStopSecretary(activeSessionId, activeSecRunId)}
+						>
+							<AppIcon icon={StopIcon} size={13} />
+						</button>
+					) : (
+						<button
+							type="button"
+							data-testid="btn-send"
+							className="k-send-btn"
+							title="发送（Enter）"
+							aria-label="发送"
+							disabled={sending || (configured && !canSubmit)}
+							onClick={() => void onSend()}
+						>
+							<AppIcon icon={ArrowUp02Icon} size={15.5} strokeWidth={2} />
+						</button>
+					)}
+				</div>
 			</div>
 		</div>
 	);

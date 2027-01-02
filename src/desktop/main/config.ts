@@ -196,6 +196,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	browserCdpUrl: "",
 	fileWatcherEnabled: true,
 	supportsVision: false,
+	composerGhostTextEnabled: true,
 };
 
 export function normalizeModelConnectionConfig(
@@ -342,6 +343,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 
 	const supportsVision =
 		typeof raw?.supportsVision === "boolean" ? raw.supportsVision : (fallback.supportsVision ?? false);
+	const composerGhostTextEnabled =
+		typeof raw?.composerGhostTextEnabled === "boolean"
+			? raw.composerGhostTextEnabled
+			: (fallback.composerGhostTextEnabled ?? true);
 	const fastModel =
 		raw?.fastModel !== undefined
 			? normalizeFastModelConfig(raw.fastModel, fallback.fastModel)
@@ -371,6 +376,7 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		browserCdpUrl,
 		fileWatcherEnabled,
 		supportsVision,
+		composerGhostTextEnabled,
 	};
 }
 
@@ -445,6 +451,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		browserCdpUrl: (config.browserCdpUrl ?? "").trim(),
 		fileWatcherEnabled: config.fileWatcherEnabled !== false,
 		supportsVision: config.supportsVision === true,
+		composerGhostTextEnabled: config.composerGhostTextEnabled !== false,
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;
 	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
