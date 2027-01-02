@@ -18,6 +18,23 @@ function notifyBlockingModalChange(): void {
 	}
 }
 
+export function useRegisterBlockingModal(active: boolean): void {
+	useEffect(() => {
+		if (!active) return;
+		const token = Symbol("blocking-modal");
+		activeOverlayStack.push(token);
+		blockingModalTokens.add(token);
+		notifyBlockingModalChange();
+		return () => {
+			const idx = activeOverlayStack.lastIndexOf(token);
+			if (idx >= 0) activeOverlayStack.splice(idx, 1);
+			if (blockingModalTokens.delete(token)) {
+				notifyBlockingModalChange();
+			}
+		};
+	}, [active]);
+}
+
 export function useHasBlockingModal(): boolean {
 	const [hasModal, setHasModal] = useState(() => blockingModalTokens.size > 0);
 	useEffect(() => {

@@ -534,21 +534,6 @@
 	box-shadow: var(--shadow-popover);
 }
 
-/* Phase 3: TopBar workspace activity indicator */
-.k-icon-btn.has-activity-badge {
-	position: relative;
-}
-
-.k-topbar-badge-dot {
-	position: absolute;
-	top: 4px;
-	right: 4px;
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--accent, #2563eb);
-}
-
 /* Phase 3: WorkspaceActivityPane */
 .k-activity-list {
 	display: flex;

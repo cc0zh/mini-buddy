@@ -209,7 +209,7 @@ export function App() {
 
 	if (!wb.snapshot) {
 		return (
-			<div className="k-boot-screen">
+			<div className="flex h-full items-center justify-center bg-background text-[var(--ui-px)] text-muted-foreground">
 				<span>正在加载 Mini Buddy…</span>
 			</div>
 		);

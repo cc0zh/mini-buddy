@@ -12,7 +12,10 @@ import {
 	TelegramIcon,
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.tsx";
+import { cn } from "@/lib/utils.ts";
 import {
 	type ActionResult,
 	type AuthMode,
@@ -30,7 +33,6 @@ import {
 } from "../../../shared/contracts.ts";
 import type { SettingsPageId, UiScaleId } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
-import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 import { AboutSection, AppearanceSection, TraySection } from "./GeneralSections.tsx";
 import { MemorySection, ToolsSection } from "./MemoryAndToolsSections.tsx";
 import {
@@ -177,7 +179,6 @@ export function SettingsView({
 }: SettingsViewProps) {
 	const [page, setPage] = useState<SettingsPageId>(initialPage);
 	const [navQuery, setNavQuery] = useState("");
-	const dialogRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
 		setPage(initialPage);
@@ -506,15 +507,6 @@ export function SettingsView({
 				.join("、")
 		: "";
 
-	useOverlayFocus({
-		active: true,
-		containerRef: dialogRef,
-		onClose,
-		trapFocus: true,
-		fallbackFocusRef,
-		closeOnEscape: !saving,
-	});
-
 	const filteredGroups = useMemo(() => {
 		const q = navQuery.trim().toLowerCase();
 		if (!q) return NAV_GROUPS;
@@ -530,31 +522,37 @@ export function SettingsView({
 	const meta = PAGE_META[page];
 
 	return (
-		<div className="k-modal-scrim is-centered">
-			<button type="button" className="k-modal-backdrop" aria-label="关闭设置" tabIndex={-1} onClick={onClose} />
-			<div
-				ref={dialogRef}
-				tabIndex={-1}
-				className="k-settings-modal"
-				role="dialog"
-				aria-modal="true"
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open && !saving) onClose();
+			}}
+		>
+			<DialogContent
+				showCloseButton={false}
+				finalFocus={fallbackFocusRef}
 				aria-label="设置"
 				data-testid="settings-view"
+				className="flex h-[min(620px,calc(100vh-56px))] w-[min(860px,calc(100vw-40px))] max-w-none flex-row gap-0 overflow-hidden rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border-strong bg-card p-0 shadow-[var(--shadow-popover)] sm:max-w-none"
 			>
-				<nav className="k-settings-nav" aria-label="设置分组">
-					<div className="k-settings-search">
-						<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted k-shrink-0" />
+				<nav
+					className="k-settings-nav flex w-[172px] min-w-[172px] flex-col overflow-hidden border-r-[length:var(--border-width)] border-border bg-background min-[721px]:w-[220px] min-[721px]:min-w-[220px]"
+					aria-label="设置分组"
+				>
+					<div className="mx-2.5 mt-2.5 mb-2 flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card px-2 focus-within:border-border-strong">
+						<AppIcon icon={Search01Icon} size={13.5} className="shrink-0 text-muted-foreground" />
 						<input
 							type="text"
 							placeholder="搜索设置…"
 							aria-label="搜索设置"
+							className="min-w-0 flex-1 border-none bg-transparent text-[calc(var(--ui-px)-1px)] text-[var(--text-strong)] outline-none placeholder:text-muted-foreground"
 							value={navQuery}
 							onChange={(e) => setNavQuery(e.target.value)}
 						/>
 						{navQuery && (
 							<button
 								type="button"
-								className="k-settings-search-clear"
+								className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 								aria-label="清空搜索"
 								onClick={() => setNavQuery("")}
 							>
@@ -563,54 +561,82 @@ export function SettingsView({
 						)}
 					</div>
 
-					<div className="k-settings-nav-list">
+					<div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-0.5 pb-3">
 						{filteredGroups.length === 0 ? (
-							<div className="k-empty-inline">无匹配设置项</div>
+							<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+								无匹配设置项
+							</div>
 						) : (
-							filteredGroups.map((g) => (
-								<div key={g.id} className="k-settings-group">
-									<div className="k-settings-group-label">{g.label}</div>
-									{g.pages.map((p) => (
-										<button
-											key={p.id}
-											type="button"
-											data-testid={`settings-nav-${p.id}`}
-											className={`k-settings-page-btn${page === p.id ? " is-active" : ""}`}
-											onClick={() => setPage(p.id)}
-										>
-											<AppIcon icon={p.icon} size={14.5} className="k-shrink-0" />
-											<span>{p.label}</span>
-										</button>
-									))}
+							filteredGroups.map((g, idx) => (
+								<div
+									key={g.id}
+									className={cn(
+										"flex flex-col gap-0.5 py-1.5",
+										idx > 0 && "mt-0.5 border-t-[length:var(--border-width)] border-border",
+									)}
+								>
+									<div className="px-2 pt-0.5 pb-1 text-[11px] font-semibold tracking-[0.01em] text-muted-foreground">
+										{g.label}
+									</div>
+									{g.pages.map((p) => {
+										const active = page === p.id;
+										return (
+											<button
+												key={p.id}
+												type="button"
+												data-testid={`settings-nav-${p.id}`}
+												className={cn(
+													"flex h-[29px] w-full items-center gap-2 rounded-[var(--radius-sm)] border-[length:var(--border-width)] px-2 text-left text-[calc(var(--ui-px)-0.5px)] font-medium transition-colors",
+													active
+														? "border-border bg-card text-[var(--text-strong)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+														: "border-transparent text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]",
+												)}
+												onClick={() => setPage(p.id)}
+											>
+												<AppIcon icon={p.icon} size={14.5} className="shrink-0" />
+												<span>{p.label}</span>
+											</button>
+										);
+									})}
 								</div>
 							))
 						)}
 					</div>
 				</nav>
 
-				<div className="k-settings-pane">
-					<div className="k-settings-modal-head">
-						<div className="k-settings-head-copy">
-							<h1 className="k-settings-title">{meta.title}</h1>
-							<p className="k-settings-subtitle">{meta.subtitle}</p>
+				<div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-secondary">
+					<div className="flex shrink-0 items-center justify-between gap-3 border-b-[length:var(--border-width)] border-border bg-card py-3 pr-4 pl-5">
+						<div className="min-w-0 flex-1">
+							<DialogTitle className="m-0 text-[calc(var(--ui-px)+2px)] leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--text-strong)]">
+								{meta.title}
+							</DialogTitle>
+							<DialogDescription className="mt-0.5 text-[calc(var(--ui-px)-1px)] leading-[1.4] text-muted-foreground">
+								{meta.subtitle}
+							</DialogDescription>
 						</div>
-						<button
-							type="button"
-							className="k-icon-btn"
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 							data-testid="settings-close-btn"
 							title="关闭设置 (Esc)"
 							aria-label="关闭设置"
 							onClick={onClose}
 						>
 							<AppIcon icon={Cancel01Icon} size={15} />
-						</button>
+						</Button>
 					</div>
 
-					<div className="k-settings-content">
-						<div className="k-settings-inner">
+					<div className="min-h-0 flex-1 overflow-y-auto px-6 pt-[18px] pb-7">
+						<div className="mx-auto flex w-full max-w-[560px] flex-col gap-3">
 							{feedback && (
 								<div
-									className={`k-alert-strip${feedback.kind === "error" ? " is-danger" : " is-ok"}`}
+									className={cn(
+										"flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45]",
+										feedback.kind === "error"
+											? "border-destructive/25 bg-danger-soft text-destructive"
+											: "border-success/25 bg-success-soft text-success",
+									)}
 									role="alert"
 								>
 									<span>{feedback.text}</span>
@@ -632,29 +658,24 @@ export function SettingsView({
 
 							{pendingRestart && (
 								<div
-									className="k-alert-strip is-warn"
+									className="flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]"
 									role="alertdialog"
 									aria-label="确认重启运行时"
 									data-testid="restart-confirm-dialog"
 								>
-									<span style={{ flex: 1 }}>{pendingRestart.message}</span>
-									<button
-										type="button"
-										className="k-btn is-sm"
-										disabled={saving}
-										onClick={cancelPendingRestart}
-									>
+									<span className="flex-1">{pendingRestart.message}</span>
+									<Button variant="outline" size="sm" disabled={saving} onClick={cancelPendingRestart}>
 										取消
-									</button>
-									<button
-										type="button"
-										className="k-btn is-sm is-primary"
+									</Button>
+									<Button
+										variant="default"
+										size="sm"
 										disabled={saving}
 										data-testid="restart-confirm-btn"
 										onClick={() => void confirmPendingRestart()}
 									>
 										确认重启并应用
-									</button>
+									</Button>
 								</div>
 							)}
 
@@ -798,7 +819,7 @@ export function SettingsView({
 						</div>
 					</div>
 				</div>
-			</div>
-		</div>
+			</DialogContent>
+		</Dialog>
 	);
 }

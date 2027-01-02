@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import type * as React from "react";
 import { cn } from "@/lib/utils.ts";
+import { useRegisterBlockingModal } from "@/ui/useOverlayFocus.tsx";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
 	return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -42,6 +43,11 @@ type DialogContentProps = Omit<DialogPrimitive.Popup.Props, "className"> & {
 	showCloseButton?: boolean;
 };
 
+function BlockingModalGuard() {
+	useRegisterBlockingModal(true);
+	return null;
+}
+
 function DialogContent({ className, children, showCloseButton = true, ...props }: DialogContentProps) {
 	return (
 		<DialogPortal>
@@ -54,6 +60,7 @@ function DialogContent({ className, children, showCloseButton = true, ...props }
 				)}
 				{...props}
 			>
+				<BlockingModalGuard />
 				{children}
 				{showCloseButton && (
 					<DialogPrimitive.Close

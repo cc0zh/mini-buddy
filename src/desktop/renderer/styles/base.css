@@ -104,17 +104,6 @@
 	color: var(--success);
 }
 
-/* Boot screen */
-.k-boot-screen {
-	height: 100%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	background: var(--bg-desk);
-	color: var(--text-muted);
-	font-size: var(--ui-px);
-}
-
 /* Buttons */
 .k-btn {
 	display: inline-flex;
