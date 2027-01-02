@@ -410,6 +410,7 @@ export interface SecretaryHostHandle {
 	readRoots: string[];
 	writeRoots: string[];
 	fastModelActive: boolean;
+	secretaryContextWindow?: number;
 	close(): Promise<void>;
 }
 
@@ -668,6 +669,9 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		readRoots: allowDirs,
 		writeRoots: allowWriteDirs,
 		fastModelActive: Boolean(opts.fastModelBundle),
+		...(typeof secretaryBundle.model.contextWindow === "number" && secretaryBundle.model.contextWindow > 0
+			? { secretaryContextWindow: secretaryBundle.model.contextWindow }
+			: {}),
 		async close() {
 			if (closed) return;
 			closed = true;

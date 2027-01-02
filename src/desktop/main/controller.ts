@@ -908,6 +908,7 @@ export class DesktopController {
 			notifications: notes,
 			streaming: this.streamingState,
 			chatLimit: this.chatLimitBySession.get(this.activeSessionId),
+			contextWindow: this.host.secretaryContextWindow,
 		});
 		return {
 			...snap,
@@ -979,6 +980,18 @@ export class DesktopController {
 		saveDesktopConfig(this.userDataDir, this.config);
 		this.pushSnapshotNow();
 		return { ok: true };
+	}
+
+	async compactSession(
+		sessionId?: string,
+	): Promise<ActionResult & { summaryRevision?: number; coveredMessageCount?: number }> {
+		if (!this.host) return { ok: false, error: "尚未连接模型运行时。" };
+		const targetId = sessionId?.trim() || this.activeSessionId;
+		const res = await this.host.runtime.compactSession(targetId);
+		if (res.ok) {
+			this.pushSnapshotNow();
+		}
+		return res;
 	}
 
 	async saveConfig(
@@ -1372,7 +1385,16 @@ export class DesktopController {
 		const isCsv = /\.csv$/i.test(auth.target.displayPath);
 		const isTsv = /\.tsv$/i.test(auth.target.displayPath);
 		const isMermaid = /\.(mmd|mermaid)$/i.test(auth.target.displayPath);
-		const contentKind = isCsv || isTsv ? "table" : isMermaid ? "mermaid" : isMarkdown ? "markdown" : "text";
+		const isDiff = /\.(diff|patch)$/i.test(auth.target.displayPath);
+		const contentKind = isDiff
+			? "diff"
+			: isCsv || isTsv
+				? "table"
+				: isMermaid
+					? "mermaid"
+					: isMarkdown
+						? "markdown"
+						: "text";
 		return {
 			ok: true,
 			path: auth.target.realPath,
@@ -1380,6 +1402,7 @@ export class DesktopController {
 			rootLabel: resolvedRootLabel,
 			contentKind,
 			...(isCsv ? { tableFormat: "csv" as const } : isTsv ? { tableFormat: "tsv" as const } : {}),
+			...(isDiff ? { diffLines: parseUnifiedDiffLines(safeText) } : {}),
 			content: safeText,
 			bytes: loaded.raw.length,
 			truncated: rawText.length > MAX_PREVIEW_CHARS,

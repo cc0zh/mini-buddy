@@ -572,6 +572,32 @@ export interface BlockingRunView {
 	canResume: boolean;
 }
 
+export interface SessionContextUsageView {
+	/** True only when at least one real provider-reported usage payload was recorded in this session. */
+	hasUsage: boolean;
+	reportedTurns: number;
+	lastInputTokens?: number;
+	lastOutputTokens?: number;
+	lastCacheReadTokens?: number;
+	lastCacheWriteTokens?: number;
+	lastTotalTokens?: number;
+	lastContextTokens?: number;
+	lastReportedAt?: number;
+	totalInputTokens: number;
+	totalOutputTokens: number;
+	totalCacheReadTokens: number;
+	totalCacheWriteTokens: number;
+	totalTokens: number;
+	/** Model context window in tokens from runtime model metadata, if known. */
+	contextWindow?: number;
+	messageCount: number;
+	summaryRevision?: number;
+	summaryCoveredUpToMessageId?: number;
+	summaryUpdatedAt?: number;
+	canCompact: boolean;
+	compactDisabledReason?: string;
+}
+
 export interface DesktopSnapshot {
 	ready: boolean;
 	configured: boolean;
@@ -585,6 +611,7 @@ export interface DesktopSnapshot {
 		blockingRun?: BlockingRunView;
 		errorSummary?: string;
 	};
+	contextUsage?: SessionContextUsageView;
 	pendingDecisionCount: number;
 	restartImpact?: HostRestartImpact;
 	telegramStatus?: TelegramBridgeStatusView;
@@ -646,6 +673,9 @@ export interface MiniBuddyDesktopApi {
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
 	createConversation(excludeSessionIds?: string[]): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;
+	compactSession(
+		sessionId?: string,
+	): Promise<ActionResult & { summaryRevision?: number; coveredMessageCount?: number }>;
 	listSchedules(): Promise<{ defaultTimezone: string; items: ScheduleItemView[] }>;
 	createSchedule(form: ScheduleFormInput, ownerSessionId?: string): Promise<ActionResult & { scheduleId?: string }>;
 	updateSchedule(

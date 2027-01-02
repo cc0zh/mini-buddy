@@ -186,12 +186,14 @@ export function ThreadView({
 		);
 	};
 
+	let turnCounter = 0;
 	const renderItem = (item: ChatItem) => {
 		if (item.kind === "user") {
+			const turnIdx = turnCounter++;
 			const hasStatusBadge =
 				item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
 			return (
-				<div key={item.id} className="k-row is-user" data-message-id={item.id}>
+				<div key={item.id} className="k-row is-user" data-message-id={item.id} data-turn-index={turnIdx}>
 					<div className="k-user-stack">
 						<div className="k-user-bubble">
 							<div className="k-user-text">{item.text}</div>
@@ -208,9 +210,10 @@ export function ThreadView({
 		}
 
 		if (item.kind === "assistant") {
+			const turnIdx = turnCounter++;
 			const snippet = cleanPlainSummary(item.text).slice(0, 140);
 			return (
-				<div key={item.id} className="k-row is-assistant" data-message-id={item.id}>
+				<div key={item.id} className="k-row is-assistant" data-message-id={item.id} data-turn-index={turnIdx}>
 					<div className={`k-assistant-body${item.status === "failed" ? " is-error" : ""}`}>
 						<SafeMarkdown text={item.text} />
 					</div>

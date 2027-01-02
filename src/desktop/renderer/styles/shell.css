@@ -70,16 +70,18 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	height: 24px;
-	padding: 0 9px;
+	height: 25px;
+	padding: 0 10px;
 	border-radius: 99px;
 	border: var(--border-width) solid var(--border-hairline);
 	background: var(--bg-surface);
+	box-shadow: var(--shadow-sheet);
 	font-size: calc(var(--ui-px) - 1px);
+	font-weight: 500;
 	color: var(--text-secondary);
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
-	transition: background-color 0.12s ease, border-color 0.12s ease;
+	transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .k-status-capsule:hover {
@@ -303,9 +305,10 @@
 }
 
 .k-session-row.is-active {
-	background: var(--bg-active);
+	background: var(--bg-surface);
 	color: var(--text-strong);
 	font-weight: 500;
+	box-shadow: var(--shadow-sheet);
 }
 
 .k-session-title {

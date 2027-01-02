@@ -1,12 +1,28 @@
-import { Alert02Icon, ArrowDown02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+	Alert02Icon,
+	ArrowDown02Icon,
+	ArrowUp02Icon,
+	Cancel01Icon,
+	LeftToRightBlockQuoteIcon,
+} from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ArtifactRef, ChatItem, DesktopSnapshot, DiffLine, ReferenceFileItem } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { useHasBlockingModal } from "../../ui/useOverlayFocus.tsx";
 import { Composer } from "./Composer.tsx";
 import { ThreadView } from "./ThreadView.tsx";
 
 export type { ComposerQuote };
+
+function formatAsBlockquote(rawText: string): string {
+	const cleaned = rawText.replace(/\r\n/g, "\n").trim();
+	if (!cleaned) return "";
+	return cleaned
+		.split("\n")
+		.map((line) => (line.trim() ? `> ${line}` : ">"))
+		.join("\n");
+}
 
 interface ChatViewProps {
 	snapshot: DesktopSnapshot;
@@ -43,6 +59,7 @@ interface ChatViewProps {
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
 	onLoadOlderChat?: () => Promise<void>;
+	onCompactSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string; coveredMessageCount?: number }>;
 	scrollRef: React.RefObject<HTMLDivElement | null>;
 	composerRef: React.RefObject<HTMLTextAreaElement | null>;
 	stickToBottomRef: React.MutableRefObject<boolean>;
@@ -80,6 +97,7 @@ export function ChatView({
 	onOpenDiff,
 	onOpenSettings,
 	onLoadOlderChat,
+	onCompactSession,
 	scrollRef,
 	composerRef,
 	stickToBottomRef,
@@ -91,6 +109,9 @@ export function ChatView({
 	const [unreadNewCount, setUnreadNewCount] = useState(0);
 	const [expandedRecords, setExpandedRecords] = useState<Record<string, boolean>>({});
 	const [loadingOlder, setLoadingOlder] = useState(false);
+	const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null);
+	const pageRef = useRef<HTMLDivElement>(null);
+	const hasBlockingModal = useHasBlockingModal();
 	const olderAnchorRef = useRef<{
 		sessionId: string;
 		selector: string;
@@ -119,9 +140,161 @@ export function ChatView({
 		() => snapshot.chat.filter((i): i is Extract<ChatItem, { kind: "decision" }> => i.kind === "decision"),
 		[snapshot.chat],
 	);
+	const turnCount = useMemo(
+		() => snapshot.chat.filter((i) => i.kind === "user" || i.kind === "assistant").length,
+		[snapshot.chat],
+	);
 	const firstPending = pendingDecisions[0];
 	const activeSecRunId = snapshot.secretary.activeRunId;
 	const isSecRunning = Boolean(activeSecRunId && snapshot.secretary.status === "running");
+
+	const jumpTurn = useCallback(
+		(direction: -1 | 1) => {
+			const sc = scrollRef.current;
+			if (!sc) return;
+			const turns = Array.from(sc.querySelectorAll<HTMLElement>("[data-turn-index]"));
+			if (turns.length === 0) return;
+			const scRect = sc.getBoundingClientRect();
+			const anchorY = scRect.top + 28;
+			let target: HTMLElement | undefined;
+
+			if (direction === -1) {
+				// Find the last turn whose top is meaningfully above the current viewport anchor.
+				for (let i = turns.length - 1; i >= 0; i--) {
+					const r = turns[i]!.getBoundingClientRect();
+					if (r.top < anchorY - 12) {
+						target = turns[i];
+						break;
+					}
+				}
+				if (!target) target = turns[0];
+			} else {
+				// Find the first turn whose top is meaningfully below the current viewport anchor.
+				for (let i = 0; i < turns.length; i++) {
+					const r = turns[i]!.getBoundingClientRect();
+					if (r.top > anchorY + 12) {
+						target = turns[i];
+						break;
+					}
+				}
+				if (!target) target = turns[turns.length - 1];
+			}
+
+			if (!target) return;
+			stickToBottomRef.current = false;
+			const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			target.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+			target.classList.remove("is-locate-flash");
+			void target.offsetWidth;
+			target.classList.add("is-locate-flash");
+			window.setTimeout(() => target?.classList.remove("is-locate-flash"), 700);
+		},
+		[scrollRef, stickToBottomRef],
+	);
+
+	// Alt+ArrowUp / Alt+ArrowDown turn-by-turn navigation
+	useEffect(() => {
+		if (turnCount < 2) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (hasBlockingModal) return;
+			if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+			if (e.key === "ArrowUp") {
+				e.preventDefault();
+				jumpTurn(-1);
+			} else if (e.key === "ArrowDown") {
+				e.preventDefault();
+				jumpTurn(1);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [turnCount, hasBlockingModal, jumpTurn]);
+
+	// Quote Selection floating pill when user selects text inside a chat message
+	const syncSelectionQuote = useCallback(() => {
+		const sc = scrollRef.current;
+		const page = pageRef.current;
+		if (!sc || !page) {
+			setSelectionQuote(null);
+			return;
+		}
+		const sel = window.getSelection();
+		if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+			setSelectionQuote(null);
+			return;
+		}
+		const text = sel.toString().trim();
+		if (!text) {
+			setSelectionQuote(null);
+			return;
+		}
+		const range = sel.getRangeAt(0);
+		const commonNode = range.commonAncestorContainer;
+		const commonEl = commonNode instanceof HTMLElement ? commonNode : commonNode.parentElement;
+		if (!commonEl || !sc.contains(commonEl)) {
+			setSelectionQuote(null);
+			return;
+		}
+		if (commonEl.closest("input, textarea, button, .k-composer-card")) {
+			setSelectionQuote(null);
+			return;
+		}
+		if (!commonEl.closest(".k-user-text, .k-assistant-body")) {
+			setSelectionQuote(null);
+			return;
+		}
+		const rect = range.getBoundingClientRect();
+		if (rect.width === 0 && rect.height === 0) {
+			setSelectionQuote(null);
+			return;
+		}
+		const pageRect = page.getBoundingClientRect();
+		const rawLeft = rect.left + rect.width / 2 - pageRect.left;
+		const clampedLeft = Math.max(52, Math.min(pageRect.width - 52, rawLeft));
+		const rawTop = rect.top - pageRect.top - 36;
+		const clampedTop = rawTop < 8 ? Math.min(pageRect.height - 96, rect.bottom - pageRect.top + 8) : rawTop;
+		setSelectionQuote({ text, left: clampedLeft, top: clampedTop });
+	}, [scrollRef]);
+
+	useEffect(() => {
+		const onSelChange = () => syncSelectionQuote();
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape" && selectionQuote) {
+				setSelectionQuote(null);
+			}
+		};
+		document.addEventListener("selectionchange", onSelChange);
+		document.addEventListener("mouseup", onSelChange);
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("selectionchange", onSelChange);
+			document.removeEventListener("mouseup", onSelChange);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [syncSelectionQuote, selectionQuote]);
+
+	const handleInsertSelectionQuote = () => {
+		if (!selectionQuote) return;
+		const quoted = formatAsBlockquote(selectionQuote.text);
+		if (!quoted) {
+			setSelectionQuote(null);
+			return;
+		}
+		const nextDraft = draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+		onDraftChange(nextDraft, nextDraft.length, nextDraft.length);
+		window.getSelection()?.removeAllRanges();
+		setSelectionQuote(null);
+		window.requestAnimationFrame(() => {
+			const el = composerRef.current;
+			if (!el) return;
+			el.focus();
+			try {
+				el.setSelectionRange(nextDraft.length, nextDraft.length);
+			} catch {
+				// ignore
+			}
+		});
+	};
 
 	const checkScrollHints = useCallback(() => {
 		const el = scrollRef.current;
@@ -324,8 +497,15 @@ export function ChatView({
 	};
 
 	return (
-		<div className="k-chat-page">
-			<div className="k-chat-scroll" ref={scrollRef} onScroll={checkScrollHints}>
+		<div className="k-chat-page" ref={pageRef}>
+			<div
+				className="k-chat-scroll"
+				ref={scrollRef}
+				onScroll={() => {
+					checkScrollHints();
+					if (selectionQuote) setSelectionQuote(null);
+				}}
+			>
 				<div className="k-chat-column">
 					<ThreadView
 						snapshot={snapshot}
@@ -358,35 +538,75 @@ export function ChatView({
 				</div>
 			</div>
 
+			{selectionQuote && (
+				<button
+					type="button"
+					className="k-quote-float-pill"
+					data-testid="quote-selection-pill"
+					style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
+					onMouseDown={(e) => e.preventDefault()}
+					onClick={handleInsertSelectionQuote}
+				>
+					<AppIcon icon={LeftToRightBlockQuoteIcon} size={12.5} />
+					<span>引用</span>
+				</button>
+			)}
+
 			<div className="k-composer-area">
 				<div className="k-composer-column">
-					{(pendingOffscreen && firstPending) || showScrollBottom ? (
-						<div className="k-float-pills">
-							<button
-								type="button"
-								className={`k-float-pill${pendingOffscreen && firstPending ? " is-warn" : ""}`}
-								onClick={() => {
-									if (pendingOffscreen && firstPending) {
-										jumpToDecision(firstPending.sessionId, firstPending.askId);
-									} else {
-										handleScrollBottom();
-									}
-								}}
-							>
-								{pendingOffscreen && firstPending ? (
-									<span className="k-dot is-attention" aria-hidden="true" />
-								) : (
-									<AppIcon icon={ArrowDown02Icon} size={13} />
+					{(pendingOffscreen && firstPending) || showScrollBottom || turnCount >= 2 ? (
+						<div className="k-float-bar">
+							<div className="k-float-bar-left">
+								{pendingOffscreen && firstPending && (
+									<button
+										type="button"
+										className="k-float-pill is-warn"
+										onClick={() => jumpToDecision(firstPending.sessionId, firstPending.askId)}
+									>
+										<span className="k-dot is-attention" aria-hidden="true" />
+										<span className="k-tabular">{pendingDecisions.length} 项待确认</span>
+									</button>
 								)}
-								<span>
-									{[
-										unreadNewCount > 0 ? `${unreadNewCount} 条新消息` : "",
-										pendingOffscreen && firstPending ? `${pendingDecisions.length} 项待确认` : "",
-									]
-										.filter(Boolean)
-										.join(" · ") || "回到底部"}
-								</span>
-							</button>
+							</div>
+							<div className="k-chat-nav-cluster" data-testid="chat-nav-cluster">
+								{turnCount >= 2 && (
+									<div className="k-nav-turn-group">
+										<button
+											type="button"
+											className="k-nav-cluster-btn"
+											data-testid="btn-nav-prev-turn"
+											title="上一条消息 (Alt+↑)"
+											aria-label="上一条消息"
+											onClick={() => jumpTurn(-1)}
+										>
+											<AppIcon icon={ArrowUp02Icon} size={13} />
+										</button>
+										<button
+											type="button"
+											className="k-nav-cluster-btn"
+											data-testid="btn-nav-next-turn"
+											title="下一条消息 (Alt+↓)"
+											aria-label="下一条消息"
+											onClick={() => jumpTurn(1)}
+										>
+											<AppIcon icon={ArrowDown02Icon} size={13} />
+										</button>
+									</div>
+								)}
+								{showScrollBottom && (
+									<button
+										type="button"
+										className="k-float-pill"
+										data-testid="btn-scroll-bottom"
+										onClick={handleScrollBottom}
+									>
+										<AppIcon icon={ArrowDown02Icon} size={13} />
+										<span className="k-tabular">
+											{unreadNewCount > 0 ? `${unreadNewCount} 条新消息` : "回到底部"}
+										</span>
+									</button>
+								)}
+							</div>
 						</div>
 					) : null}
 
@@ -408,6 +628,8 @@ export function ChatView({
 							snapshot.workers.filter((w) => w.status === "running" || w.status === "queued").length
 						}
 						pendingCount={pendingDecisions.length}
+						contextUsage={snapshot.contextUsage}
+						onCompactSession={onCompactSession}
 						draft={draft}
 						onDraftChange={onDraftChange}
 						quote={quote}

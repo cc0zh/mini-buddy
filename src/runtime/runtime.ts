@@ -1,15 +1,30 @@
 import { randomUUID } from "node:crypto";
-import type { Api, AssistantMessage, FetchFunction, Model, Models, ToolResultMessage } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	type AssistantMessage,
+	type FetchFunction,
+	type Model,
+	type Models,
+	normalizeContext,
+	type ToolResultMessage,
+} from "@earendil-works/pi-ai";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import {
 	type ContextStrategy,
 	createReadOnlyFoldStrategy,
+	DEFAULT_KEEP_RECENT_MESSAGES,
+	DEFAULT_MAX_CHUNK_INPUT_CHARS,
+	DEFAULT_MAX_SUMMARY_CHARS,
+	DEFAULT_MIN_COMPACTION_SLICE_CHARS,
 	extractMessageText,
 	extractToolResultText,
 	formatToolResultRef,
 	type MessageSourceInfo,
 	type MessageSourceKind,
+	planIncrementalCompaction,
 	type SessionSummaryState,
 	type ToolResultRefInfo,
+	validateCompactionResult,
 } from "../context/index.ts";
 import type { Agent, AgentEvent, AgentMessage, AgentTool, AgentToolCall, StreamFn } from "../engine/index.ts";
 import {
@@ -1167,6 +1182,145 @@ export class Runtime {
 	getSessionSummary(sessionId: string): SessionSummaryState | undefined {
 		this.assertOpen();
 		return this.store.getSessionSummary(sessionId);
+	}
+
+	/**
+	 * Manually compact older conversation history for an idle session using the same
+	 * incremental compaction planner & validator as automatic budget compaction.
+	 */
+	async compactSession(
+		sessionId: string,
+	): Promise<{ ok: boolean; error?: string; summaryRevision?: number; coveredMessageCount?: number }> {
+		this.assertWritable();
+		const session = this.store.getSession(sessionId);
+		if (!session) {
+			return { ok: false, error: "会话不存在。" };
+		}
+		const runs = this.store.listRuns(sessionId);
+		const hasActive = runs.some(
+			(r) =>
+				r.status === "running" ||
+				r.status === "ready" ||
+				r.status === "queued" ||
+				r.status === "waiting_input" ||
+				r.status === "waiting_approval",
+		);
+		if (hasActive) {
+			return { ok: false, error: "当前对话有进行中或排队中的任务，请等待完成后再压缩。" };
+		}
+		const binding = this.bindings.get(sessionId);
+		if (!binding) {
+			return { ok: false, error: "当前会话尚未绑定模型连接。" };
+		}
+		const stored = this.store.listMessages(sessionId);
+		if (stored.length <= DEFAULT_KEEP_RECENT_MESSAGES) {
+			return { ok: false, error: "当前对话历史较短，暂无可压缩的较早消息。" };
+		}
+		const refByMsg = new WeakMap<AgentMessage, ToolResultRefInfo>();
+		const sourceByMsg = new WeakMap<AgentMessage, MessageSourceInfo>();
+		const messages: AgentMessage[] = stored.map((row) => {
+			const msg = row.message;
+			refByMsg.set(msg, { messageId: row.id, ref: formatToolResultRef(row.id) });
+			sourceByMsg.set(msg, { sourceKind: row.sourceKind ?? "unknown" });
+			return msg;
+		});
+		const prev = this.store.getSessionSummary(sessionId);
+		const model = binding.model;
+		const maxChunkInputChars =
+			typeof model.contextWindow === "number" && model.contextWindow > 0
+				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(model.contextWindow * 1.5)))
+				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
+		const plan = planIncrementalCompaction({
+			messages,
+			resolveRef: (m) => refByMsg.get(m),
+			resolveMessageSource: (m) => sourceByMsg.get(m),
+			previousSummary: prev,
+			keepRecentMessages: DEFAULT_KEEP_RECENT_MESSAGES,
+			maxChunkInputChars,
+			minSliceChars: DEFAULT_MIN_COMPACTION_SLICE_CHARS,
+		});
+		if (!plan) {
+			return { ok: false, error: "没有新的较早历史内容需要压缩。" };
+		}
+		const outputReserve =
+			typeof model.maxTokens === "number" && model.maxTokens > 0 ? Math.min(1_024, model.maxTokens) : 1_024;
+		const summaryContext = normalizeContext({
+			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: this.now() }],
+		});
+		const effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
+		if (effectiveOutputTokens < 128) {
+			return { ok: false, error: "当前模型上下文预算不足以生成摘要。" };
+		}
+		const models = binding.models ?? this.models;
+		const streamFn: StreamFn | undefined =
+			binding.streamFn ??
+			(models
+				? (m, context, streamOptions) =>
+						models.streamSimple(
+							m,
+							context,
+							binding.fetch ? { ...streamOptions, fetch: binding.fetch } : streamOptions,
+						)
+				: undefined);
+		if (!streamFn) {
+			return { ok: false, error: "当前会话未配置可用的模型流通道。" };
+		}
+		let resultMsg: AssistantMessage;
+		try {
+			const stream = await streamFn(model, summaryContext, {
+				maxTokens: outputReserve,
+				signal: AbortSignal.timeout(45_000),
+			});
+			resultMsg = await stream.result();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			return { ok: false, error: `压缩请求失败：${this.redactor.text(msg, 200)}` };
+		}
+		if (resultMsg.stopReason !== "stop") {
+			return { ok: false, error: `压缩摘要未正常完成（${resultMsg.stopReason}）。` };
+		}
+		const rawText = this.redactor.text(
+			resultMsg.content
+				.filter((b): b is { type: "text"; text: string } => b.type === "text")
+				.map((b) => b.text)
+				.join(""),
+		);
+		const validated = validateCompactionResult({
+			rawSummaryText: rawText,
+			coveredSliceChars: plan.coveredSliceChars,
+			maxSummaryChars: DEFAULT_MAX_SUMMARY_CHARS,
+		});
+		if (!validated.ok) {
+			return { ok: false, error: `压缩摘要校验未通过（${validated.reason}）。` };
+		}
+		const nextState: SessionSummaryState = {
+			summaryText: validated.summaryText,
+			coveredUpToMessageId: plan.coveredUpToMessageId,
+			sourceModel: `${model.provider}/${model.id}`,
+			inputAnchors: plan.inputAnchors,
+			evidenceRefs: plan.evidenceRefs,
+			meta: plan.meta,
+			revision: plan.previousRevision + 1,
+			updatedAt: this.now(),
+		};
+		const saved = this.store.upsertSessionSummary(sessionId, nextState);
+		if (!saved) {
+			return { ok: false, error: "摘要保存失败（已有更新的压缩版本）。" };
+		}
+		this.pruneFoldedRefs(sessionId, nextState.coveredUpToMessageId);
+		this.emit(sessionId, "context.compacted", {
+			trigger: "manual",
+			revision: nextState.revision,
+			coveredUpToMessageId: nextState.coveredUpToMessageId,
+			coveredMessageCount: plan.coveredMessageCount,
+			coveredSliceChars: plan.coveredSliceChars,
+			summaryChars: nextState.summaryText.length,
+		});
+		return {
+			ok: true,
+			summaryRevision: nextState.revision,
+			coveredMessageCount: plan.coveredMessageCount,
+		};
 	}
 
 	/** Return the persisted on-demand working plan for a specific run, if the agent created one. */

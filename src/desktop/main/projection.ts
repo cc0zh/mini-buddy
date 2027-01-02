@@ -15,6 +15,7 @@ import type {
 	MessageSearchResultView,
 	NotificationChatItem,
 	ResolvedDecisionView,
+	SessionContextUsageView,
 	SettledDecisionChatItem,
 	WorkerBadgeStatus,
 	WorkerDetailView,
@@ -543,6 +544,120 @@ function matchKernelAutoAcceptanceReceipt(
 	};
 }
 
+function buildSessionContextUsage(opts: {
+	runtime: Runtime;
+	secretarySessionId: string;
+	secHistory: readonly StoredMessageRecord[];
+	secretaryStatus: DesktopSnapshot["secretary"]["status"];
+	configured: boolean;
+	contextWindow?: number;
+}): SessionContextUsageView {
+	const { runtime, secretarySessionId, secHistory, secretaryStatus, configured, contextWindow } = opts;
+	let reportedTurns = 0;
+	let totalInputTokens = 0;
+	let totalOutputTokens = 0;
+	let totalCacheReadTokens = 0;
+	let totalCacheWriteTokens = 0;
+	let totalTokens = 0;
+	let lastInputTokens: number | undefined;
+	let lastOutputTokens: number | undefined;
+	let lastCacheReadTokens: number | undefined;
+	let lastCacheWriteTokens: number | undefined;
+	let lastTotalTokens: number | undefined;
+	let lastContextTokens: number | undefined;
+	let lastReportedAt: number | undefined;
+
+	for (const row of secHistory) {
+		if (row.role !== "assistant") continue;
+		const usage = (
+			row.message as {
+				usage?: {
+					input?: number;
+					output?: number;
+					cacheRead?: number;
+					cacheWrite?: number;
+					totalTokens?: number;
+				};
+			}
+		).usage;
+		if (!usage) continue;
+		const inp = typeof usage.input === "number" && Number.isFinite(usage.input) ? Math.max(0, usage.input) : 0;
+		const out = typeof usage.output === "number" && Number.isFinite(usage.output) ? Math.max(0, usage.output) : 0;
+		const cRead =
+			typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead) ? Math.max(0, usage.cacheRead) : 0;
+		const cWrite =
+			typeof usage.cacheWrite === "number" && Number.isFinite(usage.cacheWrite) ? Math.max(0, usage.cacheWrite) : 0;
+		const tot =
+			typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens)
+				? Math.max(0, usage.totalTokens)
+				: inp + out + cRead + cWrite;
+		// Skip zero-usage synthetic messages (tool receipts, error placeholders).
+		if (inp === 0 && out === 0 && cRead === 0 && cWrite === 0 && tot === 0) continue;
+
+		reportedTurns++;
+		totalInputTokens += inp;
+		totalOutputTokens += out;
+		totalCacheReadTokens += cRead;
+		totalCacheWriteTokens += cWrite;
+		totalTokens += tot;
+
+		lastInputTokens = inp;
+		lastOutputTokens = out;
+		lastCacheReadTokens = cRead;
+		lastCacheWriteTokens = cWrite;
+		lastTotalTokens = tot;
+		const promptTokens = inp + cRead + cWrite;
+		lastContextTokens = promptTokens > 0 ? promptTokens : tot;
+		lastReportedAt = row.createdAt;
+	}
+
+	const summary = runtime.getSessionSummary(secretarySessionId);
+	const messageCount = secHistory.length;
+	const hasUncoveredCompressible =
+		messageCount > 4 && (!summary || secHistory.slice(0, -4).some((row) => row.id > summary.coveredUpToMessageId));
+
+	let canCompact = true;
+	let compactDisabledReason: string | undefined;
+	if (!configured) {
+		canCompact = false;
+		compactDisabledReason = "请先在设置中连接模型服务";
+	} else if (secretaryStatus !== "idle") {
+		canCompact = false;
+		compactDisabledReason = "当前对话进行中，请等待回复完成后再压缩";
+	} else if (!hasUncoveredCompressible) {
+		canCompact = false;
+		compactDisabledReason = summary ? "较早历史已压缩，暂无新的可压缩内容" : "当前对话较短，暂无可压缩历史";
+	}
+
+	return {
+		hasUsage: reportedTurns > 0,
+		reportedTurns,
+		...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
+		...(lastOutputTokens !== undefined ? { lastOutputTokens } : {}),
+		...(lastCacheReadTokens !== undefined ? { lastCacheReadTokens } : {}),
+		...(lastCacheWriteTokens !== undefined ? { lastCacheWriteTokens } : {}),
+		...(lastTotalTokens !== undefined ? { lastTotalTokens } : {}),
+		...(lastContextTokens !== undefined ? { lastContextTokens } : {}),
+		...(lastReportedAt !== undefined ? { lastReportedAt } : {}),
+		totalInputTokens,
+		totalOutputTokens,
+		totalCacheReadTokens,
+		totalCacheWriteTokens,
+		totalTokens,
+		...(typeof contextWindow === "number" && contextWindow > 0 ? { contextWindow } : {}),
+		messageCount,
+		...(summary
+			? {
+					summaryRevision: summary.revision,
+					summaryCoveredUpToMessageId: summary.coveredUpToMessageId,
+					summaryUpdatedAt: summary.updatedAt,
+				}
+			: {}),
+		canCompact,
+		...(compactDisabledReason ? { compactDisabledReason } : {}),
+	};
+}
+
 export function buildDesktopSnapshot(opts: {
 	runtime: Runtime;
 	secretarySessionId: string;
@@ -550,8 +665,9 @@ export function buildDesktopSnapshot(opts: {
 	notifications: readonly NotificationChatItem[];
 	streaming?: { runId: string; text: string };
 	chatLimit?: number;
+	contextWindow?: number;
 }): DesktopSnapshot {
-	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit } = opts;
+	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit, contextWindow } = opts;
 	const allRoots = [...config.writeDirs, ...config.readDirs];
 	const displayRootByPath = disambiguateRootLabels(allRoots);
 	const conversations = listSecretaryConversations(runtime);
@@ -1102,6 +1218,14 @@ export function buildDesktopSnapshot(opts: {
 					? "running"
 					: "idle";
 	const latestSecRun = secRuns[secRuns.length - 1];
+	const contextUsage = buildSessionContextUsage({
+		runtime,
+		secretarySessionId,
+		secHistory,
+		secretaryStatus,
+		configured: config.configured,
+		contextWindow,
+	});
 
 	return {
 		ready: true,
@@ -1118,6 +1242,7 @@ export function buildDesktopSnapshot(opts: {
 				? { errorSummary: redact(runtime, latestSecRun.errorSummary, 600) }
 				: {}),
 		},
+		contextUsage,
 		pendingDecisionCount: pendingDecisions.length,
 		chat,
 		...(olderChatCount > 0 ? { hasOlderChat: true, olderChatCount } : {}),

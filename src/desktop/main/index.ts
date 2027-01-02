@@ -300,6 +300,9 @@ function registerIpc(ctrl: DesktopController): void {
 		),
 	);
 	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:compactSession", (_e, sessionId?: string) =>
+		ctrl.compactSession(typeof sessionId === "string" ? sessionId : undefined),
+	);
 	ipcMain.handle("mb:listSchedules", () => ctrl.listSchedules());
 	ipcMain.handle("mb:createSchedule", (_e, form: ScheduleFormInput, ownerSessionId?: string) =>
 		ctrl.createSchedule(form, typeof ownerSessionId === "string" ? ownerSessionId : undefined),

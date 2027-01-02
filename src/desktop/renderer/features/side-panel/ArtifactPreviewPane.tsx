@@ -2,6 +2,7 @@ import { Copy01Icon, Folder01Icon, PencilEdit02Icon, Tick01Icon } from "@hugeico
 import { useEffect, useState } from "react";
 import type { ArtifactPreviewResult, ArtifactRef } from "../../../shared/contracts.ts";
 import { formatFileSize } from "../../lib/format.ts";
+import { CodeTextPreview } from "../../ui/CodeTextPreview.tsx";
 import { DiffView } from "../../ui/DiffView.tsx";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { MermaidPreview } from "../../ui/MermaidPreview.tsx";
@@ -116,7 +117,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 				) : result.contentKind === "markdown" ? (
 					<SafeMarkdown text={result.content} />
 				) : (
-					<pre className="k-preview-pre">{result.content}</pre>
+					<CodeTextPreview content={result.content} />
 				)}
 				{result?.ok && result.truncated && result.contentKind !== "pdf" && (
 					<div className="k-hint">文件较长，已按安全上限截断预览。</div>

@@ -42,6 +42,7 @@ const api: MiniBuddyDesktopApi = {
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
 	createConversation: (excludeSessionIds?: string[]) => ipcRenderer.invoke("mb:createConversation", excludeSessionIds),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
+	compactSession: (sessionId?: string) => ipcRenderer.invoke("mb:compactSession", sessionId),
 	listSchedules: () => ipcRenderer.invoke("mb:listSchedules"),
 	createSchedule: (form: ScheduleFormInput, ownerSessionId?: string) =>
 		ipcRenderer.invoke("mb:createSchedule", form, ownerSessionId),
