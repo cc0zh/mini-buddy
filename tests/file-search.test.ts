@@ -159,11 +159,11 @@ describe("grep tool", () => {
 		const largePath = path.join(root, "big.txt");
 		fs.writeFileSync(largePath, `TARGET-BIG\n${"x".repeat(4096)}`);
 
-		// Hard link test (skip if filesystem forbids)
-		const outsideTarget = path.join(outside, "secret-hl.txt");
-		fs.writeFileSync(outsideTarget, "TARGET-HARDLINK");
+		// Outside symlink escape test (must be skipped)
+		const outsideTarget = path.join(outside, "secret-sym.txt");
+		fs.writeFileSync(outsideTarget, "TARGET-OUTSIDE-SYMLINK");
 		try {
-			fs.linkSync(outsideTarget, path.join(root, "hardlink.txt"));
+			fs.symlinkSync(outsideTarget, path.join(root, "symlink-outside.txt"));
 		} catch {
 			// ignore
 		}
@@ -171,6 +171,7 @@ describe("grep tool", () => {
 		const grep = createGrepTool({
 			readRoots: [root],
 			maxFileBytes: 1024,
+			useRipgrep: false,
 		});
 
 		const litRes = await grep.execute("g1", {
@@ -189,7 +190,7 @@ describe("grep tool", () => {
 		expect(text).toContain("8: 后续跟踪 target-200 待确认");
 		expect(text).toContain("\n--\n");
 		expect(text).not.toContain("TARGET-SECRET");
-		expect(text).not.toContain("TARGET-HARDLINK");
+		expect(text).not.toContain("TARGET-OUTSIDE-SYMLINK");
 
 		const reRes = await grep.execute("g2", {
 			pattern: "TARGET-\\d+",

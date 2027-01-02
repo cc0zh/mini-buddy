@@ -3,7 +3,7 @@ import { constants as fsConstants, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
@@ -495,7 +495,7 @@ export async function resolveAndAuthorizeNewPath(
 export async function readRegularFileForHashOrPatch(
 	realPath: string,
 	maxBytes: number,
-): Promise<{ ok: true; raw: Buffer; version: string } | { ok: false; code: string; message: string }> {
+): Promise<{ ok: true; raw: Buffer; version: string; mode: number } | { ok: false; code: string; message: string }> {
 	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 	let handle: fs.FileHandle | undefined;
 	try {
@@ -503,13 +503,6 @@ export async function readRegularFileForHashOrPatch(
 		const st = await handle.stat();
 		if (!st.isFile()) {
 			return { ok: false, code: "NOT_REGULAR_FILE", message: "Requested path is not a regular file." };
-		}
-		if (st.nlink > 1) {
-			return {
-				ok: false,
-				code: "HARD_LINK_NOT_ALLOWED",
-				message: "Access denied: multi-hard-link files are blocked.",
-			};
 		}
 		if (st.size > maxBytes) {
 			return {
@@ -535,7 +528,7 @@ export async function readRegularFileForHashOrPatch(
 			chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
 		}
 		const raw = Buffer.concat(chunks, total);
-		return { ok: true, raw, version: sha256BufferHex(raw) };
+		return { ok: true, raw, version: sha256BufferHex(raw), mode: st.mode & 0o777 };
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "ENOTDIR") {

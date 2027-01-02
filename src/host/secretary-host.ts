@@ -26,12 +26,16 @@ import {
 	BrowserSessionManager,
 	createBrowserTool,
 	createCalculateTool,
+	createFileCheckpointRestoreTool,
 	createFileListTool,
 	createFilePatchApprovalDescriber,
 	createFilePatchTool,
 	createFilePatchVersionGetter,
 	createFileReadTool,
 	createFileWriteTool,
+	createGitDiffTool,
+	createGitLogTool,
+	createGitStatusTool,
 	createGlobTool,
 	createGrepTool,
 	createRunCodeToolSpec,
@@ -43,6 +47,7 @@ import {
 	DEFAULT_RUN_CODE_LIMITS,
 	DEFAULT_SUBAGENT_LIMITS,
 	describeFileWriteApproval,
+	FileCheckpointStore,
 	type HostResolver,
 	isLoopbackBaseUrl,
 	loadTrustedSkillCatalog,
@@ -194,20 +199,28 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 					supportsImage: () => Array.isArray(opts.model.input) && opts.model.input.includes("image"),
 				}),
 			);
+			tools.push(createGitStatusTool({ allowedRoots: allReadRoots, redactText: opts.redactText }));
+			tools.push(createGitDiffTool({ allowedRoots: allReadRoots, redactText: opts.redactText }));
+			tools.push(createGitLogTool({ allowedRoots: allReadRoots, redactText: opts.redactText }));
 		}
 		if (opts.allowWriteDirs.length > 0) {
+			const checkpointStore = new FileCheckpointStore();
 			tools.push({
-				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
 				requiresApproval: true,
 				describeApproval: describeFileWriteApproval,
 			});
 			tools.push({
-				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs }),
+				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
 				requiresApproval: true,
 				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
 				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
+			});
+			tools.push({
+				tool: createFileCheckpointRestoreTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
+				replay: "never" as const,
 			});
 		}
 		if (opts.enableCalculate) {
@@ -482,6 +495,10 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			"file_read",
 			"file_write",
 			"file_patch",
+			"file_checkpoint_restore",
+			"git_status",
+			"git_diff",
+			"git_log",
 			"calculate",
 			"shell",
 			"run_code",

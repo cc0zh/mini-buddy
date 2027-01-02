@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { type Dirent, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { int, map, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import { parseApplyPatch } from "./apply-patch/parser.ts";
 import {
@@ -12,6 +12,7 @@ import {
 	applyUpdateChunks,
 	decodePatchText,
 } from "./apply-patch/text.ts";
+import type { ApplyPatchOperation } from "./apply-patch/types.ts";
 import {
 	compareKey,
 	DEFAULT_MAX_FILE_BYTES,
@@ -31,6 +32,92 @@ export const MAX_LIST_ENTRIES = 200;
 const MAX_PATCH_COMPARISONS = 200_000;
 const MAX_DIFF_PREVIEW_CHARS = 4_000;
 const MAX_APPROVAL_PREVIEW_CHARS = 1_600;
+const DEFAULT_MAX_CHECKPOINTS = 50;
+const DEFAULT_MAX_CHECKPOINT_BYTES = 20 * 1024 * 1024;
+const DEFAULT_CREATE_FILE_MODE = 0o644;
+
+export interface CheckpointFileEntry {
+	realPath: string;
+	displayPath: string;
+	root: string;
+	existed: boolean;
+	content?: Buffer;
+	mode?: number;
+}
+
+export interface FileCheckpoint {
+	id: string;
+	createdAt: number;
+	tool: "file_write" | "file_patch";
+	entries: CheckpointFileEntry[];
+	totalBytes: number;
+}
+
+export interface FileCheckpointRestoreDetails {
+	ok: boolean;
+	code?: string;
+	checkpointId?: string;
+	restoredPaths?: string[];
+	deletedPaths?: string[];
+}
+
+export class FileCheckpointStore {
+	private readonly checkpoints: FileCheckpoint[] = [];
+	private readonly byId = new Map<string, FileCheckpoint>();
+	private totalBytes = 0;
+	private readonly maxCheckpoints: number;
+	private readonly maxTotalBytes: number;
+
+	constructor(opts?: { maxCheckpoints?: number; maxTotalBytes?: number }) {
+		this.maxCheckpoints = Math.max(1, opts?.maxCheckpoints ?? DEFAULT_MAX_CHECKPOINTS);
+		this.maxTotalBytes = Math.max(64 * 1024, opts?.maxTotalBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES);
+	}
+
+	record(tool: "file_write" | "file_patch", entries: CheckpointFileEntry[]): string {
+		const id = `chk_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+		const copied = entries.map((e) => ({
+			...e,
+			...(e.content ? { content: Buffer.from(e.content) } : {}),
+		}));
+		const entryBytes = copied.reduce((acc, e) => acc + (e.content?.length ?? 0), 0);
+		const cp: FileCheckpoint = {
+			id,
+			createdAt: Date.now(),
+			tool,
+			entries: copied,
+			totalBytes: entryBytes,
+		};
+		this.checkpoints.push(cp);
+		this.byId.set(id, cp);
+		this.totalBytes += entryBytes;
+		this.evictIfNeeded();
+		return id;
+	}
+
+	get(id: string): FileCheckpoint | undefined {
+		return this.byId.get(id);
+	}
+
+	getLatest(): FileCheckpoint | undefined {
+		return this.checkpoints.at(-1);
+	}
+
+	list(): readonly FileCheckpoint[] {
+		return this.checkpoints;
+	}
+
+	private evictIfNeeded(): void {
+		while (
+			this.checkpoints.length > 1 &&
+			(this.checkpoints.length > this.maxCheckpoints || this.totalBytes > this.maxTotalBytes)
+		) {
+			const oldest = this.checkpoints.shift();
+			if (!oldest) break;
+			this.byId.delete(oldest.id);
+			this.totalBytes -= oldest.totalBytes;
+		}
+	}
+}
 
 export interface FileListEntry {
 	path: string;
@@ -69,6 +156,18 @@ export interface FileWriteDetails {
 	lineCount?: number;
 	version?: string;
 	rootLabel?: string;
+	checkpointId?: string;
+}
+
+export interface FilePatchOpSummary {
+	type: "add" | "update" | "delete" | "move";
+	path: string;
+	movePath?: string;
+	previousVersion?: string;
+	newVersion?: string;
+	bytesBefore?: number;
+	bytesAfter?: number;
+	hunksApplied?: number;
 }
 
 export interface FilePatchDetails {
@@ -86,12 +185,19 @@ export interface FilePatchDetails {
 	hasTrailingNewline?: boolean;
 	trailingNewlinePreserved?: boolean;
 	diff?: string;
+	checkpointId?: string;
+	operations?: FilePatchOpSummary[];
+	rolledBack?: boolean;
 }
 
-function errorResult<T extends { ok: boolean; code?: string }>(message: string, code: string): AgentToolResult<T> {
+function errorResult<T extends { ok: boolean; code?: string }>(
+	message: string,
+	code: string,
+	extra?: Partial<T>,
+): AgentToolResult<T> {
 	return {
 		content: [{ type: "text", text: `Error (${code}): ${message}` }],
-		details: { ok: false, code } as T,
+		details: { ok: false, code, ...extra } as T,
 		isError: true,
 	};
 }
@@ -523,11 +629,13 @@ export function createFileListTool(options: FileListToolOptions): AgentTool<any,
 export interface FileWriteToolOptions {
 	allowedWriteRoots: readonly string[];
 	maxFileBytes?: number;
+	checkpointStore?: FileCheckpointStore;
 }
 
 export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<any, FileWriteDetails> {
 	const writeRoots = resolveAllowedRoots(options.allowedWriteRoots);
 	const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+	const checkpointStore = options.checkpointStore;
 	const parameters = obj({
 		path: str({
 			minLength: 1,
@@ -579,7 +687,7 @@ export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<an
 			let handle: fs.FileHandle | undefined;
 			let created = false;
 			try {
-				handle = await fs.open(auth.target.targetPath, openFlags, 0o600);
+				handle = await fs.open(auth.target.targetPath, openFlags, DEFAULT_CREATE_FILE_MODE);
 				created = true;
 				await handle.writeFile(raw);
 				await handle.sync();
@@ -603,10 +711,18 @@ export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<an
 				return errorResult("Failed to create file safely.", "WRITE_ERROR");
 			}
 
+			const checkpointId = checkpointStore?.record("file_write", [
+				{
+					realPath: auth.target.targetPath,
+					displayPath: auth.target.displayPath,
+					root: auth.target.root,
+					existed: false,
+				},
+			]);
 			const version = sha256BufferHex(raw);
 			const lineCount = countLines(params.content);
 			const rootLabel = path.basename(auth.target.root);
-			const text = `[file_write] created path=${auth.target.displayPath} root=${rootLabel} bytes=${raw.length} lines=${lineCount} version=${version}`;
+			const text = `[file_write] created path=${auth.target.displayPath} root=${rootLabel} bytes=${raw.length} lines=${lineCount} version=${version}${checkpointId ? ` checkpointId=${checkpointId}` : ""}`;
 			return {
 				content: [{ type: "text", text }],
 				details: {
@@ -617,6 +733,7 @@ export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<an
 					version,
 					rootLabel,
 					rootPath: auth.target.root,
+					...(checkpointId ? { checkpointId } : {}),
 				},
 			};
 		},
@@ -640,125 +757,796 @@ export function describeFileWriteApproval(args: unknown): string {
 	].join("\n");
 }
 
+async function atomicReplaceWithMode(
+	targetRealPath: string,
+	buffer: Buffer,
+	mode: number,
+	beforeRename?: () => Promise<void>,
+): Promise<void> {
+	const tmpPath = path.join(path.dirname(targetRealPath), `.mb-patch-${randomUUID()}.tmp`);
+	let handle: fs.FileHandle | undefined;
+	let renamed = false;
+	try {
+		const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+		handle = await fs.open(tmpPath, flags, 0o600);
+		await handle.writeFile(buffer);
+		if (process.platform !== "win32") {
+			await handle.chmod(mode);
+		}
+		await handle.sync();
+		await handle.close();
+		handle = undefined;
+
+		if (beforeRename) {
+			await beforeRename();
+		}
+
+		await fs.rename(tmpPath, targetRealPath);
+		renamed = true;
+	} finally {
+		await handle?.close().catch(() => {});
+		if (!renamed) {
+			await fs.unlink(tmpPath).catch(() => {});
+		}
+	}
+}
+
+async function createNewFileWithMode(
+	targetPath: string,
+	parentRealPath: string,
+	buffer: Buffer,
+	mode: number,
+): Promise<void> {
+	await fs.mkdir(parentRealPath, { recursive: true });
+	const openFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+	let handle: fs.FileHandle | undefined;
+	let created = false;
+	try {
+		handle = await fs.open(targetPath, openFlags, mode);
+		created = true;
+		await handle.writeFile(buffer);
+		if (process.platform !== "win32") {
+			await handle.chmod(mode);
+		}
+		await handle.sync();
+		await handle.close();
+		handle = undefined;
+	} catch (err) {
+		await handle?.close().catch(() => {});
+		if (created) {
+			await fs.unlink(targetPath).catch(() => {});
+		}
+		throw err;
+	}
+}
+
+function lookupExpectedVersion(
+	opPath: string,
+	displayPath: string,
+	expectedVersions: Record<string, string> | undefined,
+	singleExpectedVersion: string | undefined,
+	isSingleOp: boolean,
+): string | undefined {
+	if (expectedVersions) {
+		const opNorm = normalizePatchComparePath(opPath);
+		const dispNorm = normalizePatchComparePath(displayPath);
+		const baseNorm = path.basename(dispNorm);
+		for (const [k, v] of Object.entries(expectedVersions)) {
+			const kNorm = normalizePatchComparePath(k);
+			const hit =
+				process.platform === "win32"
+					? kNorm.toLowerCase() === opNorm.toLowerCase() ||
+						kNorm.toLowerCase() === dispNorm.toLowerCase() ||
+						kNorm.toLowerCase() === baseNorm.toLowerCase()
+					: kNorm === opNorm || kNorm === dispNorm || kNorm === baseNorm;
+			if (hit && typeof v === "string" && v.trim().length > 0) {
+				return v.trim().toLowerCase();
+			}
+		}
+	}
+	if (isSingleOp && typeof singleExpectedVersion === "string" && singleExpectedVersion.trim().length > 0) {
+		return singleExpectedVersion.trim().toLowerCase();
+	}
+	return undefined;
+}
+
+class PreCommitConflictError extends Error {
+	readonly code: string;
+	constructor(code: string, message: string) {
+		super(message);
+		this.code = code;
+	}
+}
+
 export interface FilePatchToolOptions {
 	allowedWriteRoots: readonly string[];
 	maxFileBytes?: number;
+	checkpointStore?: FileCheckpointStore;
 }
 
 export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<any, FilePatchDetails> {
 	const writeRoots = resolveAllowedRoots(options.allowedWriteRoots);
 	const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+	const checkpointStore = options.checkpointStore;
 	const parameters = obj({
-		path: str({
-			minLength: 1,
-			description: "Existing plain UTF-8 text file path strictly inside a granted writable directory.",
-		}),
-		expectedVersion: str({
-			minLength: 16,
-			description: "Exact SHA-256 content version returned by the latest file_read (prevents stale overwrites).",
-		}),
+		path: opt(
+			str({
+				minLength: 1,
+				description:
+					"Optional target file path for single-file Update patches (omit for multi-file Add/Update/Delete/Move patches).",
+			}),
+		),
+		expectedVersion: opt(
+			str({
+				minLength: 16,
+				description:
+					"Optional exact SHA-256 content version from file_read for single-file patches (prevents stale overwrites).",
+			}),
+		),
+		expectedVersions: opt(
+			map(str({ minLength: 16 }), {
+				description:
+					"Optional map of file path -> expected SHA-256 version from file_read for multi-file Update/Delete/Move patches.",
+			}),
+		),
 		patch: str({
 			minLength: 1,
 			description:
-				"Codex-style single-file update patch: *** Begin Patch / *** Update File: <path> / ... / *** End Patch. Only Update is supported (no Add/Delete/Move).",
+				"Codex-style patch supporting one or more Add / Update / Delete / Move operations: *** Begin Patch / (*** Add File: <path> | *** Update File: <path> [*** Move to: <newPath>] | *** Delete File: <path>)+ / *** End Patch.",
 		}),
 	});
 
 	return {
 		name: "file_patch",
-		label: "File Patch (Update Only)",
+		label: "File Patch",
 		description:
-			"Apply a targeted Codex-style Update patch to ONE existing local UTF-8 text file inside an explicitly granted writable directory. Requires expectedVersion from the latest file_read. Rejects ambiguous matches, version conflicts, Add/Delete/Move operations, and preserves BOM, CRLF/LF, and original trailing newline.",
+			"Apply a targeted Codex-style patch (single-file or multi-file Add/Update/Delete/Move) to local UTF-8 text files inside explicitly granted writable directories. Supports expectedVersion (single-file) or expectedVersions (multi-file), preserves POSIX permissions, BOM, and CRLF/LF, records pre-edit checkpoints, and performs best-effort rollback on mid-batch failures.",
 		parameters,
 		replay: "never",
 		async execute(_toolCallId, params, signal) {
 			if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-			const auth = await resolveAndAuthorizePath(params.path, writeRoots, signal);
-			if (!auth.ok) return errorResult(auth.message, auth.code);
-
-			const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
-			if (!loaded.ok) return errorResult(loaded.message, loaded.code);
-
-			if (loaded.version !== params.expectedVersion.trim().toLowerCase()) {
-				return errorResult(
-					`Version conflict on "${auth.target.displayPath}": expected ${params.expectedVersion}, actual ${loaded.version}. Re-read the latest file before patching.`,
-					"VERSION_CONFLICT",
-				);
+			if (!params.patch || typeof params.patch !== "string" || params.patch.trim().length === 0) {
+				return errorResult("Patch text must not be empty.", "INVALID_PATCH");
 			}
 
-			const prepared = prepareSingleUpdatePatch(params.patch, auth.target.displayPath, params.path, loaded.raw);
-			if (!prepared.ok) return errorResult(prepared.message, prepared.code);
-			if (prepared.buffer.length > maxFileBytes) {
-				return errorResult(
-					`Patched file size (${prepared.buffer.length} bytes) exceeds maximum limit (${maxFileBytes} bytes).`,
-					"FILE_TOO_LARGE",
-				);
-			}
-
-			// Atomic same-directory temp file -> sync -> final version re-check -> rename -> guaranteed cleanup.
-			const tmpPath = path.join(path.dirname(auth.target.realPath), `.mb-patch-${randomUUID()}.tmp`);
-			let handle: fs.FileHandle | undefined;
-			let renamed = false;
+			let ops: ApplyPatchOperation[];
 			try {
-				const flags =
-					fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
-				handle = await fs.open(tmpPath, flags, 0o600);
-				await handle.writeFile(prepared.buffer);
-				await handle.sync();
-				await handle.close();
-				handle = undefined;
+				ops = parseApplyPatch(params.patch);
+			} catch (error) {
+				return errorResult(error instanceof Error ? error.message : String(error), "INVALID_PATCH");
+			}
+			if (ops.length === 0) {
+				return errorResult("Patch contains no file operations.", "INVALID_PATCH");
+			}
 
-				const recheck = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
-				if (!recheck.ok) return errorResult(recheck.message, recheck.code);
-				if (recheck.version !== loaded.version) {
+			const isSingleUpdate = ops.length === 1 && ops[0].type === "update" && ops[0].movePath === undefined;
+
+			// Fast path preserving exact single-file Update contract (including PATCH_PATH_MISMATCH and full single-file details).
+			if (isSingleUpdate) {
+				const targetPathArg = params.path?.trim() || ops[0].path;
+				const auth = await resolveAndAuthorizePath(targetPathArg, writeRoots, signal);
+				if (!auth.ok) return errorResult(auth.message, auth.code);
+
+				const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+				if (!loaded.ok) return errorResult(loaded.message, loaded.code);
+
+				const expected = lookupExpectedVersion(
+					ops[0].path,
+					auth.target.displayPath,
+					params.expectedVersions,
+					params.expectedVersion,
+					true,
+				);
+				if (expected && loaded.version !== expected) {
 					return errorResult(
-						`Version conflict on "${auth.target.displayPath}" right before commit: file changed concurrently. Re-read and retry.`,
+						`Version conflict on "${auth.target.displayPath}": expected ${expected}, actual ${loaded.version}. Re-read the latest file before patching.`,
 						"VERSION_CONFLICT",
 					);
 				}
 
-				await fs.rename(tmpPath, auth.target.realPath);
-				renamed = true;
-			} catch (err) {
-				await handle?.close().catch(() => {});
-				return errorResult(
-					`Failed to commit patch safely: ${err instanceof Error ? err.message : String(err)}`,
-					"WRITE_ERROR",
+				const prepared = prepareSingleUpdatePatch(params.patch, auth.target.displayPath, targetPathArg, loaded.raw);
+				if (!prepared.ok) return errorResult(prepared.message, prepared.code);
+				if (prepared.buffer.length > maxFileBytes) {
+					return errorResult(
+						`Patched file size (${prepared.buffer.length} bytes) exceeds maximum limit (${maxFileBytes} bytes).`,
+						"FILE_TOO_LARGE",
+					);
+				}
+
+				try {
+					await atomicReplaceWithMode(auth.target.realPath, prepared.buffer, loaded.mode, async () => {
+						const recheck = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+						if (!recheck.ok) {
+							throw new PreCommitConflictError(recheck.code, recheck.message);
+						}
+						if (recheck.version !== loaded.version) {
+							throw new PreCommitConflictError(
+								"VERSION_CONFLICT",
+								`Version conflict on "${auth.target.displayPath}" right before commit: file changed concurrently. Re-read and retry.`,
+							);
+						}
+					});
+				} catch (err) {
+					if (err instanceof PreCommitConflictError) {
+						return errorResult(err.message, err.code);
+					}
+					return errorResult(
+						`Failed to commit patch safely: ${err instanceof Error ? err.message : String(err)}`,
+						"WRITE_ERROR",
+					);
+				}
+
+				const checkpointId = checkpointStore?.record("file_patch", [
+					{
+						realPath: auth.target.realPath,
+						displayPath: auth.target.displayPath,
+						root: auth.target.root,
+						existed: true,
+						content: loaded.raw,
+						mode: loaded.mode,
+					},
+				]);
+				const newVersion = sha256BufferHex(prepared.buffer);
+				const rootLabel = path.basename(auth.target.root);
+				const summary = [
+					`[file_patch] updated path=${auth.target.displayPath} hunks=${prepared.hunksApplied}`,
+					`prevVersion=${loaded.version} newVersion=${newVersion}`,
+					`bytes=${loaded.raw.length}->${prepared.buffer.length}`,
+					`bomPreserved=${prepared.meta.bomPreserved}`,
+					`trailingNewlinePreserved=${prepared.meta.trailingNewlinePreserved}`,
+					...(checkpointId ? [`checkpointId=${checkpointId}`] : []),
+				].join(" ");
+				return {
+					content: [{ type: "text", text: `${summary}\n${prepared.diff}` }],
+					details: {
+						ok: true,
+						path: auth.target.displayPath,
+						rootLabel,
+						rootPath: auth.target.root,
+						previousVersion: loaded.version,
+						newVersion,
+						bytesBefore: loaded.raw.length,
+						bytesAfter: prepared.buffer.length,
+						hunksApplied: prepared.hunksApplied,
+						bomPreserved: prepared.meta.bomPreserved,
+						lineEnding: prepared.meta.lineEnding,
+						hadTrailingNewline: prepared.meta.hadTrailingNewline,
+						hasTrailingNewline: prepared.meta.hasTrailingNewline,
+						trailingNewlinePreserved: prepared.meta.trailingNewlinePreserved,
+						diff: prepared.diff,
+						...(checkpointId ? { checkpointId } : {}),
+					},
+				};
+			}
+
+			// Multi-file or Add / Delete / Move patch path.
+			type PlannedOp =
+				| {
+						kind: "add";
+						targetPath: string;
+						parentRealPath: string;
+						root: string;
+						displayPath: string;
+						buffer: Buffer;
+						diff: string;
+				  }
+				| {
+						kind: "delete";
+						realPath: string;
+						root: string;
+						displayPath: string;
+						origRaw: Buffer;
+						origVersion: string;
+						origMode: number;
+						diff: string;
+				  }
+				| {
+						kind: "update";
+						realPath: string;
+						root: string;
+						displayPath: string;
+						origRaw: Buffer;
+						origVersion: string;
+						origMode: number;
+						newBuffer: Buffer;
+						hunksApplied: number;
+						diff: string;
+				  }
+				| {
+						kind: "move";
+						srcRealPath: string;
+						srcRoot: string;
+						srcDisplayPath: string;
+						destTargetPath: string;
+						destParentRealPath: string;
+						destRoot: string;
+						destDisplayPath: string;
+						origRaw: Buffer;
+						origVersion: string;
+						origMode: number;
+						newBuffer: Buffer;
+						hunksApplied: number;
+						diff: string;
+				  };
+
+			const planned: PlannedOp[] = [];
+			const touchedKeys = new Set<string>();
+			const singleOp = ops.length === 1;
+
+			for (const op of ops) {
+				if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+				if (op.type === "add") {
+					const auth = await resolveAndAuthorizeNewPath(op.path, writeRoots, signal);
+					if (!auth.ok) return errorResult(auth.message, auth.code);
+					const key = compareKey(auth.target.targetPath);
+					if (touchedKeys.has(key)) {
+						return errorResult(`Duplicate target path "${auth.target.displayPath}" in patch.`, "INVALID_PATCH");
+					}
+					touchedKeys.add(key);
+					if (op.content.includes("\0")) {
+						return errorResult(`Binary/NUL content is not allowed in Add File "${op.path}".`, "BINARY_CONTENT");
+					}
+					const raw = Buffer.from(op.content, "utf8");
+					if (!isUtf8(raw)) {
+						return errorResult(`Add File "${op.path}" content must be valid UTF-8.`, "INVALID_UTF8");
+					}
+					if (raw.length > maxFileBytes) {
+						return errorResult(
+							`Added file "${auth.target.displayPath}" (${raw.length} bytes) exceeds maximum limit (${maxFileBytes} bytes).`,
+							"FILE_TOO_LARGE",
+						);
+					}
+					const exists = await fs
+						.lstat(auth.target.targetPath)
+						.then(() => true)
+						.catch(() => false);
+					if (exists) {
+						return errorResult(
+							`Refusing to overwrite existing file "${auth.target.displayPath}" via Add File.`,
+							"ALREADY_EXISTS",
+						);
+					}
+					planned.push({
+						kind: "add",
+						targetPath: auth.target.targetPath,
+						parentRealPath: auth.target.parentRealPath,
+						root: auth.target.root,
+						displayPath: auth.target.displayPath,
+						buffer: raw,
+						diff: `--- /dev/null\n+++ b/${auth.target.displayPath}\n+(${raw.length} bytes added)`,
+					});
+					continue;
+				}
+
+				if (op.type === "delete") {
+					const auth = await resolveAndAuthorizePath(op.path, writeRoots, signal);
+					if (!auth.ok) return errorResult(auth.message, auth.code);
+					const key = compareKey(auth.target.realPath);
+					if (touchedKeys.has(key)) {
+						return errorResult(`Duplicate target path "${auth.target.displayPath}" in patch.`, "INVALID_PATCH");
+					}
+					touchedKeys.add(key);
+					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+					if (!loaded.ok) return errorResult(loaded.message, loaded.code);
+					const expected = lookupExpectedVersion(
+						op.path,
+						auth.target.displayPath,
+						params.expectedVersions,
+						params.expectedVersion,
+						singleOp,
+					);
+					if (expected && loaded.version !== expected) {
+						return errorResult(
+							`Version conflict on "${auth.target.displayPath}": expected ${expected}, actual ${loaded.version}.`,
+							"VERSION_CONFLICT",
+						);
+					}
+					planned.push({
+						kind: "delete",
+						realPath: auth.target.realPath,
+						root: auth.target.root,
+						displayPath: auth.target.displayPath,
+						origRaw: loaded.raw,
+						origVersion: loaded.version,
+						origMode: loaded.mode,
+						diff: `--- a/${auth.target.displayPath}\n+++ /dev/null\n-(${loaded.raw.length} bytes deleted)`,
+					});
+					continue;
+				}
+
+				// Update (with or without Move)
+				const auth = await resolveAndAuthorizePath(op.path, writeRoots, signal);
+				if (!auth.ok) return errorResult(auth.message, auth.code);
+				const srcKey = compareKey(auth.target.realPath);
+				if (touchedKeys.has(srcKey)) {
+					return errorResult(`Duplicate target path "${auth.target.displayPath}" in patch.`, "INVALID_PATCH");
+				}
+				touchedKeys.add(srcKey);
+
+				const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+				if (!loaded.ok) return errorResult(loaded.message, loaded.code);
+				const expected = lookupExpectedVersion(
+					op.path,
+					auth.target.displayPath,
+					params.expectedVersions,
+					params.expectedVersion,
+					singleOp,
 				);
-			} finally {
-				await handle?.close().catch(() => {});
-				if (!renamed) {
-					await fs.unlink(tmpPath).catch(() => {});
+				if (expected && loaded.version !== expected) {
+					return errorResult(
+						`Version conflict on "${auth.target.displayPath}": expected ${expected}, actual ${loaded.version}.`,
+						"VERSION_CONFLICT",
+					);
+				}
+
+				let newBuffer = loaded.raw;
+				let diffText = "";
+				try {
+					const beforeText = decodePatchText(loaded.raw, auth.target.displayPath);
+					const applied = applyUpdateChunks(loaded.raw, auth.target.displayPath, op.chunks, {
+						remaining: MAX_PATCH_COMPARISONS,
+					});
+					if (!op.movePath && applied.buffer.equals(loaded.raw)) {
+						return errorResult(`Patch produced no changes to "${auth.target.displayPath}".`, "NO_OP_PATCH");
+					}
+					if (applied.buffer.length > maxFileBytes) {
+						return errorResult(
+							`Patched file "${auth.target.displayPath}" (${applied.buffer.length} bytes) exceeds maximum limit (${maxFileBytes} bytes).`,
+							"FILE_TOO_LARGE",
+						);
+					}
+					newBuffer = applied.buffer;
+					const afterText = decodePatchText(newBuffer, auth.target.displayPath);
+					diffText = buildCompactDiff(auth.target.displayPath, beforeText, afterText, applied.replacements);
+				} catch (error) {
+					if (error instanceof AmbiguousPatchMatchError) {
+						return errorResult(error.message, "AMBIGUOUS_MATCH");
+					}
+					return errorResult(error instanceof Error ? error.message : String(error), "PATCH_FAILED");
+				}
+
+				if (op.movePath) {
+					const destAuth = await resolveAndAuthorizeNewPath(op.movePath, writeRoots, signal);
+					if (!destAuth.ok) return errorResult(destAuth.message, destAuth.code);
+					const destKey = compareKey(destAuth.target.targetPath);
+					if (destKey !== srcKey) {
+						if (touchedKeys.has(destKey)) {
+							return errorResult(
+								`Duplicate move destination "${destAuth.target.displayPath}" in patch.`,
+								"INVALID_PATCH",
+							);
+						}
+						touchedKeys.add(destKey);
+						const destExists = await fs
+							.lstat(destAuth.target.targetPath)
+							.then(() => true)
+							.catch(() => false);
+						if (destExists) {
+							return errorResult(
+								`Move destination "${destAuth.target.displayPath}" already exists.`,
+								"ALREADY_EXISTS",
+							);
+						}
+					}
+					planned.push({
+						kind: "move",
+						srcRealPath: auth.target.realPath,
+						srcRoot: auth.target.root,
+						srcDisplayPath: auth.target.displayPath,
+						destTargetPath: destAuth.target.targetPath,
+						destParentRealPath: destAuth.target.parentRealPath,
+						destRoot: destAuth.target.root,
+						destDisplayPath: destAuth.target.displayPath,
+						origRaw: loaded.raw,
+						origVersion: loaded.version,
+						origMode: loaded.mode,
+						newBuffer,
+						hunksApplied: op.chunks.length,
+						diff: `rename ${auth.target.displayPath} -> ${destAuth.target.displayPath}\n${diffText}`,
+					});
+				} else {
+					planned.push({
+						kind: "update",
+						realPath: auth.target.realPath,
+						root: auth.target.root,
+						displayPath: auth.target.displayPath,
+						origRaw: loaded.raw,
+						origVersion: loaded.version,
+						origMode: loaded.mode,
+						newBuffer,
+						hunksApplied: op.chunks.length,
+						diff: diffText,
+					});
 				}
 			}
 
-			const newVersion = sha256BufferHex(prepared.buffer);
-			const rootLabel = path.basename(auth.target.root);
-			const summary = [
-				`[file_patch] updated path=${auth.target.displayPath} hunks=${prepared.hunksApplied}`,
-				`prevVersion=${loaded.version} newVersion=${newVersion}`,
-				`bytes=${loaded.raw.length}->${prepared.buffer.length}`,
-				`bomPreserved=${prepared.meta.bomPreserved}`,
-				`trailingNewlinePreserved=${prepared.meta.trailingNewlinePreserved}`,
-			].join(" ");
+			// Commit all planned operations with best-effort rollback on mid-batch failure.
+			const undoStack: Array<() => Promise<void>> = [];
+			const checkpointEntries: CheckpointFileEntry[] = [];
+			const summaries: FilePatchOpSummary[] = [];
+			const diffParts: string[] = [];
+
+			const rollbackApplied = async () => {
+				for (let i = undoStack.length - 1; i >= 0; i--) {
+					try {
+						await undoStack[i]();
+					} catch {
+						// best-effort rollback
+					}
+				}
+			};
+
+			try {
+				for (const item of planned) {
+					if (item.kind === "add") {
+						await createNewFileWithMode(
+							item.targetPath,
+							item.parentRealPath,
+							item.buffer,
+							DEFAULT_CREATE_FILE_MODE,
+						);
+						undoStack.push(async () => {
+							await fs.unlink(item.targetPath).catch(() => {});
+						});
+						checkpointEntries.push({
+							realPath: item.targetPath,
+							displayPath: item.displayPath,
+							root: item.root,
+							existed: false,
+						});
+						summaries.push({
+							type: "add",
+							path: item.displayPath,
+							newVersion: sha256BufferHex(item.buffer),
+							bytesBefore: 0,
+							bytesAfter: item.buffer.length,
+						});
+						diffParts.push(item.diff);
+					} else if (item.kind === "delete") {
+						const recheck = await readRegularFileForHashOrPatch(item.realPath, maxFileBytes);
+						if (!recheck.ok) throw new PreCommitConflictError(recheck.code, recheck.message);
+						if (recheck.version !== item.origVersion) {
+							throw new PreCommitConflictError(
+								"VERSION_CONFLICT",
+								`Version conflict on "${item.displayPath}" right before delete.`,
+							);
+						}
+						await fs.unlink(item.realPath);
+						undoStack.push(async () => {
+							await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+						});
+						checkpointEntries.push({
+							realPath: item.realPath,
+							displayPath: item.displayPath,
+							root: item.root,
+							existed: true,
+							content: item.origRaw,
+							mode: item.origMode,
+						});
+						summaries.push({
+							type: "delete",
+							path: item.displayPath,
+							previousVersion: item.origVersion,
+							bytesBefore: item.origRaw.length,
+							bytesAfter: 0,
+						});
+						diffParts.push(item.diff);
+					} else if (item.kind === "update") {
+						await atomicReplaceWithMode(item.realPath, item.newBuffer, item.origMode, async () => {
+							const recheck = await readRegularFileForHashOrPatch(item.realPath, maxFileBytes);
+							if (!recheck.ok) throw new PreCommitConflictError(recheck.code, recheck.message);
+							if (recheck.version !== item.origVersion) {
+								throw new PreCommitConflictError(
+									"VERSION_CONFLICT",
+									`Version conflict on "${item.displayPath}" right before commit.`,
+								);
+							}
+						});
+						undoStack.push(async () => {
+							await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+						});
+						checkpointEntries.push({
+							realPath: item.realPath,
+							displayPath: item.displayPath,
+							root: item.root,
+							existed: true,
+							content: item.origRaw,
+							mode: item.origMode,
+						});
+						summaries.push({
+							type: "update",
+							path: item.displayPath,
+							previousVersion: item.origVersion,
+							newVersion: sha256BufferHex(item.newBuffer),
+							bytesBefore: item.origRaw.length,
+							bytesAfter: item.newBuffer.length,
+							hunksApplied: item.hunksApplied,
+						});
+						diffParts.push(item.diff);
+					} else {
+						// move
+						const recheck = await readRegularFileForHashOrPatch(item.srcRealPath, maxFileBytes);
+						if (!recheck.ok) throw new PreCommitConflictError(recheck.code, recheck.message);
+						if (recheck.version !== item.origVersion) {
+							throw new PreCommitConflictError(
+								"VERSION_CONFLICT",
+								`Version conflict on "${item.srcDisplayPath}" right before move.`,
+							);
+						}
+						if (compareKey(item.destTargetPath) === compareKey(item.srcRealPath)) {
+							await atomicReplaceWithMode(item.srcRealPath, item.newBuffer, item.origMode);
+							undoStack.push(async () => {
+								await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+							});
+						} else {
+							await createNewFileWithMode(
+								item.destTargetPath,
+								item.destParentRealPath,
+								item.newBuffer,
+								item.origMode,
+							);
+							try {
+								await fs.unlink(item.srcRealPath);
+							} catch (unlinkErr) {
+								await fs.unlink(item.destTargetPath).catch(() => {});
+								throw unlinkErr;
+							}
+							undoStack.push(async () => {
+								await fs.unlink(item.destTargetPath).catch(() => {});
+								await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+							});
+						}
+						checkpointEntries.push({
+							realPath: item.srcRealPath,
+							displayPath: item.srcDisplayPath,
+							root: item.srcRoot,
+							existed: true,
+							content: item.origRaw,
+							mode: item.origMode,
+						});
+						if (compareKey(item.destTargetPath) !== compareKey(item.srcRealPath)) {
+							checkpointEntries.push({
+								realPath: item.destTargetPath,
+								displayPath: item.destDisplayPath,
+								root: item.destRoot,
+								existed: false,
+							});
+						}
+						summaries.push({
+							type: "move",
+							path: item.srcDisplayPath,
+							movePath: item.destDisplayPath,
+							previousVersion: item.origVersion,
+							newVersion: sha256BufferHex(item.newBuffer),
+							bytesBefore: item.origRaw.length,
+							bytesAfter: item.newBuffer.length,
+							hunksApplied: item.hunksApplied,
+						});
+						diffParts.push(item.diff);
+					}
+				}
+			} catch (err) {
+				const hadApplied = undoStack.length > 0;
+				await rollbackApplied();
+				if (err instanceof PreCommitConflictError) {
+					return errorResult<FilePatchDetails>(err.message, err.code, { rolledBack: hadApplied });
+				}
+				const errCode = (err as NodeJS.ErrnoException)?.code === "EEXIST" ? "ALREADY_EXISTS" : "WRITE_ERROR";
+				return errorResult<FilePatchDetails>(
+					`Failed to commit multi-file patch (${hadApplied ? "rolled back previous changes" : "no files modified"}): ${err instanceof Error ? err.message : String(err)}`,
+					errCode,
+					{ rolledBack: hadApplied },
+				);
+			}
+
+			const checkpointId = checkpointStore?.record("file_patch", checkpointEntries);
+			const combinedDiffRaw = diffParts.join("\n");
+			const combinedDiff =
+				combinedDiffRaw.length <= MAX_DIFF_PREVIEW_CHARS
+					? combinedDiffRaw
+					: `${combinedDiffRaw.slice(0, MAX_DIFF_PREVIEW_CHARS)}\n…[diff truncated: ${combinedDiffRaw.length - MAX_DIFF_PREVIEW_CHARS} chars]`;
+			const opDesc = summaries
+				.map((s) => (s.type === "move" ? `move:${s.path}->${s.movePath}` : `${s.type}:${s.path}`))
+				.join(", ");
+			const summary = `[file_patch] applied ops=${summaries.length} (${opDesc})${checkpointId ? ` checkpointId=${checkpointId}` : ""}`;
 			return {
-				content: [{ type: "text", text: `${summary}\n${prepared.diff}` }],
+				content: [{ type: "text", text: `${summary}\n${combinedDiff}` }],
 				details: {
 					ok: true,
-					path: auth.target.displayPath,
-					rootLabel,
-					rootPath: auth.target.root,
-					previousVersion: loaded.version,
-					newVersion,
-					bytesBefore: loaded.raw.length,
-					bytesAfter: prepared.buffer.length,
-					hunksApplied: prepared.hunksApplied,
-					bomPreserved: prepared.meta.bomPreserved,
-					lineEnding: prepared.meta.lineEnding,
-					hadTrailingNewline: prepared.meta.hadTrailingNewline,
-					hasTrailingNewline: prepared.meta.hasTrailingNewline,
-					trailingNewlinePreserved: prepared.meta.trailingNewlinePreserved,
-					diff: prepared.diff,
+					...(summaries.length === 1 ? { path: summaries[0].movePath ?? summaries[0].path } : {}),
+					operations: summaries,
+					diff: combinedDiff,
+					...(checkpointId ? { checkpointId } : {}),
+				},
+			};
+		},
+	};
+}
+
+export interface FileCheckpointRestoreToolOptions {
+	allowedWriteRoots: readonly string[];
+	checkpointStore: FileCheckpointStore;
+}
+
+export function createFileCheckpointRestoreTool(
+	options: FileCheckpointRestoreToolOptions,
+): AgentTool<any, FileCheckpointRestoreDetails> {
+	const writeRoots = resolveAllowedRoots(options.allowedWriteRoots);
+	const parameters = obj({
+		checkpointId: opt(
+			str({
+				minLength: 1,
+				description:
+					"Optional checkpoint ID returned by file_write or file_patch. Omit to restore the most recent checkpoint.",
+			}),
+		),
+	});
+
+	return {
+		name: "file_checkpoint_restore",
+		label: "Restore File Checkpoint",
+		description:
+			"Restore files to their exact pre-edit state from a checkpoint recorded by file_write or file_patch (restores original content and POSIX permissions, or deletes newly created files).",
+		parameters,
+		replay: "never",
+		async execute(_toolCallId, params, signal) {
+			if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+			if (writeRoots.length === 0) {
+				return errorResult("No writable directory was granted.", "NO_ALLOWED_ROOTS");
+			}
+			const cp = params.checkpointId
+				? options.checkpointStore.get(params.checkpointId.trim())
+				: options.checkpointStore.getLatest();
+			if (!cp) {
+				return errorResult(
+					params.checkpointId
+						? `Checkpoint "${params.checkpointId}" not found.`
+						: "No file checkpoints available to restore.",
+					"CHECKPOINT_NOT_FOUND",
+				);
+			}
+
+			// Verify all checkpoint paths are still strictly inside granted writeRoots and non-sensitive.
+			for (const entry of cp.entries) {
+				const matched = findMatchingRoot(entry.realPath, writeRoots, false);
+				if (!matched || isSensitiveRelativePath(path.relative(matched, entry.realPath))) {
+					return errorResult(
+						`Checkpoint entry "${entry.displayPath}" is outside authorized writable roots.`,
+						"OUTSIDE_ALLOWED_ROOT",
+					);
+				}
+			}
+
+			const restoredPaths: string[] = [];
+			const deletedPaths: string[] = [];
+			try {
+				for (const entry of cp.entries) {
+					if (entry.existed && entry.content !== undefined) {
+						await fs.mkdir(path.dirname(entry.realPath), { recursive: true });
+						await atomicReplaceWithMode(entry.realPath, entry.content, entry.mode ?? DEFAULT_CREATE_FILE_MODE);
+						restoredPaths.push(entry.displayPath);
+					} else {
+						await fs.unlink(entry.realPath).catch((err) => {
+							if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+						});
+						deletedPaths.push(entry.displayPath);
+					}
+				}
+			} catch (err) {
+				return errorResult(
+					`Failed to restore checkpoint "${cp.id}": ${err instanceof Error ? err.message : String(err)}`,
+					"RESTORE_ERROR",
+				);
+			}
+
+			const text = `[file_checkpoint_restore] checkpointId=${cp.id} restored=${restoredPaths.length} deleted=${deletedPaths.length}`;
+			return {
+				content: [{ type: "text", text }],
+				details: {
+					ok: true,
+					checkpointId: cp.id,
+					restoredPaths,
+					deletedPaths,
 				},
 			};
 		},
@@ -771,12 +1559,34 @@ export function createFilePatchVersionGetter(
 ) {
 	const writeRoots = resolveAllowedRoots(allowedWriteRoots);
 	return async (args: unknown): Promise<string | undefined> => {
-		const a = (args ?? {}) as { path?: unknown };
-		if (typeof a.path !== "string") return undefined;
-		const auth = await resolveAndAuthorizePath(a.path, writeRoots);
-		if (!auth.ok) return undefined;
-		const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
-		return loaded.ok ? loaded.version : undefined;
+		const a = (args ?? {}) as { path?: unknown; patch?: unknown };
+		if (typeof a.path === "string" && a.path.trim().length > 0) {
+			const auth = await resolveAndAuthorizePath(a.path, writeRoots);
+			if (!auth.ok) return undefined;
+			const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+			return loaded.ok ? loaded.version : undefined;
+		}
+		if (typeof a.patch === "string" && a.patch.trim().length > 0) {
+			try {
+				const ops = parseApplyPatch(a.patch);
+				const versions: string[] = [];
+				for (const op of ops) {
+					if (op.type === "add") {
+						versions.push(`add:${op.path}`);
+						continue;
+					}
+					const auth = await resolveAndAuthorizePath(op.path, writeRoots);
+					if (!auth.ok) return undefined;
+					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+					if (!loaded.ok) return undefined;
+					versions.push(`${op.type}:${auth.target.displayPath}:${loaded.version}`);
+				}
+				return versions.length > 0 ? sha256BufferHex(Buffer.from(versions.join("\n"), "utf8")) : undefined;
+			} catch {
+				return undefined;
+			}
+		}
+		return undefined;
 	};
 }
 
@@ -787,35 +1597,48 @@ export function createFilePatchApprovalDescriber(
 	const writeRoots = resolveAllowedRoots(allowedWriteRoots);
 	return async (args: unknown): Promise<string> => {
 		const a = (args ?? {}) as { path?: unknown; expectedVersion?: unknown; patch?: unknown };
-		const p = typeof a.path === "string" ? a.path : "<unknown>";
+		const p = typeof a.path === "string" ? a.path : undefined;
 		const expected = typeof a.expectedVersion === "string" ? a.expectedVersion : "<missing>";
 		const rawPatch = typeof a.patch === "string" ? a.patch : "";
-		if (typeof a.path !== "string") {
-			return `Approve file_patch (invalid target path)`;
+		if (p) {
+			const auth = await resolveAndAuthorizePath(p, writeRoots);
+			if (!auth.ok) {
+				return `Approve file_patch on ${p} (BLOCKED: ${auth.code} - ${auth.message})`;
+			}
+			const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+			if (!loaded.ok) {
+				return `Approve file_patch on ${auth.target.displayPath} (BLOCKED: ${loaded.code})`;
+			}
+			const prepared = prepareSingleUpdatePatch(rawPatch, auth.target.displayPath, p, loaded.raw);
+			if (prepared.ok) {
+				const versionNote =
+					loaded.version === expected.trim().toLowerCase()
+						? `version=${loaded.version.slice(0, 12)}… (matches)`
+						: `VERSION MISMATCH expected=${expected.slice(0, 12)}… actual=${loaded.version.slice(0, 12)}…`;
+				const diff =
+					prepared.diff.length <= MAX_APPROVAL_PREVIEW_CHARS
+						? prepared.diff
+						: `${prepared.diff.slice(0, MAX_APPROVAL_PREVIEW_CHARS)}\n…[diff truncated]`;
+				return [
+					`Approve file_patch on ${auth.target.displayPath} (${versionNote}, hunks=${prepared.hunksApplied}):`,
+					diff,
+				].join("\n");
+			}
 		}
-		const auth = await resolveAndAuthorizePath(a.path, writeRoots);
-		if (!auth.ok) {
-			return `Approve file_patch on ${p} (BLOCKED: ${auth.code} - ${auth.message})`;
+		try {
+			const ops = parseApplyPatch(rawPatch);
+			const summary = ops
+				.map((op) =>
+					op.type === "update" && op.movePath ? `move ${op.path} -> ${op.movePath}` : `${op.type} ${op.path}`,
+				)
+				.join(", ");
+			const preview =
+				rawPatch.length <= MAX_APPROVAL_PREVIEW_CHARS
+					? rawPatch
+					: `${rawPatch.slice(0, MAX_APPROVAL_PREVIEW_CHARS)}\n…[patch truncated]`;
+			return [`Approve file_patch (${ops.length} op(s): ${summary}):`, preview].join("\n");
+		} catch (error) {
+			return `Approve file_patch (INVALID_PATCH: ${error instanceof Error ? error.message : String(error)})`;
 		}
-		const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
-		if (!loaded.ok) {
-			return `Approve file_patch on ${auth.target.displayPath} (BLOCKED: ${loaded.code})`;
-		}
-		const prepared = prepareSingleUpdatePatch(rawPatch, auth.target.displayPath, a.path, loaded.raw);
-		if (!prepared.ok) {
-			return `Approve file_patch on ${auth.target.displayPath} (WILL FAIL: ${prepared.code} - ${prepared.message})`;
-		}
-		const versionNote =
-			loaded.version === expected.trim().toLowerCase()
-				? `version=${loaded.version.slice(0, 12)}… (matches)`
-				: `VERSION MISMATCH expected=${expected.slice(0, 12)}… actual=${loaded.version.slice(0, 12)}…`;
-		const diff =
-			prepared.diff.length <= MAX_APPROVAL_PREVIEW_CHARS
-				? prepared.diff
-				: `${prepared.diff.slice(0, MAX_APPROVAL_PREVIEW_CHARS)}\n…[diff truncated]`;
-		return [
-			`Approve file_patch on ${auth.target.displayPath} (${versionNote}, hunks=${prepared.hunksApplied}):`,
-			diff,
-		].join("\n");
 	};
 }

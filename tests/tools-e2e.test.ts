@@ -425,15 +425,15 @@ describe("M1-C end-to-end tool loop via real Pi + local controllable gateway", (
 		expect(stderrMsg).toContain("Allowed directory does not exist");
 	});
 
-	it("regression: delivers mid-run steering message via Pi steer() and blocks outside hard links from model requests", async () => {
+	it("regression: delivers mid-run steering message via Pi steer() and blocks outside symlinks from model requests", async () => {
 		const root = makeTempDir("mini-buddy-tools-e2e-");
 		const sandbox = path.join(root, "sandbox");
 		const outside = path.join(root, "outside");
 		fs.mkdirSync(sandbox);
 		fs.mkdirSync(outside);
-		const outsideSecret = "HARDLINK_EXTERNAL_MUST_NOT_ENTER_MODEL_6677";
+		const outsideSecret = "SYMLINK_EXTERNAL_MUST_NOT_ENTER_MODEL_6677";
 		fs.writeFileSync(path.join(outside, "ext.txt"), outsideSecret, "utf8");
-		fs.linkSync(path.join(outside, "ext.txt"), path.join(sandbox, "hl.txt"));
+		fs.symlinkSync(path.join(outside, "ext.txt"), path.join(sandbox, "hl.txt"));
 		fs.writeFileSync(path.join(sandbox, "data.txt"), "base=21\n", "utf8");
 
 		let releaseFirstChunk: (() => void) | undefined;

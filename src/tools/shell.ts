@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream, realpathSync, statSync, type WriteStream } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
@@ -14,6 +15,8 @@ export const MIN_SHELL_TIMEOUT_MS = 500;
 export const MAX_SHELL_TIMEOUT_MS = 120_000;
 export const DEFAULT_MAX_SHELL_OUTPUT_BYTES = 32 * 1024;
 export const MAX_SHELL_COMMAND_LENGTH = 16 * 1024;
+export const DEFAULT_EXIT_CLOSE_GRACE_MS = 2_000;
+const MAX_SPILL_BYTES = 16 * 1024 * 1024;
 const TASKKILL_TIMEOUT_MS = 5_000;
 
 export interface ShellToolOptions {
@@ -35,6 +38,8 @@ export interface ShellToolOptions {
 	platform?: NodeJS.Platform;
 	/** Optional custom shell resolver for tests. */
 	resolveShell?: () => ResolvedShellExecutable;
+	/** Optional grace timeout (ms) after process `exit` before destroying inherited stdio streams if `close` stalls. */
+	exitGraceMs?: number;
 }
 
 export interface ResolvedShellExecutable {
@@ -58,55 +63,40 @@ export interface ShellToolDetails {
 	stderrBytes?: number;
 	stdoutTruncated?: boolean;
 	stderrTruncated?: boolean;
+	stdoutSpillPath?: string;
+	stderrSpillPath?: string;
 	sandboxed: false;
 }
 
-const WINDOWS_ENV_ALLOWLIST = new Set([
-	"SYSTEMROOT",
-	"WINDIR",
-	"COMSPEC",
-	"SYSTEMDRIVE",
-	"PATH",
-	"PATHEXT",
-	"TEMP",
-	"TMP",
-	"USERPROFILE",
-	"LOCALAPPDATA",
-	"APPDATA",
-	"HOMEDRIVE",
-	"HOMEPATH",
-	"PROGRAMFILES",
-	"PROGRAMFILES(X86)",
-	"PROGRAMW6432",
-	"PROGRAMDATA",
-	"COMMONPROGRAMFILES",
-	"COMMONPROGRAMFILES(X86)",
-	"COMMONPROGRAMW6432",
-	"NUMBER_OF_PROCESSORS",
-	"PROCESSOR_ARCHITECTURE",
-	"OS",
-	"LANG",
-	"LC_ALL",
-	"LC_CTYPE",
-	"HTTP_PROXY",
-	"HTTPS_PROXY",
-	"NO_PROXY",
+/** Safe developer environment variables explicitly preserved even if a denylist pattern could match them. */
+const SHELL_ENV_EXPLICIT_ALLOW = new Set(["SSH_AUTH_SOCK", "SSH_AGENT_PID", "XAUTHORITY", "GPG_TTY", "GPG_AGENT_INFO"]);
+
+/** Process-injection / runtime-hijack variables stripped from child shell processes. */
+const SHELL_ENV_INJECTION_DENYLIST = new Set([
+	"NODE_OPTIONS",
+	"ELECTRON_RUN_AS_NODE",
+	"LD_PRELOAD",
+	"LD_LIBRARY_PATH",
+	"DYLD_INSERT_LIBRARIES",
+	"DYLD_LIBRARY_PATH",
+	"DYLD_FRAMEWORK_PATH",
+	"PYTHONSTARTUP",
 ]);
 
-const POSIX_ENV_ALLOWLIST = new Set([
-	"PATH",
-	"HOME",
-	"TMPDIR",
-	"LANG",
-	"LC_ALL",
-	"LC_CTYPE",
-	"USER",
-	"LOGNAME",
-	"SHELL",
-	"HTTP_PROXY",
-	"HTTPS_PROXY",
-	"NO_PROXY",
-]);
+const SHELL_ENV_SECRET_SEGMENT_RE =
+	/(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY|AUTH|COOKIE|PRIVATE)(?:$|_)/i;
+
+const SHELL_ENV_PROVIDER_SECRET_RE =
+	/^(?:AWS_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API_|GOOGLE_APPLICATION_|AZURE_|GCP_|TELEGRAM_|SLACK_|DISCORD_|STRIPE_|TWILIO_|SENDGRID_|SUPABASE_|DATABASE_URL|REDIS_URL)/i;
+
+export function isDeniedShellEnvVar(key: string): boolean {
+	const upper = key.toUpperCase();
+	if (SHELL_ENV_EXPLICIT_ALLOW.has(upper)) return false;
+	if (SHELL_ENV_INJECTION_DENYLIST.has(upper)) return true;
+	if (SHELL_ENV_SECRET_SEGMENT_RE.test(upper)) return true;
+	if (SHELL_ENV_PROVIDER_SECRET_RE.test(upper)) return true;
+	return false;
+}
 
 /** Non-interactive hardening variables inspired by EnsoCode `hardenedEnv.ts`. */
 const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = Object.freeze({
@@ -134,14 +124,43 @@ const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = Object.freeze({
 	ENV: "",
 });
 
+function findWindowsPwsh(env: NodeJS.ProcessEnv): string | undefined {
+	const pathVal = env.PATH || env.Path || "";
+	for (const rawDir of pathVal.split(";")) {
+		const dir = rawDir.trim().replace(/^"|"$/g, "");
+		if (!dir) continue;
+		const candidate = path.join(dir, "pwsh.exe");
+		if (existsFileSync(candidate)) return candidate;
+	}
+	const programFiles = env.ProgramFiles || env.PROGRAMFILES || "C:\\Program Files";
+	const candidates = [
+		path.join(programFiles, "PowerShell", "7", "pwsh.exe"),
+		path.join(programFiles, "PowerShell", "7-preview", "pwsh.exe"),
+	];
+	for (const c of candidates) {
+		if (existsFileSync(c)) return c;
+	}
+	return undefined;
+}
+
 /**
- * Resolve a deterministic local shell executable without hijacking via arbitrary PATH overrides on Windows.
+ * Resolve a deterministic local shell executable.
+ * On Windows, prefers PowerShell 7 (`pwsh.exe`) when installed and falls back to Windows PowerShell 5.1.
  */
 export function resolveShellExecutable(
 	platform: NodeJS.Platform = process.platform,
 	env: NodeJS.ProcessEnv = process.env,
 ): ResolvedShellExecutable {
 	if (platform === "win32") {
+		const pwsh = findWindowsPwsh(env);
+		if (pwsh) {
+			return {
+				kind: "powershell",
+				executable: pwsh,
+				dialectLabel: "PowerShell 7 (pwsh)",
+				note: "Runs in PowerShell 7 (`pwsh`, non-interactive).",
+			};
+		}
 		const systemRoot = env.SystemRoot || env.WINDIR || "C:\\Windows";
 		const ps51 = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 		const executable = existsFileSync(ps51) ? ps51 : "powershell.exe";
@@ -170,18 +189,19 @@ function existsFileSync(filePath: string): boolean {
 }
 
 /**
- * Build a minimal allowlisted environment instead of inheriting secrets/tokens/NODE_OPTIONS from the host process.
+ * Build a developer-friendly shell environment using a secret-denylist filter:
+ * inherits standard dev toolchain vars (`SSH_AUTH_SOCK`, `CARGO_HOME`, `GOPATH`, `VIRTUAL_ENV`, `NVM_DIR`, `XDG_*`, etc.)
+ * while stripping credential/secret vars and runtime-injection vars (`NODE_OPTIONS`, `ELECTRON_RUN_AS_NODE`),
+ * then overlays `NON_INTERACTIVE_ENV`.
  */
 export function buildMinimalShellEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,
-	platform: NodeJS.Platform = process.platform,
+	_platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-	const allow = platform === "win32" ? WINDOWS_ENV_ALLOWLIST : POSIX_ENV_ALLOWLIST;
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(baseEnv)) {
 		if (value === undefined) continue;
-		const upper = key.toUpperCase();
-		if (allow.has(upper)) {
+		if (!isDeniedShellEnvVar(key)) {
 			env[key] = value;
 		}
 	}
@@ -323,39 +343,151 @@ export function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
 	return actualLen < expectedLen ? buf.subarray(0, idx) : buf;
 }
 
+/** Trim any leading orphaned UTF-8 continuation bytes so tail slices never start with U+FFFD. */
+export function trimIncompleteUtf8Head(buf: Buffer): Buffer {
+	let start = 0;
+	const limit = Math.min(buf.length, 3);
+	while (start < limit && (buf[start] & 0xc0) === 0x80) {
+		start++;
+	}
+	return start > 0 ? buf.subarray(start) : buf;
+}
+
 class BoundedStreamCollector {
-	private readonly chunks: Buffer[] = [];
-	private keptBytes = 0;
+	private preSpillChunks: Buffer[] = [];
+	private headBuf: Buffer | undefined;
+	private tailChunks: Buffer[] = [];
+	private tailBytes = 0;
+	private spillStream: WriteStream | undefined;
+	private spilledBytes = 0;
+	private spillFailed = false;
+	spillPath: string | undefined;
 	totalBytes = 0;
 	truncated = false;
 	private readonly maxBytes: number;
+	private readonly headBudget: number;
+	private readonly tailBudget: number;
+	private readonly streamName: string;
 
-	constructor(maxBytes: number) {
+	constructor(maxBytes: number, streamName: string) {
 		this.maxBytes = maxBytes;
+		this.headBudget = Math.max(64, Math.floor(maxBytes * 0.25));
+		this.tailBudget = Math.max(64, maxBytes - this.headBudget);
+		this.streamName = streamName;
+	}
+
+	private openSpill(initial: Buffer): void {
+		try {
+			const filePath = path.join(os.tmpdir(), `mini-buddy-shell-${randomUUID()}-${this.streamName}.log`);
+			const ws = createWriteStream(filePath, { mode: 0o600 });
+			ws.on("error", () => {
+				this.spillFailed = true;
+			});
+			this.spillPath = filePath;
+			this.spillStream = ws;
+			this.writeSpill(initial);
+		} catch {
+			this.spillFailed = true;
+			this.spillPath = undefined;
+		}
+	}
+
+	private writeSpill(chunk: Buffer): void {
+		if (!this.spillStream || this.spillFailed || this.spilledBytes >= MAX_SPILL_BYTES) return;
+		const remaining = MAX_SPILL_BYTES - this.spilledBytes;
+		const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+		this.spilledBytes += slice.length;
+		try {
+			this.spillStream.write(slice);
+		} catch {
+			this.spillFailed = true;
+		}
+	}
+
+	private appendTail(chunk: Buffer): void {
+		if (chunk.length >= this.tailBudget) {
+			this.tailChunks = [Buffer.from(chunk.subarray(chunk.length - this.tailBudget))];
+			this.tailBytes = this.tailBudget;
+			return;
+		}
+		this.tailChunks.push(chunk);
+		this.tailBytes += chunk.length;
+		while (this.tailBytes > this.tailBudget && this.tailChunks.length > 0) {
+			const excess = this.tailBytes - this.tailBudget;
+			const first = this.tailChunks[0];
+			if (first.length <= excess) {
+				this.tailChunks.shift();
+				this.tailBytes -= first.length;
+			} else {
+				this.tailChunks[0] = first.subarray(excess);
+				this.tailBytes -= excess;
+			}
+		}
 	}
 
 	push(chunk: Buffer): void {
+		if (chunk.length === 0) return;
 		this.totalBytes += chunk.length;
-		if (this.keptBytes >= this.maxBytes) {
+		if (!this.truncated) {
+			if (this.totalBytes <= this.maxBytes) {
+				this.preSpillChunks.push(chunk);
+				return;
+			}
+			// Transition to head+tail + full log spill mode.
 			this.truncated = true;
+			const combined = Buffer.concat([...this.preSpillChunks, chunk], this.totalBytes);
+			this.preSpillChunks = [];
+			this.headBuf = Buffer.from(combined.subarray(0, this.headBudget));
+			const tailStart = Math.max(this.headBudget, combined.length - this.tailBudget);
+			this.appendTail(Buffer.from(combined.subarray(tailStart)));
+			this.openSpill(combined);
 			return;
 		}
-		const remaining = this.maxBytes - this.keptBytes;
-		if (chunk.length <= remaining) {
-			this.chunks.push(chunk);
-			this.keptBytes += chunk.length;
-		} else {
-			this.chunks.push(chunk.subarray(0, remaining));
-			this.keptBytes += remaining;
-			this.truncated = true;
+		this.appendTail(chunk);
+		this.writeSpill(chunk);
+	}
+
+	async finalize(): Promise<void> {
+		const ws = this.spillStream;
+		if (!ws) return;
+		this.spillStream = undefined;
+		await new Promise<void>((resolve) => {
+			let done = false;
+			const finish = () => {
+				if (done) return;
+				done = true;
+				resolve();
+			};
+			ws.once("finish", finish);
+			ws.once("error", () => {
+				this.spillFailed = true;
+				finish();
+			});
+			try {
+				ws.end();
+			} catch {
+				finish();
+			}
+		});
+		if (this.spillFailed) {
+			this.spillPath = undefined;
 		}
 	}
 
 	toString(): string {
-		if (this.chunks.length === 0) return "";
-		const raw = Buffer.concat(this.chunks, this.keptBytes);
-		const safe = this.truncated ? trimIncompleteUtf8Tail(raw) : raw;
-		return safe.toString("utf8");
+		if (!this.truncated) {
+			if (this.preSpillChunks.length === 0) return "";
+			return Buffer.concat(this.preSpillChunks, this.totalBytes).toString("utf8");
+		}
+		const safeHead = this.headBuf ? trimIncompleteUtf8Tail(this.headBuf).toString("utf8") : "";
+		const rawTail = this.tailBytes > 0 ? Buffer.concat(this.tailChunks, this.tailBytes) : Buffer.alloc(0);
+		const safeTail =
+			rawTail.length > 0 ? trimIncompleteUtf8Tail(trimIncompleteUtf8Head(rawTail)).toString("utf8") : "";
+		const omittedBytes = Math.max(0, this.totalBytes - (this.headBuf?.length ?? 0) - rawTail.length);
+		const marker = this.spillPath
+			? `... [${omittedBytes} bytes omitted; full output saved to ${this.spillPath}] ...`
+			: `... [${omittedBytes} bytes omitted] ...`;
+		return `${safeHead}\n${marker}\n${safeTail}`;
 	}
 }
 
@@ -566,6 +698,7 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 	const defaultTimeoutMs = normalizeTimeoutMs(opts.defaultTimeoutMs, DEFAULT_SHELL_TIMEOUT_MS);
 	const maxOutputBytes = Math.max(256, opts.maxOutputBytes ?? DEFAULT_MAX_SHELL_OUTPUT_BYTES);
 	const maxCommandLength = Math.max(64, opts.maxCommandLength ?? MAX_SHELL_COMMAND_LENGTH);
+	const exitGraceMs = Math.max(50, opts.exitGraceMs ?? DEFAULT_EXIT_CLOSE_GRACE_MS);
 	const resolveShell = opts.resolveShell ?? (() => resolveShellExecutable(platform, baseEnv));
 	const resolvedShellInfo = resolveShell();
 
@@ -606,13 +739,14 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 			const startedAt = performance.now();
 
 			return await new Promise<AgentToolResult<ShellToolDetails>>((resolve) => {
-				const stdoutCol = new BoundedStreamCollector(maxOutputBytes);
-				const stderrCol = new BoundedStreamCollector(maxOutputBytes);
+				const stdoutCol = new BoundedStreamCollector(maxOutputBytes, "stdout");
+				const stderrCol = new BoundedStreamCollector(maxOutputBytes, "stderr");
 				let timedOut = false;
 				let cancelled = false;
 				let settled = false;
 				let killPromise: Promise<void> | undefined;
 				let spawnError: Error | undefined;
+				let exitGraceTimer: ReturnType<typeof setTimeout> | undefined;
 				let child: ChildProcess;
 
 				const triggerKill = (reason: "timeout" | "cancel") => {
@@ -626,10 +760,12 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 					if (settled) return;
 					settled = true;
 					clearTimeout(timer);
+					if (exitGraceTimer) clearTimeout(exitGraceTimer);
 					signal?.removeEventListener("abort", onAbort);
 					if (killPromise) {
 						await killPromise;
 					}
+					await Promise.all([stdoutCol.finalize(), stderrCol.finalize()]);
 					const durationMs = Math.round(performance.now() - startedAt);
 					if (spawnError) {
 						resolve(
@@ -644,8 +780,13 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 
 					const rawStdout = stdoutCol.toString();
 					const rawStderr = stderrCol.toString();
-					const stdout = opts.redactText ? opts.redactText(rawStdout, maxOutputBytes) : rawStdout;
-					const stderr = opts.redactText ? opts.redactText(rawStderr, maxOutputBytes) : rawStderr;
+					const redactCap = maxOutputBytes + 512;
+					const stdout = opts.redactText
+						? opts.redactText(rawStdout, Math.max(redactCap, rawStdout.length))
+						: rawStdout;
+					const stderr = opts.redactText
+						? opts.redactText(rawStderr, Math.max(redactCap, rawStderr.length))
+						: rawStderr;
 					const text = formatShellResultText({
 						command: validated.command,
 						cwd: authCwd.cwd,
@@ -686,6 +827,8 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 							stderrBytes: stderrCol.totalBytes,
 							stdoutTruncated: stdoutCol.truncated,
 							stderrTruncated: stderrCol.truncated,
+							...(stdoutCol.spillPath ? { stdoutSpillPath: stdoutCol.spillPath } : {}),
+							...(stderrCol.spillPath ? { stderrSpillPath: stderrCol.spillPath } : {}),
 							sandboxed: false,
 						},
 						isError,
@@ -729,6 +872,17 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 				child.once("error", (err) => {
 					spawnError = err;
 					void finish(null, null);
+				});
+				// Guard against detached grandchild daemons inheriting stdout/stderr FDs and stalling `close`.
+				child.once("exit", (code, exitSignal) => {
+					if (settled || exitGraceTimer) return;
+					exitGraceTimer = setTimeout(() => {
+						if (settled) return;
+						child.stdout?.destroy();
+						child.stderr?.destroy();
+						void finish(code, exitSignal);
+					}, exitGraceMs);
+					exitGraceTimer.unref?.();
 				});
 				child.once("close", (code, exitSignal) => {
 					void finish(code, exitSignal);

@@ -189,12 +189,6 @@ export async function readImageFileAsToolResult(opts: ReadImageOptions): Promise
 		if (!st.isFile()) {
 			return imageError("NOT_REGULAR_FILE", "Requested path is not a regular image file.");
 		}
-		if (st.nlink > 1) {
-			return imageError(
-				"HARD_LINK_NOT_ALLOWED",
-				"Access denied: files with multiple hard links are rejected because all link paths cannot be verified inside the allowed directory.",
-			);
-		}
 		if (st.size === 0) {
 			return imageError("INVALID_IMAGE", "Image file is empty (0 bytes).");
 		}

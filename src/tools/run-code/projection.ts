@@ -249,7 +249,14 @@ export function projectToolResult(toolName: string, raw: RunCodeRawResultEnvelop
 		if (!validOffset) {
 			return base;
 		}
-		const content = raw.text.slice(rawOffset);
+		const rawContent = raw.text.slice(rawOffset);
+		const content =
+			kind !== "pdf" && details.lineNumbered === true && rawContent.length > 0
+				? rawContent
+						.split("\n")
+						.map((line) => line.replace(/^\d+\| /, ""))
+						.join("\n")
+				: rawContent;
 		if (kind === "pdf") {
 			const nextPages = typeof details.nextPages === "string" ? details.nextPages : undefined;
 			const nextPageOffset = toOptionalNumber(details.nextPageOffset);

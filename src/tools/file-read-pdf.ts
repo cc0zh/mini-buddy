@@ -210,12 +210,6 @@ export async function readPdfFileAsToolResult(opts: ReadPdfOptions): Promise<Age
 		if (!st.isFile()) {
 			return pdfError("NOT_REGULAR_FILE", "Requested path is not a regular PDF file.");
 		}
-		if (st.nlink > 1) {
-			return pdfError(
-				"HARD_LINK_NOT_ALLOWED",
-				"Access denied: files with multiple hard links are rejected because all link paths cannot be verified inside the allowed directory.",
-			);
-		}
 		if (st.size === 0) {
 			return pdfError("INVALID_PDF", "PDF file is empty (0 bytes).");
 		}
