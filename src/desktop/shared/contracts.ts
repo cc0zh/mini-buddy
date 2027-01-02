@@ -117,9 +117,29 @@ export interface BrowserCapabilitiesView {
 	enabled: boolean;
 	headless: boolean;
 	cdpUrl?: string;
+	embeddedAvailable?: boolean;
 	available: boolean;
 	executableLabel?: string;
 	reason?: string;
+}
+
+export interface EmbeddedBrowserBounds {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	visible: boolean;
+}
+
+export interface EmbeddedBrowserStateView {
+	available: boolean;
+	open: boolean;
+	url: string;
+	title: string;
+	loading: boolean;
+	canGoBack: boolean;
+	canGoForward: boolean;
+	lastError?: string;
 }
 
 export interface WorkspaceWatchEvent {
@@ -584,6 +604,7 @@ export type DesktopPushEvent =
 	| { type: "snapshot"; snapshot: DesktopSnapshot }
 	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string }
 	| { type: "file_watch"; status: WorkspaceWatcherStatusView; recentChanges: WorkspaceWatchEvent[] }
+	| { type: "browser_state"; state: EmbeddedBrowserStateView; focusTab?: boolean }
 	| { type: "navigate"; sessionId?: string; workerSessionId?: string }
 	| { type: "window_state"; maximized: boolean };
 
@@ -640,6 +661,14 @@ export interface MiniBuddyDesktopApi {
 	setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
+	browserGetState(): Promise<EmbeddedBrowserStateView>;
+	browserNavigate(url: string): Promise<ActionResult>;
+	browserGoBack(): Promise<ActionResult>;
+	browserGoForward(): Promise<ActionResult>;
+	browserReload(): Promise<ActionResult>;
+	browserOpenExternal(): Promise<ActionResult>;
+	browserSetBounds(bounds: EmbeddedBrowserBounds): Promise<void>;
+	browserClose(): Promise<ActionResult>;
 	setFileWatcherEnabled(enabled: boolean): Promise<ActionResult>;
 	clearWorkspaceChanges(): Promise<ActionResult>;
 	getCapabilities(): Promise<CapabilitiesView>;

@@ -73,6 +73,11 @@ export interface BrowserLikePage {
 	close(): Promise<void>;
 }
 
+export interface BrowserLikeCdpSession {
+	send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+	detach(): Promise<void>;
+}
+
 export interface BrowserLikeContext {
 	route?(
 		pattern: string,
@@ -82,6 +87,7 @@ export interface BrowserLikeContext {
 			continue(): Promise<void>;
 		}) => Promise<void> | void,
 	): Promise<void>;
+	newCDPSession?(page: BrowserLikePage): Promise<BrowserLikeCdpSession>;
 	pages(): BrowserLikePage[];
 	newPage(): Promise<BrowserLikePage>;
 	close(): Promise<void>;
@@ -110,16 +116,36 @@ export type BrowserPersistentLauncher = (opts: {
 
 export type BrowserCdpConnector = (cdpUrl: string) => Promise<BrowserLikeInstance>;
 
+export interface BrowserEmbeddedCdpTarget {
+	/** Local loopback CDP endpoint exposed by Electron (e.g. http://127.0.0.1:19222). */
+	cdpUrl: string;
+	/** Exact CDP targetId of the embedded WebContentsView (strictly matched). */
+	targetId?: string;
+	/** Optional URL matcher fallback when targetId is unavailable (never matches file:// or devtools://). */
+	matchUrl?: (url: string) => boolean;
+	/** Optional extra URL exclusion filter (file:// and devtools:// are always excluded in embedded mode). */
+	excludeUrl?: (url: string) => boolean;
+}
+
+export interface BrowserEmbeddedCdpProvider {
+	/** Ensures the embedded WebContentsView exists, opens/focuses the Browser tab, and returns its CDP target info. */
+	ensureTarget(): Promise<BrowserEmbeddedCdpTarget>;
+	/** Optional callback invoked when a Worker reuses an already-attached embedded page. */
+	onWorkerActivity?: () => void;
+}
+
 export interface BrowserSessionManagerOptions {
 	allowedDomains?: readonly string[];
 	idleTimeoutMs?: number;
 	executablePath?: string;
-	/** Default false (visible Chromium window so the user can watch & take over logins/captchas). */
+	/** Default false (visible Chromium window or inline embedded browser so the user can watch & take over). */
 	headless?: boolean;
 	/** Persistent Chromium profile directory (preserves cookies, localStorage, SSO, 2FA, QR logins). */
 	userDataDir?: string;
-	/** Optional CDP URL (e.g. http://127.0.0.1:9222) to attach to an already-running Chrome/Chromium instance. */
+	/** Optional external CDP URL (e.g. http://127.0.0.1:9222) to attach to an already-running Chrome/Chromium instance. */
 	cdpUrl?: string;
+	/** Optional Desktop inline embedded WebContentsView CDP provider (strictly isolated from the main React UI window). */
+	embeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 	/** Injectable persistent-context launcher for tests. */
 	persistentLauncher?: BrowserPersistentLauncher;
 	/** Injectable CDP connector for tests. */
@@ -306,6 +332,73 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 	}
 }
 
+function isDisallowedEmbeddedTargetUrl(rawUrl: string): boolean {
+	const lower = rawUrl.trim().toLowerCase();
+	return (
+		lower.startsWith("file://") ||
+		lower.startsWith("devtools://") ||
+		lower.startsWith("chrome-devtools://") ||
+		lower.startsWith("chrome-extension://")
+	);
+}
+
+async function resolveCdpTargetId(context: BrowserLikeContext, page: BrowserLikePage): Promise<string | undefined> {
+	if (!context.newCDPSession) return undefined;
+	let session: BrowserLikeCdpSession | undefined;
+	try {
+		session = await context.newCDPSession(page);
+		const res = (await session.send("Target.getTargetInfo")) as {
+			targetInfo?: { targetId?: string };
+		};
+		const id = res?.targetInfo?.targetId;
+		return typeof id === "string" && id.length > 0 ? id : undefined;
+	} catch {
+		return undefined;
+	} finally {
+		if (session) {
+			await session.detach().catch(() => {});
+		}
+	}
+}
+
+export async function selectStrictEmbeddedCdpPage(
+	browser: BrowserLikeInstance,
+	target: Pick<BrowserEmbeddedCdpTarget, "targetId" | "matchUrl" | "excludeUrl">,
+): Promise<{ context: BrowserLikeContext; page: BrowserLikePage } | null> {
+	const candidates: Array<{ context: BrowserLikeContext; page: BrowserLikePage }> = [];
+	for (const context of browser.contexts()) {
+		for (const page of context.pages()) {
+			if (page.isClosed()) continue;
+			const url = page.url();
+			if (isDisallowedEmbeddedTargetUrl(url)) continue;
+			if (target.excludeUrl?.(url)) continue;
+			candidates.push({ context, page });
+		}
+	}
+
+	if (target.targetId) {
+		for (const candidate of candidates) {
+			const pageTargetId = await resolveCdpTargetId(candidate.context, candidate.page);
+			if (pageTargetId === target.targetId) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	if (target.matchUrl) {
+		for (const candidate of candidates) {
+			if (target.matchUrl(candidate.page.url())) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	// Strict fail-closed: never blindly grab an arbitrary Electron page (could be the main React UI window).
+	return null;
+}
+
 export class BrowserSessionManager {
 	private readonly allowedDomains: readonly string[];
 	private readonly idleTimeoutMs: number;
@@ -313,6 +406,7 @@ export class BrowserSessionManager {
 	private readonly headless: boolean;
 	private readonly userDataDir: string;
 	private readonly cdpUrl?: string;
+	private readonly embeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 	private readonly persistentLauncher?: BrowserPersistentLauncher;
 	private readonly cdpConnector?: BrowserCdpConnector;
 	private readonly redactText: (text: string, maxChars?: number) => string;
@@ -321,6 +415,8 @@ export class BrowserSessionManager {
 	private context?: BrowserLikeContext;
 	private page?: BrowserLikePage;
 	private attachedOverCdp = false;
+	private attachedEmbedded = false;
+	private inFlightOps = 0;
 	private idleTimer?: NodeJS.Timeout;
 	private launching?: Promise<BrowserLikePage>;
 	private closed = false;
@@ -334,6 +430,7 @@ export class BrowserSessionManager {
 		this.userDataDir = opts.userDataDir?.trim() || path.join(os.tmpdir(), "mini-buddy-browser-profile");
 		const trimmedCdp = opts.cdpUrl?.trim();
 		this.cdpUrl = trimmedCdp ? trimmedCdp : undefined;
+		this.embeddedCdpProvider = opts.embeddedCdpProvider;
 		this.persistentLauncher = opts.persistentLauncher;
 		this.cdpConnector = opts.cdpConnector;
 		this.redactText = opts.redactText ?? ((t, max) => (max !== undefined ? t.slice(0, max) : t));
@@ -351,6 +448,14 @@ export class BrowserSessionManager {
 		return this.attachedOverCdp;
 	}
 
+	isAttachedEmbedded(): boolean {
+		return this.attachedEmbedded;
+	}
+
+	hasEmbeddedProvider(): boolean {
+		return Boolean(this.embeddedCdpProvider && !this.cdpUrl && !this.headless);
+	}
+
 	getLaunchCount(): number {
 		return this.launchCount;
 	}
@@ -361,12 +466,27 @@ export class BrowserSessionManager {
 		});
 	}
 
+	beginActivity(): void {
+		this.inFlightOps++;
+		if (this.idleTimer) {
+			clearTimeout(this.idleTimer);
+			this.idleTimer = undefined;
+		}
+	}
+
+	endActivity(): void {
+		if (this.inFlightOps > 0) this.inFlightOps--;
+		if (this.inFlightOps === 0 && this.isRunning()) {
+			this.resetIdleTimer();
+		}
+	}
+
 	private resetIdleTimer(): void {
 		if (this.idleTimer) {
 			clearTimeout(this.idleTimer);
 			this.idleTimer = undefined;
 		}
-		if (this.closed || this.idleTimeoutMs <= 0) return;
+		if (this.closed || this.idleTimeoutMs <= 0 || this.inFlightOps > 0) return;
 		this.idleTimer = setTimeout(() => {
 			void this.closeActiveSession();
 		}, this.idleTimeoutMs);
@@ -378,6 +498,9 @@ export class BrowserSessionManager {
 			return { ok: false, code: "MANAGER_CLOSED", message: "Browser manager has been shut down." };
 		}
 		if (this.isRunning() && this.page) {
+			if (this.attachedEmbedded) {
+				this.embeddedCdpProvider?.onWorkerActivity?.();
+			}
 			this.resetIdleTimer();
 			return { ok: true, page: this.page };
 		}
@@ -441,6 +564,7 @@ export class BrowserSessionManager {
 				this.context = context;
 				this.page = page;
 				this.attachedOverCdp = true;
+				this.attachedEmbedded = false;
 				return page;
 			} catch (err) {
 				await withTimeout(
@@ -451,7 +575,45 @@ export class BrowserSessionManager {
 			}
 		}
 
-		// Mode 2: Launch local persistent Chromium context (visible by default, preserves cookies/logins).
+		// Mode 2: Attach to Desktop's inline embedded WebContentsView over local loopback CDP (strict target isolation).
+		if (this.embeddedCdpProvider && !this.headless) {
+			const target = await this.embeddedCdpProvider.ensureTarget();
+			const browser = this.cdpConnector
+				? await this.cdpConnector(target.cdpUrl)
+				: ((await (
+						await import("playwright-core")
+					).chromium.connectOverCDP(target.cdpUrl)) as unknown as BrowserLikeInstance);
+			this.launchCount++;
+			try {
+				const matched = await selectStrictEmbeddedCdpPage(browser, target);
+				if (!matched) {
+					throw new Error(
+						"EMBEDDED_TARGET_NOT_FOUND: Could not locate the embedded WebContentsView CDP target (refusing to attach to the main UI window).",
+					);
+				}
+				if (this.closed) {
+					await withTimeout(
+						browser.close().catch(() => {}),
+						BROWSER_CLOSE_TIMEOUT_MS,
+					);
+					throw new Error("Browser manager closed during embedded CDP attach.");
+				}
+				this.browser = browser;
+				this.context = matched.context;
+				this.page = matched.page;
+				this.attachedOverCdp = true;
+				this.attachedEmbedded = true;
+				return matched.page;
+			} catch (err) {
+				await withTimeout(
+					browser.close().catch(() => {}),
+					BROWSER_CLOSE_TIMEOUT_MS,
+				);
+				throw err;
+			}
+		}
+
+		// Mode 3: Launch local persistent Chromium context (headless or standalone outside Electron).
 		fs.mkdirSync(this.userDataDir, { recursive: true });
 		const launchArgs = ["--no-first-run", "--disable-default-apps"];
 		if (!this.headless) {
@@ -525,6 +687,7 @@ export class BrowserSessionManager {
 			this.context = context;
 			this.page = page;
 			this.attachedOverCdp = false;
+			this.attachedEmbedded = false;
 			return page;
 		} catch (err) {
 			await withTimeout(
@@ -548,6 +711,7 @@ export class BrowserSessionManager {
 		this.context = undefined;
 		this.browser = undefined;
 		this.attachedOverCdp = false;
+		this.attachedEmbedded = false;
 
 		if (wasCdp) {
 			// Lifecycle safety for CDP: disconnect Playwright's CDP client ONLY.
@@ -698,6 +862,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 				if (!acquired.ok) {
 					return browserError("navigate", acquired.code, acquired.message, redact);
 				}
+				opts.manager.beginActivity();
 				try {
 					const response = await acquired.page.goto(check.url.toString(), {
 						waitUntil,
@@ -754,10 +919,12 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 						err instanceof Error ? err.message : String(err),
 						redact,
 					);
+				} finally {
+					opts.manager.endActivity();
 				}
 			}
 
-			if (!opts.manager.isRunning()) {
+			if (!opts.manager.isRunning() && !opts.manager.hasEmbeddedProvider()) {
 				return browserError(
 					action || "unknown",
 					"NO_ACTIVE_PAGE",
@@ -772,6 +939,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 			}
 			const page = acquired.page;
 
+			opts.manager.beginActivity();
 			try {
 				if (action === "extract") {
 					const mode: BrowserExtractMode =
@@ -1070,6 +1238,8 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 					err instanceof Error ? err.message : String(err),
 					redact,
 				);
+			} finally {
+				opts.manager.endActivity();
 			}
 		},
 	};

@@ -495,15 +495,17 @@ export function WebSection({
 								{browserInfo
 									? browserInfo.cdpUrl
 										? "CDP 接入模式"
-										: browserInfo.available
-											? `内核就绪${browserInfo.executableLabel ? ` · ${browserInfo.executableLabel}` : ""}`
-											: "未检测到内核"
+										: browserInfo.embeddedAvailable && !browserInfo.headless
+											? "内置浏览器就绪"
+											: browserInfo.available
+												? `内核就绪${browserInfo.executableLabel ? ` · ${browserInfo.executableLabel}` : ""}`
+												: "未检测到内核"
 									: "检测中…"}
 							</span>
 						</div>
 						<div className="k-setting-desc">
-							默认开启且使用可见窗口与持久化配置（保留 Cookie、登录态与
-							SSO），方便你随时观察或接管验证码与登录；支持 localhost、局域网与自签名证书。
+							默认开启并在右侧面板使用内置持久化浏览器（保留 Cookie、登录态与 SSO），与 Worker
+							共享同一页面，方便你随时观察或接管验证码与登录；支持 localhost、局域网与自签名证书。
 						</div>
 						{browserInfo && !browserInfo.available && browserInfo.reason && (
 							<div className="k-hint" style={{ marginTop: 4 }}>

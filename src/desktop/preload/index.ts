@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
 	DesktopConfig,
 	DesktopPushEvent,
+	EmbeddedBrowserBounds,
 	MiniBuddyDesktopApi,
 	RestartConfirmToken,
 	ScheduleFormInput,
@@ -62,6 +63,14 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:setCodeExecutionEnabled", enabled, restartConfirm),
 	setBrowserEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
 		ipcRenderer.invoke("mb:setBrowserEnabled", enabled, restartConfirm),
+	browserGetState: () => ipcRenderer.invoke("mb:browserGetState"),
+	browserNavigate: (url: string) => ipcRenderer.invoke("mb:browserNavigate", url),
+	browserGoBack: () => ipcRenderer.invoke("mb:browserGoBack"),
+	browserGoForward: () => ipcRenderer.invoke("mb:browserGoForward"),
+	browserReload: () => ipcRenderer.invoke("mb:browserReload"),
+	browserOpenExternal: () => ipcRenderer.invoke("mb:browserOpenExternal"),
+	browserSetBounds: (bounds: EmbeddedBrowserBounds) => ipcRenderer.invoke("mb:browserSetBounds", bounds),
+	browserClose: () => ipcRenderer.invoke("mb:browserClose"),
 	setFileWatcherEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setFileWatcherEnabled", enabled),
 	clearWorkspaceChanges: () => ipcRenderer.invoke("mb:clearWorkspaceChanges"),
 	getCapabilities: () => ipcRenderer.invoke("mb:getCapabilities"),

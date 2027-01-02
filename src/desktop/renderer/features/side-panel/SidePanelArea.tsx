@@ -1,7 +1,15 @@
-import { Calendar03Icon, Cancel01Icon, CodeIcon, CpuIcon, FolderSearchIcon } from "@hugeicons/core-free-icons";
+import {
+	Calendar03Icon,
+	Cancel01Icon,
+	CodeIcon,
+	CpuIcon,
+	FolderSearchIcon,
+	Globe02Icon,
+} from "@hugeicons/core-free-icons";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import type {
 	ArtifactRef,
+	EmbeddedBrowserStateView,
 	ScheduleItemView,
 	WorkerDetailView,
 	WorkspaceWatchEvent,
@@ -11,6 +19,7 @@ import type { SidePanelTab } from "../../app/useWorkbenchState.ts";
 import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 import { ArtifactPreviewPane } from "./ArtifactPreviewPane.tsx";
+import { BrowserPane } from "./BrowserPane.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { ScheduleDetailPane } from "./ScheduleDetailPane.tsx";
 import { WorkerPane } from "./WorkerPane.tsx";
@@ -46,6 +55,9 @@ interface SidePanelAreaProps {
 	watcherStatus?: WorkspaceWatcherStatusView;
 	recentFileChanges?: WorkspaceWatchEvent[];
 	onClearWorkspaceChanges: () => Promise<void>;
+	browserState: EmbeddedBrowserStateView;
+	browserHiddenByOverlay: boolean;
+	onCloseBrowser: () => void;
 }
 
 const OVERLAY_BREAKPOINT = 1060;
@@ -75,8 +87,12 @@ export function SidePanelArea({
 	watcherStatus,
 	recentFileChanges,
 	onClearWorkspaceChanges,
+	browserState,
+	browserHiddenByOverlay,
+	onCloseBrowser,
 }: SidePanelAreaProps) {
 	const panelRef = useRef<HTMLElement>(null);
+	const activeTabElRef = useRef<HTMLDivElement>(null);
 	const [dragging, setDragging] = useState(false);
 	const [isOverlay, setIsOverlay] = useState(() =>
 		typeof window !== "undefined" ? window.innerWidth < OVERLAY_BREAKPOINT : false,
@@ -89,6 +105,11 @@ export function SidePanelArea({
 	}, []);
 
 	const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+
+	useEffect(() => {
+		if (!activeTab?.id) return;
+		activeTabElRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [activeTab?.id]);
 
 	useOverlayFocus({
 		active: Boolean(activeTab),
@@ -104,16 +125,30 @@ export function SidePanelArea({
 
 	const startResize = (e: React.PointerEvent<HTMLButtonElement>) => {
 		e.preventDefault();
+		const target = e.currentTarget;
+		const pointerId = e.pointerId;
+		try {
+			target.setPointerCapture(pointerId);
+		} catch {
+			// ignore
+		}
 		const startX = e.clientX;
 		const startW = width;
 		setDragging(true);
 		const onMove = (ev: PointerEvent) => {
 			const delta = startX - ev.clientX;
-			const next = Math.max(300, Math.min(600, startW + delta));
+			const next = Math.max(300, Math.min(760, startW + delta));
 			onWidthChange(next);
 		};
 		const onUp = () => {
 			setDragging(false);
+			try {
+				if (target.hasPointerCapture(pointerId)) {
+					target.releasePointerCapture(pointerId);
+				}
+			} catch {
+				// ignore
+			}
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
 		};
@@ -126,6 +161,7 @@ export function SidePanelArea({
 		if (tab.kind === "artifact") return fileIconForName(tab.artifact.label);
 		if (tab.kind === "diff") return CodeIcon;
 		if (tab.kind === "activity") return FolderSearchIcon;
+		if (tab.kind === "browser") return Globe02Icon;
 		return Calendar03Icon;
 	};
 
@@ -151,7 +187,11 @@ export function SidePanelArea({
 					{tabs.map((tab) => {
 						const active = tab.id === activeTab.id;
 						return (
-							<div key={tab.id} className={`k-side-tab${active ? " is-active" : ""}`}>
+							<div
+								key={tab.id}
+								ref={active ? activeTabElRef : undefined}
+								className={`k-side-tab${active ? " is-active" : ""}`}
+							>
 								<button
 									type="button"
 									role="tab"
@@ -229,6 +269,10 @@ export function SidePanelArea({
 						onPreviewFile={onPreviewArtifact}
 						onClear={onClearWorkspaceChanges}
 					/>
+				)}
+
+				{activeTab.kind === "browser" && (
+					<BrowserPane state={browserState} hiddenByOverlay={browserHiddenByOverlay} onClose={onCloseBrowser} />
 				)}
 			</div>
 		</aside>
