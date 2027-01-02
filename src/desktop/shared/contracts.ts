@@ -3,7 +3,7 @@ import type { SupportedCustomApi } from "../../model/index.ts";
 import type { RunStatus } from "../../runtime/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
-export type AuthMode = "keyless" | "env";
+export type AuthMode = "keyless" | "env" | "stored";
 export type ApprovalMode = "ask" | "auto-edit";
 
 export interface ModelConnectionConfig {
@@ -12,7 +12,31 @@ export interface ModelConnectionConfig {
 	api: SupportedCustomApi;
 	authMode: AuthMode;
 	apiKeyEnv: string;
+	/** Base64 ciphertext encrypted via Electron safeStorage; never plaintext on disk and stripped from ConfigView. */
+	encryptedApiKey?: string;
 }
+
+export interface ModelConnectionSecretPatch {
+	/** Transient plaintext API key sent over IPC to be encrypted via safeStorage in main process (never persisted plaintext). */
+	apiKey?: string;
+	/** Explicitly remove a previously stored encrypted API key. */
+	clearStoredApiKey?: boolean;
+}
+
+export interface ModelConnectionTestInput {
+	baseUrl: string;
+	modelId: string;
+	api: SupportedCustomApi;
+	authMode: AuthMode;
+	apiKeyEnv: string;
+	apiKey?: string;
+	target?: "main" | "fast";
+}
+
+export type SaveDesktopConfigInput = Omit<Partial<DesktopConfig>, "fastModel"> &
+	ModelConnectionSecretPatch & {
+		fastModel?: Partial<FastModelConfig> & ModelConnectionSecretPatch;
+	};
 
 export interface FastModelConfig extends ModelConnectionConfig {
 	enabled: boolean;
@@ -272,8 +296,11 @@ export interface ConversationSummaryView {
 export interface DesktopConfigView extends DesktopConfig {
 	configured: boolean;
 	envVarPresent: boolean;
+	hasStoredApiKey?: boolean;
+	safeStorageAvailable?: boolean;
 	fastModelConfigured?: boolean;
 	fastModelEnvVarPresent?: boolean;
+	fastModelHasStoredApiKey?: boolean;
 	fastModelIsLoopback?: boolean;
 	telegramTokenEnvPresent?: boolean;
 	dbPath: string;
@@ -668,9 +695,12 @@ export interface MiniBuddyDesktopApi {
 	loadOlderChat(): Promise<ActionResult>;
 	getHostRestartImpact(): Promise<HostRestartImpact>;
 	saveConfig(
-		input: Partial<DesktopConfig>,
+		input: SaveDesktopConfigInput,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
+	testModelConnection(
+		input: ModelConnectionTestInput,
+	): Promise<ActionResult & { latencyMs?: number; httpStatus?: number }>;
 	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
 	sendMessage(text: string, targetSessionId?: string): Promise<ActionResult>;
 	stopRun(sessionId: string, runId: string): Promise<ActionResult>;

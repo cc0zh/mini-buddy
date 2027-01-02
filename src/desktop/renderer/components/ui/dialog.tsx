@@ -65,7 +65,7 @@ function DialogContent({ className, children, showCloseButton = true, ...props }
 				{showCloseButton && (
 					<DialogPrimitive.Close
 						data-slot="dialog-close"
-						aria-label="Close"
+						aria-label="关闭"
 						className="absolute top-3.5 right-3.5 inline-flex size-6.5 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/35 focus-visible:outline-none"
 					>
 						<svg

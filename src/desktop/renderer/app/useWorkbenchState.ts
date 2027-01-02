@@ -3,12 +3,12 @@ import type {
 	ActionResult,
 	ApprovalMode,
 	ArtifactRef,
-	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
 	DiffLine,
 	EmbeddedBrowserStateView,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleItemView,
 	ThemeMode,
 	WorkerDetailView,
@@ -264,7 +264,16 @@ export function useWorkbenchState() {
 		const detail = await window.miniBuddy.getWorkerDetail(workerId);
 		if (workerDetailSeqRef.current[workerId] !== seq) return;
 		if (detail) {
-			setWorkerDetailsById((prev) => ({ ...prev, [workerId]: detail }));
+			setWorkerDetailsById((prev) => {
+				const next: Record<string, WorkerDetailView> = {};
+				const keys = Object.keys(prev).filter((k) => k !== workerId);
+				const keepKeys = keys.slice(Math.max(0, keys.length - 19));
+				for (const k of keepKeys) {
+					next[k] = prev[k]!;
+				}
+				next[workerId] = detail;
+				return next;
+			});
 		}
 	}, []);
 
@@ -562,7 +571,7 @@ export function useWorkbenchState() {
 	);
 
 	const handleSaveConfig = useCallback(
-		async (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
+		async (patch: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
 			const res = await window.miniBuddy.saveConfig(patch, restartConfirm);
 			if (res.snapshot) setSnapshot(res.snapshot);
 			return {

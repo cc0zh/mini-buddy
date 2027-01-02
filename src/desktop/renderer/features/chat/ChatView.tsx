@@ -7,18 +7,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.tsx";
-import type {
-	ApprovalMode,
-	ArtifactRef,
-	ChatItem,
-	DesktopSnapshot,
-	DiffLine,
-	ReferenceFileItem,
-} from "../../../shared/contracts.ts";
+import type { ApprovalMode, ArtifactRef, ChatItem, DesktopSnapshot, DiffLine } from "../../../shared/contracts.ts";
+import { getDraftSlot, setDraftSlotText } from "../../app/draftStore.ts";
 import { subscribeStreaming } from "../../app/streamingStore.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
-import { useHasBlockingModal } from "../../ui/useOverlayFocus.tsx";
+import { useHasBlockingModal, useRegisterBlockingModal } from "../../ui/useOverlayFocus.tsx";
 import { Composer } from "./Composer.tsx";
 import { extractRecentFilePaths, extractRecentTurns, extractRecentUserPrompts } from "./ghostAutocomplete.ts";
 import { ThreadView } from "./ThreadView.tsx";
@@ -34,14 +28,134 @@ function formatAsBlockquote(rawText: string): string {
 		.join("\n");
 }
 
+function SelectionQuoteOverlay({
+	scrollRef,
+	pageRef,
+	composerRef,
+	slotKey,
+}: {
+	scrollRef: React.RefObject<HTMLDivElement | null>;
+	pageRef: React.RefObject<HTMLDivElement | null>;
+	composerRef: React.RefObject<HTMLTextAreaElement | null>;
+	slotKey: string;
+}) {
+	const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null);
+	useRegisterBlockingModal(Boolean(selectionQuote));
+
+	const syncSelectionQuote = useCallback(() => {
+		const sc = scrollRef.current;
+		const page = pageRef.current;
+		if (!sc || !page) {
+			setSelectionQuote(null);
+			return;
+		}
+		const sel = window.getSelection();
+		if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+			setSelectionQuote(null);
+			return;
+		}
+		const text = sel.toString().trim();
+		if (!text) {
+			setSelectionQuote(null);
+			return;
+		}
+		const range = sel.getRangeAt(0);
+		const commonNode = range.commonAncestorContainer;
+		const commonEl = commonNode instanceof HTMLElement ? commonNode : commonNode.parentElement;
+		if (!commonEl || !sc.contains(commonEl)) {
+			setSelectionQuote(null);
+			return;
+		}
+		if (commonEl.closest("input, textarea, button, .k-composer-card")) {
+			setSelectionQuote(null);
+			return;
+		}
+		if (!commonEl.closest(".k-user-text, .k-assistant-body")) {
+			setSelectionQuote(null);
+			return;
+		}
+		const rect = range.getBoundingClientRect();
+		if (rect.width === 0 && rect.height === 0) {
+			setSelectionQuote(null);
+			return;
+		}
+		const pageRect = page.getBoundingClientRect();
+		const rawLeft = rect.left + rect.width / 2 - pageRect.left;
+		const clampedLeft = Math.max(52, Math.min(pageRect.width - 52, rawLeft));
+		const rawTop = rect.top - pageRect.top - 36;
+		const clampedTop = rawTop < 8 ? Math.min(pageRect.height - 96, rect.bottom - pageRect.top + 8) : rawTop;
+		setSelectionQuote({ text, left: clampedLeft, top: clampedTop });
+	}, [scrollRef, pageRef]);
+
+	useEffect(() => {
+		const sc = scrollRef.current;
+		const onSelChange = () => syncSelectionQuote();
+		const onScroll = () => setSelectionQuote((prev) => (prev ? null : prev));
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				setSelectionQuote((prev) => (prev ? null : prev));
+			}
+		};
+		document.addEventListener("selectionchange", onSelChange);
+		document.addEventListener("mouseup", onSelChange);
+		sc?.addEventListener("scroll", onScroll, { passive: true });
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("selectionchange", onSelChange);
+			document.removeEventListener("mouseup", onSelChange);
+			sc?.removeEventListener("scroll", onScroll);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [syncSelectionQuote, scrollRef]);
+
+	if (!selectionQuote) return null;
+
+	const handleInsertSelectionQuote = () => {
+		const quoted = formatAsBlockquote(selectionQuote.text);
+		if (!quoted) {
+			setSelectionQuote(null);
+			return;
+		}
+		const curDraft = getDraftSlot(slotKey).text;
+		const nextDraft = curDraft.trim() ? `${curDraft.replace(/\s+$/, "")}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+		setDraftSlotText(slotKey, nextDraft, nextDraft.length, nextDraft.length);
+		window.getSelection()?.removeAllRanges();
+		setSelectionQuote(null);
+		window.requestAnimationFrame(() => {
+			const el = composerRef.current;
+			if (!el) return;
+			el.focus();
+			try {
+				el.setSelectionRange(nextDraft.length, nextDraft.length);
+			} catch {
+				// ignore
+			}
+		});
+	};
+
+	return (
+		<Button
+			variant="outline"
+			size="xs"
+			className="absolute z-[25] h-7 -translate-x-1/2 gap-[5px] rounded-full border border-border-strong bg-popover px-2.5 text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-strong)] shadow-[var(--shadow-float)] hover:border-control hover:bg-accent hover:text-control"
+			data-testid="quote-selection-pill"
+			style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
+			onMouseDown={(e) => e.preventDefault()}
+			onClick={handleInsertSelectionQuote}
+		>
+			<AppIcon icon={LeftToRightBlockQuoteIcon} size={12.5} />
+			<span>引用</span>
+		</Button>
+	);
+}
+
 interface ChatViewProps {
 	snapshot: DesktopSnapshot;
-	draft: string;
+	slotKey: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
 	onSetQuote: (q: ComposerQuote | null) => void;
-	attachments: ReferenceFileItem[];
-	onAddAttachments: (files: ReferenceFileItem[]) => void;
+	onAddAttachments: (files: import("../../../shared/contracts.ts").ReferenceFileItem[]) => void;
 	onRemoveAttachment: (fullPath: string) => void;
 	approvalNotes: Record<string, string>;
 	locateTarget?: { sessionId: string; messageId: string; nonce: number } | null;
@@ -50,6 +164,9 @@ interface ChatViewProps {
 	recoveryBusy: boolean;
 	bannerError?: string;
 	onDismissError: () => void;
+	statusToast?: string;
+	onDismissStatusToast?: () => void;
+	onQuickOpenProjectDir?: () => void;
 	onSend: (explicitText?: string) => Promise<void>;
 	onStopSecretary: (sessionId: string, runId: string) => Promise<void>;
 	onResumeBlocked: (sessionId: string, runId: string) => Promise<void>;
@@ -87,11 +204,10 @@ interface ChatViewProps {
 
 export function ChatView({
 	snapshot,
-	draft,
+	slotKey,
 	onDraftChange,
 	quote,
 	onSetQuote,
-	attachments,
 	onAddAttachments,
 	onRemoveAttachment,
 	approvalNotes,
@@ -101,6 +217,9 @@ export function ChatView({
 	recoveryBusy,
 	bannerError,
 	onDismissError,
+	statusToast,
+	onDismissStatusToast,
+	onQuickOpenProjectDir,
 	onSend,
 	onStopSecretary,
 	onResumeBlocked,
@@ -131,11 +250,12 @@ export function ChatView({
 	const [unreadNewCount, setUnreadNewCount] = useState(0);
 	const [expandedRecords, setExpandedRecords] = useState<Record<string, boolean>>({});
 	const [loadingOlder, setLoadingOlder] = useState(false);
-	const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null);
 	const [workspacePaths, setWorkspacePaths] = useState<string[]>([]);
 	const [composerPopupOpen, setComposerPopupOpen] = useState(false);
 	const pageRef = useRef<HTMLDivElement>(null);
 	const hasBlockingModal = useHasBlockingModal();
+	const scrollHintRafRef = useRef<number | null>(null);
+	const streamScrollRafRef = useRef<number | null>(null);
 	const olderAnchorRef = useRef<{
 		sessionId: string;
 		selector: string;
@@ -216,12 +336,16 @@ export function ChatView({
 		};
 	}, [authorizedDirsKey, authorizedDirCount, lastWatchEventAt]);
 
+	const activeWorkers = useMemo(
+		() => snapshot.workers.filter((w) => w.status === "running" || w.status === "queued"),
+		[snapshot.workers],
+	);
 	const recentUserPrompts = useMemo(() => extractRecentUserPrompts(snapshot.chat), [snapshot.chat]);
 	const recentTurns = useMemo(() => extractRecentTurns(snapshot.chat), [snapshot.chat]);
 	const recentFilePaths = useMemo(() => {
 		const uniqueRootCount = new Set([...snapshot.config.readDirs, ...snapshot.config.writeDirs]).size;
-		return extractRecentFilePaths(snapshot.recentFileChanges, attachments, uniqueRootCount > 1);
-	}, [snapshot.recentFileChanges, attachments, snapshot.config.readDirs, snapshot.config.writeDirs]);
+		return extractRecentFilePaths(snapshot.recentFileChanges, [], uniqueRootCount > 1);
+	}, [snapshot.recentFileChanges, snapshot.config.readDirs, snapshot.config.writeDirs]);
 
 	const jumpTurn = useCallback(
 		(direction: -1 | 1) => {
@@ -285,100 +409,14 @@ export function ChatView({
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [turnCount, hasBlockingModal, jumpTurn]);
 
-	// Quote Selection floating pill when user selects text inside a chat message
-	const syncSelectionQuote = useCallback(() => {
-		const sc = scrollRef.current;
-		const page = pageRef.current;
-		if (!sc || !page) {
-			setSelectionQuote(null);
-			return;
-		}
-		const sel = window.getSelection();
-		if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-			setSelectionQuote(null);
-			return;
-		}
-		const text = sel.toString().trim();
-		if (!text) {
-			setSelectionQuote(null);
-			return;
-		}
-		const range = sel.getRangeAt(0);
-		const commonNode = range.commonAncestorContainer;
-		const commonEl = commonNode instanceof HTMLElement ? commonNode : commonNode.parentElement;
-		if (!commonEl || !sc.contains(commonEl)) {
-			setSelectionQuote(null);
-			return;
-		}
-		if (commonEl.closest("input, textarea, button, .k-composer-card")) {
-			setSelectionQuote(null);
-			return;
-		}
-		if (!commonEl.closest(".k-user-text, .k-assistant-body")) {
-			setSelectionQuote(null);
-			return;
-		}
-		const rect = range.getBoundingClientRect();
-		if (rect.width === 0 && rect.height === 0) {
-			setSelectionQuote(null);
-			return;
-		}
-		const pageRect = page.getBoundingClientRect();
-		const rawLeft = rect.left + rect.width / 2 - pageRect.left;
-		const clampedLeft = Math.max(52, Math.min(pageRect.width - 52, rawLeft));
-		const rawTop = rect.top - pageRect.top - 36;
-		const clampedTop = rawTop < 8 ? Math.min(pageRect.height - 96, rect.bottom - pageRect.top + 8) : rawTop;
-		setSelectionQuote({ text, left: clampedLeft, top: clampedTop });
-	}, [scrollRef]);
-
-	useEffect(() => {
-		const onSelChange = () => syncSelectionQuote();
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && selectionQuote) {
-				setSelectionQuote(null);
-			}
-		};
-		document.addEventListener("selectionchange", onSelChange);
-		document.addEventListener("mouseup", onSelChange);
-		window.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("selectionchange", onSelChange);
-			document.removeEventListener("mouseup", onSelChange);
-			window.removeEventListener("keydown", onKeyDown);
-		};
-	}, [syncSelectionQuote, selectionQuote]);
-
-	const handleInsertSelectionQuote = () => {
-		if (!selectionQuote) return;
-		const quoted = formatAsBlockquote(selectionQuote.text);
-		if (!quoted) {
-			setSelectionQuote(null);
-			return;
-		}
-		const nextDraft = draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${quoted}\n\n` : `${quoted}\n\n`;
-		onDraftChange(nextDraft, nextDraft.length, nextDraft.length);
-		window.getSelection()?.removeAllRanges();
-		setSelectionQuote(null);
-		window.requestAnimationFrame(() => {
-			const el = composerRef.current;
-			if (!el) return;
-			el.focus();
-			try {
-				el.setSelectionRange(nextDraft.length, nextDraft.length);
-			} catch {
-				// ignore
-			}
-		});
-	};
-
-	const checkScrollHints = useCallback(() => {
+	const checkScrollHintsNow = useCallback(() => {
 		const el = scrollRef.current;
 		if (!el) return;
 		const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 		const nearBottom = dist <= 96;
 		stickToBottomRef.current = nearBottom;
-		setShowScrollBottom(!nearBottom);
-		if (nearBottom) setUnreadNewCount(0);
+		setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+		if (nearBottom) setUnreadNewCount((prev) => (prev === 0 ? prev : 0));
 
 		if (firstPending) {
 			const card = el.querySelector<HTMLElement>(
@@ -387,14 +425,36 @@ export function ChatView({
 			if (card) {
 				const cRect = el.getBoundingClientRect();
 				const r = card.getBoundingClientRect();
-				setPendingOffscreen(r.bottom < cRect.top + 12 || r.top > cRect.bottom - 12);
+				const offscreen = r.bottom < cRect.top + 12 || r.top > cRect.bottom - 12;
+				setPendingOffscreen((prev) => (prev === offscreen ? prev : offscreen));
 			} else {
-				setPendingOffscreen(false);
+				setPendingOffscreen((prev) => (prev ? false : prev));
 			}
 		} else {
-			setPendingOffscreen(false);
+			setPendingOffscreen((prev) => (prev ? false : prev));
 		}
 	}, [firstPending, scrollRef, stickToBottomRef]);
+
+	const checkScrollHints = useCallback(() => {
+		if (scrollHintRafRef.current !== null) return;
+		scrollHintRafRef.current = window.requestAnimationFrame(() => {
+			scrollHintRafRef.current = null;
+			checkScrollHintsNow();
+		});
+	}, [checkScrollHintsNow]);
+
+	useEffect(() => {
+		return () => {
+			if (scrollHintRafRef.current !== null) {
+				window.cancelAnimationFrame(scrollHintRafRef.current);
+				scrollHintRafRef.current = null;
+			}
+			if (streamScrollRafRef.current !== null) {
+				window.cancelAnimationFrame(streamScrollRafRef.current);
+				streamScrollRafRef.current = null;
+			}
+		};
+	}, []);
 
 	useLayoutEffect(() => {
 		const anchor = olderAnchorRef.current;
@@ -496,14 +556,13 @@ export function ChatView({
 	// Keep scroll pinned to bottom during isolated streaming updates without re-rendering ChatView.
 	useEffect(() => {
 		return subscribeStreaming(() => {
-			const el = scrollRef.current;
-			if (el && stickToBottomRef.current) {
-				window.requestAnimationFrame(() => {
-					if (scrollRef.current && stickToBottomRef.current) {
-						scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-					}
-				});
-			}
+			if (!stickToBottomRef.current || streamScrollRafRef.current !== null) return;
+			streamScrollRafRef.current = window.requestAnimationFrame(() => {
+				streamScrollRafRef.current = null;
+				if (scrollRef.current && stickToBottomRef.current) {
+					scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+				}
+			});
 		});
 	}, [scrollRef, stickToBottomRef]);
 
@@ -533,21 +592,36 @@ export function ChatView({
 		setUnreadNewCount(0);
 	};
 
-	const triggerContinueEdit = (art: ArtifactRef) => {
-		onSetQuote({
-			kind: "artifact",
-			label: art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
-			snippet: `目标文件：${art.path}`,
-			workerSessionId: art.workerSessionId,
-			targetPath: art.path,
-			rootLabel: art.rootLabel,
-			rootPath: art.rootPath,
-			fullPath: art.fullPath,
-		});
-		composerRef.current?.focus();
-	};
+	const triggerContinueEdit = useCallback(
+		(art: ArtifactRef) => {
+			onSetQuote({
+				kind: "artifact",
+				label: art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel}/${art.label}` : art.label,
+				snippet: `目标文件：${art.path}`,
+				workerSessionId: art.workerSessionId,
+				targetPath: art.path,
+				rootLabel: art.rootLabel,
+				rootPath: art.rootPath,
+				fullPath: art.fullPath,
+			});
+			composerRef.current?.focus();
+		},
+		[onSetQuote, composerRef],
+	);
 
-	const handleLoadOlder = () => {
+	const handleStarterPick = useCallback(
+		(prompt: string) => {
+			onDraftChange(prompt);
+			composerRef.current?.focus();
+		},
+		[onDraftChange, composerRef],
+	);
+
+	const handleFocusComposer = useCallback(() => {
+		composerRef.current?.focus();
+	}, [composerRef]);
+
+	const handleLoadOlder = useCallback(() => {
 		if (!onLoadOlderChat) return;
 		const sc = scrollRef.current;
 		if (sc) {
@@ -582,17 +656,14 @@ export function ChatView({
 		void onLoadOlderChat().finally(() => {
 			setLoadingOlder(false);
 		});
-	};
+	}, [onLoadOlderChat, scrollRef, snapshot.activeSessionId, snapshot.chat.length]);
 
 	return (
 		<div className="k-chat-page relative flex min-h-0 flex-1 flex-col overflow-hidden" ref={pageRef}>
 			<div
 				className="k-chat-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-[18px] pb-3 max-[760px]:px-3.5 max-[760px]:pt-2.5 max-[760px]:pb-2 [@media(max-height:580px)]:px-3.5 [@media(max-height:580px)]:pt-2.5 [@media(max-height:580px)]:pb-2"
 				ref={scrollRef}
-				onScroll={() => {
-					checkScrollHints();
-					if (selectionQuote) setSelectionQuote(null);
-				}}
+				onScroll={checkScrollHints}
 			>
 				<div className="k-chat-column mx-auto w-full min-w-0 max-w-[var(--chat-max-w)]">
 					<ThreadView
@@ -604,13 +675,11 @@ export function ChatView({
 						recoveryBusy={recoveryBusy}
 						loadingOlder={loadingOlder}
 						onLoadOlder={onLoadOlderChat ? handleLoadOlder : undefined}
-						onStarterPick={(prompt) => {
-							onDraftChange(prompt);
-							composerRef.current?.focus();
-						}}
+						onStarterPick={handleStarterPick}
 						onOpenSettings={onOpenSettings}
+						onQuickOpenProjectDir={onQuickOpenProjectDir}
 						onSetQuote={onSetQuote}
-						onFocusComposer={() => composerRef.current?.focus()}
+						onFocusComposer={handleFocusComposer}
 						onAnswer={onAnswer}
 						onDecide={onDecide}
 						onOpenWorker={onOpenWorker}
@@ -626,20 +695,7 @@ export function ChatView({
 				</div>
 			</div>
 
-			{selectionQuote && (
-				<Button
-					variant="outline"
-					size="xs"
-					className="absolute z-[25] h-7 -translate-x-1/2 gap-[5px] rounded-full border border-border-strong bg-popover px-2.5 text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-strong)] shadow-[var(--shadow-float)] hover:border-control hover:bg-accent hover:text-control"
-					data-testid="quote-selection-pill"
-					style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
-					onMouseDown={(e) => e.preventDefault()}
-					onClick={handleInsertSelectionQuote}
-				>
-					<AppIcon icon={LeftToRightBlockQuoteIcon} size={12.5} />
-					<span>引用</span>
-				</Button>
-			)}
+			<SelectionQuoteOverlay scrollRef={scrollRef} pageRef={pageRef} composerRef={composerRef} slotKey={slotKey} />
 
 			<div className="shrink-0 bg-card px-5 pt-1.5 pb-3.5 max-[760px]:px-3.5 max-[760px]:pt-1 max-[760px]:pb-2.5 [@media(max-height:580px)]:px-3.5 [@media(max-height:580px)]:pt-1 [@media(max-height:580px)]:pb-2.5">
 				<div className="relative mx-auto w-full max-w-[var(--chat-max-w)]">
@@ -694,6 +750,7 @@ export function ChatView({
 										size="xs"
 										className="k-float-pill h-[26px] gap-1.5 rounded-full border border-border-strong bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 										data-testid="btn-scroll-bottom"
+										aria-label="回到底部"
 										onClick={handleScrollBottom}
 									>
 										<AppIcon icon={ArrowDown02Icon} size={13} />
@@ -725,6 +782,26 @@ export function ChatView({
 						</div>
 					)}
 
+					{statusToast && (
+						<output
+							className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] border border-border-strong bg-secondary px-2.5 py-[7px] text-[calc(var(--ui-px)-0.5px)] text-foreground"
+							data-testid="chat-status-toast"
+						>
+							<span className="min-w-0 flex-1">{statusToast}</span>
+							{onDismissStatusToast && (
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									className="text-muted-foreground hover:text-foreground"
+									aria-label="关闭状态提示"
+									onClick={onDismissStatusToast}
+								>
+									<AppIcon icon={Cancel01Icon} size={13} />
+								</Button>
+							)}
+						</output>
+					)}
+
 					<Composer
 						configured={snapshot.configured}
 						modelId={snapshot.config.modelId}
@@ -732,10 +809,8 @@ export function ChatView({
 						onSetApprovalMode={onSetApprovalMode}
 						onRevertCheckpoint={onRevertCheckpoint}
 						authorizedDirCount={authorizedDirCount}
-						activeWorkers={snapshot.workers.filter((w) => w.status === "running" || w.status === "queued")}
-						activeWorkerCount={
-							snapshot.workers.filter((w) => w.status === "running" || w.status === "queued").length
-						}
+						activeWorkers={activeWorkers}
+						activeWorkerCount={activeWorkers.length}
 						onStopWorker={onStopWorker}
 						onPopupOpenChange={setComposerPopupOpen}
 						pendingCount={pendingDecisions.length}
@@ -746,11 +821,10 @@ export function ChatView({
 						recentFilePaths={recentFilePaths}
 						recentUserPrompts={recentUserPrompts}
 						recentTurns={recentTurns}
-						draft={draft}
+						slotKey={slotKey}
 						onDraftChange={onDraftChange}
 						quote={quote}
 						onSetQuote={onSetQuote}
-						attachments={attachments}
 						onAttachClick={() => void handleAttachClick()}
 						onRemoveAttachment={onRemoveAttachment}
 						onOpenSettings={onOpenSettings}

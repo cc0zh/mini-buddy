@@ -10,7 +10,7 @@
 
 - **模块位置**：`src/tools/shell.ts`
 - **默认状态**：关闭（桌面配置 `shellEnabled: false`，设置 →「工具与技能」中显式开启/关闭）。
-- **审批要求**：`requiresApproval: true`、`replay: "never"`。每次调用必须经人工审批，审批卡片展示：
+- **审批要求**：`requiresApproval: true`、`replay: "never"`。调用经人工审批（支持单次放行或按安全命令前缀在本会话内放行），审批卡片展示：
   - 完整待执行命令（`--- command ---`）
   - 解析后的起始工作目录（`Working directory`）及当前已授权目录范围
   - Shell 方言与超时上限（Windows 默认使用 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`，即 Windows PowerShell 5.1）
@@ -59,7 +59,7 @@
 - **QuickJS 堆内存检测机制**：`quickjs-emscripten@0.31.0` 的 `setMemoryLimit` 对普通 JS 对象分配立即生效，但对单次短循环中的大块 `Array`/`TypedArray`/`String` 分配可能延迟触发；因此我们在中断处理器及每个执行切片边界叠加 `computeMemoryUsage().memory_used_size` 校验并在超限或超时后强制终止 Worker 线程。
 - **无动态 `extraTools` 审批扩展**：`createWorkerBindingFactory` 在追加 `shell` 与 `run_code` 之前采集只读候选快照，因此 `shell`、`run_code` 和外部需审批工具均无法通过 `run_code` 桥接。
 - **与另一分支集成时**：
-  - 共享触点仅涉及：`src/tools/index.ts`、`src/host/secretary-host.ts`、`src/secretary/prompts.ts`、`src/runtime/{types,store,tool-runner,runtime}.ts`、`src/desktop/shared/contracts.ts`、`src/desktop/main/{config,controller,diff,index}.ts`、`src/desktop/preload/index.ts`、`src/desktop/build.mjs`、`src/desktop/renderer/components/{SettingsModal,DecisionCard,WorkerPanel}.tsx`。
+  - 共享触点仅涉及：`src/tools/index.ts`、`src/tools/registry.ts`、`src/host/secretary-host.ts`、`src/secretary/prompts.ts`、`src/runtime/{types,store,tool-runner,runtime}.ts`、`src/desktop/shared/contracts.ts`、`src/desktop/main/{config,controller,diff,index}.ts`、`src/desktop/preload/index.ts`、`src/desktop/build.mjs`、`src/desktop/renderer/features/settings/SettingsView.tsx`、`src/desktop/renderer/features/chat/DecisionCard.tsx`、`src/desktop/renderer/features/side-panel/WorkerPane.tsx`。
   - 若新增只读工具（如 `grep`、`glob`、`pdf_read`、`image_read`），确保工具定义设置 `replay: "safe"` 且 `requiresApproval` 为 `false`/未设；若名称不在 `RUN_CODE_ALLOWED_READONLY_TOOLS`，可按需补充或通过 `extraAllowedReadOnlyTools` 传入。
   - 切勿在 `SecretaryCoordinator` 中向 Secretary 会话绑定 `shell` 或 `run_code`。
   - `pnpm run desktop:build` 会自动生成 `dist/desktop/resources/ptc/{quickjs-worker.mjs,emscripten-module.wasm}`。

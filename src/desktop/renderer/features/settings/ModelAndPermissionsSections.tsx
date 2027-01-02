@@ -34,12 +34,82 @@ const selectClass =
 
 const fieldLabelClass = "text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-secondary)]";
 
+export interface ModelProviderPreset {
+	id: string;
+	label: string;
+	baseUrl: string;
+	api: "openai-responses" | "openai-completions";
+	modelId: string;
+	authMode: AuthMode;
+	apiKeyEnv: string;
+}
+
+export const MODEL_PROVIDER_PRESETS: readonly ModelProviderPreset[] = [
+	{
+		id: "openai",
+		label: "OpenAI",
+		baseUrl: "https://api.openai.com/v1",
+		api: "openai-responses",
+		modelId: "gpt-4.1",
+		authMode: "stored",
+		apiKeyEnv: "OPENAI_API_KEY",
+	},
+	{
+		id: "anthropic",
+		label: "Anthropic",
+		baseUrl: "https://api.anthropic.com/v1",
+		api: "openai-completions",
+		modelId: "claude-sonnet-4-20250514",
+		authMode: "stored",
+		apiKeyEnv: "ANTHROPIC_API_KEY",
+	},
+	{
+		id: "deepseek",
+		label: "DeepSeek",
+		baseUrl: "https://api.deepseek.com/v1",
+		api: "openai-completions",
+		modelId: "deepseek-chat",
+		authMode: "stored",
+		apiKeyEnv: "DEEPSEEK_API_KEY",
+	},
+	{
+		id: "openrouter",
+		label: "OpenRouter",
+		baseUrl: "https://openrouter.ai/api/v1",
+		api: "openai-completions",
+		modelId: "anthropic/claude-sonnet-4",
+		authMode: "stored",
+		apiKeyEnv: "OPENROUTER_API_KEY",
+	},
+	{
+		id: "ollama",
+		label: "Ollama",
+		baseUrl: "http://127.0.0.1:11434/v1",
+		api: "openai-completions",
+		modelId: "qwen2.5-coder:14b",
+		authMode: "keyless",
+		apiKeyEnv: "OPENAI_API_KEY",
+	},
+	{
+		id: "lmstudio",
+		label: "LM Studio",
+		baseUrl: "http://127.0.0.1:1234/v1",
+		api: "openai-completions",
+		modelId: "local-model",
+		authMode: "keyless",
+		apiKeyEnv: "OPENAI_API_KEY",
+	},
+];
+
 function ModelConnectionFields({
 	baseUrl,
 	modelId,
 	api,
 	authMode,
 	apiKeyEnv,
+	apiKeyInput,
+	hasStoredApiKey,
+	safeStorageAvailable,
 	baseUrlLabel,
 	modelIdLabel,
 	modelIdPlaceholder,
@@ -49,12 +119,17 @@ function ModelConnectionFields({
 	onApiChange,
 	onAuthModeChange,
 	onApiKeyEnvChange,
+	onApiKeyInputChange,
+	onClearStoredApiKey,
 }: {
 	baseUrl: string;
 	modelId: string;
 	api: "openai-responses" | "openai-completions";
 	authMode: AuthMode;
 	apiKeyEnv: string;
+	apiKeyInput: string;
+	hasStoredApiKey: boolean;
+	safeStorageAvailable: boolean;
 	baseUrlLabel: string;
 	modelIdLabel: string;
 	modelIdPlaceholder: string;
@@ -64,17 +139,21 @@ function ModelConnectionFields({
 		api?: string;
 		authMode?: string;
 		apiKeyEnv?: string;
+		apiKeyInput?: string;
 	};
 	onBaseUrlChange: (v: string) => void;
 	onModelIdChange: (v: string) => void;
 	onApiChange: (v: "openai-responses" | "openai-completions") => void;
 	onAuthModeChange: (v: AuthMode) => void;
 	onApiKeyEnvChange: (v: string) => void;
+	onApiKeyInputChange: (v: string) => void;
+	onClearStoredApiKey: () => void;
 }) {
 	const idPrefix = useId();
 	const baseUrlId = `${idPrefix}-base-url`;
 	const modelIdInputId = `${idPrefix}-model-id`;
 	const apiKeyEnvId = `${idPrefix}-api-key-env`;
+	const apiKeyStoredId = `${idPrefix}-api-key-stored`;
 	return (
 		<>
 			<label htmlFor={baseUrlId} className="flex min-w-0 flex-1 flex-col gap-[5px]">
@@ -122,9 +201,13 @@ function ModelConnectionFields({
 						data-testid={testIds?.authMode}
 						className={selectClass}
 						value={authMode}
-						onChange={(e) => onAuthModeChange(e.target.value === "env" ? "env" : "keyless")}
+						onChange={(e) => {
+							const v = e.target.value;
+							onAuthModeChange(v === "env" || v === "stored" ? v : "keyless");
+						}}
 					>
 						<option value="keyless">免密钥（本机回环 / 局域网地址）</option>
+						<option value="stored">应用内加密存储（OS 密钥环）</option>
 						<option value="env">读取系统环境变量</option>
 					</select>
 				</label>
@@ -141,6 +224,36 @@ function ModelConnectionFields({
 						/>
 					</label>
 				)}
+				{authMode === "stored" && (
+					<label htmlFor={apiKeyStoredId} className="flex min-w-0 flex-1 flex-col gap-[5px]">
+						<div className="flex items-center justify-between gap-1">
+							<span className={fieldLabelClass}>API Key（仅密文落盘）</span>
+							{hasStoredApiKey && (
+								<button
+									type="button"
+									className="text-[11px] text-destructive hover:underline"
+									onClick={onClearStoredApiKey}
+								>
+									清除已存密钥
+								</button>
+							)}
+						</div>
+						<Input
+							id={apiKeyStoredId}
+							type="password"
+							autoComplete="off"
+							data-testid={testIds?.apiKeyInput}
+							placeholder={hasStoredApiKey ? "已加密保存（输入新密钥可覆盖）" : "sk-..."}
+							value={apiKeyInput}
+							onChange={(e) => onApiKeyInputChange(e.target.value)}
+						/>
+						{!safeStorageAvailable && (
+							<span className="text-[11px] text-warning">
+								当前系统不支持 OS 加密存储，建议改用「读取系统环境变量」。
+							</span>
+						)}
+					</label>
+				)}
 			</div>
 		</>
 	);
@@ -153,16 +266,27 @@ export function ModelSection({
 	api,
 	authMode,
 	apiKeyEnv,
+	apiKeyInput,
+	hasStoredApiKey,
 	supportsVision,
 	fastModel,
+	fastApiKeyInput,
+	fastHasStoredApiKey,
 	saving,
+	testing,
+	testFeedback,
 	onBaseUrlChange,
 	onModelIdChange,
 	onApiChange,
 	onAuthModeChange,
 	onApiKeyEnvChange,
+	onApiKeyInputChange,
+	onClearStoredApiKey,
 	onSupportsVisionChange,
 	onFastModelChange,
+	onFastApiKeyInputChange,
+	onClearFastStoredApiKey,
+	onTestConnection,
 	onSave,
 }: {
 	config: DesktopConfigView;
@@ -171,18 +295,42 @@ export function ModelSection({
 	api: "openai-responses" | "openai-completions";
 	authMode: AuthMode;
 	apiKeyEnv: string;
+	apiKeyInput: string;
+	hasStoredApiKey: boolean;
 	supportsVision: boolean;
 	fastModel: FastModelConfig;
+	fastApiKeyInput: string;
+	fastHasStoredApiKey: boolean;
 	saving: boolean;
+	testing: boolean;
+	testFeedback: { kind: "ok" | "error"; text: string } | null;
 	onBaseUrlChange: (v: string) => void;
 	onModelIdChange: (v: string) => void;
 	onApiChange: (v: "openai-responses" | "openai-completions") => void;
 	onAuthModeChange: (v: AuthMode) => void;
 	onApiKeyEnvChange: (v: string) => void;
+	onApiKeyInputChange: (v: string) => void;
+	onClearStoredApiKey: () => void;
 	onSupportsVisionChange: (v: boolean) => void;
 	onFastModelChange: (patch: Partial<FastModelConfig>) => void;
+	onFastApiKeyInputChange: (v: string) => void;
+	onClearFastStoredApiKey: () => void;
+	onTestConnection: () => Promise<void>;
 	onSave: () => Promise<void>;
 }) {
+	const safeStorageAvailable = config.safeStorageAvailable === true;
+	const applyPreset = (preset: ModelProviderPreset) => {
+		onBaseUrlChange(preset.baseUrl);
+		onApiChange(preset.api);
+		onModelIdChange(preset.modelId);
+		onApiKeyEnvChange(preset.apiKeyEnv);
+		if (preset.authMode === "stored") {
+			onAuthModeChange(safeStorageAvailable ? "stored" : "env");
+		} else {
+			onAuthModeChange(preset.authMode);
+		}
+	};
+
 	return (
 		<div className="flex flex-col gap-2.5">
 			<section className={cardSectionClass}>
@@ -200,6 +348,23 @@ export function ModelSection({
 					</Badge>
 				</div>
 
+				<div className="flex flex-col gap-1.5" data-testid="model-provider-presets">
+					<span className={fieldLabelClass}>快速填充服务商预设</span>
+					<div className="flex flex-wrap gap-1.5">
+						{MODEL_PROVIDER_PRESETS.map((preset) => (
+							<Button
+								key={preset.id}
+								variant="outline"
+								size="xs"
+								data-testid={`preset-${preset.id}`}
+								onClick={() => applyPreset(preset)}
+							>
+								{preset.label}
+							</Button>
+						))}
+					</div>
+				</div>
+
 				<div className="flex flex-col gap-3">
 					<ModelConnectionFields
 						baseUrl={baseUrl}
@@ -207,16 +372,39 @@ export function ModelSection({
 						api={api}
 						authMode={authMode}
 						apiKeyEnv={apiKeyEnv}
+						apiKeyInput={apiKeyInput}
+						hasStoredApiKey={hasStoredApiKey}
+						safeStorageAvailable={safeStorageAvailable}
 						baseUrlLabel="服务地址（Base URL）"
 						modelIdLabel="模型名称"
 						modelIdPlaceholder="gpt-4.1-mini"
-						testIds={{ baseUrl: "input-base-url", modelId: "input-model-id" }}
+						testIds={{
+							baseUrl: "input-base-url",
+							modelId: "input-model-id",
+							authMode: "select-auth-mode",
+							apiKeyEnv: "input-api-key-env",
+							apiKeyInput: "input-stored-api-key",
+						}}
 						onBaseUrlChange={onBaseUrlChange}
 						onModelIdChange={onModelIdChange}
 						onApiChange={onApiChange}
 						onAuthModeChange={onAuthModeChange}
 						onApiKeyEnvChange={onApiKeyEnvChange}
+						onApiKeyInputChange={onApiKeyInputChange}
+						onClearStoredApiKey={onClearStoredApiKey}
 					/>
+					{testFeedback && (
+						<div
+							data-testid="model-test-feedback"
+							className={`rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-[calc(var(--ui-px)-1px)] ${
+								testFeedback.kind === "ok"
+									? "border-success/25 bg-success-soft text-success"
+									: "border-destructive/25 bg-danger-soft text-destructive"
+							}`}
+						>
+							{testFeedback.text}
+						</div>
+					)}
 					<Separator className="my-0.5" />
 					<div className="flex items-center justify-between gap-3">
 						<div>
@@ -265,6 +453,9 @@ export function ModelSection({
 							api={fastModel.api}
 							authMode={fastModel.authMode}
 							apiKeyEnv={fastModel.apiKeyEnv}
+							apiKeyInput={fastApiKeyInput}
+							hasStoredApiKey={fastHasStoredApiKey}
+							safeStorageAvailable={safeStorageAvailable}
 							baseUrlLabel="快速模型服务地址（Base URL）"
 							modelIdLabel="快速模型名称"
 							modelIdPlaceholder="gpt-4.1-nano"
@@ -274,23 +465,41 @@ export function ModelSection({
 								api: "select-fast-api",
 								authMode: "select-fast-auth-mode",
 								apiKeyEnv: "input-fast-api-key-env",
+								apiKeyInput: "input-fast-stored-api-key",
 							}}
 							onBaseUrlChange={(v) => onFastModelChange({ baseUrl: v })}
 							onModelIdChange={(v) => onFastModelChange({ modelId: v })}
 							onApiChange={(v) => onFastModelChange({ api: v })}
 							onAuthModeChange={(v) => onFastModelChange({ authMode: v })}
 							onApiKeyEnvChange={(v) => onFastModelChange({ apiKeyEnv: v })}
+							onApiKeyInputChange={onFastApiKeyInputChange}
+							onClearStoredApiKey={onClearFastStoredApiKey}
 						/>
 					</div>
 				)}
 
-				<div className="flex items-center justify-between gap-3 pt-1">
+				<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
 					<span className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">
 						保存后会重启并重连本地运行时。
 					</span>
-					<Button variant="default" data-testid="btn-save-model" disabled={saving} onClick={() => void onSave()}>
-						{saving ? "连接中…" : "保存并连接"}
-					</Button>
+					<div className="inline-flex items-center gap-2">
+						<Button
+							variant="outline"
+							data-testid="btn-test-model-connection"
+							disabled={testing || saving}
+							onClick={() => void onTestConnection()}
+						>
+							{testing ? "测试中…" : "测试连接"}
+						</Button>
+						<Button
+							variant="default"
+							data-testid="btn-save-model"
+							disabled={saving}
+							onClick={() => void onSave()}
+						>
+							{saving ? "连接中…" : "保存并连接"}
+						</Button>
+					</div>
 				</div>
 			</section>
 		</div>
@@ -366,7 +575,7 @@ export function FoldersSection({
 					<div>
 						<div className="text-[var(--ui-px)] font-medium text-[var(--text-strong)]">可写工作目录</div>
 						<div className="mt-0.5 text-[calc(var(--ui-px)-1.5px)] leading-[1.4] text-muted-foreground">
-							允许新建和修订文件，但每次改动都会先弹出差异对比供你确认。
+							允许新建和修订文件；「逐次确认」模式下会先弹出差异对比，「自动编辑」模式下自动应用并保留可撤销快照。
 						</div>
 					</div>
 					<Button variant="outline" size="sm" onClick={() => void onPickDir("write")}>

@@ -1,7 +1,7 @@
 {
 	"name": "mini-buddy",
 	"version": "0.1.0",
-	"description": "mini-buddy 个人 AI 秘书桌面版（本地未签名候选版）",
+	"description": "mini-buddy — 跨平台 Agentic Development Environment (ADE) 与个人 AI 工作台",
 	"author": "mini-buddy",
 	"main": "dist/desktop/main.mjs",
 	"private": true,

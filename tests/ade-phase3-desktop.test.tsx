@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { resolveCertificateVerifyResult, shouldAllowSelfSignedCert } from "../src/desktop/main/embedded-browser.ts";
+import { resetDraftStore, setDraftSlotText } from "../src/desktop/renderer/app/draftStore.ts";
 import { sidePanelReducer } from "../src/desktop/renderer/app/useWorkbenchState.ts";
 import {
 	Composer,
@@ -189,7 +190,7 @@ describe("Phase 3: CommandPalette keyboard index cycling", () => {
 
 describe("Phase 3: Composer slash commands, @file fuzzy picker, and prompt history", () => {
 	it("matches slash commands when draft starts with / without spaces", () => {
-		expect(matchSlashCommands("/")).toHaveLength(8);
+		expect(matchSlashCommands("/")).toHaveLength(9);
 		expect(matchSlashCommands("/comp").map((c) => c.id)).toEqual(["compact"]);
 		expect(matchSlashCommands("/new")).toHaveLength(1);
 		expect(matchSlashCommands("/new extra")).toEqual([]);
@@ -246,32 +247,36 @@ describe("Phase 3: Composer slash commands, @file fuzzy picker, and prompt histo
 	});
 
 	it("renders interactive slash menu when Composer draft starts with /", () => {
-		const html = renderToStaticMarkup(
-			<Composer
-				configured
-				modelId="test-model"
-				authorizedDirCount={1}
-				activeWorkerCount={0}
-				pendingCount={0}
-				draft="/c"
-				onDraftChange={() => {}}
-				quote={null}
-				onSetQuote={() => {}}
-				attachments={[]}
-				onAttachClick={() => {}}
-				onRemoveAttachment={() => {}}
-				onOpenSettings={() => {}}
-				sending={false}
-				isSecRunning={false}
-				activeSessionId="s1"
-				onSend={async () => {}}
-				onStopSecretary={async () => {}}
-				composerRef={createRef<HTMLTextAreaElement>()}
-			/>,
-		);
-		expect(html).toContain('data-testid="composer-slash-menu"');
-		expect(html).toContain('data-testid="slash-cmd-compact"');
-		expect(html).toContain('data-testid="slash-cmd-clear"');
+		setDraftSlotText("s1|main", "/c");
+		try {
+			const html = renderToStaticMarkup(
+				<Composer
+					configured
+					modelId="test-model"
+					authorizedDirCount={1}
+					activeWorkerCount={0}
+					pendingCount={0}
+					slotKey="s1|main"
+					onDraftChange={() => {}}
+					quote={null}
+					onSetQuote={() => {}}
+					onAttachClick={() => {}}
+					onRemoveAttachment={() => {}}
+					onOpenSettings={() => {}}
+					sending={false}
+					isSecRunning={false}
+					activeSessionId="s1"
+					onSend={async () => {}}
+					onStopSecretary={async () => {}}
+					composerRef={createRef<HTMLTextAreaElement>()}
+				/>,
+			);
+			expect(html).toContain('data-testid="composer-slash-menu"');
+			expect(html).toContain('data-testid="slash-cmd-compact"');
+			expect(html).toContain('data-testid="slash-cmd-clear"');
+		} finally {
+			resetDraftStore();
+		}
 	});
 });
 

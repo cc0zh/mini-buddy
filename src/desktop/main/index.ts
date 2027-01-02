@@ -1,14 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type {
 	ApprovalMode,
 	ComposerGhostCompleteRequest,
-	DesktopConfig,
 	EmbeddedBrowserBounds,
+	ModelConnectionTestInput,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ThemeMode,
 } from "../shared/contracts.ts";
@@ -181,9 +182,10 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:getSnapshot", () => ctrl.getSnapshot());
 	ipcMain.handle("mb:loadOlderChat", () => ctrl.loadOlderChat());
 	ipcMain.handle("mb:getHostRestartImpact", () => ctrl.getHostRestartImpact());
-	ipcMain.handle("mb:saveConfig", (_e, input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+	ipcMain.handle("mb:saveConfig", (_e, input: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken) =>
 		ctrl.saveConfig(input ?? {}, restartConfirm),
 	);
+	ipcMain.handle("mb:testModelConnection", (_e, input: ModelConnectionTestInput) => ctrl.testModelConnection(input));
 	ipcMain.handle("mb:pickDirectory", async (_e, kind: "read" | "write") => {
 		const target = mainWindow;
 		if (!target) return { ok: false, paths: [] };
@@ -521,6 +523,7 @@ async function main(): Promise<void> {
 	const testTelegramApiBase = captureOnly ? process.env.MINI_BUDDY_TELEGRAM_API_BASE?.trim() : undefined;
 	controller = new DesktopController({
 		userDataDir,
+		secretStorage: safeStorage,
 		browserEmbeddedCdpProvider: embeddedBrowser.createWorkerCdpProvider(),
 		...(testTelegramApiBase ? { telegramApiBaseUrl: testTelegramApiBase } : {}),
 		onPush: (event) => {

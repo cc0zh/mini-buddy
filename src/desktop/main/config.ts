@@ -23,6 +23,76 @@ const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
 const SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const TELEGRAM_CHAT_ID_RE = /^-?\d{1,20}$/;
 
+export interface SecretStorageAdapter {
+	isEncryptionAvailable(): boolean;
+	encryptString(plaintext: string): Buffer;
+	decryptString(ciphertext: Buffer): string;
+}
+
+export const UNAVAILABLE_SECRET_STORAGE: SecretStorageAdapter = {
+	isEncryptionAvailable: () => false,
+	encryptString: () => {
+		throw new Error("系统安全密钥存储不可用。");
+	},
+	decryptString: () => {
+		throw new Error("系统安全密钥存储不可用。");
+	},
+};
+
+export function encryptApiKey(
+	plaintext: string,
+	storage: SecretStorageAdapter,
+): { ok: true; encrypted: string } | { ok: false; error: string } {
+	const trimmed = plaintext.trim();
+	if (!trimmed) {
+		return { ok: false, error: "API Key 不能为空。" };
+	}
+	if (!storage.isEncryptionAvailable()) {
+		return {
+			ok: false,
+			error: "当前系统不支持安全加密存储（safeStorage 不可用），请改用「读取系统环境变量」认证方式。",
+		};
+	}
+	try {
+		const cipher = storage.encryptString(trimmed);
+		return { ok: true, encrypted: cipher.toString("base64") };
+	} catch (err) {
+		return {
+			ok: false,
+			error: `API Key 加密存储失败：${err instanceof Error ? err.message : String(err)}`,
+		};
+	}
+}
+
+export function decryptApiKey(
+	encryptedBase64: string | undefined,
+	storage: SecretStorageAdapter,
+): { ok: true; apiKey: string } | { ok: false; error: string } {
+	const raw = encryptedBase64?.trim();
+	if (!raw) {
+		return { ok: false, error: "尚未保存加密 API Key，请输入 API Key 后保存。" };
+	}
+	if (!storage.isEncryptionAvailable()) {
+		return {
+			ok: false,
+			error: "当前系统不支持安全加密存储（safeStorage 不可用），无法解密已保存的 API Key，请改用环境变量模式。",
+		};
+	}
+	try {
+		const buf = Buffer.from(raw, "base64");
+		const decrypted = storage.decryptString(buf).trim();
+		if (!decrypted) {
+			return { ok: false, error: "已保存的 API Key 解密结果为空，请重新输入并保存。" };
+		}
+		return { ok: true, apiKey: decrypted };
+	} catch (err) {
+		return {
+			ok: false,
+			error: `无法解密已保存的 API Key（系统密钥环可能已变更），请重新输入：${err instanceof Error ? err.message : String(err)}`,
+		};
+	}
+}
+
 export function sanitizeTelegramChatIds(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
 	const out: string[] = [];
@@ -207,21 +277,31 @@ export function normalizeModelConnectionConfig(
 ): ModelConnectionConfig {
 	const api: SupportedCustomApi =
 		raw?.api === "openai-completions" || raw?.api === "openai-responses" ? raw.api : fallback.api;
-	const authMode: AuthMode = raw?.authMode === "env" || raw?.authMode === "keyless" ? raw.authMode : fallback.authMode;
+	const authMode: AuthMode =
+		raw?.authMode === "env" || raw?.authMode === "keyless" || raw?.authMode === "stored"
+			? raw.authMode
+			: fallback.authMode;
 	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
 	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
+	const encryptedApiKey =
+		raw?.encryptedApiKey !== undefined
+			? typeof raw.encryptedApiKey === "string" && raw.encryptedApiKey.trim().length > 0
+				? raw.encryptedApiKey.trim()
+				: undefined
+			: fallback.encryptedApiKey;
 	return {
 		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
 		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
 		api,
 		authMode,
 		apiKeyEnv,
+		...(encryptedApiKey ? { encryptedApiKey } : {}),
 	};
 }
 
 export function validateModelConnectionConfig(
 	cfg: ModelConnectionConfig,
-	options?: { label?: string; emptyPrefix?: string },
+	options?: { label?: string; emptyPrefix?: string; secretStorage?: SecretStorageAdapter },
 ): string | undefined {
 	const label = options?.label ?? "";
 	const modelLabel = label ? `${label}模型` : "模型";
@@ -239,7 +319,7 @@ export function validateModelConnectionConfig(
 	}
 	if (!cfg.modelId) return `${emptyPrefix}请填写${modelLabel}名称。`;
 	if (cfg.authMode === "keyless" && !isLoopbackBaseUrl(cfg.baseUrl) && !isBlockedWebHostname(parsed.hostname)) {
-		return `${qualPrefix}免密钥模式仅允许本机回环或局域网地址（如 127.0.0.1 / localhost / 192.168.x.x）；公网远程地址请改用环境变量名。`;
+		return `${qualPrefix}免密钥模式仅允许本机回环或局域网地址（如 127.0.0.1 / localhost / 192.168.x.x）；公网远程地址请改用加密密钥或环境变量。`;
 	}
 	if (cfg.authMode === "env") {
 		if (!ENV_VAR_RE.test(cfg.apiKeyEnv)) {
@@ -247,6 +327,14 @@ export function validateModelConnectionConfig(
 		}
 		if (!process.env[cfg.apiKeyEnv]?.trim()) {
 			return `当前进程环境中未检测到${qualPrefix}变量 ${cfg.apiKeyEnv}，请先在启动前设置后再连接。`;
+		}
+	}
+	if (cfg.authMode === "stored") {
+		if (!cfg.encryptedApiKey?.trim()) {
+			return `请输入并保存${qualPrefix} API Key（使用系统安全加密存储），或切换为环境变量模式。`;
+		}
+		if (options?.secretStorage && !options.secretStorage.isEncryptionAvailable()) {
+			return `当前系统不支持安全加密存储（safeStorage 不可用），请将${qualPrefix}切换为环境变量模式。`;
 		}
 	}
 	return undefined;
@@ -274,19 +362,27 @@ export function normalizeFastModelConfig(
 	};
 }
 
-export function isFastModelConfigured(fastModel: FastModelConfig | undefined): boolean {
+export function isFastModelConfigured(
+	fastModel: FastModelConfig | undefined,
+	secretStorage?: SecretStorageAdapter,
+): boolean {
 	if (!fastModel || !fastModel.enabled) return false;
 	return (
-		Boolean(fastModel.baseUrl.trim() && fastModel.modelId.trim()) && validateFastModelConfig(fastModel) === undefined
+		Boolean(fastModel.baseUrl.trim() && fastModel.modelId.trim()) &&
+		validateFastModelConfig(fastModel, secretStorage) === undefined
 	);
 }
 
-export function validateFastModelConfig(fastModel: FastModelConfig | undefined): string | undefined {
+export function validateFastModelConfig(
+	fastModel: FastModelConfig | undefined,
+	secretStorage?: SecretStorageAdapter,
+): string | undefined {
 	// Zero mandatory configuration friction: disabled or empty fast model seamlessly falls back to the main model.
 	if (!fastModel || !fastModel.enabled) return undefined;
 	return validateModelConnectionConfig(fastModel, {
 		label: "轻量",
 		emptyPrefix: "已启用轻量模型，",
+		secretStorage,
 	});
 }
 
@@ -387,14 +483,17 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 	};
 }
 
-export function validateDesktopConfigForConnection(config: DesktopConfig): string | undefined {
+export function validateDesktopConfigForConnection(
+	config: DesktopConfig,
+	secretStorage?: SecretStorageAdapter,
+): string | undefined {
 	const webErr = validateWebConfig(config);
 	if (webErr) return webErr;
 	const cdpErr = validateBrowserCdpUrl(config.browserCdpUrl);
 	if (cdpErr) return cdpErr;
-	const mainErr = validateModelConnectionConfig(config);
+	const mainErr = validateModelConnectionConfig(config, { secretStorage });
 	if (mainErr) return mainErr;
-	const fastErr = validateFastModelConfig(config.fastModel);
+	const fastErr = validateFastModelConfig(config.fastModel, secretStorage);
 	if (fastErr) return fastErr;
 	for (const dir of [...config.readDirs, ...config.writeDirs]) {
 		try {
@@ -425,7 +524,7 @@ export function loadDesktopConfig(userDataDir: string): DesktopConfig {
 export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): void {
 	fs.mkdirSync(userDataDir, { recursive: true });
 	const filePath = getConfigPath(userDataDir);
-	// Never persist any API key value or legacy web provider fields.
+	// Never persist any plaintext API key value or legacy web provider fields.
 	const normalizedTelegram = normalizeTelegramConfig(config.telegram);
 	const safeTelegram: TelegramBotConfig = {
 		enabled: normalizedTelegram.enabled,
@@ -440,6 +539,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		api: config.api,
 		authMode: config.authMode,
 		apiKeyEnv: config.apiKeyEnv,
+		...(config.encryptedApiKey ? { encryptedApiKey: config.encryptedApiKey } : {}),
 		fastModel: normalizeFastModelConfig(config.fastModel),
 		telegram: safeTelegram,
 		readDirs: config.readDirs,
@@ -466,22 +566,32 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 	fs.renameSync(tmpPath, filePath);
 }
 
-export function toConfigView(config: DesktopConfig, dbPath: string, error?: string): DesktopConfigView {
+export function toConfigView(
+	config: DesktopConfig,
+	dbPath: string,
+	error?: string,
+	secretStorage?: SecretStorageAdapter,
+): DesktopConfigView {
 	const mainConn = inspectModelConnection(config);
-	const configured = validateDesktopConfigForConnection(config) === undefined;
+	const configured = validateDesktopConfigForConnection(config, secretStorage) === undefined;
 	const fast = normalizeFastModelConfig(config.fastModel);
-	const fastModelConfigured = isFastModelConfigured(fast);
+	const fastModelConfigured = isFastModelConfigured(fast, secretStorage);
 	const fastConn = inspectModelConnection(fast);
 	const telegram = normalizeTelegramConfig(config.telegram);
 	const telegramTokenEnvPresent = Boolean(resolveTelegramBotToken(telegram));
+	const { encryptedApiKey: mainEncrypted, ...safeConfig } = config;
+	const { encryptedApiKey: fastEncrypted, ...safeFast } = fast;
 	return {
-		...config,
-		fastModel: fast,
+		...safeConfig,
+		fastModel: safeFast,
 		telegram,
 		configured,
 		envVarPresent: mainConn.envVarPresent,
+		hasStoredApiKey: Boolean(mainEncrypted?.trim()),
+		safeStorageAvailable: secretStorage ? secretStorage.isEncryptionAvailable() : false,
 		fastModelConfigured,
 		fastModelEnvVarPresent: fastConn.envVarPresent,
+		fastModelHasStoredApiKey: Boolean(fastEncrypted?.trim()),
 		fastModelIsLoopback: fastConn.isLoopback,
 		telegramTokenEnvPresent,
 		dbPath,

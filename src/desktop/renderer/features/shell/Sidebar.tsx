@@ -67,12 +67,14 @@ function groupConversations(conversations: ConversationSummaryView[]) {
 function ConversationRow({
 	conversation: c,
 	active,
+	highlighted = false,
 	onSelect,
 	onRename,
 	onDelete,
 }: {
 	conversation: ConversationSummaryView;
 	active: boolean;
+	highlighted?: boolean;
 	onSelect: () => void;
 	onRename?: (title: string) => unknown;
 	onDelete?: () => unknown;
@@ -171,6 +173,7 @@ function ConversationRow({
 			className={cn(
 				"group relative flex w-full items-center gap-[7px] rounded-[var(--radius-sm)] px-2 py-[7px] text-left text-foreground transition-colors hover:bg-accent",
 				active && "bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)]",
+				highlighted && "bg-accent ring-1 ring-inset ring-border-strong",
 			)}
 			data-session-row={c.sessionId}
 			data-active={active ? "true" : "false"}
@@ -259,12 +262,21 @@ function SessionGroups({
 	onDeleteConversation?: (sessionId: string) => unknown;
 }) {
 	const [filterQuery, setFilterQuery] = useState("");
+	const [kbIndex, setKbIndex] = useState(-1);
 	const trimmedQuery = filterQuery.trim().toLowerCase();
 	const filtered = useMemo(
 		() => (trimmedQuery ? conversations.filter((c) => c.title.toLowerCase().includes(trimmedQuery)) : conversations),
 		[conversations, trimmedQuery],
 	);
 	const groups = useMemo(() => groupConversations(filtered), [filtered]);
+	const orderedFiltered = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+
+	useEffect(() => {
+		setKbIndex(trimmedQuery && orderedFiltered.length > 0 ? 0 : -1);
+	}, [trimmedQuery, orderedFiltered.length]);
+
+	const highlightedSessionId =
+		kbIndex >= 0 && kbIndex < orderedFiltered.length ? orderedFiltered[kbIndex]?.sessionId : undefined;
 
 	if (conversations.length === 0) {
 		return (
@@ -278,7 +290,7 @@ function SessionGroups({
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 			{conversations.length > 1 && (
 				<div className="shrink-0 px-2 pt-2 pb-1">
-					<div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-secondary/70 px-2 py-1 focus-within:border-border-strong focus-within:bg-card">
+					<div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-secondary/70 px-2 py-1 focus-within:border-border-strong focus-within:bg-card focus-within:ring-2 focus-within:ring-ring/40">
 						<AppIcon icon={Search01Icon} size={12.5} className="shrink-0 text-muted-foreground" />
 						<input
 							type="text"
@@ -288,13 +300,35 @@ function SessionGroups({
 							data-testid="sidebar-filter-input"
 							className="min-w-0 flex-1 bg-transparent text-[12px] text-foreground outline-none placeholder:text-muted-foreground"
 							onChange={(e) => setFilterQuery(e.target.value)}
+							onBlur={() => setKbIndex(-1)}
+							onKeyDown={(e) => {
+								if (orderedFiltered.length === 0) return;
+								if (e.key === "ArrowDown") {
+									e.preventDefault();
+									setKbIndex((prev) => (prev + 1) % orderedFiltered.length);
+								} else if (e.key === "ArrowUp") {
+									e.preventDefault();
+									setKbIndex((prev) => (prev <= 0 ? orderedFiltered.length - 1 : prev - 1));
+								} else if (e.key === "Enter" && kbIndex >= 0 && kbIndex < orderedFiltered.length) {
+									e.preventDefault();
+									const target = orderedFiltered[kbIndex];
+									if (target) onSelectConversation(target.sessionId);
+								} else if (e.key === "Escape" && filterQuery) {
+									e.preventDefault();
+									setFilterQuery("");
+									setKbIndex(-1);
+								}
+							}}
 						/>
 						{filterQuery && (
 							<button
 								type="button"
 								className="inline-flex size-4 items-center justify-center rounded-[4px] text-muted-foreground hover:text-foreground"
 								aria-label="清除筛选"
-								onClick={() => setFilterQuery("")}
+								onClick={() => {
+									setFilterQuery("");
+									setKbIndex(-1);
+								}}
 							>
 								<AppIcon icon={Cancel01Icon} size={11} />
 							</button>
@@ -317,6 +351,7 @@ function SessionGroups({
 										key={c.sessionId}
 										conversation={c}
 										active={highlightActive && c.sessionId === activeSessionId}
+										highlighted={c.sessionId === highlightedSessionId}
 										onSelect={() => onSelectConversation(c.sessionId)}
 										onRename={
 											onRenameConversation ? (title) => onRenameConversation(c.sessionId, title) : undefined

@@ -43,9 +43,11 @@ import type {
 	LibraryArtifactView,
 	MemoryListView,
 	MessageSearchResultView,
+	ModelConnectionTestInput,
 	NotificationChatItem,
 	PdfPreviewPage,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ScheduleItemView,
 	TelegramBridgeStatusView,
@@ -56,14 +58,19 @@ import type {
 } from "../shared/contracts.ts";
 import {
 	DEFAULT_TELEGRAM_BOT_CONFIG,
+	decryptApiKey,
+	encryptApiKey,
 	isFastModelConfigured,
 	loadDesktopConfig,
 	normalizeDesktopConfig,
 	normalizeTelegramConfig,
 	resolveTelegramBotToken,
+	type SecretStorageAdapter,
 	saveDesktopConfig,
 	toConfigView,
+	UNAVAILABLE_SECRET_STORAGE,
 	validateDesktopConfigForConnection,
+	validateModelConnectionConfig,
 	validateTelegramConfig,
 	validateTelegramTokenEnvName,
 } from "./config.ts";
@@ -112,6 +119,8 @@ export interface DesktopControllerOptions {
 	fileWatcherDebounceMs?: number;
 	/** Optional Desktop inline embedded WebContentsView CDP provider for Worker browser automation. */
 	browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
+	/** Optional OS-backed secret storage adapter (Electron safeStorage in desktop runtime). */
+	secretStorage?: SecretStorageAdapter;
 }
 
 const SHELL_CHAIN_OR_REDIRECT_RE = /(&&|\|\||[;|`<>]|\$\(|\r|\n)/;
@@ -237,6 +246,7 @@ export class DesktopController {
 	private workspacePathsCache?: { key: string; paths: string[] };
 	private configMutationChain: Promise<unknown> = Promise.resolve();
 	private sessionAllowedTools = new Map<string, Set<string>>();
+	private readonly secretStorage: SecretStorageAdapter;
 
 	private runSerializedConfigMutation<T>(fn: () => Promise<T>): Promise<T> {
 		const next = this.configMutationChain.then(fn, fn);
@@ -262,6 +272,7 @@ export class DesktopController {
 		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
 		this.telegramFetchFn = opts.telegramFetchFn;
 		this.browserEmbeddedCdpProvider = opts.browserEmbeddedCdpProvider;
+		this.secretStorage = opts.secretStorage ?? UNAVAILABLE_SECRET_STORAGE;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 		this.fileWatcher = new WorkspaceFileWatcher({
 			debounceMs: opts.fileWatcherDebounceMs,
@@ -349,7 +360,7 @@ export class DesktopController {
 
 	async init(): Promise<void> {
 		this.syncFileWatcher();
-		const err = validateDesktopConfigForConnection(this.config);
+		const err = validateDesktopConfigForConnection(this.config, this.secretStorage);
 		if (err) {
 			this.lastError = undefined;
 			await this.syncTelegramBridge();
@@ -582,7 +593,7 @@ export class DesktopController {
 		if (this.disposed) {
 			return { ok: false, error: "控制器已关闭。" };
 		}
-		const validationError = validateDesktopConfigForConnection(this.config);
+		const validationError = validateDesktopConfigForConnection(this.config, this.secretStorage);
 		if (validationError) {
 			this.lastError = validationError;
 			this.pushSnapshotNow();
@@ -590,23 +601,34 @@ export class DesktopController {
 		}
 		try {
 			const toHostModelOptions = (
-				cfg: Pick<DesktopConfig, "baseUrl" | "modelId" | "api" | "apiKeyEnv" | "authMode">,
+				cfg: Pick<DesktopConfig, "baseUrl" | "modelId" | "api" | "apiKeyEnv" | "authMode" | "encryptedApiKey">,
 				extra: { supportsVision: boolean; providerId?: string },
-			) => ({
-				baseUrl: cfg.baseUrl,
-				modelId: cfg.modelId,
-				api: cfg.api,
-				apiKeyEnv: cfg.apiKeyEnv,
-				noApiKey: cfg.authMode === "keyless",
-				supportsVision: extra.supportsVision,
-				...(extra.providerId ? { providerId: extra.providerId } : {}),
-			});
+			) => {
+				let resolvedApiKey: string | undefined;
+				if (cfg.authMode === "stored") {
+					const dec = decryptApiKey(cfg.encryptedApiKey, this.secretStorage);
+					if (!dec.ok) {
+						throw new Error(dec.error);
+					}
+					resolvedApiKey = dec.apiKey;
+				}
+				return {
+					baseUrl: cfg.baseUrl,
+					modelId: cfg.modelId,
+					api: cfg.api,
+					apiKeyEnv: cfg.apiKeyEnv,
+					noApiKey: cfg.authMode === "keyless",
+					...(resolvedApiKey ? { resolvedApiKey } : {}),
+					supportsVision: extra.supportsVision,
+					...(extra.providerId ? { providerId: extra.providerId } : {}),
+				};
+			};
 			const modelBundle = await buildHostModelBundle(
 				toHostModelOptions(this.config, { supportsVision: this.config.supportsVision === true }),
 			);
 			const fastModelCfg = this.config.fastModel;
 			const fastModelBundle =
-				fastModelCfg && isFastModelConfigured(fastModelCfg)
+				fastModelCfg && isFastModelConfigured(fastModelCfg, this.secretStorage)
 					? await buildHostModelBundle(
 							toHostModelOptions(fastModelCfg, { supportsVision: false, providerId: "custom-fast" }),
 						)
@@ -1149,7 +1171,7 @@ export class DesktopController {
 
 	getSnapshot(): DesktopSnapshot {
 		const snapshotSeq = ++this.snapshotSeq;
-		const configView = toConfigView(this.config, this.dbPath, this.lastError);
+		const configView = toConfigView(this.config, this.dbPath, this.lastError, this.secretStorage);
 		const notes = this.notificationsBySession.get(this.activeSessionId) ?? [];
 		if (!this.host) {
 			return {
@@ -1373,12 +1395,135 @@ export class DesktopController {
 		this.ghostCompleter.cancel(requestId);
 	}
 
+	async testModelConnection(
+		input: ModelConnectionTestInput,
+	): Promise<ActionResult & { latencyMs?: number; httpStatus?: number }> {
+		const isFast = input.target === "fast";
+		const existingEncrypted = isFast ? this.config.fastModel?.encryptedApiKey : this.config.encryptedApiKey;
+		const draftCfg = {
+			baseUrl: typeof input.baseUrl === "string" ? input.baseUrl.trim() : "",
+			modelId: typeof input.modelId === "string" ? input.modelId.trim() : "",
+			api: input.api === "openai-completions" ? ("openai-completions" as const) : ("openai-responses" as const),
+			authMode: input.authMode === "env" || input.authMode === "stored" ? input.authMode : ("keyless" as const),
+			apiKeyEnv: typeof input.apiKeyEnv === "string" ? input.apiKeyEnv.trim() : "OPENAI_API_KEY",
+			encryptedApiKey: input.apiKey?.trim() ? "__PENDING_PLAINTEXT__" : existingEncrypted,
+		};
+		const validationErr = validateModelConnectionConfig(draftCfg, {
+			label: isFast ? "轻量" : "",
+			secretStorage: input.apiKey?.trim() ? undefined : this.secretStorage,
+		});
+		if (validationErr) {
+			return { ok: false, error: validationErr };
+		}
+		let bearerKey: string | undefined;
+		if (draftCfg.authMode === "env") {
+			bearerKey = process.env[draftCfg.apiKeyEnv]?.trim();
+		} else if (draftCfg.authMode === "stored") {
+			if (input.apiKey?.trim()) {
+				bearerKey = input.apiKey.trim();
+			} else {
+				const dec = decryptApiKey(existingEncrypted, this.secretStorage);
+				if (!dec.ok) return { ok: false, error: dec.error };
+				bearerKey = dec.apiKey;
+			}
+		}
+		const base = draftCfg.baseUrl.replace(/\/+$/, "");
+		const url = `${base}/models`;
+		const headers: Record<string, string> = { Accept: "application/json" };
+		if (bearerKey) {
+			headers.Authorization = `Bearer ${bearerKey}`;
+		}
+		const startedAt = Date.now();
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 10_000);
+		timer.unref?.();
+		try {
+			const res = await fetch(url, {
+				method: "GET",
+				headers,
+				signal: controller.signal,
+			});
+			const latencyMs = Date.now() - startedAt;
+			if (res.status === 401 || res.status === 403) {
+				return {
+					ok: false,
+					httpStatus: res.status,
+					latencyMs,
+					error: `认证失败（HTTP ${res.status}），请检查 API Key 或环境变量是否正确。`,
+				};
+			}
+			if (res.ok) {
+				return { ok: true, httpStatus: res.status, latencyMs };
+			}
+			if (res.status === 404 || res.status === 405) {
+				// Some compatible gateways do not expose GET /models; treat reachability without auth error as reachable.
+				return { ok: true, httpStatus: res.status, latencyMs };
+			}
+			return {
+				ok: false,
+				httpStatus: res.status,
+				latencyMs,
+				error: `服务端返回异常状态（HTTP ${res.status}），请检查服务地址与模型网关状态。`,
+			};
+		} catch (err) {
+			const latencyMs = Date.now() - startedAt;
+			const aborted = err instanceof Error && err.name === "AbortError";
+			return {
+				ok: false,
+				latencyMs,
+				error: aborted
+					? "连接超时（10 秒内未响应），请检查服务地址与网络连通性。"
+					: `无法连接到模型服务：${err instanceof Error ? err.message : String(err)}`,
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async saveConfig(
-		input: Partial<DesktopConfig>,
+		input: SaveDesktopConfigInput,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
 		return this.runSerializedConfigMutation(async () => {
-			const next = normalizeDesktopConfig(input, this.config);
+			const { apiKey: mainApiKey, clearStoredApiKey: clearMainKey, fastModel: fastInput, ...restInput } = input;
+			let nextMainEncrypted = this.config.encryptedApiKey;
+			if (clearMainKey) {
+				nextMainEncrypted = undefined;
+			} else if (typeof mainApiKey === "string" && mainApiKey.trim().length > 0) {
+				const enc = encryptApiKey(mainApiKey, this.secretStorage);
+				if (!enc.ok) {
+					return { ok: false, error: enc.error, snapshot: this.getSnapshot() };
+				}
+				nextMainEncrypted = enc.encrypted;
+			}
+
+			let nextFastPatch: Partial<DesktopConfig["fastModel"]> | undefined;
+			if (fastInput !== undefined) {
+				const { apiKey: fastApiKey, clearStoredApiKey: clearFastKey, ...restFast } = fastInput;
+				let nextFastEncrypted = this.config.fastModel?.encryptedApiKey;
+				if (clearFastKey) {
+					nextFastEncrypted = undefined;
+				} else if (typeof fastApiKey === "string" && fastApiKey.trim().length > 0) {
+					const enc = encryptApiKey(fastApiKey, this.secretStorage);
+					if (!enc.ok) {
+						return { ok: false, error: enc.error, snapshot: this.getSnapshot() };
+					}
+					nextFastEncrypted = enc.encrypted;
+				}
+				nextFastPatch = {
+					...restFast,
+					encryptedApiKey: nextFastEncrypted ?? "",
+				};
+			}
+
+			const normalizedInput: Partial<DesktopConfig> = {
+				...restInput,
+				...(clearMainKey || (typeof mainApiKey === "string" && mainApiKey.trim().length > 0)
+					? { encryptedApiKey: nextMainEncrypted ?? "" }
+					: {}),
+				...(nextFastPatch !== undefined ? { fastModel: nextFastPatch as DesktopConfig["fastModel"] } : {}),
+			};
+			const next = normalizeDesktopConfig(normalizedInput, this.config);
 			const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
 			const watcherConfigChanged =
 				next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
@@ -1388,6 +1533,15 @@ export class DesktopController {
 				next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled ||
 				next.theme !== this.config.theme ||
 				next.approvalMode !== this.config.approvalMode;
+			const modelConfigChanged =
+				next.baseUrl !== this.config.baseUrl ||
+				next.modelId !== this.config.modelId ||
+				next.api !== this.config.api ||
+				next.authMode !== this.config.authMode ||
+				next.apiKeyEnv !== this.config.apiKeyEnv ||
+				(next.encryptedApiKey ?? "") !== (this.config.encryptedApiKey ?? "") ||
+				next.supportsVision !== this.config.supportsVision ||
+				JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel);
 			if (telegramChanged) {
 				const tgErr = validateTelegramConfig(next.telegram);
 				if (tgErr) {
@@ -1395,13 +1549,7 @@ export class DesktopController {
 				}
 			}
 			const hostConfigChanged =
-				next.baseUrl !== this.config.baseUrl ||
-				next.modelId !== this.config.modelId ||
-				next.api !== this.config.api ||
-				next.authMode !== this.config.authMode ||
-				next.apiKeyEnv !== this.config.apiKeyEnv ||
-				next.supportsVision !== this.config.supportsVision ||
-				JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
+				modelConfigChanged ||
 				next.memoryEnabled !== this.config.memoryEnabled ||
 				next.shellEnabled !== this.config.shellEnabled ||
 				next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
@@ -1413,7 +1561,11 @@ export class DesktopController {
 				JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
 				JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
 				JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-			if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged)) {
+			const dirsOnlyWhileUnconfigured = !this.host && !modelConfigChanged && watcherConfigChanged;
+			if (
+				dirsOnlyWhileUnconfigured ||
+				(!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged))
+			) {
 				this.config = next;
 				saveDesktopConfig(this.userDataDir, this.config);
 				if (this.config.composerGhostTextEnabled === false) {
@@ -1428,7 +1580,7 @@ export class DesktopController {
 				this.pushSnapshotNow();
 				return { ok: true, snapshot: this.getSnapshot() };
 			}
-			const validationError = validateDesktopConfigForConnection(next);
+			const validationError = validateDesktopConfigForConnection(next, this.secretStorage);
 			if (validationError) {
 				return { ok: false, error: validationError, snapshot: this.getSnapshot() };
 			}

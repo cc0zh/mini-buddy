@@ -67,7 +67,7 @@ function SafeExternalLink({ href, children }: { href?: string; children?: ReactN
 	);
 }
 
-function CodeBlock({
+const CodeBlock = memo(function CodeBlock({
 	children,
 	className,
 	streaming = false,
@@ -83,6 +83,15 @@ function CodeBlock({
 	const isLong = lines.length > FOLD_THRESHOLD_LINES;
 	const [wrapped, setWrapped] = useState(false);
 	const [folded, setFolded] = useState(isLong);
+
+	const displayedLines = useMemo(
+		() => (isLong && folded ? lines.slice(0, FOLD_THRESHOLD_LINES) : lines),
+		[isLong, folded, lines],
+	);
+	const highlightedLines = useMemo(
+		() => (lang.toLowerCase() === "mermaid" ? [] : displayedLines.map((line) => renderHighlightedLine(line, lang))),
+		[displayedLines, lang],
+	);
 
 	if (lang.toLowerCase() === "mermaid") {
 		if (streaming) {
@@ -105,7 +114,6 @@ function CodeBlock({
 	}
 
 	const remainingLines = Math.max(0, lines.length - FOLD_THRESHOLD_LINES);
-	const displayedLines = isLong && folded ? lines.slice(0, FOLD_THRESHOLD_LINES) : lines;
 	const actionBtnBase =
 		"h-[21px] gap-1 rounded-[4px] border-0 px-1.5 font-sans text-[11px] font-medium text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]";
 
@@ -179,12 +187,12 @@ function CodeBlock({
 					)}
 				>
 					<code className={className}>
-						{displayedLines.map((line, i) => {
+						{highlightedLines.map((nodes, i) => {
 							const lineNumber = i + 1;
 							return (
 								<span key={`cl-${lineNumber}`}>
-									{renderHighlightedLine(line, lang)}
-									{i < displayedLines.length - 1 ? "\n" : ""}
+									{nodes}
+									{i < highlightedLines.length - 1 ? "\n" : ""}
 								</span>
 							);
 						})}
@@ -207,7 +215,7 @@ function CodeBlock({
 			</div>
 		</div>
 	);
-}
+});
 
 function createMarkdownComponents(streaming: boolean): Components {
 	return {
@@ -240,6 +248,63 @@ function createMarkdownComponents(streaming: boolean): Components {
 const MARKDOWN_COMPONENTS: Components = createMarkdownComponents(false);
 const STREAMING_MARKDOWN_COMPONENTS: Components = createMarkdownComponents(true);
 
+export function splitStreamingMarkdownBlocks(text: string): { stable: string[]; active: string } {
+	if (!text) return { stable: [], active: "" };
+	const lines = text.split("\n");
+	const stable: string[] = [];
+	let current: string[] = [];
+	let fenceChar: "`" | "~" | null = null;
+	let fenceLen = 0;
+
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i]!;
+		const trimmed = line.trimStart();
+		if (fenceChar === null) {
+			const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+			if (openMatch) {
+				fenceChar = openMatch[1]![0] as "`" | "~";
+				fenceLen = openMatch[1]!.length;
+			}
+		} else {
+			const closeRe = fenceChar === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+			const closeMatch = closeRe.exec(trimmed);
+			if (closeMatch && closeMatch[1]!.length >= fenceLen) {
+				fenceChar = null;
+				fenceLen = 0;
+			}
+		}
+
+		// Split on blank line when outside fenced code blocks and next line exists
+		if (fenceChar === null && line.trim() === "" && current.length > 0 && i < lines.length - 1) {
+			const block = current.join("\n").trimEnd();
+			if (block) stable.push(block);
+			current = [];
+		} else {
+			current.push(line);
+		}
+	}
+
+	return { stable, active: current.join("\n") };
+}
+
+const StaticMarkdownBlock = memo(function StaticMarkdownBlock({
+	text,
+	streaming = false,
+}: {
+	text: string;
+	streaming?: boolean;
+}) {
+	return (
+		<ReactMarkdown
+			remarkPlugins={REMARK_PLUGINS}
+			skipHtml
+			components={streaming ? STREAMING_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
+		>
+			{text}
+		</ReactMarkdown>
+	);
+});
+
 export const SafeMarkdown = memo(function SafeMarkdown({
 	text,
 	streaming = false,
@@ -247,6 +312,23 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 	text: string;
 	streaming?: boolean;
 }) {
+	const split = useMemo(() => (streaming ? splitStreamingMarkdownBlocks(text) : null), [streaming, text]);
+
+	if (streaming && split && split.stable.length > 0) {
+		return (
+			<div className="k-md">
+				{split.stable.map((block, idx) => (
+					<StaticMarkdownBlock key={`sb-${idx}-${block.length}`} text={block} streaming />
+				))}
+				{split.active && (
+					<ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={STREAMING_MARKDOWN_COMPONENTS}>
+						{split.active}
+					</ReactMarkdown>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div className="k-md">
 			<ReactMarkdown

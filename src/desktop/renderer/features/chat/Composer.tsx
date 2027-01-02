@@ -13,14 +13,11 @@ import { Button } from "@/components/ui/button.tsx";
 import { Kbd } from "@/components/ui/kbd.tsx";
 import { Separator } from "@/components/ui/separator.tsx";
 import { cn } from "@/lib/utils.ts";
-import type {
-	ApprovalMode,
-	ReferenceFileItem,
-	SessionContextUsageView,
-	WorkerSummaryView,
-} from "../../../shared/contracts.ts";
+import type { ApprovalMode, SessionContextUsageView, WorkerSummaryView } from "../../../shared/contracts.ts";
+import { useDraftSlot } from "../../app/draftStore.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { useRegisterBlockingModal } from "../../ui/useOverlayFocus.tsx";
 import { ContextMeter } from "./ContextMeter.tsx";
 import {
 	AI_GHOST_DEBOUNCE_MS,
@@ -28,6 +25,27 @@ import {
 	matchLocalGhostSuggestion,
 	shouldTriggerAiGhostText,
 } from "./ghostAutocomplete.ts";
+import {
+	type AtFileMatchResult,
+	GIT_QUICK_PROMPT,
+	matchAtFileCandidates,
+	matchSlashCommands,
+	SLASH_COMMANDS,
+	type SlashCommandId,
+	type SlashCommandItem,
+	stepPromptHistory,
+} from "./slashCommands.ts";
+
+export {
+	type AtFileMatchResult,
+	GIT_QUICK_PROMPT,
+	matchAtFileCandidates,
+	matchSlashCommands,
+	SLASH_COMMANDS,
+	type SlashCommandId,
+	type SlashCommandItem,
+	stepPromptHistory,
+};
 
 // Shared box-model and typographic metrics to guarantee pixel-exact alignment
 // between the pointer-events-none ghost-text mirror layer and the <textarea>.
@@ -56,11 +74,10 @@ interface ComposerProps {
 	recentFilePaths?: readonly string[];
 	recentUserPrompts?: readonly string[];
 	recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
-	draft: string;
+	slotKey: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
 	onSetQuote: (q: ComposerQuote | null) => void;
-	attachments: ReferenceFileItem[];
 	onAttachClick: () => void;
 	onRemoveAttachment: (fullPath: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
@@ -76,128 +93,6 @@ interface ComposerProps {
 }
 
 const EMPTY_LIST: readonly string[] = [];
-
-export type SlashCommandId = "new" | "compact" | "mode" | "stop" | "undo" | "settings" | "browser" | "clear";
-
-export interface SlashCommandItem {
-	id: SlashCommandId;
-	command: `/${SlashCommandId}`;
-	label: string;
-	description: string;
-}
-
-export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
-	{ id: "new", command: "/new", label: "新建对话", description: "创建一个新的对话线程" },
-	{ id: "compact", command: "/compact", label: "压缩上下文", description: "整理并压缩当前会话上下文" },
-	{
-		id: "mode",
-		command: "/mode",
-		label: "切换审批模式",
-		description: "在 Ask（逐次确认）与 Auto-Edit（自动改文）间切换",
-	},
-	{ id: "stop", command: "/stop", label: "停止运行", description: "停止当前回复或正在运行的后台任务" },
-	{ id: "undo", command: "/undo", label: "撤销上次修改", description: "恢复最近一次文件检查点修改" },
-	{ id: "settings", command: "/settings", label: "打开设置", description: "配置模型、目录与外观偏好" },
-	{ id: "browser", command: "/browser", label: "内置浏览器", description: "在侧边栏打开网页预览" },
-	{ id: "clear", command: "/clear", label: "清空输入", description: "清除当前输入框草稿" },
-];
-
-export function matchSlashCommands(draft: string): SlashCommandItem[] {
-	if (!draft.startsWith("/") || /\s/.test(draft)) return [];
-	const q = draft.slice(1).toLowerCase();
-	if (!q) return [...SLASH_COMMANDS];
-	return SLASH_COMMANDS.filter(
-		(item) => item.id.includes(q) || item.command.includes(q) || item.label.toLowerCase().includes(q),
-	);
-}
-
-function fuzzyMatchPath(candidate: string, query: string): boolean {
-	if (!query) return true;
-	const target = candidate.toLowerCase();
-	const q = query.toLowerCase();
-	if (target.includes(q)) return true;
-	let qi = 0;
-	for (let i = 0; i < target.length && qi < q.length; i += 1) {
-		if (target[i] === q[qi]) qi += 1;
-	}
-	return qi === q.length;
-}
-
-export interface AtFileMatchResult {
-	tokenStart: number;
-	query: string;
-	items: string[];
-	emptyReason?: "no_dirs" | "no_matches";
-}
-
-export function matchAtFileCandidates(
-	draft: string,
-	selectionEnd: number,
-	recentFilePaths: readonly string[],
-	workspacePaths: readonly string[],
-	limit = 8,
-): AtFileMatchResult | null {
-	const beforeCaret = draft.slice(0, selectionEnd);
-	const m = /(?:^|\s)@([^\s@]*)$/.exec(beforeCaret);
-	if (!m) return null;
-	const query = m[1] ?? "";
-	const tokenStart = beforeCaret.length - query.length - 1;
-	const seen = new Set<string>();
-	const pool: string[] = [];
-	for (const p of recentFilePaths) {
-		if (p && !seen.has(p)) {
-			seen.add(p);
-			pool.push(p);
-		}
-	}
-	for (const p of workspacePaths) {
-		if (p && !seen.has(p)) {
-			seen.add(p);
-			pool.push(p);
-		}
-	}
-	if (pool.length === 0) {
-		return { tokenStart, query, items: [], emptyReason: "no_dirs" };
-	}
-	const matched = pool.filter((p) => fuzzyMatchPath(p, query));
-	if (matched.length === 0) {
-		return { tokenStart, query, items: [], emptyReason: "no_matches" };
-	}
-	// If the user already completed an exact match and there are no other candidates, hide the popover.
-	if (matched.length === 1 && matched[0] === query) return null;
-	return { tokenStart, query, items: matched.slice(0, limit) };
-}
-
-export function stepPromptHistory(
-	state: { index: number; savedDraft: string },
-	direction: "up" | "down",
-	history: readonly string[],
-	currentDraft: string,
-): { nextDraft: string; nextIndex: number; nextSavedDraft: string } | null {
-	if (direction === "up") {
-		if (history.length === 0) return null;
-		if (state.index === -1) {
-			return { nextDraft: history[0]!, nextIndex: 0, nextSavedDraft: currentDraft };
-		}
-		if (state.index + 1 < history.length) {
-			return {
-				nextDraft: history[state.index + 1]!,
-				nextIndex: state.index + 1,
-				nextSavedDraft: state.savedDraft,
-			};
-		}
-		return null;
-	}
-	if (state.index === -1) return null;
-	if (state.index === 0) {
-		return { nextDraft: state.savedDraft, nextIndex: -1, nextSavedDraft: "" };
-	}
-	return {
-		nextDraft: history[state.index - 1]!,
-		nextIndex: state.index - 1,
-		nextSavedDraft: state.savedDraft,
-	};
-}
 
 export function Composer({
 	configured,
@@ -218,11 +113,10 @@ export function Composer({
 	recentFilePaths = EMPTY_LIST,
 	recentUserPrompts = EMPTY_LIST,
 	recentTurns,
-	draft,
+	slotKey,
 	onDraftChange,
 	quote,
 	onSetQuote,
-	attachments,
 	onAttachClick,
 	onRemoveAttachment,
 	onOpenSettings,
@@ -236,6 +130,9 @@ export function Composer({
 	onStopSecretary,
 	composerRef,
 }: ComposerProps) {
+	const slot = useDraftSlot(slotKey);
+	const draft = slot.text;
+	const attachments = slot.attachments;
 	const ghostLayerRef = useRef<HTMLDivElement | null>(null);
 	const menuListRef = useRef<HTMLDivElement | null>(null);
 	const isComposingRef = useRef(false);
@@ -259,6 +156,27 @@ export function Composer({
 		savedDraft: "",
 	});
 	const [aiSuggestion, setAiSuggestion] = useState<{ draft: string; suffix: string } | null>(null);
+	const [statusFeedback, setStatusFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+	const feedbackTimerRef = useRef<number | null>(null);
+
+	const showStatusFeedback = useCallback((ok: boolean, text: string) => {
+		if (feedbackTimerRef.current !== null) {
+			window.clearTimeout(feedbackTimerRef.current);
+		}
+		setStatusFeedback({ ok, text });
+		feedbackTimerRef.current = window.setTimeout(() => {
+			feedbackTimerRef.current = null;
+			setStatusFeedback(null);
+		}, 5000);
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			if (feedbackTimerRef.current !== null) {
+				window.clearTimeout(feedbackTimerRef.current);
+			}
+		};
+	}, []);
 
 	const cancelPendingAiGhost = useCallback(() => {
 		if (debounceTimerRef.current !== null) {
@@ -426,7 +344,7 @@ export function Composer({
 		if (!el) return;
 		el.style.height = "auto";
 		const ghostH = activeGhostSuffix ? (ghostLayerRef.current?.scrollHeight ?? 0) : 0;
-		el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostH), 160)}px`;
+		el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostH), 280)}px`;
 		syncGhostLayerGeometry();
 	}, [draft, activeGhostSuffix, composerRef, syncGhostLayerGeometry]);
 
@@ -483,6 +401,8 @@ export function Composer({
 	const activeMenuLength =
 		activeMenuKind === "slash" ? slashMatches.length : activeMenuKind === "at" ? (atFileMatch?.items.length ?? 0) : 0;
 
+	useRegisterBlockingModal(activeMenuKind !== null);
+
 	useEffect(() => {
 		onPopupOpenChange?.(activeMenuKind !== null);
 		return () => {
@@ -505,9 +425,14 @@ export function Composer({
 
 	const executeSlashCommand = useCallback(
 		(cmd: SlashCommandItem) => {
-			onDraftChange("", 0, 0);
 			setDismissedMenuDraft(null);
 			setHistoryState({ index: -1, savedDraft: "" });
+			if (cmd.id === "git") {
+				onDraftChange(GIT_QUICK_PROMPT, GIT_QUICK_PROMPT.length, GIT_QUICK_PROMPT.length);
+				window.requestAnimationFrame(() => composerRef.current?.focus());
+				return;
+			}
+			onDraftChange("", 0, 0);
 			if (cmd.id === "new") {
 				onNewConversation?.();
 			} else if (cmd.id === "compact") {
@@ -525,7 +450,15 @@ export function Composer({
 					}
 				}
 			} else if (cmd.id === "undo") {
-				void onRevertCheckpoint?.();
+				if (onRevertCheckpoint) {
+					void onRevertCheckpoint().then((res) => {
+						if (res.ok) {
+							showStatusFeedback(true, res.text || "已撤销最近一次文件检查点修改。");
+						} else {
+							showStatusFeedback(false, res.error || "撤销失败：没有可恢复的检查点或文件已发生外部变更。");
+						}
+					});
+				}
 			} else if (cmd.id === "settings") {
 				onOpenSettings();
 			} else if (cmd.id === "browser") {
@@ -545,6 +478,7 @@ export function Composer({
 			activeWorkers,
 			onStopWorker,
 			onRevertCheckpoint,
+			showStatusFeedback,
 			activeSessionId,
 			onOpenSettings,
 			onOpenBrowser,
@@ -592,7 +526,28 @@ export function Composer({
 					: "";
 
 	return (
-		<div className="k-composer-card relative flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[var(--shadow-composer-focus)]">
+		<div className="k-composer-card relative flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/40 focus-within:shadow-[var(--shadow-composer-focus)]">
+			{statusFeedback && (
+				<output
+					data-testid="composer-status-feedback"
+					className={cn(
+						"flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-[11.5px]",
+						statusFeedback.ok
+							? "border-success/30 bg-success-soft text-success"
+							: "border-destructive/30 bg-danger-soft text-destructive",
+					)}
+				>
+					<span className="min-w-0 flex-1 break-words">{statusFeedback.text}</span>
+					<button
+						type="button"
+						className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] opacity-80 hover:opacity-100"
+						aria-label="关闭状态提示"
+						onClick={() => setStatusFeedback(null)}
+					>
+						<AppIcon icon={Cancel01Icon} size={11.5} />
+					</button>
+				</output>
+			)}
 			{activeMenuKind === "slash" && (
 				<div
 					ref={menuListRef}
@@ -738,7 +693,7 @@ export function Composer({
 					{activeGhostSuffix ? (
 						<>
 							<span className="text-transparent">{draft}</span>
-							<span className="text-muted-foreground opacity-[0.72]" data-testid="composer-ghost-suffix">
+							<span className="text-muted-foreground opacity-85" data-testid="composer-ghost-suffix">
 								{activeGhostSuffix}
 							</span>
 						</>
@@ -748,7 +703,7 @@ export function Composer({
 				<textarea
 					ref={composerRef}
 					className={cn(
-						"relative z-[1] block min-h-[24px] max-h-[160px] w-full resize-none border-0 bg-transparent text-[var(--text-strong)] outline-none placeholder:text-muted-foreground",
+						"relative z-[1] block min-h-[24px] max-h-[280px] w-full resize-none border-0 bg-transparent text-[var(--text-strong)] outline-none placeholder:text-muted-foreground",
 						COMPOSER_TEXT_METRICS,
 					)}
 					rows={1}
@@ -847,6 +802,22 @@ export function Composer({
 								}
 								return;
 							}
+						}
+						// Priority 1.5: Shift+Tab cycles approval mode when no popup is open.
+						if (
+							e.key === "Tab" &&
+							e.shiftKey &&
+							!e.ctrlKey &&
+							!e.altKey &&
+							!e.metaKey &&
+							!composing &&
+							!activeMenuKind &&
+							onSetApprovalMode
+						) {
+							e.preventDefault();
+							e.stopPropagation();
+							void onSetApprovalMode(approvalMode === "ask" ? "auto-edit" : "ask");
+							return;
 						}
 						// Priority 2: Inline ghost-text acceptance on Tab when no explicit menu has a selection.
 						if (
@@ -1037,7 +1008,7 @@ export function Composer({
 				<div className="inline-flex shrink-0 items-center gap-1.5">
 					{activeGhostSuffix && (
 						<Kbd
-							className="h-5 min-w-0 rounded-[5px] border border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground"
+							className="h-5 min-w-0 rounded-[5px] border border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground max-[760px]:hidden"
 							data-testid="composer-ghost-hint"
 							aria-hidden="true"
 						>

@@ -2,11 +2,12 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
 	ApprovalMode,
 	ComposerGhostCompleteRequest,
-	DesktopConfig,
 	DesktopPushEvent,
 	EmbeddedBrowserBounds,
 	MiniBuddyDesktopApi,
+	ModelConnectionTestInput,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ThemeMode,
 } from "../shared/contracts.ts";
@@ -15,8 +16,9 @@ const api: MiniBuddyDesktopApi = {
 	getSnapshot: () => ipcRenderer.invoke("mb:getSnapshot"),
 	loadOlderChat: () => ipcRenderer.invoke("mb:loadOlderChat"),
 	getHostRestartImpact: () => ipcRenderer.invoke("mb:getHostRestartImpact"),
-	saveConfig: (input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+	saveConfig: (input: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken) =>
 		ipcRenderer.invoke("mb:saveConfig", input, restartConfirm),
+	testModelConnection: (input: ModelConnectionTestInput) => ipcRenderer.invoke("mb:testModelConnection", input),
 	pickDirectory: (kind: "read" | "write") => ipcRenderer.invoke("mb:pickDirectory", kind),
 	sendMessage: (text: string, targetSessionId?: string) => ipcRenderer.invoke("mb:sendMessage", text, targetSessionId),
 	stopRun: (sessionId: string, runId: string) => ipcRenderer.invoke("mb:stopRun", sessionId, runId),

@@ -11,7 +11,8 @@ import { TopBar } from "../features/shell/TopBar.tsx";
 import { WorkbenchShell } from "../features/shell/WorkbenchShell.tsx";
 import { SidePanelArea } from "../features/side-panel/SidePanelArea.tsx";
 import { useHasBlockingModal } from "../ui/useOverlayFocus.tsx";
-import { type ComposerQuote, EMPTY_DRAFT_SLOT, makeDraftSlotKey, useDraftSlots } from "./useDraftSlots.ts";
+import { getDraftSlot } from "./draftStore.ts";
+import { type ComposerQuote, makeDraftSlotKey, useDraftSlots } from "./useDraftSlots.ts";
 import { useWorkbenchState } from "./useWorkbenchState.ts";
 
 export function App() {
@@ -22,6 +23,27 @@ export function App() {
 	const [sending, setSending] = useState(false);
 	const [recoveryBusy, setRecoveryBusy] = useState(false);
 	const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false);
+	const [statusToast, setStatusToast] = useState<string | undefined>();
+	const statusToastTimerRef = useRef<number | null>(null);
+
+	const showStatusToast = useCallback((msg: string) => {
+		if (statusToastTimerRef.current !== null) {
+			window.clearTimeout(statusToastTimerRef.current);
+		}
+		setStatusToast(msg);
+		statusToastTimerRef.current = window.setTimeout(() => {
+			statusToastTimerRef.current = null;
+			setStatusToast(undefined);
+		}, 4000);
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			if (statusToastTimerRef.current !== null) {
+				window.clearTimeout(statusToastTimerRef.current);
+			}
+		};
+	}, []);
 
 	const activeSideTab = wb.sideTabs.find((t) => t.id === wb.activeSideTabId) ?? wb.sideTabs[0] ?? null;
 	const isBrowserTabActive = activeSideTab?.kind === "browser";
@@ -69,28 +91,101 @@ export function App() {
 		}
 	}, [wb]);
 
+	const handleQuickOpenProjectDir = useCallback(async () => {
+		const picked = await window.miniBuddy.pickDirectory("write");
+		if (!picked.ok || picked.paths.length === 0) return;
+		const existing = wb.snapshot?.config.writeDirs ?? [];
+		const merged = Array.from(new Set([...existing, ...picked.paths]));
+		const res = await wb.handleSaveConfig({ writeDirs: merged });
+		if (res.ok) {
+			showStatusToast(`已授权项目目录：${picked.paths.join("、")}`);
+		} else if (res.error) {
+			wb.setBannerError(res.error);
+		}
+	}, [wb, showStatusToast]);
+
 	const shortcutHandlersRef = useRef({
 		wb,
+		hasBlockingModal,
 		handleNewConversation,
 		handleToggleSidePanel,
+		showStatusToast,
 	});
-	shortcutHandlersRef.current = { wb, handleNewConversation, handleToggleSidePanel };
+	shortcutHandlersRef.current = {
+		wb,
+		hasBlockingModal,
+		handleNewConversation,
+		handleToggleSidePanel,
+		showStatusToast,
+	};
 
 	// Global keyboard shortcuts (registered once; delegates via ref to avoid churn)
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
-			const mod = e.ctrlKey || e.metaKey;
-			if (!mod) return;
 			const {
 				wb: currentWb,
+				hasBlockingModal: modalOpen,
 				handleNewConversation: createNew,
 				handleToggleSidePanel: toggleSidePanel,
+				showStatusToast: toast,
 			} = shortcutHandlersRef.current;
+
+			// Global Esc interrupt: stop active running secretary or worker when no modal/palette/popover is open
+			if (
+				e.key === "Escape" &&
+				!e.defaultPrevented &&
+				!e.ctrlKey &&
+				!e.metaKey &&
+				!e.altKey &&
+				!e.shiftKey &&
+				!modalOpen &&
+				!currentWb.settingsOpen &&
+				!currentWb.paletteState.open &&
+				currentWb.sideTabs.length === 0
+			) {
+				const snap = currentWb.snapshot;
+				if (!snap) return;
+				if (snap.secretary.status === "running" && snap.secretary.activeRunId) {
+					e.preventDefault();
+					void window.miniBuddy.stopRun(snap.activeSessionId, snap.secretary.activeRunId).then((res) => {
+						if (res.ok) toast("已停止当前秘书回复");
+					});
+					return;
+				}
+				const runningWorker = snap.workers.find((w) => w.status === "running" && w.latestRunId);
+				if (runningWorker?.latestRunId) {
+					e.preventDefault();
+					void window.miniBuddy.stopRun(runningWorker.sessionId, runningWorker.latestRunId).then((res) => {
+						if (res.ok) toast(`已停止后台任务：${runningWorker.title}`);
+					});
+					return;
+				}
+				return;
+			}
+
+			const mod = e.ctrlKey || e.metaKey;
+			if (!mod) return;
 			const key = e.key.toLowerCase();
-			if (key === "k") {
+
+			if (key === "k" && !e.shiftKey) {
+				if (modalOpen && !currentWb.paletteState.open && !currentWb.settingsOpen) return;
 				e.preventDefault();
-				currentWb.setPaletteState((prev) => ({ open: !prev.open, mode: "messages" }));
-			} else if (key === "l") {
+				if (currentWb.settingsOpen) currentWb.setSettingsOpen(false);
+				currentWb.setPaletteState((prev) => ({ open: !prev.open, mode: "sessions" }));
+				return;
+			}
+
+			if (key === "f" && e.shiftKey) {
+				if (modalOpen && !currentWb.paletteState.open && !currentWb.settingsOpen) return;
+				e.preventDefault();
+				if (currentWb.settingsOpen) currentWb.setSettingsOpen(false);
+				currentWb.setPaletteState({ open: true, mode: "messages" });
+				return;
+			}
+
+			if (modalOpen || currentWb.settingsOpen) return;
+
+			if (key === "l") {
 				e.preventDefault();
 				currentWb.setRoute("chat");
 				window.requestAnimationFrame(() => currentWb.composerRef.current?.focus());
@@ -132,7 +227,7 @@ export function App() {
 		const targetSessionId = wb.snapshot.activeSessionId;
 		const sendQuote = explicitText === undefined ? (drafts.quotesBySession[targetSessionId] ?? null) : null;
 		const sendSlotKey = makeDraftSlotKey(targetSessionId, sendQuote);
-		const sendSlot = drafts.draftSlots[sendSlotKey] ?? EMPTY_DRAFT_SLOT;
+		const sendSlot = getDraftSlot(sendSlotKey);
 		const rawDraft = sendSlot.text;
 		const baseText = (explicitText ?? rawDraft).trim();
 		const activeAttachments = explicitText === undefined ? sendSlot.attachments : [];
@@ -357,11 +452,10 @@ export function App() {
 				{wb.route === "chat" && (
 					<ChatView
 						snapshot={snapshot}
-						draft={drafts.activeSlot.text}
+						slotKey={drafts.activeSlotKey}
 						onDraftChange={drafts.setDraft}
 						quote={drafts.activeQuote}
 						onSetQuote={drafts.setQuote}
-						attachments={drafts.activeSlot.attachments}
 						onAddAttachments={drafts.handleAddAttachments}
 						onRemoveAttachment={drafts.handleRemoveAttachment}
 						approvalNotes={drafts.approvalNotesByKey}
@@ -371,6 +465,9 @@ export function App() {
 						recoveryBusy={recoveryBusy}
 						bannerError={wb.bannerError}
 						onDismissError={() => wb.setBannerError(undefined)}
+						statusToast={statusToast}
+						onDismissStatusToast={() => setStatusToast(undefined)}
+						onQuickOpenProjectDir={() => void handleQuickOpenProjectDir()}
 						onSend={handleSend}
 						onStopSecretary={async (sid, rid) => {
 							const res = await window.miniBuddy.stopRun(sid, rid);
@@ -506,6 +603,7 @@ export function App() {
 					activeSessionId={snapshot.activeSessionId}
 					configured={snapshot.configured}
 					theme={snapshot.config.theme}
+					approvalMode={snapshot.config.approvalMode ?? "ask"}
 					fallbackFocusRef={wb.composerRef}
 					onClose={() => wb.setPaletteState((prev) => ({ ...prev, open: false }))}
 					onSelectConversation={(sid) => void wb.handleSelectConversation(sid)}
@@ -515,6 +613,25 @@ export function App() {
 					onOpenSettings={() => wb.openSettings("appearance")}
 					onToggleSidebarMode={() => wb.setSidebarMode((m) => (m === "classic" ? "activity" : "classic"))}
 					onSetTheme={(t) => void wb.handleSetTheme(t)}
+					onToggleApprovalMode={() =>
+						void wb.handleSetApprovalMode((snapshot.config.approvalMode ?? "ask") === "ask" ? "auto-edit" : "ask")
+					}
+					onUndoLastEdit={() =>
+						void wb.handleRevertCheckpoint().then((res) => {
+							if (res.ok) {
+								const count = (res.restoredPaths?.length ?? 0) + (res.deletedPaths?.length ?? 0);
+								showStatusToast(count > 0 ? `已撤销上次修改（处理 ${count} 个文件）` : "已撤销上次文件修改");
+							} else if (res.error) {
+								wb.setBannerError(res.error);
+							}
+						})
+					}
+					onCompactSession={() =>
+						void window.miniBuddy.compactSession(snapshot.activeSessionId).then((res) => {
+							if (res.ok) showStatusToast("已完成当前会话上下文压缩");
+							else if (res.error) wb.setBannerError(res.error);
+						})
+					}
 				/>
 			)}
 		</>

@@ -77,12 +77,18 @@
 	--color-accent-foreground: var(--accent-foreground);
 	--color-destructive: var(--destructive);
 	--color-destructive-foreground: var(--destructive-foreground);
+	--color-destructive-solid: var(--danger-solid-bg);
+	--color-destructive-solid-hover: var(--danger-solid-hover);
+	--color-destructive-solid-foreground: var(--danger-solid-fg);
 	--color-border: var(--border);
 	--color-input: var(--input);
 	--color-ring: var(--ring);
 	--color-control: var(--control-on);
 	--color-control-hover: var(--control-on-hover);
 	--color-control-soft: var(--control-on-soft);
+	--color-control-solid: var(--control-solid-bg);
+	--color-control-solid-hover: var(--control-solid-hover);
+	--color-control-solid-foreground: var(--control-solid-fg);
 	--color-send: var(--send);
 	--color-send-hover: var(--send-hover);
 	--color-success: var(--success);

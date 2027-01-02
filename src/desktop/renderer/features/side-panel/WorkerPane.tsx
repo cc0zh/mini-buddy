@@ -16,11 +16,53 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
-import type { ArtifactRef, WorkerDetailView } from "../../../shared/contracts.ts";
+import type { ArtifactRef, DiffLine, WorkerDetailView } from "../../../shared/contracts.ts";
 import { formatFileSize, resolveToolLabel, WORKER_STATUS_LABEL } from "../../lib/format.ts";
+import { DiffView } from "../../ui/DiffView.tsx";
 import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
 import { useCopyFeedback } from "../../ui/useCopyFeedback.ts";
+
+function parseUnifiedDiffSnippet(text: string): DiffLine[] | null {
+	if (!text || (!text.includes("\n@@ ") && !text.startsWith("@@ ") && !text.startsWith("diff --git "))) {
+		return null;
+	}
+	const rawLines = text.split("\n");
+	const out: DiffLine[] = [];
+	let oldLine = 0;
+	let newLine = 0;
+	let hasHunk = false;
+	for (const line of rawLines) {
+		if (
+			line.startsWith("diff --git ") ||
+			line.startsWith("--- ") ||
+			line.startsWith("+++ ") ||
+			line.startsWith("index ")
+		) {
+			out.push({ type: "meta", text: line });
+		} else if (line.startsWith("@@ ")) {
+			hasHunk = true;
+			const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+			if (m) {
+				oldLine = Number(m[1]);
+				newLine = Number(m[2]);
+			}
+			out.push({ type: "hunk", text: line });
+		} else if (hasHunk && line.startsWith("+")) {
+			out.push({ type: "add", text: line.slice(1), newLine: newLine++ });
+		} else if (hasHunk && line.startsWith("-")) {
+			out.push({ type: "del", text: line.slice(1), oldLine: oldLine++ });
+		} else if (hasHunk) {
+			out.push({
+				type: "context",
+				text: line.startsWith(" ") ? line.slice(1) : line,
+				oldLine: oldLine++,
+				newLine: newLine++,
+			});
+		}
+	}
+	return hasHunk && out.length > 0 ? out : null;
+}
 
 function CopyStepOutputButton({ text }: { text: string }) {
 	const { copied, copy } = useCopyFeedback();
@@ -45,7 +87,10 @@ interface WorkerPaneProps {
 	onJumpToDecision: (sessionId: string, askId: string) => void;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
-	onRevertCheckpoint?: (checkpointId: string) => Promise<{ ok: boolean; error?: string; text?: string }>;
+	onRevertCheckpoint?: (
+		checkpointId: string,
+		force?: boolean,
+	) => Promise<{ ok: boolean; error?: string; text?: string }>;
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
 	defaultShowSteps?: boolean;
 }
@@ -71,7 +116,9 @@ export function WorkerPane({
 	);
 	const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 	const [revertingId, setRevertingId] = useState<string | null>(null);
-	const [revertNoteById, setRevertNoteById] = useState<Record<string, { ok: boolean; text: string }>>({});
+	const [revertNoteById, setRevertNoteById] = useState<
+		Record<string, { ok: boolean; text: string; conflict?: boolean }>
+	>({});
 	const [sending, setSending] = useState(false);
 
 	if (!detail) {
@@ -88,6 +135,26 @@ export function WorkerPane({
 	const isWaiting = detail.status === "awaiting_approval" || detail.status === "awaiting_input";
 	const canSteer = Boolean(activeRun && activeRun.status === "running");
 	const canRetry = detail.status === "failed" || detail.status === "interrupted";
+	const latestCheckpointId = [...detail.tools].reverse().find((t) => Boolean(t.checkpointId))?.checkpointId;
+
+	const runRevertCheckpoint = async (checkpointId: string, force = false) => {
+		if (!onRevertCheckpoint || revertingId === checkpointId) return;
+		setRevertingId(checkpointId);
+		try {
+			const res = await onRevertCheckpoint(checkpointId, force);
+			const isConflict = !res.ok && Boolean(res.error?.includes("CHECKPOINT_CONFLICT"));
+			setRevertNoteById((prev) => ({
+				...prev,
+				[checkpointId]: {
+					ok: res.ok,
+					text: res.ok ? res.text || "已撤销此修改" : (res.error ?? "撤销失败"),
+					conflict: isConflict,
+				},
+			}));
+		} finally {
+			setRevertingId(null);
+		}
+	};
 
 	const toggleToolExpanded = (key: string) => {
 		setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -139,6 +206,20 @@ export function WorkerPane({
 					<span className="shrink-0">{detail.tools.length} 步调用</span>
 				</div>
 				<div className="inline-flex shrink-0 items-center gap-1">
+					{latestCheckpointId && onRevertCheckpoint && (
+						<Button
+							variant="outline"
+							size="xs"
+							className="h-6 gap-1 px-2 text-[11px]"
+							disabled={revertingId === latestCheckpointId}
+							data-testid="btn-worker-undo-last"
+							title="撤销此任务最近一次文件检查点修改"
+							onClick={() => void runRevertCheckpoint(latestCheckpointId)}
+						>
+							<AppIcon icon={ArrowTurnBackwardIcon} size={11.5} />
+							<span>{revertingId === latestCheckpointId ? "撤销中…" : "撤销上次修改"}</span>
+						</Button>
+					)}
 					{canRetry && (
 						<Button
 							variant="outline"
@@ -167,6 +248,29 @@ export function WorkerPane({
 			</div>
 
 			<div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3">
+				{latestCheckpointId && revertNoteById[latestCheckpointId] && (
+					<output
+						className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 text-[11.5px] ${
+							revertNoteById[latestCheckpointId]!.ok
+								? "border-success/30 bg-success-soft text-success"
+								: "border-destructive/30 bg-danger-soft text-destructive"
+						}`}
+						data-testid="worker-revert-feedback"
+					>
+						<span className="min-w-0 flex-1 break-words">{revertNoteById[latestCheckpointId]!.text}</span>
+						{revertNoteById[latestCheckpointId]!.conflict && (
+							<Button
+								variant="destructive"
+								size="xs"
+								disabled={revertingId === latestCheckpointId}
+								data-testid="btn-worker-force-revert"
+								onClick={() => void runRevertCheckpoint(latestCheckpointId, true)}
+							>
+								强制覆盖恢复
+							</Button>
+						)}
+					</output>
+				)}
 				{detail.pendingDecisions.length > 0 && (
 					<div className="flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]">
 						<AppIcon icon={Alert02Icon} size={14} className="shrink-0" />
@@ -351,22 +455,7 @@ export function WorkerPane({
 																disabled={revertingId === t.checkpointId}
 																data-testid={`btn-revert-checkpoint-${t.checkpointId}`}
 																className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-card px-1.5 py-0.5 font-sans text-[10.5px] text-foreground transition-colors hover:border-border-strong hover:bg-accent disabled:opacity-50"
-																onClick={async () => {
-																	if (!t.checkpointId) return;
-																	setRevertingId(t.checkpointId);
-																	try {
-																		const res = await onRevertCheckpoint(t.checkpointId);
-																		setRevertNoteById((prev) => ({
-																			...prev,
-																			[t.checkpointId!]: {
-																				ok: res.ok,
-																				text: res.ok ? "已撤销此修改" : (res.error ?? "撤销失败"),
-																			},
-																		}));
-																	} finally {
-																		setRevertingId(null);
-																	}
-																}}
+																onClick={() => void runRevertCheckpoint(t.checkpointId!)}
 															>
 																<AppIcon icon={ArrowTurnBackwardIcon} size={11} />
 																<span>
@@ -377,11 +466,23 @@ export function WorkerPane({
 													</div>
 													{t.checkpointId && revertNoteById[t.checkpointId] && (
 														<div
-															className={`font-sans text-[11px] ${
+															className={`flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] ${
 																revertNoteById[t.checkpointId]!.ok ? "text-success" : "text-destructive"
 															}`}
 														>
-															{revertNoteById[t.checkpointId]!.text}
+															<span className="min-w-0 flex-1 break-words">
+																{revertNoteById[t.checkpointId]!.text}
+															</span>
+															{revertNoteById[t.checkpointId]!.conflict && (
+																<Button
+																	variant="destructive"
+																	size="xs"
+																	disabled={revertingId === t.checkpointId}
+																	onClick={() => void runRevertCheckpoint(t.checkpointId!, true)}
+																>
+																	强制覆盖恢复
+																</Button>
+															)}
 														</div>
 													)}
 													{t.inputSummary && (
@@ -420,13 +521,28 @@ export function WorkerPane({
 																	)}
 																</div>
 															</div>
-															<pre
-																className={`k-scroll-visible m-0 overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words ${
-																	expandedOutputs[toolKey] ? "max-h-[480px]" : "max-h-[140px]"
-																} ${t.isError ? "text-destructive" : "text-foreground"}`}
-															>
-																{t.outputSnippet ?? t.errorSummary}
-															</pre>
+															{(() => {
+																const rawOut = t.outputSnippet ?? t.errorSummary ?? "";
+																const parsedDiff = !t.isError ? parseUnifiedDiffSnippet(rawOut) : null;
+																if (parsedDiff) {
+																	return (
+																		<DiffView
+																			lines={parsedDiff}
+																			filePath={t.targetPath}
+																			maxHeight={expandedOutputs[toolKey] ? "480px" : "180px"}
+																		/>
+																	);
+																}
+																return (
+																	<pre
+																		className={`k-scroll-visible m-0 overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words ${
+																			expandedOutputs[toolKey] ? "max-h-[480px]" : "max-h-[140px]"
+																		} ${t.isError ? "text-destructive" : "text-foreground"}`}
+																	>
+																		{rawOut}
+																	</pre>
+																);
+															})()}
 														</div>
 													)}
 													{!hasDetails && (

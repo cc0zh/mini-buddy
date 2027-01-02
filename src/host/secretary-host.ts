@@ -146,6 +146,8 @@ export interface HostModelOptions {
 	api: SupportedCustomApi;
 	apiKeyEnv: string;
 	noApiKey: boolean;
+	/** Optional decrypted in-memory API key (e.g. from Electron safeStorage); injected into private env map only. */
+	resolvedApiKey?: string;
 	/** Explicit opt-in for custom OpenAI-compatible models that support image input blocks. */
 	supportsVision?: boolean;
 	env?: Record<string, string | undefined>;
@@ -188,6 +190,9 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 		if (opts.noApiKey) {
 			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
 			env[keyEnv] = "local-keyless-placeholder";
+		} else if (opts.resolvedApiKey?.trim()) {
+			keyEnv = "__MINI_BUDDY_STORED_KEY__";
+			env[keyEnv] = opts.resolvedApiKey.trim();
 		}
 		const customProviderId = opts.providerId?.trim() || "custom";
 		providers.push(

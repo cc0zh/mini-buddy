@@ -7,8 +7,48 @@ import { inferLangFromPath, renderHighlightedLine } from "./syntaxHighlight.tsx"
 import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 const COLLAPSE_AFTER_LINES = 14;
+const DIFF_MODE_STORAGE_KEY = "mini-buddy:diff-view-mode";
+const DIFF_WRAP_STORAGE_KEY = "mini-buddy:diff-wrap";
 
 export type DiffViewMode = "unified" | "split";
+
+function readStoredDiffMode(fallback: DiffViewMode): DiffViewMode {
+	try {
+		const raw = window.localStorage.getItem(DIFF_MODE_STORAGE_KEY);
+		if (raw === "unified" || raw === "split") return raw;
+	} catch {
+		// ignore
+	}
+	return fallback;
+}
+
+function readStoredDiffWrap(): boolean | null {
+	try {
+		const raw = window.localStorage.getItem(DIFF_WRAP_STORAGE_KEY);
+		if (raw === "true") return true;
+		if (raw === "false") return false;
+	} catch {
+		// ignore
+	}
+	return null;
+}
+
+function persistDiffMode(mode: DiffViewMode): void {
+	try {
+		window.localStorage.setItem(DIFF_MODE_STORAGE_KEY, mode);
+	} catch {
+		// ignore
+	}
+}
+
+function persistDiffWrap(wrap: boolean | null): void {
+	try {
+		if (wrap === null) window.localStorage.removeItem(DIFF_WRAP_STORAGE_KEY);
+		else window.localStorage.setItem(DIFF_WRAP_STORAGE_KEY, wrap ? "true" : "false");
+	} catch {
+		// ignore
+	}
+}
 
 export interface SplitDiffRow {
 	rowKey: string;
@@ -114,8 +154,8 @@ export function DiffView({
 	);
 	const lang = useMemo(() => inferLangFromDiff(lines, filePath), [lines, filePath]);
 	const [expanded, setExpanded] = useState(defaultExpanded || fillHeight);
-	const [viewMode, setViewMode] = useState<DiffViewMode>(defaultViewMode);
-	const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+	const [viewMode, setViewMode] = useState<DiffViewMode>(() => readStoredDiffMode(defaultViewMode));
+	const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(() => readStoredDiffWrap());
 	const wordWrap = wordWrapOverride ?? viewMode === "split";
 	const { copied, copy } = useCopyFeedback();
 	const canCollapse = !fillHeight && visible.length > COLLAPSE_AFTER_LINES;
@@ -183,7 +223,9 @@ export function DiffView({
 								data-testid="diff-mode-unified"
 								onClick={() => {
 									setViewMode("unified");
+									persistDiffMode("unified");
 									setWordWrapOverride(null);
+									persistDiffWrap(null);
 								}}
 							>
 								统一
@@ -200,7 +242,9 @@ export function DiffView({
 								data-testid="diff-mode-split"
 								onClick={() => {
 									setViewMode("split");
+									persistDiffMode("split");
 									setWordWrapOverride(null);
+									persistDiffWrap(null);
 								}}
 							>
 								分栏
@@ -215,7 +259,11 @@ export function DiffView({
 							data-testid="diff-btn-wrap"
 							aria-pressed={wordWrap}
 							title={wordWrap ? "关闭自动换行" : "开启自动换行"}
-							onClick={() => setWordWrapOverride(!wordWrap)}
+							onClick={() => {
+								const next = !wordWrap;
+								setWordWrapOverride(next);
+								persistDiffWrap(next);
+							}}
 						>
 							<AppIcon icon={TextWrapIcon} size={12} />
 							<span>换行</span>
@@ -277,13 +325,13 @@ export function DiffView({
 									)}
 								>
 									<span
-										className="w-[30px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none"
+										className="min-w-[3.5ch] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none"
 										data-gutter="old"
 									>
 										{line.oldLine ?? ""}
 									</span>
 									<span
-										className="w-[30px] shrink-0 pr-2 text-right tabular-nums text-muted-foreground select-none"
+										className="min-w-[3.5ch] shrink-0 pr-2 text-right tabular-nums text-muted-foreground select-none"
 										data-gutter="new"
 									>
 										{line.newLine ?? ""}
@@ -322,7 +370,7 @@ export function DiffView({
 											!left && "bg-secondary/40",
 										)}
 									>
-										<span className="w-[28px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
+										<span className="min-w-[3.5ch] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
 											{left?.oldLine ?? ""}
 										</span>
 										<span className="w-3 shrink-0 select-none">{left?.type === "del" ? "-" : " "}</span>
@@ -338,7 +386,7 @@ export function DiffView({
 											!right && "bg-secondary/40",
 										)}
 									>
-										<span className="w-[28px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
+										<span className="min-w-[3.5ch] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
 											{right?.newLine ?? ""}
 										</span>
 										<span className="w-3 shrink-0 select-none">{right?.type === "add" ? "+" : " "}</span>

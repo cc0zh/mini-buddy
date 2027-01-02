@@ -11,7 +11,7 @@ import {
 	LinkSquare02Icon,
 	Tick01Icon,
 } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -53,6 +53,25 @@ export function DecisionCard({
 	const [busy, setBusy] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>();
+	const [previewOverflows, setPreviewOverflows] = useState(false);
+	const previewScrollRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const el = previewScrollRef.current;
+		if (!el || (!card.previewText && !showRaw)) {
+			setPreviewOverflows(false);
+			return;
+		}
+		const measure = () => {
+			setPreviewOverflows(el.scrollHeight > el.clientHeight + 2);
+		};
+		measure();
+		if (typeof ResizeObserver !== "undefined") {
+			const ro = new ResizeObserver(measure);
+			ro.observe(el);
+			return () => ro.disconnect();
+		}
+	}, [card.previewText, showRaw]);
 
 	if (card.decisionKind === "question") {
 		const submitAnswer = async (value: string) => {
@@ -146,7 +165,7 @@ export function DecisionCard({
 		Boolean(card.previewText) &&
 		(!card.diffLines || card.diffLines.length === 0) &&
 		/\.(md|markdown)$/i.test(targetName);
-	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 仅本次" : "仅本次写入";
+	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 可按前缀放行" : "仅本次写入";
 
 	const handleDecision = async (approved: boolean, allowForSession = false) => {
 		if (busy) return;
@@ -174,7 +193,7 @@ export function DecisionCard({
 			return;
 		}
 		e.preventDefault();
-		if (noteValue.trim().length > 0) {
+		if (e.shiftKey) {
 			void handleDecision(false);
 		} else if (!card.blocked) {
 			void handleDecision(true);
@@ -294,10 +313,13 @@ export function DecisionCard({
 				)}
 
 				{card.diffLines && card.diffLines.length > 0 ? (
-					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
+					<DiffView lines={card.diffLines} filePath={card.targetPath} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
 					<div className="relative overflow-hidden rounded-[var(--radius-sm)] bg-secondary">
-						<div className="k-scroll-visible max-h-[200px] overflow-auto max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]">
+						<div
+							ref={previewScrollRef}
+							className="k-scroll-visible max-h-[200px] overflow-auto max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]"
+						>
 							{isMarkdownPreview && !showRaw ? (
 								<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
 									<SafeMarkdown text={card.previewText} />
@@ -308,7 +330,7 @@ export function DecisionCard({
 								</pre>
 							)}
 						</div>
-						{card.previewText.split("\n").length > 7 && (
+						{previewOverflows && (
 							<div
 								className="pointer-events-none absolute right-0 bottom-0 left-0 h-5 bg-gradient-to-t from-secondary to-transparent"
 								aria-hidden="true"
@@ -358,7 +380,7 @@ export function DecisionCard({
 							e.preventDefault();
 							if (e.metaKey || e.ctrlKey) {
 								e.stopPropagation();
-								if (noteValue.trim().length > 0) {
+								if (e.shiftKey) {
 									void handleDecision(false);
 								} else if (!card.blocked) {
 									void handleDecision(true);
@@ -368,7 +390,15 @@ export function DecisionCard({
 					}}
 				/>
 				<div className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-					<Button variant="outline" size="sm" disabled={busy} onClick={() => void handleDecision(false)}>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						title="拒绝（Ctrl/Cmd+Shift+Enter）"
+						data-shortcut="⇧↵"
+						className="after:ml-1 after:font-mono after:text-[10px] after:opacity-65 after:content-[attr(data-shortcut)] max-[640px]:after:hidden"
+						onClick={() => void handleDecision(false)}
+					>
 						拒绝
 					</Button>
 					<Button
@@ -384,7 +414,13 @@ export function DecisionCard({
 					<Button
 						size="sm"
 						disabled={busy || Boolean(card.blocked)}
-						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效（Ctrl/Cmd+Enter）"}
+						data-shortcut={busy ? undefined : "⌘↵"}
+						className={
+							busy
+								? undefined
+								: "after:ml-1 after:font-mono after:text-[10px] after:opacity-75 after:content-[attr(data-shortcut)] max-[640px]:after:hidden"
+						}
 						onClick={() => void handleDecision(true)}
 					>
 						{busy ? "正在提交…" : "允许本次"}

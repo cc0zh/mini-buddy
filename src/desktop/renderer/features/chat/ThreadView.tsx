@@ -1,8 +1,8 @@
 import {
 	Alert02Icon,
-	Calendar03Icon,
 	Copy01Icon,
 	File02Icon,
+	Folder01Icon,
 	FolderSearchIcon,
 	MailReply01Icon,
 	Notification01Icon,
@@ -38,32 +38,32 @@ import { TimelineRail } from "./TimelineRail.tsx";
 
 const STARTERS = [
 	{
-		key: "brief",
-		icon: File02Icon,
-		title: "整理一份会议简报",
-		desc: "提炼关键决定、待确认项与行动负责人",
-		prompt: "帮我整理最近会议纪要里的关键结论、风险和行动项，并生成一份简洁的 Markdown 简报草稿。",
-	},
-	{
-		key: "schedule",
-		icon: Calendar03Icon,
-		title: "安排一条定时提醒",
-		desc: "按天、工作日或指定时间安静提醒",
-		prompt: "帮我创建一个工作日 18:00 的提醒：核对今天已完成事项与明天优先级。",
-	},
-	{
-		key: "files",
+		key: "explore",
 		icon: FolderSearchIcon,
-		title: "核对目录里的资料",
-		desc: "对比说明差异，列出证据与待核实项",
-		prompt: "先看看我授权目录里有哪些文档，总结一下它们各自的内容。",
+		title: "梳理代码库结构",
+		desc: "快速摸清入口、核心模块与关键依赖边界",
+		prompt: "帮我扫描当前授权工作区的目录结构，梳理主要入口、核心模块职责以及构建与测试命令。",
+	},
+	{
+		key: "git-review",
+		icon: File02Icon,
+		title: "审查 Git 改动与风险",
+		desc: "检查未提交变更、回归风险与遗漏边界",
+		prompt: "检查当前工作区的 git status 和 git diff，总结本次改动并指出潜在缺陷或需要补充测试的地方。",
+	},
+	{
+		key: "fix-tests",
+		icon: Alert02Icon,
+		title: "定位并修复失败测试",
+		desc: "运行测试套件、定位根因并给出最小差异修复",
+		prompt: "运行当前项目的测试套件，找出失败用例的根因，并在改动前向我展示修复方案与差异。",
 	},
 	{
 		key: "prefs",
 		icon: SlidersHorizontalIcon,
-		title: "记住我的偏好习惯",
-		desc: "以后起草文档与汇报自动按你的风格来",
-		prompt: "记住我的汇报偏好：结论放最前面，条款简洁，避免空泛套话。",
+		title: "记住我的编码与汇报偏好",
+		desc: "沉淀个人规范、架构约定与输出风格",
+		prompt: "记住我的工程偏好：结论先行、改动保持最小化、给出可复现的验证命令，避免冗余套话。",
 	},
 ];
 
@@ -92,10 +92,25 @@ function CopyActionButton({ text }: { text: string }) {
 	);
 }
 
-const UserMessageRow = memo(function UserMessageRow({ item, turnIdx }: { item: UserChatItem; turnIdx: number }) {
+const UserMessageRow = memo(function UserMessageRow({
+	item,
+	turnIdx,
+	virtualize,
+}: {
+	item: UserChatItem;
+	turnIdx: number;
+	virtualize: boolean;
+}) {
 	const hasStatusBadge = item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
 	return (
-		<div className="k-row is-user group flex justify-end" data-message-id={item.id} data-turn-index={turnIdx}>
+		<div
+			className={cn(
+				"k-row is-user group flex justify-end",
+				virtualize && "[content-visibility:auto] [contain-intrinsic-size:auto_72px]",
+			)}
+			data-message-id={item.id}
+			data-turn-index={turnIdx}
+		>
 			<div className="flex max-w-[82%] flex-col items-end gap-1">
 				<div className="rounded-tl-[12px] rounded-tr-[12px] rounded-br-[4px] rounded-bl-[12px] border border-border bg-[var(--bg-user-msg)] px-3.5 py-2.5 text-[length:var(--prose-px)] leading-[1.6] break-words whitespace-pre-wrap text-[var(--text-strong)]">
 					<div className="k-user-text">{item.text}</div>
@@ -182,6 +197,7 @@ const DeliveryGroupBlock = memo(function DeliveryGroupBlock({
 const AssistantMessageRow = memo(function AssistantMessageRow({
 	item,
 	turnIdx,
+	virtualize,
 	expandedRecords,
 	onToggleRecord,
 	onOpenWorker,
@@ -193,6 +209,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
 }: {
 	item: AssistantChatItem;
 	turnIdx: number;
+	virtualize: boolean;
 	expandedRecords: Record<string, boolean>;
 	onToggleRecord: (key: string) => void;
 	onOpenWorker: (workerSessionId: string) => void;
@@ -205,7 +222,10 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
 	const snippet = cleanPlainSummary(item.text).slice(0, 140);
 	return (
 		<div
-			className="k-row is-assistant group flex min-w-0 flex-col gap-2"
+			className={cn(
+				"k-row is-assistant group flex min-w-0 flex-col gap-2",
+				virtualize && "[content-visibility:auto] [contain-intrinsic-size:auto_140px]",
+			)}
 			data-message-id={item.id}
 			data-turn-index={turnIdx}
 		>
@@ -394,6 +414,7 @@ interface ThreadViewProps {
 	onLoadOlder?: () => void;
 	onStarterPick: (prompt: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
+	onQuickOpenProjectDir?: () => void;
 	onSetQuote: (q: ComposerQuote | null) => void;
 	onFocusComposer: () => void;
 	onAnswer: (sessionId: string, askId: string, text: string) => Promise<void>;
@@ -431,7 +452,7 @@ const StreamingMessage = memo(function StreamingMessage({ sessionId }: { session
 	);
 });
 
-export function ThreadView({
+export const ThreadView = memo(function ThreadView({
 	snapshot,
 	expandedRecords,
 	onToggleRecord,
@@ -442,6 +463,7 @@ export function ThreadView({
 	onLoadOlder,
 	onStarterPick,
 	onOpenSettings,
+	onQuickOpenProjectDir,
 	onSetQuote,
 	onFocusComposer,
 	onAnswer,
@@ -459,12 +481,14 @@ export function ThreadView({
 	const blockingRun = snapshot.secretary.blockingRun;
 	const isStreaming = useIsSessionStreaming(snapshot.activeSessionId);
 	const isEmpty = snapshot.chat.length === 0 && !isStreaming && !blockingRun;
+	const authorizedDirCount = (snapshot.config?.readDirs?.length ?? 0) + (snapshot.config?.writeDirs?.length ?? 0);
 
+	const virtualizeRows = snapshot.chat.length > 30;
 	let turnCounter = 0;
 	const renderItem = (item: ChatItem) => {
 		if (item.kind === "user") {
 			const turnIdx = turnCounter++;
-			return <UserMessageRow key={item.id} item={item} turnIdx={turnIdx} />;
+			return <UserMessageRow key={item.id} item={item} turnIdx={turnIdx} virtualize={virtualizeRows} />;
 		}
 
 		if (item.kind === "assistant") {
@@ -474,6 +498,7 @@ export function ThreadView({
 					key={item.id}
 					item={item}
 					turnIdx={turnIdx}
+					virtualize={virtualizeRows}
 					expandedRecords={expandedRecords}
 					onToggleRecord={onToggleRecord}
 					onOpenWorker={onOpenWorker}
@@ -554,29 +579,55 @@ export function ThreadView({
 				</div>
 
 				{snapshot.configured ? (
-					<section className="grid grid-cols-2 gap-2.5 max-[640px]:grid-cols-1" aria-label="起步建议">
-						{STARTERS.map((s) => (
-							<button
-								key={s.key}
-								type="button"
-								className="k-starter-card flex items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-secondary px-3.5 py-3 text-left transition-colors hover:border-border-strong hover:bg-accent"
-								onClick={() => onStarterPick(s.prompt)}
-							>
-								<span
-									className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-card text-[var(--text-secondary)]"
-									aria-hidden="true"
+					<div className="flex flex-col gap-3.5">
+						{authorizedDirCount === 0 && onQuickOpenProjectDir && (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border bg-secondary px-3.5 py-2.5">
+								<div className="flex min-w-0 items-center gap-2.5">
+									<AppIcon icon={Folder01Icon} size={16} className="shrink-0 text-control" />
+									<div className="flex min-w-0 flex-col gap-0.5">
+										<span className="text-[calc(var(--ui-px)-0.5px)] font-medium text-[var(--text-strong)]">
+											尚未授权项目目录
+										</span>
+										<span className="text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
+											授权一个本地项目文件夹后，即可使用 @文件引用、代码检索、差异审批与检查点撤销。
+										</span>
+									</div>
+								</div>
+								<Button
+									size="sm"
+									variant="outline"
+									data-testid="btn-quick-open-project-dir"
+									onClick={onQuickOpenProjectDir}
 								>
-									<AppIcon icon={s.icon} size={15} strokeWidth={1.55} />
-								</span>
-								<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-									<span className="font-medium text-[var(--text-strong)]">{s.title}</span>
-									<span className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">{s.desc}</span>
-								</span>
-							</button>
-						))}
-					</section>
+									<AppIcon icon={Folder01Icon} size={13.5} />
+									<span>打开项目目录</span>
+								</Button>
+							</div>
+						)}
+						<section className="grid grid-cols-2 gap-2.5 max-[640px]:grid-cols-1" aria-label="起步建议">
+							{STARTERS.map((s) => (
+								<button
+									key={s.key}
+									type="button"
+									className="k-starter-card flex items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-secondary px-3.5 py-3 text-left transition-colors hover:border-border-strong hover:bg-accent"
+									onClick={() => onStarterPick(s.prompt)}
+								>
+									<span
+										className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-card text-[var(--text-secondary)]"
+										aria-hidden="true"
+									>
+										<AppIcon icon={s.icon} size={15} strokeWidth={1.55} />
+									</span>
+									<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+										<span className="font-medium text-[var(--text-strong)]">{s.title}</span>
+										<span className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">{s.desc}</span>
+									</span>
+								</button>
+							))}
+						</section>
+					</div>
 				) : (
-					<div className="flex items-center justify-between gap-3.5 rounded-[var(--radius-md)] border border-border-strong bg-secondary px-4 py-3.5">
+					<div className="flex flex-wrap items-center justify-between gap-3.5 rounded-[var(--radius-md)] border border-border-strong bg-secondary px-4 py-3.5">
 						<div className="flex items-center gap-2.5">
 							<AppIcon
 								icon={Settings01Icon}
@@ -587,11 +638,23 @@ export function ThreadView({
 							<div className="flex flex-col gap-[3px]">
 								<strong className="text-[var(--text-strong)]">完成模型与目录设置</strong>
 								<span className="text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
-									支持本地回环服务（免密钥）或通过环境变量连接远程 OpenAI 兼容网关。
+									支持内置供应商预设、系统钥匙串加密保存 API Key、环境变量或本机回环免密钥连接。
 								</span>
 							</div>
 						</div>
-						<Button onClick={() => onOpenSettings("model")}>前往设置</Button>
+						<div className="flex items-center gap-2">
+							{authorizedDirCount === 0 && onQuickOpenProjectDir && (
+								<Button
+									variant="outline"
+									data-testid="btn-quick-open-project-dir"
+									onClick={onQuickOpenProjectDir}
+								>
+									<AppIcon icon={Folder01Icon} size={14} />
+									<span>打开项目目录</span>
+								</Button>
+							)}
+							<Button onClick={() => onOpenSettings("model")}>前往设置</Button>
+						</div>
 					</div>
 				)}
 			</div>
@@ -657,4 +720,4 @@ export function ThreadView({
 			)}
 		</div>
 	);
-}
+});

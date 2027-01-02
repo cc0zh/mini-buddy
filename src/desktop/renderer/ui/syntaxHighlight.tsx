@@ -345,10 +345,15 @@ const TOKEN_STYLE: Record<SyntaxTokenKind, string | undefined> = {
 	fn: "text-[var(--syn-fn)]",
 };
 
-// Single-line regex tokenizer (fast, zero-dep, safe on arbitrary lines)
-const LINE_TOKEN_RE =
+// Single-line regex tokenizers (fast, zero-dep, safe on arbitrary lines)
+// C-style languages support `//` and `/* ... */` comments; non-C-style languages (Python, YAML, Bash, SQL, HTML)
+// must NOT treat `//` (e.g. Python floor division `a // b` or YAML/Bash URLs `https://...`) as comments.
+const C_STYLE_LINE_TOKEN_RE =
 	/(\/\/.*$|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+const NON_C_STYLE_LINE_TOKEN_RE =
+	/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
 
+const C_STYLE_COMMENT_FAMILIES = new Set(["js", "go", "rust", "css", "json"]);
 const HASH_COMMENT_FAMILIES = new Set(["python", "bash", "yaml"]);
 const DASH_COMMENT_FAMILIES = new Set(["sql"]);
 
@@ -390,9 +395,11 @@ export function tokenizeCodeLine(line: string, lang?: string): SyntaxToken[] {
 		}
 	}
 
-	LINE_TOKEN_RE.lastIndex = 0;
+	const isCStyle = C_STYLE_COMMENT_FAMILIES.has(family);
+	const tokenRe = isCStyle ? C_STYLE_LINE_TOKEN_RE : NON_C_STYLE_LINE_TOKEN_RE;
+	tokenRe.lastIndex = 0;
 	let cursor = 0;
-	let match: RegExpExecArray | null = LINE_TOKEN_RE.exec(codePart);
+	let match: RegExpExecArray | null = tokenRe.exec(codePart);
 	while (match !== null) {
 		const start = match.index;
 		const text = match[0];
@@ -402,7 +409,7 @@ export function tokenizeCodeLine(line: string, lang?: string): SyntaxToken[] {
 
 		let kind: SyntaxTokenKind = "plain";
 		const first = text[0];
-		if (text.startsWith("//") || text.startsWith("/*")) {
+		if (isCStyle && (text.startsWith("//") || text.startsWith("/*"))) {
 			kind = "comment";
 		} else if (first === '"' || first === "'" || first === "`") {
 			// In JSON, keys followed by ':' get type-tinted for readability
@@ -426,7 +433,7 @@ export function tokenizeCodeLine(line: string, lang?: string): SyntaxToken[] {
 
 		tokens.push({ kind, text });
 		cursor = start + text.length;
-		match = LINE_TOKEN_RE.exec(codePart);
+		match = tokenRe.exec(codePart);
 	}
 
 	if (cursor < codePart.length) {

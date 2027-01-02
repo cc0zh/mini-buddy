@@ -61,10 +61,20 @@ interface SidePanelAreaProps {
 	browserState: EmbeddedBrowserStateView;
 	browserHiddenByOverlay: boolean;
 	onCloseBrowser: () => void;
-	onRevertCheckpoint?: (checkpointId: string) => Promise<{ ok: boolean; error?: string; text?: string }>;
+	onRevertCheckpoint?: (
+		checkpointId: string,
+		force?: boolean,
+	) => Promise<{ ok: boolean; error?: string; text?: string }>;
 }
 
 const OVERLAY_BREAKPOINT = 1060;
+
+function computeMaxSidePanelWidth(): number {
+	if (typeof window === "undefined") return 760;
+	const estimatedSidebarWidth = 240;
+	const minChatWidth = 420;
+	return Math.max(300, Math.min(760, window.innerWidth - estimatedSidebarWidth - minChatWidth));
+}
 
 export function SidePanelArea({
 	tabs,
@@ -99,6 +109,7 @@ export function SidePanelArea({
 }: SidePanelAreaProps) {
 	const panelRef = useRef<HTMLElement>(null);
 	const activeTabElRef = useRef<HTMLDivElement>(null);
+	const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 	const resizeCleanupRef = useRef<(() => void) | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const [isOverlay, setIsOverlay] = useState(() =>
@@ -106,10 +117,17 @@ export function SidePanelArea({
 	);
 
 	useEffect(() => {
-		const onResize = () => setIsOverlay(window.innerWidth < OVERLAY_BREAKPOINT);
+		const onResize = () => {
+			const overlay = window.innerWidth < OVERLAY_BREAKPOINT;
+			setIsOverlay(overlay);
+			if (!overlay) {
+				const maxW = computeMaxSidePanelWidth();
+				if (width > maxW) onWidthChange(maxW);
+			}
+		};
 		window.addEventListener("resize", onResize);
 		return () => window.removeEventListener("resize", onResize);
-	}, []);
+	}, [width, onWidthChange]);
 
 	useEffect(() => {
 		return () => {
@@ -159,7 +177,8 @@ export function SidePanelArea({
 		setDragging(true);
 		const onMove = (ev: PointerEvent) => {
 			const delta = startX - ev.clientX;
-			const next = Math.max(300, Math.min(760, startW + delta));
+			const maxW = computeMaxSidePanelWidth();
+			const next = Math.max(300, Math.min(maxW, startW + delta));
 			onWidthChange(next);
 		};
 		const cleanup = () => {
@@ -243,6 +262,19 @@ export function SidePanelArea({
 						className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b-[length:var(--border-width)] border-border bg-secondary px-1.5 py-1"
 						role="tablist"
 						aria-label="右侧面板标签页"
+						onKeyDown={(e) => {
+							if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+							if (tabs.length < 2) return;
+							const curIdx = tabs.findIndex((t) => t.id === activeTab.id);
+							if (curIdx < 0) return;
+							e.preventDefault();
+							const nextIdx = (curIdx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+							const nextTab = tabs[nextIdx];
+							if (nextTab) {
+								onSelectTab(nextTab.id);
+								tabButtonRefs.current.get(nextTab.id)?.focus();
+							}
+						}}
 					>
 						{tabs.map((tab) => {
 							const active = tab.id === activeTab.id;
@@ -257,8 +289,13 @@ export function SidePanelArea({
 									)}
 								>
 									<button
+										ref={(el) => {
+											if (el) tabButtonRefs.current.set(tab.id, el);
+											else tabButtonRefs.current.delete(tab.id);
+										}}
 										type="button"
 										role="tab"
+										tabIndex={active ? 0 : -1}
 										aria-selected={active}
 										className="inline-flex min-w-0 items-center gap-[5px]"
 										onClick={() => onSelectTab(tab.id)}
@@ -283,8 +320,8 @@ export function SidePanelArea({
 							variant="ghost"
 							size="icon-sm"
 							className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
-							title="关闭右侧面板"
-							aria-label="关闭任务详情"
+							title={activeTab.kind === "worker" ? "关闭任务详情" : "关闭右侧面板"}
+							aria-label={activeTab.kind === "worker" ? "关闭任务详情" : "关闭右侧面板"}
 							onClick={onCloseAll}
 						>
 							<AppIcon icon={Cancel01Icon} size={14} />

@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopController } from "../src/desktop/main/controller.ts";
 import { listAuthorizedWorkspacePaths } from "../src/desktop/main/ghost-complete.ts";
+import { resetDraftStore, setDraftSlotText } from "../src/desktop/renderer/app/draftStore.ts";
 import {
 	getStreamForSession,
 	resetStreamingStore,
@@ -39,6 +40,7 @@ function makeTempDir(prefix: string): string {
 
 afterEach(() => {
 	resetStreamingStore();
+	resetDraftStore();
 	while (tempDirs.length > 0) {
 		const dir = tempDirs.pop();
 		if (dir) {
@@ -226,10 +228,11 @@ describe("Wave 2B: Composer, DecisionCard, and WorkerPane ADE upgrades", () => {
 	});
 
 	it("renders approval mode pill defaulting to Ask and empty state row for unmatched slash query", () => {
+		setDraftSlotText("sec-1|main", "");
 		const htmlPill = renderToStaticMarkup(
 			<Composer
 				activeSessionId="sec-1"
-				draft=""
+				slotKey="sec-1|main"
 				configured={true}
 				modelId="mock-model"
 				authorizedDirCount={0}
@@ -239,7 +242,6 @@ describe("Wave 2B: Composer, DecisionCard, and WorkerPane ADE upgrades", () => {
 				isSecRunning={false}
 				quote={null}
 				onSetQuote={vi.fn()}
-				attachments={[]}
 				composerRef={createRef<HTMLTextAreaElement>()}
 				approvalMode="ask"
 				onSetApprovalMode={vi.fn()}
@@ -254,10 +256,11 @@ describe("Wave 2B: Composer, DecisionCard, and WorkerPane ADE upgrades", () => {
 		expect(htmlPill).toContain('data-testid="btn-approval-mode"');
 		expect(htmlPill).toContain("Ask");
 
+		setDraftSlotText("sec-1|main", "/zzzznotfound");
 		const htmlEmpty = renderToStaticMarkup(
 			<Composer
 				activeSessionId="sec-1"
-				draft="/zzzznotfound"
+				slotKey="sec-1|main"
 				configured={true}
 				modelId="mock-model"
 				authorizedDirCount={0}
@@ -267,7 +270,6 @@ describe("Wave 2B: Composer, DecisionCard, and WorkerPane ADE upgrades", () => {
 				isSecRunning={false}
 				quote={null}
 				onSetQuote={vi.fn()}
-				attachments={[]}
 				composerRef={createRef<HTMLTextAreaElement>()}
 				onDraftChange={vi.fn()}
 				onAttachClick={vi.fn()}
