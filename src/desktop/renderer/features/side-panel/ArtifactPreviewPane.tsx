@@ -4,7 +4,10 @@ import type { ArtifactPreviewResult, ArtifactRef } from "../../../shared/contrac
 import { formatFileSize } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { MermaidPreview } from "../../ui/MermaidPreview.tsx";
+import { PdfPreview } from "../../ui/PdfPreview.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
+import { TablePreview } from "../../ui/TablePreview.tsx";
 
 interface ArtifactPreviewPaneProps {
 	artifact: ArtifactRef;
@@ -105,12 +108,25 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 					<div className="k-alert-strip is-danger">{result?.error ?? "无法预览此文件。"}</div>
 				) : result.contentKind === "diff" && result.diffLines ? (
 					<DiffView lines={result.diffLines} defaultExpanded />
+				) : result.contentKind === "pdf" ? (
+					<PdfPreview
+						pages={result.pdfPages ?? []}
+						totalPages={result.pdfTotalPages ?? result.pdfPages?.length ?? 0}
+						noText={result.pdfNoText}
+						truncated={result.truncated}
+					/>
+				) : result.contentKind === "table" ? (
+					<TablePreview rawContent={result.content} format={result.tableFormat ?? "csv"} />
+				) : result.contentKind === "mermaid" ? (
+					<MermaidPreview source={result.content} />
 				) : result.contentKind === "markdown" ? (
 					<SafeMarkdown text={result.content} />
 				) : (
 					<pre className="k-preview-pre">{result.content}</pre>
 				)}
-				{result?.ok && result.truncated && <div className="k-hint">文件较长，已按安全上限截断预览。</div>}
+				{result?.ok && result.truncated && result.contentKind !== "pdf" && (
+					<div className="k-hint">文件较长，已按安全上限截断预览。</div>
+				)}
 			</div>
 
 			<div className="k-pane-footer is-row">

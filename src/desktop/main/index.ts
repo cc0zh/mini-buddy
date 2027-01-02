@@ -293,6 +293,11 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:setCodeExecutionEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
 		ctrl.setCodeExecutionEnabled(Boolean(enabled), restartConfirm),
 	);
+	ipcMain.handle("mb:setBrowserEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ctrl.setBrowserEnabled(Boolean(enabled), restartConfirm),
+	);
+	ipcMain.handle("mb:setFileWatcherEnabled", (_e, enabled: boolean) => ctrl.setFileWatcherEnabled(Boolean(enabled)));
+	ipcMain.handle("mb:clearWorkspaceChanges", () => ctrl.clearWorkspaceChanges());
 	ipcMain.handle("mb:getCapabilities", () => ctrl.getCapabilities());
 	ipcMain.handle(
 		"mb:setMcpServerEnabled",

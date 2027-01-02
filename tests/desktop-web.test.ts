@@ -53,25 +53,28 @@ afterEach(() => {
 });
 
 describe("desktop web config & legacy removal", () => {
-	it("defaults web access OFF, blocks non-public IPs/domains, removes legacy CLI flags, and downgrades legacy configs safely", () => {
+	it("defaults web & browser access ON (visible browser), allows localhost/LAN domains, validates CDP URL, and removes legacy CLI flags", () => {
 		const cfg = normalizeDesktopConfig({});
-		expect(cfg.webEnabled).toBe(false);
+		expect(cfg.webEnabled).toBe(true);
+		expect(cfg.browserEnabled).toBe(true);
+		expect(cfg.browserHeadless).toBe(false);
+		expect(cfg.browserCdpUrl).toBe("");
 		expect(cfg.webAllowedDomains).toEqual([]);
 		expect("webSearchProvider" in cfg).toBe(false);
 		expect("webSearchApiKeyEnv" in cfg).toBe(false);
 
 		expect(validateWebConfig({ webAllowedDomains: ["https://example.com"] })).toContain("纯域名");
 		expect(validateWebConfig({ webAllowedDomains: ["*.example.com"] })).toContain("通配符");
-		expect(validateWebConfig({ webAllowedDomains: ["localhost"] })).toContain("本机");
-		expect(validateWebConfig({ webAllowedDomains: ["127.0.0.1"] })).toContain("内网");
-		expect(validateWebConfig({ webAllowedDomains: ["10.0.0.1"] })).toContain("内网");
-		expect(validateWebConfig({ webAllowedDomains: ["192.168.1.5"] })).toContain("内网");
-		expect(validateWebConfig({ webAllowedDomains: ["169.254.169.254"] })).toContain("内网");
-		expect(validateWebConfig({ webAllowedDomains: ["router.home.arpa"] })).toContain("保留");
+		// Personal local tool: localhost, LAN IPs, and .local domains are allowed in optional allowlist.
+		expect(validateWebConfig({ webAllowedDomains: ["localhost"] })).toBeUndefined();
+		expect(validateWebConfig({ webAllowedDomains: ["127.0.0.1"] })).toBeUndefined();
+		expect(validateWebConfig({ webAllowedDomains: ["10.0.0.1"] })).toBeUndefined();
+		expect(validateWebConfig({ webAllowedDomains: ["192.168.1.5"] })).toBeUndefined();
+		expect(validateWebConfig({ webAllowedDomains: ["router.home.arpa"] })).toBeUndefined();
 		expect(validateWebConfig({ webAllowedDomains: ["docs.example.com"] })).toBeUndefined();
 		expect(validateWebConfig({ webAllowedDomains: ["93.184.216.34"] })).toBeUndefined();
 
-		// Legacy config carrying old provider keys MUST safely reset webEnabled=false while preserving domain allowlist!
+		// Config persistence drops unknown keys cleanly without legacy migration shims.
 		const dir = makeTempDir("mb-web-legacy-");
 		fs.writeFileSync(
 			path.join(dir, "desktop-config.json"),
@@ -80,21 +83,25 @@ describe("desktop web config & legacy removal", () => {
 				modelId: "m",
 				webEnabled: true,
 				webAllowedDomains: ["  Docs.Example.COM. "],
-				webSearchProvider: "bing-rss",
-				webSearchApiKeyEnv: "BRAVE_API_KEY",
+				browserHeadless: true,
+				browserCdpUrl: "http://127.0.0.1:9222",
 			}),
 			"utf8",
 		);
-		const migrated = loadDesktopConfig(dir);
-		expect(migrated.webEnabled).toBe(false);
-		expect(migrated.webAllowedDomains).toEqual(["docs.example.com"]);
-		expect("webSearchProvider" in migrated).toBe(false);
-		expect("webSearchApiKeyEnv" in migrated).toBe(false);
+		const loaded = loadDesktopConfig(dir);
+		expect(loaded.webEnabled).toBe(true);
+		expect(loaded.browserEnabled).toBe(true);
+		expect(loaded.browserHeadless).toBe(true);
+		expect(loaded.browserCdpUrl).toBe("http://127.0.0.1:9222");
+		expect(loaded.webAllowedDomains).toEqual(["docs.example.com"]);
+		expect("webSearchProvider" in loaded).toBe(false);
+		expect("webSearchApiKeyEnv" in loaded).toBe(false);
 
-		saveDesktopConfig(dir, { ...migrated, webEnabled: true });
+		saveDesktopConfig(dir, loaded);
 		const savedRaw = fs.readFileSync(path.join(dir, "desktop-config.json"), "utf8");
 		expect(savedRaw).not.toContain("webSearchProvider");
 		expect(savedRaw).not.toContain("webSearchApiKeyEnv");
+		expect(savedRaw).toContain("http://127.0.0.1:9222");
 
 		// Legacy CLI flags are strictly removed (no silent aliases).
 		expect(() => parseSecretaryArgs(["--search-provider", "bing-rss"])).toThrow(/Unknown option/);
@@ -262,7 +269,7 @@ describe("desktop web config & legacy removal", () => {
 		try {
 			await ctrl.init();
 			let caps = await ctrl.getCapabilities();
-			expect(caps.web.enabled).toBe(false);
+			expect(caps.web.enabled).toBe(true);
 			expect(caps.web.fallbackEndpoint).toBe(WEB_SEARCH_EXA_MCP_URL);
 
 			const saveRes = await ctrl.saveConfig({
@@ -301,8 +308,8 @@ describe("desktop web config & legacy removal", () => {
 			expect(joined).toContain("https://docs.example.com/guide");
 			expect(joined).not.toContain("evil.example.org/phish");
 			expect(joined).toContain("[reference](https://docs.example.com/ref)");
-			expect(joined).toContain("non-public address");
-			expect(joined).toContain("outside the host allowed domain list");
+			expect(joined).toContain('Host "127.0.0.1" is outside the host allowed domain list.');
+			expect(joined).toContain('Host "evil.example.org" is outside the host allowed domain list.');
 
 			// Restart persistence
 			await ctrl.dispose();

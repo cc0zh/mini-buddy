@@ -31,7 +31,8 @@ export type SidePanelTab =
 	| { id: string; kind: "worker"; title: string; workerSessionId: string }
 	| { id: string; kind: "artifact"; title: string; artifact: ArtifactRef }
 	| { id: string; kind: "diff"; title: string; targetPath?: string; diffLines: DiffLine[] }
-	| { id: string; kind: "schedule"; title: string; schedule: ScheduleItemView };
+	| { id: string; kind: "schedule"; title: string; schedule: ScheduleItemView }
+	| { id: string; kind: "activity"; title: string };
 
 const UI_SCALE_STORAGE_KEY = "mb_ui_scale";
 const SIDEBAR_MODE_KEY = "mb_sidebar_mode";
@@ -211,6 +212,10 @@ export function useWorkbenchState() {
 		[openSideTab],
 	);
 
+	const openActivityTab = useCallback(() => {
+		openSideTab({ id: "activity:workspace", kind: "activity", title: "目录动态" });
+	}, [openSideTab]);
+
 	const closeSideTab = useCallback((tabId: string) => {
 		setSideTabs((prev) => {
 			const idx = prev.findIndex((t) => t.id === tabId);
@@ -271,6 +276,10 @@ export function useWorkbenchState() {
 				} else {
 					setStreaming({ runId: ev.runId, text: ev.text });
 				}
+			} else if (ev.type === "file_watch") {
+				setSnapshot((prev) =>
+					prev ? { ...prev, watcherStatus: ev.status, recentFileChanges: ev.recentChanges } : prev,
+				);
 			} else if (ev.type === "navigate") {
 				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
 				setSettingsOpen(false);
@@ -411,6 +420,10 @@ export function useWorkbenchState() {
 		setScheduleRefreshNonce((n) => n + 1);
 	}, []);
 
+	const handleClearWorkspaceChanges = useCallback(async () => {
+		await window.miniBuddy.clearWorkspaceChanges();
+	}, []);
+
 	const updateScheduleTabItem = useCallback((updated: ScheduleItemView) => {
 		setSideTabs((prev) =>
 			prev.map((t) =>
@@ -452,6 +465,7 @@ export function useWorkbenchState() {
 		openArtifactTab,
 		openDiffTab,
 		openScheduleTab,
+		openActivityTab,
 		closeSideTab,
 		closeAllSideTabs,
 		closeWorkerTabs,
@@ -470,6 +484,7 @@ export function useWorkbenchState() {
 		handleSaveConfig,
 		handleSetTheme,
 		handleJumpPending,
+		handleClearWorkspaceChanges,
 		scheduleRefreshNonce,
 		triggerScheduleRefresh,
 		updateScheduleTabItem,

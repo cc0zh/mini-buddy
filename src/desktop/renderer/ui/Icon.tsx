@@ -38,7 +38,7 @@ export function fileIconForName(filename: string): IconSvgElement {
 	if (ext === "pdf") return Pdf01Icon;
 	if (ext === "doc" || ext === "docx") return Doc01Icon;
 	if (ext === "xls" || ext === "xlsx") return Xls01Icon;
-	if (ext === "csv") return Csv01Icon;
+	if (ext === "csv" || ext === "tsv") return Csv01Icon;
 	if (ext === "ppt" || ext === "pptx") return Ppt01Icon;
 	if (ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp" || ext === "gif" || ext === "svg") {
 		return Image01Icon;
@@ -54,7 +54,9 @@ export function fileIconForName(filename: string): IconSvgElement {
 		ext === "go" ||
 		ext === "rs" ||
 		ext === "css" ||
-		ext === "html"
+		ext === "html" ||
+		ext === "mmd" ||
+		ext === "mermaid"
 	) {
 		return DocumentCodeIcon;
 	}

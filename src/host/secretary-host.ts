@@ -22,6 +22,8 @@ import {
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
 import {
+	BrowserSessionManager,
+	createBrowserTool,
 	createCalculateTool,
 	createFileListTool,
 	createFilePatchApprovalDescriber,
@@ -138,6 +140,9 @@ export interface WorkerBindingFactoryOptions {
 	enableCalculate: boolean;
 	enableWeb: boolean;
 	isWebEnabled?: () => boolean;
+	enableBrowser?: boolean;
+	isBrowserEnabled?: () => boolean;
+	browserManager?: BrowserSessionManager;
 	enableShell?: boolean;
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
@@ -236,6 +241,17 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 					unsupported: sessionUnsupported,
 					fetch: opts.webFetchFn,
 					resolveHost: opts.webResolveHost,
+				}),
+			);
+		}
+		if (opts.enableBrowser && opts.browserManager) {
+			tools.push(
+				createBrowserTool({
+					enabled: true,
+					isEnabled: opts.isBrowserEnabled,
+					manager: opts.browserManager,
+					supportsImage: () => Array.isArray(opts.model.input) && opts.model.input.includes("image"),
+					redactText: opts.redactText,
 				}),
 			);
 		}
@@ -339,6 +355,13 @@ export interface OpenSecretaryHostOptions {
 	siblingCoalesceWindowMs?: number;
 	enableWeb?: boolean;
 	isWebEnabled?: () => boolean;
+	enableBrowser?: boolean;
+	isBrowserEnabled?: () => boolean;
+	browserHeadless?: boolean;
+	browserUserDataDir?: string;
+	browserCdpUrl?: string;
+	browserIdleTimeoutMs?: number;
+	browserManager?: BrowserSessionManager;
 	enableShell?: boolean;
 	isShellEnabled?: () => boolean;
 	enableRunCode?: boolean;
@@ -421,6 +444,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	const skillDirs = opts.skillDirs ?? [];
 	const enableCalculate = opts.enableCalculate ?? (allowDirs.length > 0 || allowWriteDirs.length > 0);
 	const enableWeb = opts.enableWeb ?? false;
+	const enableBrowser = opts.enableBrowser ?? false;
 	const enableShell = opts.enableShell ?? false;
 	const enableRunCode = opts.enableRunCode ?? false;
 	const enableSubagent = opts.enableSubagent ?? true;
@@ -454,6 +478,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		"subagent",
 		"web_search",
 		"web_fetch",
+		"browser",
 		"skill_read",
 		"ask_user",
 		"history_read",
@@ -470,12 +495,27 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		resolveModelSearchAuth(opts.modelBundle, target);
 	const secretaryBundle = resolveModelForRole("secretary", opts.modelBundle, opts.fastModelBundle);
 	const distillerBundle = resolveModelForRole("memory_distillation", opts.modelBundle, opts.fastModelBundle);
+	const ownsBrowserManager = enableBrowser && !opts.browserManager;
+	const browserManager = enableBrowser
+		? (opts.browserManager ??
+			new BrowserSessionManager({
+				allowedDomains: allowDomains,
+				headless: opts.browserHeadless === true,
+				userDataDir: opts.browserUserDataDir,
+				cdpUrl: opts.browserCdpUrl,
+				idleTimeoutMs: opts.browserIdleTimeoutMs,
+				redactText,
+			}))
+		: undefined;
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs,
 		allowWriteDirs,
 		enableCalculate,
 		enableWeb,
 		isWebEnabled: opts.isWebEnabled,
+		enableBrowser,
+		isBrowserEnabled: opts.isBrowserEnabled,
+		browserManager,
 		enableShell,
 		isShellEnabled: opts.isShellEnabled,
 		enableRunCode,
@@ -570,6 +610,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			hasSubagent,
 			hasWebSearch: enableWeb,
 			hasWebFetch: enableWeb,
+			hasBrowser: enableBrowser,
 			nativeSearchKind: enableWeb
 				? nativeSearchKindFor(opts.modelBundle.model.api, opts.modelBundle.model.baseUrl)
 				: undefined,
@@ -629,6 +670,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			closed = true;
 			scheduler.stop();
 			coordinator.stop();
+			if (ownsBrowserManager && browserManager) {
+				await browserManager.close();
+			} else if (opts.browserManager) {
+				await opts.browserManager.closeActiveSession();
+			}
 			await mcpManager.closeAll();
 			await runtime.close();
 		},

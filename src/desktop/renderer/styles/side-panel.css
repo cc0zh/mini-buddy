@@ -431,3 +431,360 @@
 .k-side-panel-wrap.is-overlay .k-side-panel {
 	box-shadow: var(--shadow-popover);
 }
+
+/* Phase 3: TopBar workspace activity indicator */
+.k-icon-btn.has-activity-badge {
+	position: relative;
+}
+
+.k-topbar-badge-dot {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--accent, #2563eb);
+}
+
+/* Phase 3: WorkspaceActivityPane */
+.k-activity-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.k-activity-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	border-radius: var(--radius-sm);
+	border: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-subtle);
+}
+
+.k-activity-item-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+	flex: 1;
+}
+
+.k-activity-item-text {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+	flex: 1;
+}
+
+.k-activity-item-path {
+	font-size: calc(var(--ui-px) - 0.5px);
+	font-weight: 500;
+	color: var(--text-strong);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.k-activity-item-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+/* Phase 3: Shared preview toolbar & search */
+.k-preview-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.k-preview-toolbar-left,
+.k-preview-toolbar-right {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.k-preview-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 9px;
+	border-radius: var(--radius-sm);
+	border: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-subtle);
+}
+
+.k-preview-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	color: var(--text-primary);
+	font-size: calc(var(--ui-px) - 1px);
+	outline: none;
+}
+
+/* Phase 3: PDF Read-Only Preview */
+.k-pdf-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.k-pdf-pager {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.k-pdf-page-pos {
+	font-size: 11.5px;
+	color: var(--text-secondary);
+	font-variant-numeric: tabular-nums;
+	min-width: 38px;
+	text-align: center;
+}
+
+.k-pdf-pages {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.k-pdf-page-card {
+	border: var(--border-width) solid var(--border-hairline);
+	border-radius: var(--radius-md);
+	background: var(--bg-subtle);
+	overflow: hidden;
+}
+
+.k-pdf-page-head {
+	padding: 5px 10px;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-secondary);
+	border-bottom: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-surface);
+}
+
+.k-pdf-page-text {
+	margin: 0;
+	padding: 10px 12px;
+	font-family: var(--font-sans, inherit);
+	font-size: calc(var(--ui-px) - 0.5px);
+	line-height: 1.6;
+	color: var(--text-primary);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+/* Phase 3: CSV / TSV / Markdown Table Preview */
+.k-table-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.k-table-wrap {
+	width: 100%;
+	overflow-x: auto;
+	border: var(--border-width) solid var(--border-hairline);
+	border-radius: var(--radius-sm);
+	background: var(--bg-surface);
+}
+
+.k-table-wrap.is-md {
+	margin: 8px 0;
+}
+
+.k-data-table,
+.k-table-wrap.is-md table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: calc(var(--ui-px) - 1px);
+	font-variant-numeric: tabular-nums;
+}
+
+.k-data-table th,
+.k-data-table td,
+.k-table-wrap.is-md th,
+.k-table-wrap.is-md td {
+	padding: 6px 10px;
+	border-bottom: var(--border-width) solid var(--border-hairline);
+	border-right: var(--border-width) solid var(--border-hairline);
+	text-align: left;
+	vertical-align: top;
+	max-width: 260px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.k-data-table th:last-child,
+.k-data-table td:last-child,
+.k-table-wrap.is-md th:last-child,
+.k-table-wrap.is-md td:last-child {
+	border-right: 0;
+}
+
+.k-data-table tbody tr:last-child td,
+.k-table-wrap.is-md tbody tr:last-child td {
+	border-bottom: 0;
+}
+
+.k-data-table thead th,
+.k-table-wrap.is-md thead th {
+	position: sticky;
+	top: 0;
+	background: var(--bg-subtle);
+	color: var(--text-strong);
+	font-weight: 600;
+}
+
+.k-data-table tbody tr:hover,
+.k-table-wrap.is-md tbody tr:hover {
+	background: var(--bg-hover);
+}
+
+.k-table-rownum {
+	width: 34px;
+	color: var(--text-muted);
+	text-align: right;
+	background: var(--bg-subtle);
+	user-select: none;
+}
+
+.k-table-empty {
+	text-align: center;
+	color: var(--text-muted);
+	padding: 16px;
+}
+
+/* Phase 3: Mermaid Diagram Preview */
+.k-mermaid-box {
+	border: var(--border-width) solid var(--border-hairline);
+	border-radius: var(--radius-md);
+	background: var(--bg-surface);
+	overflow: hidden;
+	margin: 6px 0;
+}
+
+.k-mermaid-canvas {
+	overflow-x: auto;
+	padding: 12px;
+	display: flex;
+	justify-content: center;
+	background: var(--bg-surface);
+}
+
+.k-mermaid-source,
+.k-mermaid-fallback pre {
+	margin: 0;
+	padding: 10px 12px;
+	overflow-x: auto;
+	font-size: 12px;
+	line-height: 1.5;
+	background: var(--bg-subtle);
+}
+
+.k-mermaid-fallback .k-hint {
+	padding: 8px 12px 4px;
+}
+
+.k-mmd-svg {
+	max-width: 100%;
+	height: auto;
+	display: block;
+}
+
+.k-mmd-node-shape {
+	fill: var(--bg-subtle);
+	stroke: var(--border-strong);
+	stroke-width: 1.4;
+}
+
+.k-mmd-node-label {
+	fill: var(--text-strong);
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.k-mmd-title {
+	fill: var(--text-strong);
+	font-size: 13.5px;
+	font-weight: 600;
+}
+
+.k-mmd-edge {
+	stroke: var(--text-secondary);
+	stroke-width: 1.5;
+}
+
+.k-mmd-edge.is-dashed {
+	stroke-dasharray: 5 4;
+}
+
+.k-mmd-edge.is-thick {
+	stroke-width: 2.5;
+}
+
+.k-mmd-arrow-head {
+	fill: var(--text-secondary);
+}
+
+.k-mmd-edge-label {
+	fill: var(--text-secondary);
+	font-size: 11px;
+}
+
+.k-mmd-subgraph {
+	fill: var(--bg-subtle);
+	fill-opacity: 0.45;
+	stroke: var(--border-strong);
+	stroke-dasharray: 4 3;
+	stroke-width: 1.2;
+}
+
+.k-mmd-subgraph-label {
+	fill: var(--text-secondary);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.k-mmd-lifeline {
+	stroke: var(--border-strong);
+	stroke-dasharray: 4 4;
+	stroke-width: 1.2;
+}
+
+.k-mmd-start {
+	fill: var(--text-strong);
+}
+
+.k-mmd-end-outer {
+	fill: var(--bg-surface);
+	stroke: var(--text-strong);
+	stroke-width: 1.6;
+}
+
+.k-mmd-pie-slice {
+	stroke: var(--bg-surface);
+	stroke-width: 1.5;
+}
+
+.k-mmd-legend-label {
+	fill: var(--text-primary);
+	font-size: 11.5px;
+}
+

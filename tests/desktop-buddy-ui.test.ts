@@ -506,10 +506,10 @@ describe("buddy-ui root-disambiguated artifacts and search", () => {
 			expect(dirBlocked.needsRestartConfirm).toBe(true);
 			expect(ctrl.getSnapshot().config.readDirs).toEqual([workDir]);
 
-			const webBlocked = await ctrl.saveConfig({ webEnabled: true });
+			const webBlocked = await ctrl.saveConfig({ webEnabled: false });
 			expect(webBlocked.ok).toBe(false);
 			expect(webBlocked.needsRestartConfirm).toBe(true);
-			expect(ctrl.getSnapshot().config.webEnabled).toBe(false);
+			expect(ctrl.getSnapshot().config.webEnabled).toBe(true);
 
 			// Stale signature MUST be rejected!
 			const staleTry = await ctrl.setMemoryEnabled(true, { forceRestart: true, expectedSignature: "stale-sig" });

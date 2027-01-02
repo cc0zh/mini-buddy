@@ -3,11 +3,15 @@ import { type ReactNode, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AppIcon } from "./Icon.tsx";
+import { MermaidPreview } from "./MermaidPreview.tsx";
 
 function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
 	const [copied, setCopied] = useState(false);
 	const lang = /language-([\w-]+)/.exec(className ?? "")?.[1] ?? "";
 	const raw = String(children ?? "").replace(/\n$/, "");
+	if (lang.toLowerCase() === "mermaid") {
+		return <MermaidPreview source={raw} compact />;
+	}
 	const handleCopy = () => {
 		void navigator.clipboard?.writeText(raw).then(() => {
 			setCopied(true);
@@ -44,6 +48,11 @@ export function SafeMarkdown({ text }: { text: string }) {
 						</span>
 					),
 					img: ({ alt }) => <span className="k-badge is-neutral">[图片：{alt || "未加载"}]</span>,
+					table: ({ children }) => (
+						<div className="k-table-wrap is-md" data-testid="md-table-wrap">
+							<table>{children}</table>
+						</div>
+					),
 					pre: ({ children }) => <>{children}</>,
 					code: ({ className, children }) => {
 						const content = String(children ?? "");

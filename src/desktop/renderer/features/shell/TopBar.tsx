@@ -1,6 +1,7 @@
 import {
 	Add01Icon,
 	Cancel01Icon,
+	FolderSearchIcon,
 	MaximizeScreenIcon,
 	MinusSignIcon,
 	PanelRightIcon,
@@ -23,6 +24,7 @@ interface TopBarProps {
 	onToggleSidePanel: () => void;
 	onNewChat: () => void;
 	onOpenPalette: (mode: "sessions" | "messages") => void;
+	onOpenActivity: () => void;
 	onJumpPending: () => void;
 	onOpenSettings: () => void;
 }
@@ -44,6 +46,7 @@ export function TopBar({
 	onToggleSidePanel,
 	onNewChat,
 	onOpenPalette,
+	onOpenActivity,
 	onJumpPending,
 	onOpenSettings,
 }: TopBarProps) {
@@ -128,6 +131,23 @@ export function TopBar({
 					onClick={() => onOpenPalette("sessions")}
 				>
 					<AppIcon icon={Search01Icon} size={14.5} />
+				</button>
+				<button
+					type="button"
+					className={`k-icon-btn${(snapshot.recentFileChanges?.length ?? 0) > 0 ? " has-activity-badge" : ""}`}
+					data-testid="btn-workspace-activity"
+					title={
+						snapshot.recentFileChanges?.length
+							? `目录动态（${snapshot.recentFileChanges.length} 条变更）`
+							: "目录动态"
+					}
+					aria-label="目录动态"
+					onClick={onOpenActivity}
+				>
+					<AppIcon icon={FolderSearchIcon} size={14.5} />
+					{(snapshot.recentFileChanges?.length ?? 0) > 0 && (
+						<span className="k-topbar-badge-dot" aria-hidden="true" />
+					)}
 				</button>
 				{sideTabCount > 0 && (
 					<button

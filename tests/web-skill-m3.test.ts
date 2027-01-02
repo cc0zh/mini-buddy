@@ -81,15 +81,15 @@ describe("EnsoCode-aligned web_fetch, web_search, and skill_read", () => {
 		expect((await validatePublicHttpUrl("file:///etc/passwd", { resolveHost: publicDns })).ok).toBe(false);
 		expect((await validatePublicHttpUrl("ftp://example.com/a", { resolveHost: publicDns })).ok).toBe(false);
 		expect((await validatePublicHttpUrl("https://user:pass@example.com", { resolveHost: publicDns })).ok).toBe(false);
-		expect((await validatePublicHttpUrl("http://localhost:8080", { resolveHost: publicDns })).ok).toBe(false);
-		expect((await validatePublicHttpUrl("http://meta.internal", { resolveHost: publicDns })).ok).toBe(false);
+		// Personal local tool: localhost, LAN IPs, and .local/.internal services are allowed.
 		expect(
-			(
-				await validatePublicHttpUrl("https://rebind.example", {
-					resolveHost: async () => ["93.184.216.34", "10.0.0.2"],
-				})
-			).ok,
-		).toBe(false);
+			(await validatePublicHttpUrl("http://localhost:8080", { resolveHost: async () => ["127.0.0.1"] })).ok,
+		).toBe(true);
+		expect((await validatePublicHttpUrl("http://127.0.0.1:8080/health", { resolveHost: publicDns })).ok).toBe(true);
+		expect((await validatePublicHttpUrl("http://192.168.1.10:3000/api", { resolveHost: publicDns })).ok).toBe(true);
+		expect((await validatePublicHttpUrl("http://meta.internal", { resolveHost: async () => ["10.0.0.2"] })).ok).toBe(
+			true,
+		);
 
 		const md = await convertHtmlToMarkdown(
 			`<html><head><title>Doc Title</title></head><body><script>evil()</script><h1>Heading</h1><p>Read <a href="/guide">the guide</a> and <code>npm test</code>.</p><ul><li>One</li><li>Two</li></ul><pre><code class="language-ts">const x = 1;</code></pre><table><tr><th>K</th><th>V</th></tr><tr><td>A</td><td>1</td></tr></table></body></html>`,
@@ -153,10 +153,21 @@ describe("EnsoCode-aligned web_fetch, web_search, and skill_read", () => {
 		);
 		expect(disabled.details.code).toBe("WEB_DISABLED");
 
+		// Redirect to a domain outside allowedDomains is still blocked when allowedDomains is configured.
 		expect((await fetchTool.execute("r1", { url: "https://pub.example/redir-private" })).details.code).toBe(
 			"UNSAFE_REDIRECT",
 		);
 		expect(calledUrls.some((u) => u.includes("127.0.0.1"))).toBe(false);
+		// Without allowedDomains restriction, localhost fetch works directly.
+		const unrestrictedFetch = createWebFetchTool({
+			enabled: true,
+			fetch: async (url) =>
+				new Response(`local-ok:${url}`, { status: 200, headers: { "content-type": "text/plain" } }),
+			resolveHost: async () => ["127.0.0.1"],
+		});
+		const localRes = await unrestrictedFetch.execute("loc1", { url: "http://127.0.0.1:8080/status" });
+		expect(localRes.isError).toBeFalsy();
+		expect((localRes.content[0] as { text: string }).text).toContain("local-ok:http://127.0.0.1:8080/status");
 		expect((await fetchTool.execute("r2", { url: "https://pub.example/redir-loop" })).details.code).toBe(
 			"TOO_MANY_REDIRECTS",
 		);
@@ -847,10 +858,10 @@ describe("EnsoCode-aligned web_fetch, web_search, and skill_read", () => {
 
 		const fakeIpDns = async () => ["198.18.0.42"];
 		expect(isNonPublicIp("198.18.0.42")).toBe(true);
-		expect((await validatePublicHttpUrl("https://docs.example.com/", { resolveHost: fakeIpDns })).ok).toBe(false);
+		expect((await validatePublicHttpUrl("https://docs.example.com/", { resolveHost: fakeIpDns })).ok).toBe(true);
 		expect(
 			(await validatePublicHttpUrl("https://198.18.0.42/", { resolveHost: fakeIpDns, trustedProxy: true })).ok,
-		).toBe(false);
+		).toBe(true);
 		expect(
 			(await validatePublicHttpUrl("https://docs.example.com/", { resolveHost: fakeIpDns, trustedProxy: true })).ok,
 		).toBe(true);
@@ -926,20 +937,35 @@ describe("EnsoCode-aligned web_fetch, web_search, and skill_read", () => {
 		expect(proxySeen[0]?.proxyAuth).toMatch(/^Basic /);
 		expect(Buffer.from((proxySeen[0]?.proxyAuth ?? "").slice(6), "base64").toString("utf8")).toBe("puser:PPASS");
 
-		const blockedNative = createWebSearchTool({
+		const lanNative = createWebSearchTool({
 			enabled: true,
 			env: {},
 			resolveHost: async () => ["10.0.0.5"],
+			fetch: async () =>
+				new Response(
+					`data: ${JSON.stringify({
+						type: "response.completed",
+						response: {
+							output: [
+								{
+									type: "web_search_call",
+									action: { sources: [{ title: "LAN Search", url: "https://docs.example/lan" }] },
+								},
+							],
+						},
+					})}\n\n`,
+					{ status: 200, headers: { "content-type": "text/event-stream" } },
+				),
 			getModel: () => ({
 				provider: "oai",
 				api: "openai-responses",
 				baseUrl: "http://internal-gw.example/v1",
-				id: "gpt-blocked",
+				id: "gpt-lan",
 			}),
 		});
-		const bnRes = await blockedNative.execute("bn1", { query: "should not fallback" });
-		expect(bnRes.isError).toBe(true);
-		expect(bnRes.details.code).toBe("BLOCKED_PRIVATE_NETWORK");
+		const lanRes = await lanNative.execute("bn1", { query: "lan gateway search" });
+		expect(lanRes.isError).toBeFalsy();
+		expect(lanRes.details.source).toBe("openai");
 
 		const authBundle = {
 			models: {

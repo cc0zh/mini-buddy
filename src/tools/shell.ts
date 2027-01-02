@@ -88,6 +88,9 @@ const WINDOWS_ENV_ALLOWLIST = new Set([
 	"LANG",
 	"LC_ALL",
 	"LC_CTYPE",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
 ]);
 
 const POSIX_ENV_ALLOWLIST = new Set([
@@ -100,6 +103,9 @@ const POSIX_ENV_ALLOWLIST = new Set([
 	"USER",
 	"LOGNAME",
 	"SHELL",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
 ]);
 
 /** Non-interactive hardening variables inspired by EnsoCode `hardenedEnv.ts`. */

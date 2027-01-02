@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveBuiltinSkillsDir } from "../../host/resources.ts";
+import { resolveBuiltinPdfCmapsDir, resolveBuiltinSkillsDir } from "../../host/resources.ts";
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
 import {
+	DEFAULT_MAX_PDF_FILE_BYTES,
+	detectBrowserAvailability,
 	type HostResolver,
+	isPdfExtension,
 	loadTrustedSkillCatalog,
 	nativeSearchKindFor,
 	resolveShellExecutable,
@@ -18,6 +21,7 @@ import {
 	resolveAllowedRoots,
 	resolveAndAuthorizePath,
 } from "../../tools/path-security.ts";
+import { WorkspaceFileWatcher } from "../../watcher/index.ts";
 import type {
 	ActionResult,
 	ArtifactPreviewResult,
@@ -31,12 +35,15 @@ import type {
 	MemoryListView,
 	MessageSearchResultView,
 	NotificationChatItem,
+	PdfPreviewPage,
 	RestartConfirmToken,
 	ScheduleFormInput,
 	ScheduleItemView,
 	TelegramBridgeStatusView,
 	ThemeMode,
 	WorkerDetailView,
+	WorkspaceWatchEvent,
+	WorkspaceWatcherStatusView,
 } from "../shared/contracts.ts";
 import {
 	DEFAULT_TELEGRAM_BOT_CONFIG,
@@ -74,6 +81,7 @@ import type { DesktopNotificationInput } from "./tray-notify.ts";
 const DEFAULT_SECRETARY_SESSION_ID = "secretary-main";
 const MAX_PREVIEW_BYTES = 256 * 1024;
 const MAX_PREVIEW_CHARS = 32_000;
+const MAX_PREVIEW_PDF_PAGES = 20;
 const SNAPSHOT_PUSH_COALESCE_MS = 40;
 
 export interface DesktopControllerOptions {
@@ -89,6 +97,8 @@ export interface DesktopControllerOptions {
 	/** Optional internal test-only overrides for isolated Telegram Bot API verification (never exposed over IPC). */
 	telegramApiBaseUrl?: string;
 	telegramFetchFn?: typeof fetch;
+	/** Optional debounce override for local file watcher (used in deterministic tests). */
+	fileWatcherDebounceMs?: number;
 }
 
 export class DesktopController {
@@ -101,10 +111,12 @@ export class DesktopController {
 
 	private config: DesktopConfig;
 	private webEnabledLive = false;
+	private browserEnabledLive = false;
 	private readonly webFetchFn?: WebFetchFn;
 	private readonly webResolveHost?: HostResolver;
 	private readonly telegramApiBaseUrl?: string;
 	private readonly telegramFetchFn?: typeof fetch;
+	private readonly fileWatcher: WorkspaceFileWatcher;
 	private host?: SecretaryHostHandle;
 	private telegramBridge?: TelegramBotBridge;
 	private telegramStatus: TelegramBridgeStatusView = { state: "disabled" };
@@ -124,15 +136,77 @@ export class DesktopController {
 		this.onNotify = opts.onNotify;
 		this.onPendingCountChange = opts.onPendingCountChange;
 		this.config = loadDesktopConfig(this.userDataDir);
-		this.webEnabledLive = this.config.webEnabled === true;
+		this.webEnabledLive = this.config.webEnabled !== false;
+		this.browserEnabledLive = this.config.browserEnabled !== false;
 		this.webFetchFn = opts.webFetchFn;
 		this.webResolveHost = opts.webResolveHost;
 		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
 		this.telegramFetchFn = opts.telegramFetchFn;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
+		this.fileWatcher = new WorkspaceFileWatcher({
+			debounceMs: opts.fileWatcherDebounceMs,
+			redactText: (t, max) => (this.host ? this.host.runtime.getRedactor().text(t, max) : max ? t.slice(0, max) : t),
+			onBatch: () => {
+				if (this.disposed) return;
+				this.pushFileWatchState();
+			},
+			onStatusChange: () => {
+				if (this.disposed) return;
+				this.pushFileWatchState();
+			},
+		});
+	}
+
+	private pushFileWatchState(): void {
+		if (this.disposed) return;
+		this.onPush({
+			type: "file_watch",
+			status: this.fileWatcher.getStatus(),
+			recentChanges: this.fileWatcher.getRecentEvents(),
+		});
+	}
+
+	private syncFileWatcher(): void {
+		if (this.disposed) return;
+		const enabled = this.config.fileWatcherEnabled !== false;
+		const allDirs = [...this.config.writeDirs, ...this.config.readDirs];
+		const labelMap = disambiguateRootLabels(allDirs);
+		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+		const roots = allDirs.map((dir) => ({
+			path: dir,
+			label: labelMap.get(normKey(path.resolve(dir))) ?? path.basename(dir),
+		}));
+		this.fileWatcher.configure(enabled, roots);
+	}
+
+	getWatcherStatus(): WorkspaceWatcherStatusView {
+		return this.fileWatcher.getStatus();
+	}
+
+	getRecentWorkspaceChanges(): WorkspaceWatchEvent[] {
+		return this.fileWatcher.getRecentEvents();
+	}
+
+	clearWorkspaceChanges(): ActionResult {
+		this.fileWatcher.clearRecentEvents();
+		this.pushFileWatchState();
+		return { ok: true };
+	}
+
+	setFileWatcherEnabled(enabled: boolean): ActionResult {
+		const nextVal = Boolean(enabled);
+		if ((this.config.fileWatcherEnabled !== false) === nextVal) {
+			return { ok: true };
+		}
+		this.config = { ...this.config, fileWatcherEnabled: nextVal };
+		saveDesktopConfig(this.userDataDir, this.config);
+		this.syncFileWatcher();
+		this.pushSnapshotNow();
+		return { ok: true };
 	}
 
 	async init(): Promise<void> {
+		this.syncFileWatcher();
 		const err = validateDesktopConfigForConnection(this.config);
 		if (err) {
 			this.lastError = undefined;
@@ -290,8 +364,10 @@ export class DesktopController {
 					: undefined;
 			const builtinSkillsDir = resolveBuiltinSkillsDir();
 			const mcpDefs = this.getTrustedMcpDefinitions();
-			const webEnabled = this.config.webEnabled === true;
+			const webEnabled = this.config.webEnabled !== false;
+			const browserEnabled = this.config.browserEnabled !== false;
 			this.webEnabledLive = webEnabled;
+			this.browserEnabledLive = browserEnabled;
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
 				memoryDir: path.join(this.userDataDir, "memory"),
@@ -310,6 +386,11 @@ export class DesktopController {
 				isRunCodeEnabled: () => !this.disposed && this.config.codeExecutionEnabled === true,
 				enableWeb: webEnabled,
 				isWebEnabled: () => !this.disposed && this.webEnabledLive,
+				enableBrowser: browserEnabled,
+				isBrowserEnabled: () => !this.disposed && this.browserEnabledLive,
+				browserHeadless: this.config.browserHeadless === true,
+				browserUserDataDir: path.join(this.userDataDir, "browser-profile"),
+				browserCdpUrl: this.config.browserCdpUrl?.trim() || undefined,
 				allowDomains: this.config.webAllowedDomains ?? [],
 				webFetchFn: this.webFetchFn,
 				webResolveHost: this.webResolveHost,
@@ -524,7 +605,7 @@ export class DesktopController {
 	}
 
 	private buildWebCapabilitiesView(): CapabilitiesView["web"] {
-		const enabled = this.config.webEnabled === true;
+		const enabled = this.config.webEnabled !== false;
 		const allowedDomains = [...(this.config.webAllowedDomains ?? [])];
 		const nativeSearchKind =
 			this.config.baseUrl && this.config.api ? nativeSearchKindFor(this.config.api, this.config.baseUrl) : undefined;
@@ -551,6 +632,17 @@ export class DesktopController {
 		const shellDialectLabel = resolveShellExecutable().dialectLabel;
 		const codeExecutionEnabled = this.config.codeExecutionEnabled === true;
 		const web = this.buildWebCapabilitiesView();
+		const browserAvailability = await detectBrowserAvailability();
+		const cdpUrl = this.config.browserCdpUrl?.trim() || undefined;
+		const browser = {
+			enabled: this.config.browserEnabled !== false,
+			headless: this.config.browserHeadless === true,
+			...(cdpUrl ? { cdpUrl } : {}),
+			available: browserAvailability.available || Boolean(cdpUrl),
+			...(browserAvailability.executableLabel ? { executableLabel: browserAvailability.executableLabel } : {}),
+			...(browserAvailability.reason ? { reason: browserAvailability.reason } : {}),
+		};
+		const fileWatcherEnabled = this.config.fileWatcherEnabled !== false;
 		if (this.host) {
 			return {
 				hasReadDirs,
@@ -561,6 +653,8 @@ export class DesktopController {
 				shellDialectLabel,
 				codeExecutionEnabled,
 				web,
+				browser,
+				fileWatcherEnabled,
 				skills: this.host.skillCatalog.map((s) => ({
 					name: s.name,
 					description: s.description,
@@ -581,6 +675,8 @@ export class DesktopController {
 			shellDialectLabel,
 			codeExecutionEnabled,
 			web,
+			browser,
+			fileWatcherEnabled,
 			skills: fallbackSkills.map((s) => ({
 				name: s.name,
 				description: s.description,
@@ -752,6 +848,24 @@ export class DesktopController {
 		return this.restartHost();
 	}
 
+	async setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
+		const nextEnabled = Boolean(enabled);
+		if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
+		if (!nextEnabled) {
+			this.browserEnabledLive = false;
+		}
+		this.config = { ...this.config, browserEnabled: nextEnabled };
+		this.browserEnabledLive = nextEnabled;
+		saveDesktopConfig(this.userDataDir, this.config);
+		if (!this.host) {
+			this.pushSnapshotNow();
+			return { ok: true };
+		}
+		return this.restartHost();
+	}
+
 	getTheme(): ThemeMode {
 		return this.config.theme;
 	}
@@ -773,6 +887,8 @@ export class DesktopController {
 				},
 				pendingDecisionCount: 0,
 				telegramStatus: { ...this.telegramStatus },
+				watcherStatus: this.fileWatcher.getStatus(),
+				recentFileChanges: this.fileWatcher.getRecentEvents(),
 				chat: [...notes],
 				workers: [],
 			};
@@ -789,6 +905,8 @@ export class DesktopController {
 			...snap,
 			restartImpact: this.getHostRestartImpact(),
 			telegramStatus: { ...this.telegramStatus },
+			watcherStatus: this.fileWatcher.getStatus(),
+			recentFileChanges: this.fileWatcher.getRecentEvents(),
 		};
 	}
 
@@ -861,6 +979,10 @@ export class DesktopController {
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
 		const next = normalizeDesktopConfig(input, this.config);
 		const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
+		const watcherConfigChanged =
+			next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
+			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
 		if (telegramChanged) {
 			const tgErr = validateTelegramConfig(next.telegram);
 			if (tgErr) {
@@ -879,13 +1001,19 @@ export class DesktopController {
 			next.shellEnabled !== this.config.shellEnabled ||
 			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
 			next.webEnabled !== this.config.webEnabled ||
+			next.browserEnabled !== this.config.browserEnabled ||
+			next.browserHeadless !== this.config.browserHeadless ||
+			(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
 			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
 			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
 			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
 			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-		if (!hostConfigChanged && (this.host || telegramChanged)) {
+		if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged)) {
 			this.config = next;
 			saveDesktopConfig(this.userDataDir, this.config);
+			if (watcherConfigChanged) {
+				this.syncFileWatcher();
+			}
 			if (telegramChanged) {
 				await this.syncTelegramBridge();
 			}
@@ -900,13 +1028,20 @@ export class DesktopController {
 		if (guard) {
 			return { ...guard, snapshot: this.getSnapshot() };
 		}
-		// Synchronously revoke live web access right away when turning webEnabled off.
+		// Synchronously revoke live web/browser access right away when turning them off.
 		if (next.webEnabled === false) {
 			this.webEnabledLive = false;
 		}
+		if (next.browserEnabled === false) {
+			this.browserEnabledLive = false;
+		}
 		this.config = next;
-		this.webEnabledLive = next.webEnabled === true;
+		this.webEnabledLive = next.webEnabled !== false;
+		this.browserEnabledLive = next.browserEnabled !== false;
 		saveDesktopConfig(this.userDataDir, this.config);
+		if (watcherConfigChanged) {
+			this.syncFileWatcher();
+		}
 		const res = await this.restartHost();
 		return { ...res, snapshot: this.getSnapshot() };
 	}
@@ -1204,7 +1339,16 @@ export class DesktopController {
 		if (!auth.ok) {
 			return auth;
 		}
-		if (/\.(pdf|png|jpe?g|gif|webp|docx?|xlsx?|pptx?)$/i.test(auth.target.displayPath)) {
+		const displayRootMap = disambiguateRootLabels([...this.config.writeDirs, ...this.config.readDirs]);
+		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+		const resolvedRootLabel = displayRootMap.get(normKey(auth.target.root)) ?? path.basename(auth.target.root);
+		const redact = (text: string, maxChars: number) =>
+			this.host ? this.host.runtime.getRedactor().text(text, maxChars) : text.slice(0, maxChars);
+
+		if (isPdfExtension(auth.target.displayPath)) {
+			return this.previewPdfArtifact(auth.target, resolvedRootLabel, redact);
+		}
+		if (/\.(png|jpe?g|gif|webp|docx?|xlsx?|pptx?)$/i.test(auth.target.displayPath)) {
 			return {
 				ok: false,
 				error: "暂不支持在预览窗直接显示此类文档或图片，可以在对话里让我帮你读取内容，或用本地应用打开。",
@@ -1215,23 +1359,107 @@ export class DesktopController {
 			return { ok: false, error: loaded.message };
 		}
 		const rawText = loaded.raw.toString("utf8");
-		const safeText = this.host
-			? this.host.runtime.getRedactor().text(rawText, MAX_PREVIEW_CHARS)
-			: rawText.slice(0, MAX_PREVIEW_CHARS);
+		const safeText = redact(rawText, MAX_PREVIEW_CHARS);
 		const isMarkdown = /\.(md|mdx|markdown)$/i.test(auth.target.displayPath);
-		const displayRootMap = disambiguateRootLabels([...this.config.writeDirs, ...this.config.readDirs]);
-		const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
-		const resolvedRootLabel = displayRootMap.get(normKey(auth.target.root)) ?? path.basename(auth.target.root);
+		const isCsv = /\.csv$/i.test(auth.target.displayPath);
+		const isTsv = /\.tsv$/i.test(auth.target.displayPath);
+		const isMermaid = /\.(mmd|mermaid)$/i.test(auth.target.displayPath);
+		const contentKind = isCsv || isTsv ? "table" : isMermaid ? "mermaid" : isMarkdown ? "markdown" : "text";
 		return {
 			ok: true,
 			path: auth.target.realPath,
 			displayPath: auth.target.displayPath,
 			rootLabel: resolvedRootLabel,
-			contentKind: isMarkdown ? "markdown" : "text",
+			contentKind,
+			...(isCsv ? { tableFormat: "csv" as const } : isTsv ? { tableFormat: "tsv" as const } : {}),
 			content: safeText,
 			bytes: loaded.raw.length,
 			truncated: rawText.length > MAX_PREVIEW_CHARS,
 		};
+	}
+
+	private async previewPdfArtifact(
+		target: ResolvedAuthorizedTarget,
+		rootLabel: string,
+		redact: (text: string, maxChars: number) => string,
+	): Promise<ArtifactPreviewResult> {
+		let raw: Buffer;
+		try {
+			const st = fs.statSync(target.realPath);
+			if (!st.isFile()) return { ok: false, error: "目标路径不是普通 PDF 文件。" };
+			if (st.size === 0) return { ok: false, error: "PDF 文件为空（0 字节）。" };
+			if (st.size > DEFAULT_MAX_PDF_FILE_BYTES) {
+				return {
+					ok: false,
+					error: `PDF 文件过大（超过 ${Math.round(DEFAULT_MAX_PDF_FILE_BYTES / (1024 * 1024))} MB 预览上限）。`,
+				};
+			}
+			raw = fs.readFileSync(target.realPath);
+		} catch {
+			return { ok: false, error: "无法安全读取 PDF 文件。" };
+		}
+		const headerWindow = raw.subarray(0, Math.min(raw.length, 1024));
+		if (headerWindow.indexOf(Buffer.from("%PDF-", "ascii")) === -1) {
+			return { ok: false, error: "文件头不是有效的 PDF 格式（缺少 %PDF- 标识）。" };
+		}
+
+		const cmapsDir = resolveBuiltinPdfCmapsDir();
+		const cMapUrl = cmapsDir ? `${cmapsDir.replace(/[\\/]+$/, "")}/` : undefined;
+		let pdfDoc: { numPages: number; destroy?: () => Promise<void> } | undefined;
+		try {
+			const { extractText, getDocumentProxy } = await import("unpdf");
+			pdfDoc = (await getDocumentProxy(new Uint8Array(raw), {
+				...(cMapUrl ? { cMapUrl, cMapPacked: true } : { cMapUrl: undefined }),
+				useSystemFonts: false,
+				useWorkerFetch: false,
+				verbosity: 0,
+			})) as { numPages: number; destroy?: () => Promise<void> };
+			const totalPages = pdfDoc.numPages;
+			if (!Number.isSafeInteger(totalPages) || totalPages < 1) {
+				return { ok: false, error: "PDF 文件不包含可读页面。" };
+			}
+			const pageLimit = Math.min(totalPages, MAX_PREVIEW_PDF_PAGES);
+			const pageNums: number[] = [];
+			for (let p = 1; p <= pageLimit; p++) pageNums.push(p);
+			const extracted = await extractText(pdfDoc as never, { pages: pageNums, mergePages: false });
+			const rawPages = Array.isArray(extracted.text) ? extracted.text : [String(extracted.text ?? "")];
+			const pdfPages: PdfPreviewPage[] = [];
+			let remainingChars = MAX_PREVIEW_CHARS;
+			let truncated = totalPages > pageLimit;
+			let anyText = false;
+			for (let i = 0; i < pageNums.length; i++) {
+				const rawPageText = (rawPages[i] ?? "").replace(/\r\n/g, "\n").trim();
+				if (rawPageText.length > 0) anyText = true;
+				if (remainingChars <= 0) {
+					truncated = true;
+					break;
+				}
+				const clipped = rawPageText.length > remainingChars;
+				if (clipped) truncated = true;
+				const safePageText = redact(rawPageText.slice(0, remainingChars), remainingChars);
+				remainingChars -= safePageText.length;
+				pdfPages.push({ page: pageNums[i]!, text: safePageText });
+			}
+			const combined = pdfPages.map((p) => `[第 ${p.page} 页]\n${p.text}`).join("\n\n");
+			return {
+				ok: true,
+				path: target.realPath,
+				displayPath: target.displayPath,
+				rootLabel,
+				contentKind: "pdf",
+				content: combined,
+				pdfPages,
+				pdfTotalPages: totalPages,
+				pdfNoText: !anyText,
+				bytes: raw.length,
+				truncated,
+			};
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			return { ok: false, error: `PDF 解析失败：${redact(msg, 200)}` };
+		} finally {
+			await pdfDoc?.destroy?.().catch(() => {});
+		}
 	}
 
 	async resolveAuthorizedFileForReveal(
@@ -1333,6 +1561,8 @@ export class DesktopController {
 	async dispose(): Promise<void> {
 		this.disposed = true;
 		this.webEnabledLive = false;
+		this.browserEnabledLive = false;
+		this.fileWatcher.close();
 		await this.teardownHost();
 	}
 }

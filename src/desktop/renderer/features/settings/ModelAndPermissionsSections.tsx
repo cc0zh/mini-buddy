@@ -106,7 +106,7 @@ function ModelConnectionFields({
 						value={authMode}
 						onChange={(e) => onAuthModeChange(e.target.value === "env" ? "env" : "keyless")}
 					>
-						<option value="keyless">免密钥（仅本机回环地址）</option>
+						<option value="keyless">免密钥（本机回环 / 局域网地址）</option>
 						<option value="env">读取系统环境变量</option>
 					</select>
 				</label>
@@ -281,6 +281,9 @@ export function FoldersSection({
 	configured,
 	readDirs,
 	writeDirs,
+	fileWatcherEnabled,
+	watcherBusy,
+	onToggleFileWatcher,
 	onPickDir,
 	onRemoveReadDir,
 	onRemoveWriteDir,
@@ -288,6 +291,9 @@ export function FoldersSection({
 	configured: boolean;
 	readDirs: string[];
 	writeDirs: string[];
+	fileWatcherEnabled: boolean;
+	watcherBusy: boolean;
+	onToggleFileWatcher: (enabled: boolean) => Promise<void>;
 	onPickDir: (kind: "read" | "write") => Promise<void>;
 	onRemoveReadDir: (dir: string) => void;
 	onRemoveWriteDir: (dir: string) => void;
@@ -364,25 +370,65 @@ export function FoldersSection({
 				)}
 				{!configured && <div className="k-hint">目录已加入草稿，请前往「模型连接」保存并连接后生效。</div>}
 			</section>
+
+			<section className="k-card-section" data-testid="watcher-settings-section">
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<span>实时监听目录文件变更</span>
+							<span className={`k-badge ${fileWatcherEnabled ? "is-ok" : "is-neutral"}`}>
+								{fileWatcherEnabled ? "已开启" : "已关闭"}
+							</span>
+						</div>
+						<div className="k-setting-desc">
+							自动防抖汇总已授权目录中的文件新增、修改与删除事件，默认忽略
+							.git、node_modules、构建产物、临时文件与私钥文件。
+						</div>
+					</div>
+					<div data-testid="toggle-watcher-btn">
+						<Switch
+							checked={fileWatcherEnabled}
+							disabled={watcherBusy}
+							label="实时监听目录文件变更"
+							onChange={(next) => void onToggleFileWatcher(next)}
+						/>
+					</div>
+				</div>
+			</section>
 		</div>
 	);
 }
 
 export function WebSection({
 	webEnabled,
+	browserEnabled,
+	browserHeadless,
+	browserCdpUrl,
 	domainsText,
 	caps,
 	saving,
+	browserBusy,
 	onDomainsTextChange,
+	onBrowserCdpUrlChange,
 	onSaveWeb,
+	onToggleBrowser,
+	onSaveBrowserSettings,
 }: {
 	webEnabled: boolean;
+	browserEnabled: boolean;
+	browserHeadless: boolean;
+	browserCdpUrl: string;
 	domainsText: string;
 	caps: CapabilitiesView | null;
 	saving: boolean;
+	browserBusy: boolean;
 	onDomainsTextChange: (v: string) => void;
+	onBrowserCdpUrlChange: (v: string) => void;
 	onSaveWeb: (nextEnabled?: boolean) => Promise<void>;
+	onToggleBrowser: (nextEnabled: boolean) => Promise<void>;
+	onSaveBrowserSettings: (nextHeadless?: boolean, nextCdpUrl?: string) => Promise<void>;
 }) {
+	const browserInfo = caps?.browser;
 	return (
 		<div className="k-settings-sections">
 			<section className="k-card-section" data-testid="web-settings-section">
@@ -390,10 +436,10 @@ export function WebSection({
 					<div>
 						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
 							<AppIcon icon={Globe02Icon} size={14} className="k-tone-muted" />
-							<span>启用公开联网检索与读取</span>
+							<span>启用联网检索与网页读取</span>
 						</div>
 						<div className="k-setting-desc">
-							默认关闭。
+							默认开启，支持访问公网与本机/局域网 HTTP(S) 服务。
 							{caps?.web.searchModeLabel
 								? `${caps.web.searchModeLabel}（仅发送检索词）。`
 								: "优先模型原生搜索，失败时回退至免密钥 Exa MCP（仅发送检索词）。"}
@@ -403,7 +449,7 @@ export function WebSection({
 						<Switch
 							checked={webEnabled}
 							disabled={saving}
-							label="启用公开联网检索"
+							label="启用联网检索与网页读取"
 							onChange={(next) => void onSaveWeb(next)}
 						/>
 					</div>
@@ -415,11 +461,11 @@ export function WebSection({
 						id="k-web-domains"
 						rows={3}
 						className="k-textarea"
-						placeholder={"留空表示允许所有公开域名\n例如：\ndocs.example.com"}
+						placeholder={"留空表示不限制任何域名（含 localhost / 局域网）\n例如：\ndocs.example.com"}
 						value={domainsText}
 						onChange={(e) => onDomainsTextChange(e.target.value)}
 					/>
-					<span className="k-hint">拒绝本机、内网与保留地址；修改后请保存。</span>
+					<span className="k-hint">留空则不做域名限制；填写后仅放行列表内域名。修改后请保存。</span>
 				</label>
 				<div className="k-form-actions">
 					<span className="k-hint">关闭后立即撤销后台联网权限。</span>
@@ -430,6 +476,96 @@ export function WebSection({
 						onClick={() => void onSaveWeb(webEnabled)}
 					>
 						保存域名设置
+					</button>
+				</div>
+			</section>
+
+			<section className="k-card-section" data-testid="browser-settings-section">
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<AppIcon icon={Globe02Icon} size={14} className="k-tone-muted" />
+							<span>浏览器自动化（Playwright · 仅 Worker）</span>
+							<span
+								className={`k-badge ${
+									browserInfo?.available ? (browserEnabled ? "is-ok" : "is-neutral") : "is-warn"
+								}`}
+								data-testid="browser-availability-badge"
+							>
+								{browserInfo
+									? browserInfo.cdpUrl
+										? "CDP 接入模式"
+										: browserInfo.available
+											? `内核就绪${browserInfo.executableLabel ? ` · ${browserInfo.executableLabel}` : ""}`
+											: "未检测到内核"
+									: "检测中…"}
+							</span>
+						</div>
+						<div className="k-setting-desc">
+							默认开启且使用可见窗口与持久化配置（保留 Cookie、登录态与
+							SSO），方便你随时观察或接管验证码与登录；支持 localhost、局域网与自签名证书。
+						</div>
+						{browserInfo && !browserInfo.available && browserInfo.reason && (
+							<div className="k-hint" style={{ marginTop: 4 }}>
+								{browserInfo.reason}
+							</div>
+						)}
+					</div>
+					<div data-testid="toggle-browser-btn">
+						<Switch
+							checked={browserEnabled}
+							disabled={saving || browserBusy}
+							label="启用浏览器自动化"
+							onChange={(next) => void onToggleBrowser(next)}
+						/>
+					</div>
+				</div>
+
+				<div className="k-divider" />
+
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label">无头模式（后台静默运行）</div>
+						<div className="k-setting-desc">
+							默认关闭以显示真实浏览器窗口；开启后将在后台静默运行，不弹出浏览器界面。
+						</div>
+					</div>
+					<div data-testid="toggle-browser-headless-btn">
+						<Switch
+							checked={browserHeadless}
+							disabled={saving || browserBusy || Boolean(browserCdpUrl.trim())}
+							label="无头模式"
+							onChange={(next) => void onSaveBrowserSettings(next, browserCdpUrl)}
+						/>
+					</div>
+				</div>
+
+				<div className="k-divider" />
+
+				<label className="k-field">
+					<span>接入已有浏览器 CDP 地址（可选）</span>
+					<input
+						type="text"
+						data-testid="input-browser-cdp-url"
+						className="k-input"
+						placeholder="http://127.0.0.1:9222"
+						value={browserCdpUrl}
+						onChange={(e) => onBrowserCdpUrlChange(e.target.value)}
+					/>
+					<span className="k-hint">
+						留空时自动启动本机持久化浏览器；填写后直接复用你已打开的 Chrome/Chromium（断开时不会关闭你的浏览器）。
+					</span>
+				</label>
+				<div className="k-form-actions">
+					<span className="k-hint">修改 CDP 地址后请点击保存以应用。</span>
+					<button
+						type="button"
+						data-testid="btn-save-browser"
+						className="k-btn is-sm is-primary"
+						disabled={saving || browserBusy}
+						onClick={() => void onSaveBrowserSettings(browserHeadless, browserCdpUrl)}
+					>
+						保存浏览器设置
 					</button>
 				</div>
 			</section>

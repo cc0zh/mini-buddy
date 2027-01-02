@@ -60,6 +60,10 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:setShellEnabled", enabled, restartConfirm),
 	setCodeExecutionEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
 		ipcRenderer.invoke("mb:setCodeExecutionEnabled", enabled, restartConfirm),
+	setBrowserEnabled: (enabled: boolean, restartConfirm?: RestartConfirmToken) =>
+		ipcRenderer.invoke("mb:setBrowserEnabled", enabled, restartConfirm),
+	setFileWatcherEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setFileWatcherEnabled", enabled),
+	clearWorkspaceChanges: () => ipcRenderer.invoke("mb:clearWorkspaceChanges"),
 	getCapabilities: () => ipcRenderer.invoke("mb:getCapabilities"),
 	setMcpServerEnabled: (serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
 		ipcRenderer.invoke("mb:setMcpServerEnabled", serverId, enabled, restartConfirm),

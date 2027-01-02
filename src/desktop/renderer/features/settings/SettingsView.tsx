@@ -129,7 +129,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	web: {
 		group: "权限与安全",
 		title: "联网与域名",
-		subtitle: "默认关闭。启用后仅后台任务可只读检索网页或抓取公开页面。",
+		subtitle: "默认开启，支持访问公网及本机/局域网服务；可按需配置可选域名白名单与浏览器自动化。",
 	},
 	execution: {
 		group: "权限与安全",
@@ -187,7 +187,11 @@ export function SettingsView({
 	const [fastModel, setFastModel] = useState<FastModelConfig>(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
-	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
+	const [webEnabled, setWebEnabled] = useState(config.webEnabled !== false);
+	const [browserEnabled, setBrowserEnabled] = useState(config.browserEnabled !== false);
+	const [browserHeadless, setBrowserHeadless] = useState(config.browserHeadless === true);
+	const [browserCdpUrl, setBrowserCdpUrl] = useState(config.browserCdpUrl ?? "");
+	const [fileWatcherEnabled, setFileWatcherEnabled] = useState(config.fileWatcherEnabled !== false);
 	const [domainsText, setDomainsText] = useState((config.webAllowedDomains ?? []).join("\n"));
 	const [telegramEnabled, setTelegramEnabled] = useState(config.telegram?.enabled === true);
 	const [telegramTokenEnv, setTelegramTokenEnv] = useState(
@@ -227,7 +231,11 @@ export function SettingsView({
 		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 		setReadDirs(config.readDirs);
 		setWriteDirs(config.writeDirs);
-		setWebEnabled(config.webEnabled === true);
+		setWebEnabled(config.webEnabled !== false);
+		setBrowserEnabled(config.browserEnabled !== false);
+		setBrowserHeadless(config.browserHeadless === true);
+		setBrowserCdpUrl(config.browserCdpUrl ?? "");
+		setFileWatcherEnabled(config.fileWatcherEnabled !== false);
 		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
 		setTelegramEnabled(config.telegram?.enabled === true);
 		setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
@@ -367,10 +375,76 @@ export function SettingsView({
 				await loadCaps();
 			},
 			onCancel: () => {
-				setWebEnabled(config.webEnabled === true);
+				setWebEnabled(config.webEnabled !== false);
 				setDomainsText((config.webAllowedDomains ?? []).join("\n"));
 			},
 		});
+	};
+
+	const toggleBrowser = async (nextEnabled: boolean) => {
+		await executeHostAction({
+			label: nextEnabled ? "启用浏览器自动化" : "关闭浏览器自动化",
+			successText: nextEnabled ? "已启用 Worker 浏览器自动化。" : "已关闭浏览器自动化并释放会话。",
+			invoke: (confirm) => window.miniBuddy.setBrowserEnabled(nextEnabled, confirm),
+			onSuccess: async () => {
+				setBrowserEnabled(nextEnabled);
+				await loadCaps();
+			},
+			onCancel: () => {
+				setBrowserEnabled(config.browserEnabled !== false);
+			},
+			busySetter: (b) => setCapBusyId(b ? "browser" : null),
+		});
+	};
+
+	const saveBrowserSettings = async (nextHeadless = browserHeadless, nextCdpUrl = browserCdpUrl) => {
+		const trimmedCdp = nextCdpUrl.trim();
+		await executeHostAction({
+			label: "保存浏览器设置",
+			successText: trimmedCdp
+				? "已保存浏览器设置（将通过 CDP 接入已有浏览器）。"
+				: nextHeadless
+					? "已切换为无头（后台静默）模式。"
+					: "已切换为可见窗口模式（支持直接接管登录与操作）。",
+			invoke: (confirm) =>
+				onSaveConfig(
+					{
+						browserEnabled,
+						browserHeadless: nextHeadless,
+						browserCdpUrl: trimmedCdp,
+					},
+					confirm,
+				),
+			onSuccess: async () => {
+				setBrowserHeadless(nextHeadless);
+				setBrowserCdpUrl(trimmedCdp);
+				await loadCaps();
+			},
+			onCancel: () => {
+				setBrowserHeadless(config.browserHeadless === true);
+				setBrowserCdpUrl(config.browserCdpUrl ?? "");
+			},
+			busySetter: (b) => setCapBusyId(b ? "browser" : null),
+		});
+	};
+
+	const toggleFileWatcher = async (nextEnabled: boolean) => {
+		setCapBusyId("watcher");
+		setFeedback(null);
+		try {
+			const res = await window.miniBuddy.setFileWatcherEnabled(nextEnabled);
+			if (res.ok) {
+				setFileWatcherEnabled(nextEnabled);
+				setFeedback({
+					kind: "ok",
+					text: nextEnabled ? "已开启授权目录实时文件监听。" : "已停用目录实时文件监听。",
+				});
+			} else {
+				setFeedback({ kind: "error", text: res.error ?? "切换文件监听状态失败。" });
+			}
+		} finally {
+			setCapBusyId(null);
+		}
 	};
 
 	const testTelegram = async () => {
@@ -617,6 +691,9 @@ export function SettingsView({
 									configured={config.configured}
 									readDirs={readDirs}
 									writeDirs={writeDirs}
+									fileWatcherEnabled={fileWatcherEnabled}
+									watcherBusy={capBusyId === "watcher"}
+									onToggleFileWatcher={toggleFileWatcher}
 									onPickDir={pickDir}
 									onRemoveReadDir={(dir) => {
 										const next = readDirs.filter((d) => d !== dir);
@@ -634,11 +711,18 @@ export function SettingsView({
 							{page === "web" && (
 								<WebSection
 									webEnabled={webEnabled}
+									browserEnabled={browserEnabled}
+									browserHeadless={browserHeadless}
+									browserCdpUrl={browserCdpUrl}
 									domainsText={domainsText}
 									caps={caps}
 									saving={saving}
+									browserBusy={capBusyId === "browser"}
 									onDomainsTextChange={setDomainsText}
+									onBrowserCdpUrlChange={setBrowserCdpUrl}
 									onSaveWeb={saveWeb}
+									onToggleBrowser={toggleBrowser}
+									onSaveBrowserSettings={saveBrowserSettings}
 								/>
 							)}
 
