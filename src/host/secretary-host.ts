@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import type { AgentTool } from "../engine/index.ts";
 import { McpManager, type TrustedMcpServerDefinition } from "../mcp/manager.ts";
-import { MemoryStore } from "../memory/index.ts";
+import { MemoryDistiller, MemoryStore } from "../memory/index.ts";
 import {
 	createCustomOpenAIProvider,
 	createModelRegistry,
@@ -63,6 +63,8 @@ export { isLoopbackBaseUrl };
 
 export interface HostModelOptions {
 	provider?: string;
+	/** Optional custom provider ID when building multiple custom model bundles (e.g. "custom-fast"). */
+	providerId?: string;
 	modelId?: string;
 	baseUrl?: string;
 	api: SupportedCustomApi;
@@ -77,6 +79,23 @@ export interface HostModelBundle {
 	models: Models;
 	model: Model<Api>;
 	authSource: string;
+}
+
+export type ModelTierRole = "secretary" | "worker" | "summarizer" | "memory_distillation" | "scheduled_check";
+
+/**
+ * Route each runtime role to the appropriate model tier:
+ * - Complex execution (`worker`) always stays on the primary `mainBundle`.
+ * - Lightweight roles (`secretary`, `summarizer`, `memory_distillation`, `scheduled_check`)
+ *   use `fastBundle` when configured, seamlessly falling back to `mainBundle` otherwise.
+ */
+export function resolveModelForRole(
+	role: ModelTierRole,
+	mainBundle: HostModelBundle,
+	fastBundle?: HostModelBundle,
+): HostModelBundle {
+	if (role === "worker") return mainBundle;
+	return fastBundle ?? mainBundle;
 }
 
 export async function buildHostModelBundle(opts: HostModelOptions): Promise<HostModelBundle> {
@@ -94,9 +113,10 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
 			env[keyEnv] = "local-keyless-placeholder";
 		}
+		const customProviderId = opts.providerId?.trim() || "custom";
 		providers.push(
 			createCustomOpenAIProvider({
-				id: "custom",
+				id: customProviderId,
 				baseUrl: opts.baseUrl.trim(),
 				modelId,
 				api: opts.api,
@@ -104,7 +124,7 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 				...(opts.supportsVision ? { input: ["text", "image"] } : {}),
 			}),
 		);
-		provider = "custom";
+		provider = customProviderId;
 	}
 
 	const models = createModelRegistry({ env, providers });
@@ -135,6 +155,7 @@ export interface WorkerBindingFactoryOptions {
 	getSearchCandidates?: () => readonly WebSearchModel[] | undefined;
 	skillCatalog: readonly SkillEntry[];
 	extraTools?: readonly AgentTool<any, any>[] | (() => readonly AgentTool<any, any>[]);
+	models?: Models;
 	model: Model<Api>;
 	authSource: string;
 	maxTurns: number;
@@ -286,6 +307,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 		}
 		return {
 			tools,
+			...(opts.models ? { models: opts.models } : {}),
 			model: opts.model,
 			authSource: opts.authSource,
 			limits: {
@@ -299,14 +321,22 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 
 export interface OpenSecretaryHostOptions {
 	dbPath: string;
+	/** Optional directory for structured Markdown+YAML memory files. Defaults to sibling `memory/` next to `dbPath`. */
+	memoryDir?: string;
 	sessionId: string;
 	modelBundle: HostModelBundle;
+	/** Optional lightweight/fast model bundle used for Secretary triage, summarization, and background memory distillation. */
+	fastModelBundle?: HostModelBundle;
 	allowDirs: readonly string[];
 	allowWriteDirs: readonly string[];
 	skillDirs?: readonly string[];
 	mcpDefinitions?: readonly TrustedMcpServerDefinition[];
 	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
+	/** Enable trailing turn-state view (active workers / schedules) before the latest boundary. */
+	enableTurnStateView?: boolean;
+	/** Short sibling-Worker aggregation window in ms (default 120). */
+	siblingCoalesceWindowMs?: number;
 	enableWeb?: boolean;
 	isWebEnabled?: () => boolean;
 	enableShell?: boolean;
@@ -352,6 +382,7 @@ export interface SecretaryHostHandle {
 	skillCatalog: SkillEntry[];
 	readRoots: string[];
 	writeRoots: string[];
+	fastModelActive: boolean;
 	close(): Promise<void>;
 }
 
@@ -424,15 +455,18 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		"ask_user",
 		"history_read",
 	];
+	const redactText = (t: string, max?: number) => runtime.getRedactor().text(t, max);
 	const mcpManager = new McpManager({
 		definitions: opts.mcpDefinitions ?? [],
 		reservedToolNames,
 		enabledOverrides: opts.mcpEnabledOverrides,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
 	});
 	await mcpManager.startAll();
 	const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
 		resolveModelSearchAuth(opts.modelBundle, target);
+	const secretaryBundle = resolveModelForRole("secretary", opts.modelBundle, opts.fastModelBundle);
+	const distillerBundle = resolveModelForRole("memory_distillation", opts.modelBundle, opts.fastModelBundle);
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs,
 		allowWriteDirs,
@@ -448,13 +482,14 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		subagentBridge: runtime.createSubagentBridge(),
 		maxConcurrentSubagents: opts.maxConcurrentSubagents,
 		maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
 		allowDomains,
 		webFetchFn: opts.webFetchFn,
 		webResolveHost: opts.webResolveHost,
 		resolveSearchAuth,
 		skillCatalog,
 		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
+		models: opts.modelBundle.models,
 		model: opts.modelBundle.model,
 		authSource: opts.modelBundle.authSource,
 		maxTurns,
@@ -462,10 +497,26 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
 	});
 
+	const resolvedMemoryDir =
+		opts.memoryDir ??
+		(opts.dbPath && opts.dbPath !== ":memory:"
+			? path.join(path.dirname(path.resolve(opts.dbPath)), "memory")
+			: undefined);
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
 		readOnly: disableMemory,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
+		...(resolvedMemoryDir ? { memoryDir: resolvedMemoryDir } : {}),
 	});
+	const vault = memoryStore.getVault();
+	const memoryDistiller =
+		!disableMemory && vault
+			? new MemoryDistiller({
+					vault,
+					model: distillerBundle.model,
+					models: distillerBundle.models,
+					redactText,
+				})
+			: undefined;
 	const scheduler = new Scheduler(runtime.getDatabase(), {
 		...(opts.now ? { now: opts.now } : {}),
 		onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
@@ -532,13 +583,21 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		},
 		createWorkerBinding,
 		secretaryBinding: {
-			model: opts.modelBundle.model,
-			authSource: opts.modelBundle.authSource,
+			models: secretaryBundle.models,
+			model: secretaryBundle.model,
+			authSource: secretaryBundle.authSource,
 			limits: { maxTurns, maxToolCalls },
 		},
-		memory: { store: memoryStore, enabled: !disableMemory },
+		...(opts.enableTurnStateView ? { enableTurnStateView: true } : {}),
+		memory: {
+			store: memoryStore,
+			enabled: !disableMemory,
+			pointerRecall: memoryStore.hasStructuredVault(),
+			...(memoryDistiller ? { distiller: memoryDistiller } : {}),
+		},
 		scheduler,
 		maxAutoRounds,
+		siblingCoalesceWindowMs: opts.siblingCoalesceWindowMs ?? 120,
 		onDelivery: (summary) => opts.onDelivery?.(summary),
 		...(opts.onDirectApproval ? { onDirectApproval: opts.onDirectApproval } : {}),
 	});
@@ -561,6 +620,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		skillCatalog,
 		readRoots: allowDirs,
 		writeRoots: allowWriteDirs,
+		fastModelActive: Boolean(opts.fastModelBundle),
 		async close() {
 			if (closed) return;
 			closed = true;

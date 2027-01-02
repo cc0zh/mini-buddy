@@ -3,7 +3,17 @@ import path from "node:path";
 import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
 import { isBlockedWebHostname } from "../../tools/index.ts";
-import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../shared/contracts.ts";
+import {
+	type AuthMode,
+	DEFAULT_FAST_MODEL_CONFIG,
+	type DesktopConfig,
+	type DesktopConfigView,
+	type FastModelConfig,
+	type ModelConnectionConfig,
+	type ThemeMode,
+} from "../shared/contracts.ts";
+
+export { DEFAULT_FAST_MODEL_CONFIG };
 
 const CONFIG_FILENAME = "desktop-config.json";
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
@@ -66,6 +76,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	api: "openai-responses",
 	authMode: "keyless",
 	apiKeyEnv: "OPENAI_API_KEY",
+	fastModel: { ...DEFAULT_FAST_MODEL_CONFIG },
 	readDirs: [],
 	writeDirs: [],
 	theme: "system",
@@ -78,6 +89,95 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	webAllowedDomains: [],
 	supportsVision: false,
 };
+
+export function normalizeModelConnectionConfig(
+	raw: Partial<ModelConnectionConfig> | undefined,
+	fallback: ModelConnectionConfig,
+): ModelConnectionConfig {
+	const api: SupportedCustomApi =
+		raw?.api === "openai-completions" || raw?.api === "openai-responses" ? raw.api : fallback.api;
+	const authMode: AuthMode = raw?.authMode === "env" || raw?.authMode === "keyless" ? raw.authMode : fallback.authMode;
+	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
+	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
+	return {
+		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
+		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
+		api,
+		authMode,
+		apiKeyEnv,
+	};
+}
+
+export function validateModelConnectionConfig(
+	cfg: ModelConnectionConfig,
+	options?: { label?: string; emptyPrefix?: string },
+): string | undefined {
+	const label = options?.label ?? "";
+	const modelLabel = label ? `${label}模型` : "模型";
+	const qualPrefix = label ? `${label}模型` : "";
+	const emptyPrefix = options?.emptyPrefix ?? "";
+	if (!cfg.baseUrl) return `${emptyPrefix}请填写${modelLabel}服务地址（例如 http://127.0.0.1:8080/v1）。`;
+	let parsed: URL;
+	try {
+		parsed = new URL(cfg.baseUrl);
+	} catch {
+		return `${modelLabel}服务地址格式无效，请填写完整的 http:// 或 https:// 地址。`;
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return `${modelLabel}服务地址仅支持 http:// 或 https:// 协议。`;
+	}
+	if (!cfg.modelId) return `${emptyPrefix}请填写${modelLabel}名称。`;
+	if (cfg.authMode === "keyless" && !isLoopbackBaseUrl(cfg.baseUrl)) {
+		return `${qualPrefix}免密钥模式仅允许本机回环地址（127.0.0.1 / localhost / ::1）；远程地址请改用环境变量名。`;
+	}
+	if (cfg.authMode === "env") {
+		if (!ENV_VAR_RE.test(cfg.apiKeyEnv)) {
+			return `${qualPrefix}环境变量名格式无效（仅允许字母、数字和下划线，且不接受直接填入密钥值）。`;
+		}
+		if (!process.env[cfg.apiKeyEnv]?.trim()) {
+			return `当前进程环境中未检测到${qualPrefix}变量 ${cfg.apiKeyEnv}，请先在启动前设置后再连接。`;
+		}
+	}
+	return undefined;
+}
+
+function inspectModelConnection(cfg: Pick<ModelConnectionConfig, "baseUrl" | "apiKeyEnv">): {
+	envVarPresent: boolean;
+	isLoopback: boolean;
+} {
+	return {
+		envVarPresent: Boolean(cfg.apiKeyEnv && process.env[cfg.apiKeyEnv]?.trim()),
+		isLoopback: cfg.baseUrl ? isLoopbackBaseUrl(cfg.baseUrl) : false,
+	};
+}
+
+export function normalizeFastModelConfig(
+	raw: Partial<FastModelConfig> | undefined,
+	base?: FastModelConfig,
+): FastModelConfig {
+	const fallback = base ?? DEFAULT_FAST_MODEL_CONFIG;
+	const enabled = typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled;
+	return {
+		enabled,
+		...normalizeModelConnectionConfig(raw, fallback),
+	};
+}
+
+export function isFastModelConfigured(fastModel: FastModelConfig | undefined): boolean {
+	if (!fastModel || !fastModel.enabled) return false;
+	return (
+		Boolean(fastModel.baseUrl.trim() && fastModel.modelId.trim()) && validateFastModelConfig(fastModel) === undefined
+	);
+}
+
+export function validateFastModelConfig(fastModel: FastModelConfig | undefined): string | undefined {
+	// Zero mandatory configuration friction: disabled or empty fast model seamlessly falls back to the main model.
+	if (!fastModel || !fastModel.enabled) return undefined;
+	return validateModelConnectionConfig(fastModel, {
+		label: "轻量",
+		emptyPrefix: "已启用轻量模型，",
+	});
+}
 
 function sanitizeDirList(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
@@ -99,13 +199,9 @@ function sanitizeDirList(input: unknown): string[] {
 
 export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, base?: DesktopConfig): DesktopConfig {
 	const fallback = base ?? DEFAULT_DESKTOP_CONFIG;
-	const api: SupportedCustomApi =
-		raw?.api === "openai-completions" || raw?.api === "openai-responses" ? raw.api : fallback.api;
-	const authMode: AuthMode = raw?.authMode === "env" || raw?.authMode === "keyless" ? raw.authMode : fallback.authMode;
+	const modelConn = normalizeModelConnectionConfig(raw, fallback);
 	const theme: ThemeMode =
 		raw?.theme === "light" || raw?.theme === "dark" || raw?.theme === "system" ? raw.theme : fallback.theme;
-	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
-	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
 
 	const lastSessionId =
 		typeof raw?.lastSessionId === "string" && raw.lastSessionId.trim().length > 0
@@ -130,13 +226,14 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 
 	const supportsVision =
 		typeof raw?.supportsVision === "boolean" ? raw.supportsVision : (fallback.supportsVision ?? false);
+	const fastModel =
+		raw?.fastModel !== undefined
+			? normalizeFastModelConfig(raw.fastModel, fallback.fastModel)
+			: normalizeFastModelConfig(undefined, fallback.fastModel);
 
 	return {
-		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
-		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
-		api,
-		authMode,
-		apiKeyEnv,
+		...modelConn,
+		fastModel,
 		readDirs: raw?.readDirs !== undefined ? sanitizeDirList(raw.readDirs) : [...fallback.readDirs],
 		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
 		theme,
@@ -155,28 +252,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 export function validateDesktopConfigForConnection(config: DesktopConfig): string | undefined {
 	const webErr = validateWebConfig(config);
 	if (webErr) return webErr;
-	if (!config.baseUrl) return "请填写模型服务地址（例如 http://127.0.0.1:8080/v1）。";
-	let parsed: URL;
-	try {
-		parsed = new URL(config.baseUrl);
-	} catch {
-		return "模型服务地址格式无效，请填写完整的 http:// 或 https:// 地址。";
-	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-		return "模型服务地址仅支持 http:// 或 https:// 协议。";
-	}
-	if (!config.modelId) return "请填写模型名称。";
-	if (config.authMode === "keyless" && !isLoopbackBaseUrl(config.baseUrl)) {
-		return "免密钥模式仅允许本机回环地址（127.0.0.1 / localhost / ::1）；远程地址请改用环境变量名。";
-	}
-	if (config.authMode === "env") {
-		if (!ENV_VAR_RE.test(config.apiKeyEnv)) {
-			return "环境变量名格式无效（仅允许字母、数字和下划线，且不接受直接填入密钥值）。";
-		}
-		if (!process.env[config.apiKeyEnv]?.trim()) {
-			return `当前进程环境中未检测到变量 ${config.apiKeyEnv}，请先在启动前设置后再连接。`;
-		}
-	}
+	const mainErr = validateModelConnectionConfig(config);
+	if (mainErr) return mainErr;
+	const fastErr = validateFastModelConfig(config.fastModel);
+	if (fastErr) return fastErr;
 	for (const dir of [...config.readDirs, ...config.writeDirs]) {
 		try {
 			const st = fs.statSync(dir);
@@ -221,6 +300,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		api: config.api,
 		authMode: config.authMode,
 		apiKeyEnv: config.apiKeyEnv,
+		fastModel: normalizeFastModelConfig(config.fastModel),
 		readDirs: config.readDirs,
 		writeDirs: config.writeDirs,
 		theme: config.theme,
@@ -240,15 +320,21 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 }
 
 export function toConfigView(config: DesktopConfig, dbPath: string, error?: string): DesktopConfigView {
-	const envVarPresent = Boolean(config.apiKeyEnv && process.env[config.apiKeyEnv]?.trim());
-	const isLoopback = config.baseUrl ? isLoopbackBaseUrl(config.baseUrl) : false;
+	const mainConn = inspectModelConnection(config);
 	const configured = validateDesktopConfigForConnection(config) === undefined;
+	const fast = normalizeFastModelConfig(config.fastModel);
+	const fastModelConfigured = isFastModelConfigured(fast);
+	const fastConn = inspectModelConnection(fast);
 	return {
 		...config,
+		fastModel: fast,
 		configured,
-		envVarPresent,
+		envVarPresent: mainConn.envVarPresent,
+		fastModelConfigured,
+		fastModelEnvVarPresent: fastConn.envVarPresent,
+		fastModelIsLoopback: fastConn.isLoopback,
 		dbPath,
-		isLoopback,
+		isLoopback: mainConn.isLoopback,
 		...(error ? { error } : {}),
 	};
 }

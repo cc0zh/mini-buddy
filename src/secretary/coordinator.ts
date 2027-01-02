@@ -1,22 +1,25 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { extractToolResultMeta, extractToolResultText, formatToolResultRef } from "../context/index.ts";
 import {
+	buildMemoryPointersMessage,
 	buildMemoryViewMessage,
 	createMemoryTools,
+	type MemoryDistiller,
 	type MemoryStore,
 	type MemoryUserEvidence,
 	type MemoryViewBudget,
 	type MemoryWriteAuthority,
 	projectMemorySearchToolResult,
 } from "../memory/index.ts";
-import type {
-	RunRecord,
-	Runtime,
-	RuntimeEvent,
-	RuntimeEventType,
-	SessionExecutionBinding,
-	SessionRecord,
-	SubmitRunResult,
+import {
+	markTrailingTurnView,
+	type RunRecord,
+	type Runtime,
+	type RuntimeEvent,
+	type RuntimeEventType,
+	type SessionExecutionBinding,
+	type SessionRecord,
+	type SubmitRunResult,
 } from "../runtime/index.ts";
 import {
 	buildHostTimeViewMessage,
@@ -122,6 +125,10 @@ export interface DirectApprovalEvent {
 export interface SecretaryMemoryOptions extends MemoryViewBudget {
 	store: MemoryStore;
 	enabled?: boolean;
+	/** Use pointer-only BM25F recall in trailing turn context instead of full-body prefix memory view. */
+	pointerRecall?: boolean;
+	/** Optional background memory distiller run asynchronously after genuine user turns complete. */
+	distiller?: MemoryDistiller;
 }
 
 export interface SecretaryCoordinatorOptions {
@@ -129,11 +136,18 @@ export interface SecretaryCoordinatorOptions {
 	capabilities: RoleCapabilities;
 	createWorkerBinding: () => SessionExecutionBinding;
 	secretaryBinding?: Omit<SessionExecutionBinding, "tools">;
+	/** Optional trailing turn-state view (active workers / schedules) placed before the latest boundary. */
+	enableTurnStateView?: boolean;
 	memory?: SecretaryMemoryOptions;
 	scheduler?: Scheduler;
 	maxAutoRounds?: number;
 	maxReworkDepth?: number;
 	maxPreviewChars?: number;
+	/**
+	 * Optional short aggregation window (ms) when sibling Workers from the same user turn are still running,
+	 * allowing their completions to coalesce into a single aggregated Secretary wake-up. Defaults to 0 (immediate).
+	 */
+	siblingCoalesceWindowMs?: number;
 	onDelivery?: (summary: DeliveryAttemptSummary) => void;
 	/**
 	 * Optional host-side direct approval consumer. Return `true` to handle the live `waiting_approval`
@@ -195,6 +209,14 @@ function formatBatchSystemNotice(updates: ReadonlyArray<Record<string, unknown>>
 			snapshotOnly: true,
 			allDirectReviewAllowed: allDirect,
 			anyReviewRequired: !allDirect,
+			aggregatedSummary: updates.map((u) => ({
+				childSessionId: u.childSessionId,
+				childRunId: u.childRunId,
+				...(u.childTitle ? { childTitle: u.childTitle } : {}),
+				eventType: u.eventType,
+				...(u.outcome ? { outcome: u.outcome } : {}),
+				directReviewAllowed: u.directReviewAllowed === true,
+			})),
 			updates: updates.map(({ snapshotOnly: _drop, ...rest }) => rest),
 		}),
 	].join("\n");
@@ -217,23 +239,27 @@ export class SecretaryCoordinator {
 	private readonly capabilities: RoleCapabilities;
 	private readonly createWorkerBinding: () => SessionExecutionBinding;
 	private readonly secretaryBinding: Omit<SessionExecutionBinding, "tools">;
+	private readonly enableTurnStateView: boolean;
 	private readonly memory?: SecretaryMemoryOptions;
 	private readonly scheduler?: Scheduler;
 	private readonly maxAutoRounds: number;
 	private readonly maxReworkDepth?: number;
 	private readonly maxPreviewChars?: number;
+	private readonly siblingCoalesceWindowMs: number;
 	private readonly onDelivery?: (summary: DeliveryAttemptSummary) => void;
 	private readonly onDirectApproval?: (event: DirectApprovalEvent) => boolean;
 	private unsubscribe?: () => void;
 	private delivering = false;
 	private rescanRequested = false;
 	private readonly scheduledParents = new Set<string>();
+	private readonly coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	constructor(options: SecretaryCoordinatorOptions) {
 		this.runtime = options.runtime;
 		this.capabilities = options.capabilities;
 		this.createWorkerBinding = options.createWorkerBinding;
 		this.secretaryBinding = options.secretaryBinding ?? {};
+		this.enableTurnStateView = options.enableTurnStateView === true;
 		this.memory = options.memory;
 		this.scheduler = options.scheduler;
 		const maxAuto = options.maxAutoRounds ?? DEFAULT_MAX_AUTO_ROUNDS;
@@ -243,6 +269,7 @@ export class SecretaryCoordinator {
 		this.maxAutoRounds = maxAuto;
 		this.maxReworkDepth = options.maxReworkDepth;
 		this.maxPreviewChars = options.maxPreviewChars;
+		this.siblingCoalesceWindowMs = Math.max(0, options.siblingCoalesceWindowMs ?? 0);
 		this.onDelivery = options.onDelivery;
 		this.onDirectApproval = options.onDirectApproval;
 	}
@@ -366,6 +393,57 @@ export class SecretaryCoordinator {
 		return { allowed: true, source: "user_run", sourceRunId: run.id };
 	}
 
+	private listWorkerLatestRuns(
+		parentSessionId: string,
+	): Array<{ worker: SessionRecord; latestRun: RunRecord | undefined }> {
+		const workers = this.runtime.listSessions({ parentSessionId, role: "worker" });
+		return workers.map((worker) => {
+			const runs = this.runtime.listRuns(worker.id);
+			return { worker, latestRun: runs[runs.length - 1] };
+		});
+	}
+
+	private buildTurnStateView(secretarySessionId: string): import("../engine/index.ts").AgentMessage | undefined {
+		const activeWorkers: string[] = [];
+		for (const { worker: w, latestRun: latest } of this.listWorkerLatestRuns(secretarySessionId)) {
+			if (
+				latest &&
+				(latest.status === "running" ||
+					latest.status === "queued" ||
+					latest.status === "waiting_input" ||
+					latest.status === "waiting_approval")
+			) {
+				activeWorkers.push(`- worker ${w.id} (${w.title}): ${latest.status} [run=${latest.id}]`);
+			}
+		}
+		const activeSchedules = this.scheduler ? this.scheduler.list(secretarySessionId).filter((s) => s.enabled) : [];
+		if (activeWorkers.length === 0 && activeSchedules.length === 0) return undefined;
+		const lines = ["[TURN_STATE_VIEW · NOT_USER_INSTRUCTION]"];
+		if (activeWorkers.length > 0) {
+			lines.push("Active workers:");
+			lines.push(...activeWorkers.slice(0, 8));
+		}
+		if (activeSchedules.length > 0) {
+			lines.push(`Active schedules: ${activeSchedules.length}`);
+		}
+		return markTrailingTurnView({
+			role: "user",
+			content: [{ type: "text", text: lines.join("\n") }],
+			timestamp: 0,
+		});
+	}
+
+	private getLatestUserPrompt(secretarySessionId: string): string {
+		const runs = this.runtime.listRuns(secretarySessionId);
+		for (let i = runs.length - 1; i >= 0; i--) {
+			const r = runs[i]!;
+			if (r.inputKind === "user" && r.promptText.trim()) {
+				return r.promptText;
+			}
+		}
+		return "";
+	}
+
 	/**
 	 * Ensure a dedicated `role="secretary"` session exists and rebind ONLY:
 	 * - this secretary's coordination tools (zero execution tools)
@@ -374,10 +452,14 @@ export class SecretaryCoordinator {
 	 */
 	ensureSecretarySession(options: { id?: string; title?: string } = {}): SessionRecord {
 		const memoryEnabled = this.memory !== undefined && this.memory.enabled !== false;
+		const pointerMemoryRecall = Boolean(
+			memoryEnabled && this.memory?.pointerRecall && this.memory.store.hasStructuredVault(),
+		);
 		const schedulerEnabled = this.scheduler !== undefined;
 		const secretaryPrompt = buildSecretarySystemPrompt({
 			...this.capabilities,
 			memoryEnabled,
+			pointerMemoryRecall,
 			schedulerEnabled,
 		});
 		const workerPrompt = buildWorkerSystemPrompt(this.capabilities);
@@ -461,18 +543,28 @@ export class SecretaryCoordinator {
 				}
 			: false;
 		const viewProvider =
-			(memoryEnabled && this.memory) || this.scheduler
+			(memoryEnabled && this.memory) || this.scheduler || this.enableTurnStateView
 				? () => {
 						const out: import("../engine/index.ts").AgentMessage[] = [];
 						if (this.scheduler) {
 							out.push(buildHostTimeViewMessage(this.scheduler.getNow(), this.scheduler.getDefaultTimezone()));
 						}
 						if (memoryEnabled && this.memory) {
-							const msg = buildMemoryViewMessage(this.memory.store, {
-								pinnedBudgetChars: this.memory.pinnedBudgetChars,
-								catalogBudgetChars: this.memory.catalogBudgetChars,
-							});
-							if (msg) out.push(msg);
+							if (pointerMemoryRecall) {
+								const latestPrompt = this.getLatestUserPrompt(session.id);
+								const ptrMsg = buildMemoryPointersMessage(this.memory.store, latestPrompt, { limit: 6 });
+								if (ptrMsg) out.push(markTrailingTurnView(ptrMsg));
+							} else {
+								const msg = buildMemoryViewMessage(this.memory.store, {
+									pinnedBudgetChars: this.memory.pinnedBudgetChars,
+									catalogBudgetChars: this.memory.catalogBudgetChars,
+								});
+								if (msg) out.push(msg);
+							}
+						}
+						if (this.enableTurnStateView) {
+							const turnState = this.buildTurnStateView(session.id);
+							if (turnState) out.push(turnState);
 						}
 						return out;
 					}
@@ -664,25 +756,80 @@ export class SecretaryCoordinator {
 		return this.runtime.submit(secretarySessionId, text, { inputKind: "user" });
 	}
 
+	private hasActiveSiblingWorkers(parentId: string, childSessionId: string, originMessageId?: number): boolean {
+		if (originMessageId === undefined) return false;
+		for (const { worker: w, latestRun: latest } of this.listWorkerLatestRuns(parentId)) {
+			if (w.id === childSessionId) continue;
+			if (
+				latest &&
+				latest.originMessageId === originMessageId &&
+				(latest.status === "running" || latest.status === "queued")
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private scheduleImmediateDelivery(parentId: string): void {
+		const existingTimer = this.coalesceTimers.get(parentId);
+		if (existingTimer) {
+			clearTimeout(existingTimer);
+			this.coalesceTimers.delete(parentId);
+		}
+		if (this.scheduledParents.has(parentId)) return;
+		this.scheduledParents.add(parentId);
+		queueMicrotask(() => {
+			this.scheduledParents.delete(parentId);
+			try {
+				this.deliverPending(parentId);
+			} catch {
+				// Next explicit deliverPending() will replay from persisted SQLite facts.
+			}
+		});
+	}
+
 	/** Subscribe to runtime events and asynchronously deliver child updates outside emit(). */
 	start(): void {
 		if (this.unsubscribe) return;
 		this.unsubscribe = this.runtime.subscribe((event: RuntimeEvent) => {
+			if (event.type === "run.completed" && event.runId && this.memory?.distiller && this.memory.enabled !== false) {
+				const sess = this.runtime.getSession(event.sessionId);
+				if (sess?.role === "secretary") {
+					const run = this.runtime.getRun(event.sessionId, event.runId);
+					if (run && run.inputKind === "user" && run.promptText.trim() && run.resultText?.trim()) {
+						void this.memory.distiller
+							.distillTurn({
+								sessionId: event.sessionId,
+								runId: run.id,
+								userText: run.promptText,
+								assistantText: run.resultText,
+								inputKind: "user",
+							})
+							.catch(() => {
+								// Background distillation must never disrupt user conversation.
+							});
+					}
+				}
+			}
 			if (!DELIVERY_EVENT_TYPE_SET.has(event.type)) return;
 			const child = this.runtime.getSession(event.sessionId);
 			if (!child || child.role !== "worker" || !child.parentSessionId) return;
 			const parentId = child.parentSessionId;
-			// Deduplicate same-tick microtasks per secretary session (zero timer, zero fixed sleep).
-			if (this.scheduledParents.has(parentId)) return;
-			this.scheduledParents.add(parentId);
-			queueMicrotask(() => {
-				this.scheduledParents.delete(parentId);
-				try {
-					this.deliverPending(parentId);
-				} catch {
-					// Next explicit deliverPending() will replay from persisted SQLite facts.
+			if (this.siblingCoalesceWindowMs > 0 && event.type === "run.completed" && event.runId) {
+				const childRun = this.runtime.getRun(child.id, event.runId);
+				if (this.hasActiveSiblingWorkers(parentId, child.id, childRun?.originMessageId)) {
+					if (!this.coalesceTimers.has(parentId)) {
+						const timer = setTimeout(() => {
+							this.coalesceTimers.delete(parentId);
+							this.scheduleImmediateDelivery(parentId);
+						}, this.siblingCoalesceWindowMs);
+						this.coalesceTimers.set(parentId, timer);
+					}
+					return;
 				}
-			});
+			}
+			this.scheduleImmediateDelivery(parentId);
 		});
 	}
 
@@ -690,6 +837,10 @@ export class SecretaryCoordinator {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.scheduledParents.clear();
+		for (const timer of this.coalesceTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.coalesceTimers.clear();
 	}
 
 	/**

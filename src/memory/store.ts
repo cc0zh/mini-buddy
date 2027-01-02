@@ -1,7 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
+import { defaultRedactText, isRedactedOnlyText } from "./safety.ts";
 import { clipCodePoints, getEffectiveMemoryText, getEffectiveMemoryTitle } from "./text.ts";
 import { buildSafeFtsQuery, tokenizeForIndex, uniqueQueryTokens } from "./tokenizer.ts";
 import type {
+	Bm25fSearchHit,
+	MemoryCategory,
 	MemoryConflictInfo,
 	MemoryDeleteInput,
 	MemoryDeleteResult,
@@ -13,7 +16,11 @@ import type {
 	MemorySummaryItem,
 	MemoryWriteInput,
 	MemoryWriteResult,
+	StructuredMemoryEntry,
+	StructuredMemoryPointer,
+	StructuredMemoryWriteInput,
 } from "./types.ts";
+import { StructuredMemoryVault, type StructuredUpsertResult } from "./vault.ts";
 
 const MEMORY_SCHEMA_VERSION = 1;
 const MAX_KEY_LENGTH = 80;
@@ -161,28 +168,75 @@ function advancePosition(previous: number | null | undefined, incoming: number |
 	return incoming === undefined ? (previous ?? null) : Math.max(previous ?? 0, incoming);
 }
 
-function isRedactedEmpty(text: string): boolean {
-	const stripped = text.replace(/\[REDACTED\]/g, "").replace(/[:=\s"'`,;()_-]/g, "");
-	return stripped.length === 0;
-}
-
 export class MemoryStore {
 	private readonly db: DatabaseSync;
 	private readonly readOnly: boolean;
 	private readonly now: () => number;
 	private readonly redactText: (text: string, maxChars?: number) => string;
+	private readonly vault?: StructuredMemoryVault;
 	private txDepth = 0;
 
 	constructor(db: DatabaseSync, options: MemoryStoreOptions = {}) {
 		this.db = db;
 		this.readOnly = options.readOnly === true;
 		this.now = options.now ?? Date.now;
-		this.redactText =
-			options.redactText ??
-			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		this.redactText = options.redactText ?? defaultRedactText;
 		if (!this.readOnly) {
 			this.migrate();
 		}
+		if (options.memoryDir) {
+			this.vault = new StructuredMemoryVault({
+				memoryDir: options.memoryDir,
+				readOnly: this.readOnly,
+				now: this.now,
+				redactText: this.redactText,
+			});
+		}
+	}
+
+	getVault(): StructuredMemoryVault | undefined {
+		return this.vault;
+	}
+
+	hasStructuredVault(): boolean {
+		return this.vault !== undefined;
+	}
+
+	readStructuredMemory(pathOrKey: string): StructuredMemoryEntry | undefined {
+		return this.vault?.readByPathOrKey(pathOrKey);
+	}
+
+	listStructured(options?: {
+		category?: MemoryCategory;
+		includeDeprecated?: boolean;
+		limit?: number;
+	}): StructuredMemoryEntry[] {
+		return this.vault ? this.vault.listEntries(options) : [];
+	}
+
+	searchBm25f(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; minScore?: number; skipFillers?: boolean },
+	): Bm25fSearchHit[] {
+		return this.vault ? this.vault.searchBm25f(query, options) : [];
+	}
+
+	recallPointers(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; skipFillers?: boolean },
+	): StructuredMemoryPointer[] {
+		return this.vault ? this.vault.recallPointers(query, options) : [];
+	}
+
+	upsertStructured(input: StructuredMemoryWriteInput): StructuredUpsertResult {
+		if (!this.vault) {
+			return { ok: false, code: "INVALID_INPUT", error: "Structured memory vault is not configured." };
+		}
+		return this.vault.upsertEntry(input);
+	}
+
+	deprecateStructured(pathOrKey: string, supersededBy?: string): StructuredMemoryEntry | undefined {
+		return this.vault?.deprecateEntry(pathOrKey, supersededBy);
 	}
 
 	private hasTable(): boolean {
@@ -414,8 +468,8 @@ export class MemoryStore {
 			rawRedactedKeywords !== rawKeywords ||
 			safeUserQuote !== rawUserQuote;
 		if (
-			(safeContent !== rawContent && isRedactedEmpty(safeContent)) ||
-			(safeTitle !== rawTitle && isRedactedEmpty(safeTitle))
+			(safeContent !== rawContent && isRedactedOnlyText(safeContent)) ||
+			(safeTitle !== rawTitle && isRedactedOnlyText(safeTitle))
 		) {
 			return {
 				ok: false,

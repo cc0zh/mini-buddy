@@ -38,6 +38,7 @@ import type {
 	WorkerDetailView,
 } from "../shared/contracts.ts";
 import {
+	isFastModelConfigured,
 	loadDesktopConfig,
 	normalizeDesktopConfig,
 	saveDesktopConfig,
@@ -150,22 +151,39 @@ export class DesktopController {
 			return { ok: false, error: validationError };
 		}
 		try {
-			const modelBundle = await buildHostModelBundle({
-				baseUrl: this.config.baseUrl,
-				modelId: this.config.modelId,
-				api: this.config.api,
-				apiKeyEnv: this.config.apiKeyEnv,
-				noApiKey: this.config.authMode === "keyless",
-				supportsVision: this.config.supportsVision === true,
+			const toHostModelOptions = (
+				cfg: Pick<DesktopConfig, "baseUrl" | "modelId" | "api" | "apiKeyEnv" | "authMode">,
+				extra: { supportsVision: boolean; providerId?: string },
+			) => ({
+				baseUrl: cfg.baseUrl,
+				modelId: cfg.modelId,
+				api: cfg.api,
+				apiKeyEnv: cfg.apiKeyEnv,
+				noApiKey: cfg.authMode === "keyless",
+				supportsVision: extra.supportsVision,
+				...(extra.providerId ? { providerId: extra.providerId } : {}),
 			});
+			const modelBundle = await buildHostModelBundle(
+				toHostModelOptions(this.config, { supportsVision: this.config.supportsVision === true }),
+			);
+			const fastModelCfg = this.config.fastModel;
+			const fastModelBundle =
+				fastModelCfg && isFastModelConfigured(fastModelCfg)
+					? await buildHostModelBundle(
+							toHostModelOptions(fastModelCfg, { supportsVision: false, providerId: "custom-fast" }),
+						)
+					: undefined;
 			const builtinSkillsDir = resolveBuiltinSkillsDir();
 			const mcpDefs = this.getTrustedMcpDefinitions();
 			const webEnabled = this.config.webEnabled === true;
 			this.webEnabledLive = webEnabled;
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
+				memoryDir: path.join(this.userDataDir, "memory"),
 				sessionId: this.activeSessionId,
 				modelBundle,
+				...(fastModelBundle ? { fastModelBundle } : {}),
+				enableTurnStateView: true,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,
 				skillDirs: builtinSkillsDir ? [builtinSkillsDir] : [],
@@ -729,6 +747,7 @@ export class DesktopController {
 			next.authMode !== this.config.authMode ||
 			next.apiKeyEnv !== this.config.apiKeyEnv ||
 			next.supportsVision !== this.config.supportsVision ||
+			JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
 			next.memoryEnabled !== this.config.memoryEnabled ||
 			next.shellEnabled !== this.config.shellEnabled ||
 			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||

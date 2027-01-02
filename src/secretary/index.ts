@@ -5,6 +5,7 @@ export {
 	deletePersonalMemory,
 	SecretaryCoordinator,
 	type SecretaryCoordinatorOptions,
+	type SecretaryMemoryOptions,
 } from "./coordinator.ts";
 export {
 	buildSecretaryMemoryPromptBlock,

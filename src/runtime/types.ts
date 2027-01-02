@@ -513,6 +513,8 @@ export type ToolBindingEntry = AgentTool<any> | RuntimeToolSpec;
 export interface SessionExecutionBinding {
 	tools?: readonly ToolBindingEntry[];
 	limits?: RuntimeExecutionLimits;
+	/** Optional per-session Models registry (e.g. for independent fast/light model provider). */
+	models?: Models;
 	model?: Model<Api>;
 	authSource?: string;
 	streamFn?: StreamFn;

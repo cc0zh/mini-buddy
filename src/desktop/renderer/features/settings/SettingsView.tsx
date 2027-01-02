@@ -12,16 +12,18 @@ import {
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-	ActionResult,
-	AuthMode,
-	CapabilitiesView,
-	DesktopConfig,
-	DesktopConfigView,
-	HostRestartImpact,
-	MemoryListView,
-	RestartConfirmToken,
-	ThemeMode,
+import {
+	type ActionResult,
+	type AuthMode,
+	type CapabilitiesView,
+	DEFAULT_FAST_MODEL_CONFIG,
+	type DesktopConfig,
+	type DesktopConfigView,
+	type FastModelConfig,
+	type HostRestartImpact,
+	type MemoryListView,
+	type RestartConfirmToken,
+	type ThemeMode,
 } from "../../../shared/contracts.ts";
 import type { SettingsPageId, UiScaleId } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -165,6 +167,7 @@ export function SettingsView({
 	const [authMode, setAuthMode] = useState<AuthMode>(config.authMode);
 	const [apiKeyEnv, setApiKeyEnv] = useState(config.apiKeyEnv);
 	const [supportsVision, setSupportsVision] = useState(config.supportsVision === true);
+	const [fastModel, setFastModel] = useState<FastModelConfig>(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
@@ -195,6 +198,7 @@ export function SettingsView({
 		setAuthMode(config.authMode);
 		setApiKeyEnv(config.apiKeyEnv);
 		setSupportsVision(config.supportsVision === true);
+		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 		setReadDirs(config.readDirs);
 		setWriteDirs(config.writeDirs);
 		setWebEnabled(config.webEnabled === true);
@@ -284,7 +288,8 @@ export function SettingsView({
 		await executeHostAction({
 			label: "保存模型连接",
 			successText: "已保存模型设置并重新连接运行时。",
-			invoke: (confirm) => onSaveConfig({ baseUrl, modelId, api, authMode, apiKeyEnv, supportsVision }, confirm),
+			invoke: (confirm) =>
+				onSaveConfig({ baseUrl, modelId, api, authMode, apiKeyEnv, supportsVision, fastModel }, confirm),
 		});
 	};
 
@@ -521,6 +526,7 @@ export function SettingsView({
 									authMode={authMode}
 									apiKeyEnv={apiKeyEnv}
 									supportsVision={supportsVision}
+									fastModel={fastModel}
 									saving={saving}
 									onBaseUrlChange={setBaseUrl}
 									onModelIdChange={setModelId}
@@ -528,6 +534,7 @@ export function SettingsView({
 									onAuthModeChange={setAuthMode}
 									onApiKeyEnvChange={setApiKeyEnv}
 									onSupportsVisionChange={setSupportsVision}
+									onFastModelChange={(patch) => setFastModel((prev) => ({ ...prev, ...patch }))}
 									onSave={saveModel}
 								/>
 							)}

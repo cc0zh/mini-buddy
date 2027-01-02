@@ -4,6 +4,7 @@ import type {
 	AuthMode,
 	CapabilitiesView,
 	DesktopConfigView,
+	FastModelConfig,
 	RestartConfirmToken,
 } from "../../../shared/contracts.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -19,6 +20,114 @@ export interface ExecuteHostActionOpts {
 	confirm?: RestartConfirmToken;
 }
 
+function ModelConnectionFields({
+	baseUrl,
+	modelId,
+	api,
+	authMode,
+	apiKeyEnv,
+	baseUrlLabel,
+	modelIdLabel,
+	modelIdPlaceholder,
+	testIds,
+	onBaseUrlChange,
+	onModelIdChange,
+	onApiChange,
+	onAuthModeChange,
+	onApiKeyEnvChange,
+}: {
+	baseUrl: string;
+	modelId: string;
+	api: "openai-responses" | "openai-completions";
+	authMode: AuthMode;
+	apiKeyEnv: string;
+	baseUrlLabel: string;
+	modelIdLabel: string;
+	modelIdPlaceholder: string;
+	testIds?: {
+		baseUrl?: string;
+		modelId?: string;
+		api?: string;
+		authMode?: string;
+		apiKeyEnv?: string;
+	};
+	onBaseUrlChange: (v: string) => void;
+	onModelIdChange: (v: string) => void;
+	onApiChange: (v: "openai-responses" | "openai-completions") => void;
+	onAuthModeChange: (v: AuthMode) => void;
+	onApiKeyEnvChange: (v: string) => void;
+}) {
+	return (
+		<>
+			<label className="k-field">
+				<span>{baseUrlLabel}</span>
+				<input
+					type="text"
+					data-testid={testIds?.baseUrl}
+					className="k-input"
+					placeholder="http://127.0.0.1:8080/v1"
+					value={baseUrl}
+					onChange={(e) => onBaseUrlChange(e.target.value)}
+				/>
+			</label>
+			<div className="k-field-row">
+				<label className="k-field">
+					<span>{modelIdLabel}</span>
+					<input
+						type="text"
+						data-testid={testIds?.modelId}
+						className="k-input"
+						placeholder={modelIdPlaceholder}
+						value={modelId}
+						onChange={(e) => onModelIdChange(e.target.value)}
+					/>
+				</label>
+				<label className="k-field">
+					<span>接口协议</span>
+					<select
+						data-testid={testIds?.api}
+						className="k-input"
+						value={api}
+						onChange={(e) =>
+							onApiChange(e.target.value === "openai-completions" ? "openai-completions" : "openai-responses")
+						}
+					>
+						<option value="openai-responses">OpenAI Responses</option>
+						<option value="openai-completions">OpenAI Chat Completions</option>
+					</select>
+				</label>
+			</div>
+			<div className="k-field-row">
+				<label className="k-field">
+					<span>认证方式</span>
+					<select
+						data-testid={testIds?.authMode}
+						className="k-input"
+						value={authMode}
+						onChange={(e) => onAuthModeChange(e.target.value === "env" ? "env" : "keyless")}
+					>
+						<option value="keyless">免密钥（仅本机回环地址）</option>
+						<option value="env">读取系统环境变量</option>
+					</select>
+				</label>
+				{authMode === "env" && (
+					<label className="k-field">
+						<span>环境变量名（不保存密钥本身）</span>
+						<input
+							type="text"
+							data-testid={testIds?.apiKeyEnv}
+							className="k-input"
+							placeholder="OPENAI_API_KEY"
+							value={apiKeyEnv}
+							onChange={(e) => onApiKeyEnvChange(e.target.value)}
+						/>
+					</label>
+				)}
+			</div>
+		</>
+	);
+}
+
 export function ModelSection({
 	config,
 	baseUrl,
@@ -27,6 +136,7 @@ export function ModelSection({
 	authMode,
 	apiKeyEnv,
 	supportsVision,
+	fastModel,
 	saving,
 	onBaseUrlChange,
 	onModelIdChange,
@@ -34,6 +144,7 @@ export function ModelSection({
 	onAuthModeChange,
 	onApiKeyEnvChange,
 	onSupportsVisionChange,
+	onFastModelChange,
 	onSave,
 }: {
 	config: DesktopConfigView;
@@ -43,6 +154,7 @@ export function ModelSection({
 	authMode: AuthMode;
 	apiKeyEnv: string;
 	supportsVision: boolean;
+	fastModel: FastModelConfig;
 	saving: boolean;
 	onBaseUrlChange: (v: string) => void;
 	onModelIdChange: (v: string) => void;
@@ -50,6 +162,7 @@ export function ModelSection({
 	onAuthModeChange: (v: AuthMode) => void;
 	onApiKeyEnvChange: (v: string) => void;
 	onSupportsVisionChange: (v: boolean) => void;
+	onFastModelChange: (patch: Partial<FastModelConfig>) => void;
 	onSave: () => Promise<void>;
 }) {
 	return (
@@ -57,7 +170,7 @@ export function ModelSection({
 			<section className="k-card-section">
 				<div className="k-setting-row">
 					<div>
-						<div className="k-setting-label">当前连接状态</div>
+						<div className="k-setting-label">主模型连接状态</div>
 						<div className="k-setting-desc">
 							{config.configured
 								? `已配置 · ${config.modelId}（${config.isLoopback ? "本机回环" : "远程地址"}）`
@@ -70,70 +183,22 @@ export function ModelSection({
 				</div>
 
 				<div className="k-form-stack">
-					<label className="k-field">
-						<span>服务地址（Base URL）</span>
-						<input
-							type="text"
-							data-testid="input-base-url"
-							className="k-input"
-							placeholder="http://127.0.0.1:8080/v1"
-							value={baseUrl}
-							onChange={(e) => onBaseUrlChange(e.target.value)}
-						/>
-					</label>
-					<div className="k-field-row">
-						<label className="k-field">
-							<span>模型名称</span>
-							<input
-								type="text"
-								data-testid="input-model-id"
-								className="k-input"
-								placeholder="gpt-4.1-mini"
-								value={modelId}
-								onChange={(e) => onModelIdChange(e.target.value)}
-							/>
-						</label>
-						<label className="k-field">
-							<span>接口协议</span>
-							<select
-								className="k-input"
-								value={api}
-								onChange={(e) =>
-									onApiChange(
-										e.target.value === "openai-completions" ? "openai-completions" : "openai-responses",
-									)
-								}
-							>
-								<option value="openai-responses">OpenAI Responses</option>
-								<option value="openai-completions">OpenAI Chat Completions</option>
-							</select>
-						</label>
-					</div>
-					<div className="k-field-row">
-						<label className="k-field">
-							<span>认证方式</span>
-							<select
-								className="k-input"
-								value={authMode}
-								onChange={(e) => onAuthModeChange(e.target.value === "env" ? "env" : "keyless")}
-							>
-								<option value="keyless">免密钥（仅本机回环地址）</option>
-								<option value="env">读取系统环境变量</option>
-							</select>
-						</label>
-						{authMode === "env" && (
-							<label className="k-field">
-								<span>环境变量名（不保存密钥本身）</span>
-								<input
-									type="text"
-									className="k-input"
-									placeholder="OPENAI_API_KEY"
-									value={apiKeyEnv}
-									onChange={(e) => onApiKeyEnvChange(e.target.value)}
-								/>
-							</label>
-						)}
-					</div>
+					<ModelConnectionFields
+						baseUrl={baseUrl}
+						modelId={modelId}
+						api={api}
+						authMode={authMode}
+						apiKeyEnv={apiKeyEnv}
+						baseUrlLabel="服务地址（Base URL）"
+						modelIdLabel="模型名称"
+						modelIdPlaceholder="gpt-4.1-mini"
+						testIds={{ baseUrl: "input-base-url", modelId: "input-model-id" }}
+						onBaseUrlChange={onBaseUrlChange}
+						onModelIdChange={onModelIdChange}
+						onApiChange={onApiChange}
+						onAuthModeChange={onAuthModeChange}
+						onApiKeyEnvChange={onApiKeyEnvChange}
+					/>
 					<div className="k-divider" />
 					<div className="k-setting-row">
 						<div>
@@ -142,18 +207,70 @@ export function ModelSection({
 						</div>
 						<Switch checked={supportsVision} label="模型支持视觉输入" onChange={onSupportsVisionChange} />
 					</div>
-					<div className="k-form-actions">
-						<span className="k-hint">保存后会重启并重连本地运行时。</span>
-						<button
-							type="button"
-							data-testid="btn-save-model"
-							className="k-btn is-primary"
-							disabled={saving}
-							onClick={() => void onSave()}
-						>
-							{saving ? "连接中…" : "保存并连接"}
-						</button>
+				</div>
+			</section>
+
+			<section className="k-card-section" data-testid="fast-model-section">
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<span>轻量 / 快速模型（可选）</span>
+							<span className={`k-badge ${config.fastModelConfigured ? "is-ok" : "is-neutral"}`}>
+								{config.fastModelConfigured ? "已启用分层" : "自动回退主模型"}
+							</span>
+						</div>
+						<div className="k-setting-desc">
+							用于秘书路由、轻量直答、结果汇总与后台记忆提炼；复杂执行任务仍由主模型完成。不开启或留空时全部自动使用主模型。
+						</div>
 					</div>
+					<div data-testid="toggle-fast-model">
+						<Switch
+							checked={fastModel.enabled}
+							label="启用轻量 / 快速模型"
+							onChange={(next) => onFastModelChange({ enabled: next })}
+						/>
+					</div>
+				</div>
+
+				{fastModel.enabled && (
+					<div className="k-form-stack">
+						<div className="k-divider" />
+						<ModelConnectionFields
+							baseUrl={fastModel.baseUrl}
+							modelId={fastModel.modelId}
+							api={fastModel.api}
+							authMode={fastModel.authMode}
+							apiKeyEnv={fastModel.apiKeyEnv}
+							baseUrlLabel="快速模型服务地址（Base URL）"
+							modelIdLabel="快速模型名称"
+							modelIdPlaceholder="gpt-4.1-nano"
+							testIds={{
+								baseUrl: "input-fast-base-url",
+								modelId: "input-fast-model-id",
+								api: "select-fast-api",
+								authMode: "select-fast-auth-mode",
+								apiKeyEnv: "input-fast-api-key-env",
+							}}
+							onBaseUrlChange={(v) => onFastModelChange({ baseUrl: v })}
+							onModelIdChange={(v) => onFastModelChange({ modelId: v })}
+							onApiChange={(v) => onFastModelChange({ api: v })}
+							onAuthModeChange={(v) => onFastModelChange({ authMode: v })}
+							onApiKeyEnvChange={(v) => onFastModelChange({ apiKeyEnv: v })}
+						/>
+					</div>
+				)}
+
+				<div className="k-form-actions">
+					<span className="k-hint">保存后会重启并重连本地运行时。</span>
+					<button
+						type="button"
+						data-testid="btn-save-model"
+						className="k-btn is-primary"
+						disabled={saving}
+						onClick={() => void onSave()}
+					>
+						{saving ? "连接中…" : "保存并连接"}
+					</button>
 				</div>
 			</section>
 		</div>
