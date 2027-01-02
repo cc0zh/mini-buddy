@@ -413,8 +413,8 @@ export class TelegramBotBridge {
 		let botId: number | undefined;
 
 		while (!signal.aborted && !this.stopped) {
-			if (botId === undefined) {
-				try {
+			try {
+				if (botId === undefined) {
 					const me = await this.client.getMe(signal);
 					if (signal.aborted || this.stopped) return;
 					botUsername = me.username;
@@ -426,25 +426,8 @@ export class TelegramBotBridge {
 						botId,
 						lastPollAt: Date.now(),
 					});
-				} catch (error) {
-					if (signal.aborted || this.stopped || isAbortError(error)) return;
-					const msg = this.host.runtime
-						.getRedactor()
-						.text(error instanceof Error ? error.message : String(error), 300);
-					this.setStatus({ state: "error", error: msg });
-					// Do not spin forever on invalid/revoked bot tokens (401/403).
-					if (error instanceof TelegramApiError && (error.statusCode === 401 || error.statusCode === 403)) {
-						return;
-					}
-					const waitMs =
-						error instanceof TelegramApiError && error.retryAfterSec ? error.retryAfterSec * 1_000 : backoffMs;
-					backoffMs = Math.min(this.maxBackoffMs, backoffMs * 2);
-					await sleepAbortable(waitMs, signal);
-					continue;
 				}
-			}
 
-			try {
 				const updates = await this.client.getUpdates(this.nextOffset, this.pollTimeoutSec, signal);
 				if (signal.aborted || this.stopped) return;
 				backoffMs = this.minBackoffMs;
@@ -467,11 +450,12 @@ export class TelegramBotBridge {
 					.text(error instanceof Error ? error.message : String(error), 300);
 				this.setStatus({
 					state: "error",
-					botUsername,
-					botId,
+					...(botUsername ? { botUsername } : {}),
+					...(botId !== undefined ? { botId } : {}),
 					error: msg,
-					lastPollAt: this.status.lastPollAt,
+					...(this.status.lastPollAt !== undefined ? { lastPollAt: this.status.lastPollAt } : {}),
 				});
+				// Do not spin forever on invalid/revoked bot tokens (401/403).
 				if (error instanceof TelegramApiError && (error.statusCode === 401 || error.statusCode === 403)) {
 					return;
 				}

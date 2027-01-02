@@ -8,6 +8,7 @@ import { MermaidPreview } from "../../ui/MermaidPreview.tsx";
 import { PdfPreview } from "../../ui/PdfPreview.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
 import { TablePreview } from "../../ui/TablePreview.tsx";
+import { useCopyFeedback } from "../../ui/useCopyFeedback.ts";
 
 interface ArtifactPreviewPaneProps {
 	artifact: ArtifactRef;
@@ -19,7 +20,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 	const [tab, setTab] = useState<"content" | "diff">(artifact.diffText ? "diff" : "content");
 	const [loading, setLoading] = useState(true);
 	const [result, setResult] = useState<ArtifactPreviewResult | null>(null);
-	const [copied, setCopied] = useState(false);
+	const { copied, copy } = useCopyFeedback();
 
 	useEffect(() => {
 		setTab(artifact.diffText ? "diff" : "content");
@@ -57,13 +58,6 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 		.filter(Boolean)
 		.join(" · ");
 
-	const handleCopyPath = () => {
-		void navigator.clipboard?.writeText(displayPath).then(() => {
-			setCopied(true);
-			window.setTimeout(() => setCopied(false), 1400);
-		});
-	};
-
 	return (
 		<section className="k-pane" data-testid="artifact-preview-pane" aria-label={`预览 ${artifact.label}`}>
 			<div className="k-pane-meta-bar">
@@ -94,7 +88,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 						className="k-icon-btn"
 						title="复制路径"
 						aria-label="复制路径"
-						onClick={handleCopyPath}
+						onClick={() => copy(displayPath)}
 					>
 						<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={14} />
 					</button>

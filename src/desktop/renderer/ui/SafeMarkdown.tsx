@@ -1,28 +1,23 @@
 import { Copy01Icon, Tick01Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AppIcon } from "./Icon.tsx";
 import { MermaidPreview } from "./MermaidPreview.tsx";
+import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
-	const [copied, setCopied] = useState(false);
+	const { copied, copy } = useCopyFeedback();
 	const lang = /language-([\w-]+)/.exec(className ?? "")?.[1] ?? "";
 	const raw = String(children ?? "").replace(/\n$/, "");
 	if (lang.toLowerCase() === "mermaid") {
 		return <MermaidPreview source={raw} compact />;
 	}
-	const handleCopy = () => {
-		void navigator.clipboard?.writeText(raw).then(() => {
-			setCopied(true);
-			window.setTimeout(() => setCopied(false), 1400);
-		});
-	};
 	return (
 		<div className="k-code-block">
 			<div className="k-code-head">
 				<span>{lang || "代码"}</span>
-				<button type="button" className="k-code-copy" onClick={handleCopy} aria-label="复制代码">
+				<button type="button" className="k-code-copy" onClick={() => copy(raw)} aria-label="复制代码">
 					<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={12.5} />
 					<span>{copied ? "已复制" : "复制"}</span>
 				</button>
