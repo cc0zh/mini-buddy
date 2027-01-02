@@ -1,0 +1,114 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * Match mini-buddy's runtime theme toggle (`document.documentElement.dataset.theme = "dark"`)
+ * as well as an optional `.dark` class for standalone previews/tests.
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *));
+
+/*
+ * Semantic shadcn/ui design tokens bridged directly to mini-buddy's Light/Dark tokens
+ * in `tokens.css` so existing `.k-*` styles and new Tailwind/shadcn primitives share one
+ * source of truth.
+ */
+:root {
+	--background: var(--bg-desk);
+	--foreground: var(--text-primary);
+	--card: var(--bg-surface);
+	--card-foreground: var(--text-primary);
+	--popover: var(--bg-elevated);
+	--popover-foreground: var(--text-primary);
+	--primary: var(--btn-primary-bg);
+	--primary-foreground: var(--btn-primary-fg);
+	--secondary: var(--bg-subtle);
+	--secondary-foreground: var(--text-strong);
+	--muted: var(--bg-subtle);
+	--muted-foreground: var(--text-muted);
+	--accent: var(--bg-hover);
+	--accent-foreground: var(--text-strong);
+	--destructive: var(--danger);
+	--destructive-foreground: #ffffff;
+	--border: var(--border-hairline);
+	--input: var(--border-strong);
+	--ring: var(--control-on);
+	--radius: 0.5rem;
+	--mb-font-sans: var(--font-ui);
+	--mb-font-mono: var(--font-mono);
+}
+
+[data-theme="dark"],
+.dark {
+	--background: var(--bg-desk);
+	--foreground: var(--text-primary);
+	--card: var(--bg-surface);
+	--card-foreground: var(--text-primary);
+	--popover: var(--bg-elevated);
+	--popover-foreground: var(--text-primary);
+	--primary: var(--btn-primary-bg);
+	--primary-foreground: var(--btn-primary-fg);
+	--secondary: var(--bg-subtle);
+	--secondary-foreground: var(--text-strong);
+	--muted: var(--bg-subtle);
+	--muted-foreground: var(--text-muted);
+	--accent: var(--bg-hover);
+	--accent-foreground: var(--text-strong);
+	--destructive: var(--danger);
+	--destructive-foreground: #ffffff;
+	--border: var(--border-hairline);
+	--input: var(--border-strong);
+	--ring: var(--control-on);
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-control: var(--control-on);
+	--color-control-hover: var(--control-on-hover);
+	--color-control-soft: var(--control-on-soft);
+	--color-send: var(--send);
+	--color-send-hover: var(--send-hover);
+	--color-success: var(--success);
+	--color-success-soft: var(--success-soft);
+	--color-warning: var(--warning);
+	--color-warning-soft: var(--warning-soft);
+	--color-danger-soft: var(--danger-soft);
+	--color-border-strong: var(--border-strong);
+	--radius-sm: calc(var(--radius) - 2px);
+	--radius-md: var(--radius);
+	--radius-lg: calc(var(--radius) + 4px);
+	--radius-xl: calc(var(--radius) + 8px);
+	--font-sans: var(--mb-font-sans);
+	--font-mono: var(--mb-font-mono);
+}
+
+/*
+ * Cascade safety for incremental migration:
+ * Restore list markers inside legacy `.k-md` markdown containers that Tailwind preflight resets.
+ */
+@layer base {
+	.k-md ul:not(.contains-task-list) {
+		list-style-type: disc;
+	}
+
+	.k-md ol {
+		list-style-type: decimal;
+	}
+}

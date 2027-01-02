@@ -14,8 +14,11 @@
 		"resolveJsonModule": true,
 		"allowImportingTsExtensions": true,
 		"noEmit": true,
-		"types": ["node"]
+		"types": ["node"],
+		"paths": {
+			"@/*": ["./src/desktop/renderer/*"]
+		}
 	},
-	"include": ["src/desktop/**/*.ts", "src/desktop/**/*.tsx"],
+	"include": ["src/desktop/**/*.ts", "src/desktop/**/*.tsx", "tests/**/*.test.tsx"],
 	"exclude": ["node_modules", "dist"]
 }

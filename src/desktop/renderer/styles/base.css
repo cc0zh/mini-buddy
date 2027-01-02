@@ -1,52 +1,54 @@
 /*
  * Base reset, typography, and shared UI primitives.
  */
-*,
-*::before,
-*::after {
-	box-sizing: border-box;
-}
+@layer base {
+	*,
+	*::before,
+	*::after {
+		box-sizing: border-box;
+	}
 
-html,
-body,
-#root {
-	height: 100%;
-	margin: 0;
-	padding: 0;
-	overflow: hidden;
-	background: var(--bg-desk);
-	color: var(--text-primary);
-	font-family: var(--font-ui);
-	font-size: var(--ui-px);
-	line-height: 1.5;
-	-webkit-font-smoothing: antialiased;
-	text-rendering: optimizeLegibility;
-}
+	html,
+	body,
+	#root {
+		height: 100%;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		background: var(--bg-desk);
+		color: var(--text-primary);
+		font-family: var(--font-ui);
+		font-size: var(--ui-px);
+		line-height: 1.5;
+		-webkit-font-smoothing: antialiased;
+		text-rendering: optimizeLegibility;
+	}
 
-button,
-input,
-textarea,
-select {
-	font-family: inherit;
-	font-size: inherit;
-	color: inherit;
-}
+	button,
+	input,
+	textarea,
+	select {
+		font-family: inherit;
+		font-size: inherit;
+		color: inherit;
+	}
 
-button {
-	background: none;
-	border: none;
-	padding: 0;
-	cursor: pointer;
-}
+	button {
+		background: none;
+		border: none;
+		padding: 0;
+		cursor: pointer;
+	}
 
-button:disabled {
-	cursor: not-allowed;
-	opacity: 0.45;
-}
+	button:disabled {
+		cursor: not-allowed;
+		opacity: 0.45;
+	}
 
-:focus-visible {
-	outline: 1.5px solid var(--control-on);
-	outline-offset: 1px;
+	:focus-visible {
+		outline: 1.5px solid var(--control-on);
+		outline-offset: 1px;
+	}
 }
 
 /* Quiet scrollbars */
