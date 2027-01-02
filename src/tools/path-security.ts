@@ -239,9 +239,10 @@ export async function resolveAndAuthorizePath(
 	rawPath: unknown,
 	allowedRoots: readonly string[],
 	signal?: AbortSignal,
-	options: { allowRootSelf?: boolean } = {},
+	options: { allowRootSelf?: boolean; allowMissingLeaf?: boolean } = {},
 ): Promise<{ ok: true; target: ResolvedAuthorizedTarget } | { ok: false; code: PathAuthErrorCode; message: string }> {
 	const allowRootSelf = options.allowRootSelf === true;
+	const allowMissingLeaf = options.allowMissingLeaf === true;
 	if (signal?.aborted) {
 		return { ok: false, code: "ABORTED", message: "Operation aborted." };
 	}
@@ -314,18 +315,49 @@ export async function resolveAndAuthorizePath(
 			realPath = await fs.realpath(candidate);
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException)?.code;
-			if (code === "ENOENT" || code === "ENOTDIR") {
+			if (code === "ENOENT" && allowMissingLeaf) {
+				let cur = path.dirname(candidate);
+				let ancestorReal: string | undefined;
+				let ancestorPath: string | undefined;
+				while (true) {
+					try {
+						ancestorReal = await fs.realpath(cur);
+						ancestorPath = cur;
+						break;
+					} catch (ancErr) {
+						const ancCode = (ancErr as NodeJS.ErrnoException)?.code;
+						if (ancCode !== "ENOENT") {
+							if (ancCode === "EACCES" || ancCode === "EPERM") {
+								sawOutsideRealpath = true;
+							}
+							break;
+						}
+						const parent = path.dirname(cur);
+						if (parent === cur) break;
+						cur = parent;
+					}
+				}
+				if (!ancestorReal || !ancestorPath) {
+					continue;
+				}
+				const ancRoot = findMatchingRoot(ancestorReal, allowedRoots, true);
+				if (!ancRoot) {
+					sawOutsideRealpath = true;
+					continue;
+				}
+				realPath = path.join(ancestorReal, path.relative(ancestorPath, candidate));
+			} else if (code === "ENOENT" || code === "ENOTDIR") {
 				continue;
-			}
-			if (code === "EACCES" || code === "EPERM") {
+			} else if (code === "EACCES" || code === "EPERM") {
 				sawOutsideRealpath = true;
 				continue;
+			} else {
+				return {
+					ok: false,
+					code: "READ_ERROR",
+					message: "Unable to access the requested path within the allowed directory.",
+				};
 			}
-			return {
-				ok: false,
-				code: "READ_ERROR",
-				message: "Unable to access the requested path within the allowed directory.",
-			};
 		}
 
 		const realRoot = findMatchingRoot(realPath, allowedRoots, allowRootSelf);

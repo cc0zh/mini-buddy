@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { type Dirent, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { int, map, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, map, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import { parseApplyPatch } from "./apply-patch/parser.ts";
 import {
@@ -43,6 +43,8 @@ export interface CheckpointFileEntry {
 	existed: boolean;
 	content?: Buffer;
 	mode?: number;
+	/** SHA-256 of the file after the write/patch committed (`undefined` when the op deleted the file). */
+	postWriteVersion?: string;
 }
 
 export interface FileCheckpoint {
@@ -59,6 +61,7 @@ export interface FileCheckpointRestoreDetails {
 	checkpointId?: string;
 	restoredPaths?: string[];
 	deletedPaths?: string[];
+	conflictPaths?: string[];
 }
 
 export class FileCheckpointStore {
@@ -73,13 +76,16 @@ export class FileCheckpointStore {
 		this.maxTotalBytes = Math.max(64 * 1024, opts?.maxTotalBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES);
 	}
 
-	record(tool: "file_write" | "file_patch", entries: CheckpointFileEntry[]): string {
-		const id = `chk_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+	record(tool: "file_write" | "file_patch", entries: CheckpointFileEntry[]): string | undefined {
 		const copied = entries.map((e) => ({
 			...e,
 			...(e.content ? { content: Buffer.from(e.content) } : {}),
 		}));
 		const entryBytes = copied.reduce((acc, e) => acc + (e.content?.length ?? 0), 0);
+		if (entryBytes > this.maxTotalBytes) {
+			return undefined;
+		}
+		const id = `chk_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 		const cp: FileCheckpoint = {
 			id,
 			createdAt: Date.now(),
@@ -108,7 +114,7 @@ export class FileCheckpointStore {
 
 	private evictIfNeeded(): void {
 		while (
-			this.checkpoints.length > 1 &&
+			this.checkpoints.length > 0 &&
 			(this.checkpoints.length > this.maxCheckpoints || this.totalBytes > this.maxTotalBytes)
 		) {
 			const oldest = this.checkpoints.shift();
@@ -188,6 +194,7 @@ export interface FilePatchDetails {
 	checkpointId?: string;
 	operations?: FilePatchOpSummary[];
 	rolledBack?: boolean;
+	rollbackErrors?: Array<{ path: string; error: string }>;
 }
 
 function errorResult<T extends { ok: boolean; code?: string }>(
@@ -711,15 +718,16 @@ export function createFileWriteTool(options: FileWriteToolOptions): AgentTool<an
 				return errorResult("Failed to create file safely.", "WRITE_ERROR");
 			}
 
+			const version = sha256BufferHex(raw);
 			const checkpointId = checkpointStore?.record("file_write", [
 				{
 					realPath: auth.target.targetPath,
 					displayPath: auth.target.displayPath,
 					root: auth.target.root,
 					existed: false,
+					postWriteVersion: version,
 				},
 			]);
-			const version = sha256BufferHex(raw);
 			const lineCount = countLines(params.content);
 			const rootLabel = path.basename(auth.target.root);
 			const text = `[file_write] created path=${auth.target.displayPath} root=${rootLabel} bytes=${raw.length} lines=${lineCount} version=${version}${checkpointId ? ` checkpointId=${checkpointId}` : ""}`;
@@ -976,6 +984,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 					);
 				}
 
+				const newVersion = sha256BufferHex(prepared.buffer);
 				const checkpointId = checkpointStore?.record("file_patch", [
 					{
 						realPath: auth.target.realPath,
@@ -984,9 +993,9 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 						existed: true,
 						content: loaded.raw,
 						mode: loaded.mode,
+						postWriteVersion: newVersion,
 					},
 				]);
-				const newVersion = sha256BufferHex(prepared.buffer);
 				const rootLabel = path.basename(auth.target.root);
 				const summary = [
 					`[file_patch] updated path=${auth.target.displayPath} hunks=${prepared.hunksApplied}`,
@@ -1261,19 +1270,25 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 			}
 
 			// Commit all planned operations with best-effort rollback on mid-batch failure.
-			const undoStack: Array<() => Promise<void>> = [];
+			const undoStack: Array<{ path: string; undo: () => Promise<void> }> = [];
 			const checkpointEntries: CheckpointFileEntry[] = [];
 			const summaries: FilePatchOpSummary[] = [];
 			const diffParts: string[] = [];
 
-			const rollbackApplied = async () => {
+			const rollbackApplied = async (): Promise<Array<{ path: string; error: string }>> => {
+				const errors: Array<{ path: string; error: string }> = [];
 				for (let i = undoStack.length - 1; i >= 0; i--) {
+					const step = undoStack[i]!;
 					try {
-						await undoStack[i]();
-					} catch {
-						// best-effort rollback
+						await step.undo();
+					} catch (undoErr) {
+						errors.push({
+							path: step.path,
+							error: undoErr instanceof Error ? undoErr.message : String(undoErr),
+						});
 					}
 				}
+				return errors;
 			};
 
 			try {
@@ -1285,19 +1300,26 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							item.buffer,
 							DEFAULT_CREATE_FILE_MODE,
 						);
-						undoStack.push(async () => {
-							await fs.unlink(item.targetPath).catch(() => {});
+						const addedVersion = sha256BufferHex(item.buffer);
+						undoStack.push({
+							path: item.displayPath,
+							undo: async () => {
+								await fs.unlink(item.targetPath).catch((e) => {
+									if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+								});
+							},
 						});
 						checkpointEntries.push({
 							realPath: item.targetPath,
 							displayPath: item.displayPath,
 							root: item.root,
 							existed: false,
+							postWriteVersion: addedVersion,
 						});
 						summaries.push({
 							type: "add",
 							path: item.displayPath,
-							newVersion: sha256BufferHex(item.buffer),
+							newVersion: addedVersion,
 							bytesBefore: 0,
 							bytesAfter: item.buffer.length,
 						});
@@ -1312,8 +1334,11 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							);
 						}
 						await fs.unlink(item.realPath);
-						undoStack.push(async () => {
-							await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+						undoStack.push({
+							path: item.displayPath,
+							undo: async () => {
+								await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+							},
 						});
 						checkpointEntries.push({
 							realPath: item.realPath,
@@ -1342,8 +1367,12 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 								);
 							}
 						});
-						undoStack.push(async () => {
-							await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+						const updatedVersion = sha256BufferHex(item.newBuffer);
+						undoStack.push({
+							path: item.displayPath,
+							undo: async () => {
+								await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
+							},
 						});
 						checkpointEntries.push({
 							realPath: item.realPath,
@@ -1352,12 +1381,13 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							existed: true,
 							content: item.origRaw,
 							mode: item.origMode,
+							postWriteVersion: updatedVersion,
 						});
 						summaries.push({
 							type: "update",
 							path: item.displayPath,
 							previousVersion: item.origVersion,
-							newVersion: sha256BufferHex(item.newBuffer),
+							newVersion: updatedVersion,
 							bytesBefore: item.origRaw.length,
 							bytesAfter: item.newBuffer.length,
 							hunksApplied: item.hunksApplied,
@@ -1373,10 +1403,15 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 								`Version conflict on "${item.srcDisplayPath}" right before move.`,
 							);
 						}
-						if (compareKey(item.destTargetPath) === compareKey(item.srcRealPath)) {
+						const movedVersion = sha256BufferHex(item.newBuffer);
+						const samePath = compareKey(item.destTargetPath) === compareKey(item.srcRealPath);
+						if (samePath) {
 							await atomicReplaceWithMode(item.srcRealPath, item.newBuffer, item.origMode);
-							undoStack.push(async () => {
-								await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+							undoStack.push({
+								path: item.srcDisplayPath,
+								undo: async () => {
+									await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+								},
 							});
 						} else {
 							await createNewFileWithMode(
@@ -1391,9 +1426,14 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 								await fs.unlink(item.destTargetPath).catch(() => {});
 								throw unlinkErr;
 							}
-							undoStack.push(async () => {
-								await fs.unlink(item.destTargetPath).catch(() => {});
-								await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+							undoStack.push({
+								path: `${item.srcDisplayPath} -> ${item.destDisplayPath}`,
+								undo: async () => {
+									await fs.unlink(item.destTargetPath).catch((e) => {
+										if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+									});
+									await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
+								},
 							});
 						}
 						checkpointEntries.push({
@@ -1403,13 +1443,15 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							existed: true,
 							content: item.origRaw,
 							mode: item.origMode,
+							...(samePath ? { postWriteVersion: movedVersion } : {}),
 						});
-						if (compareKey(item.destTargetPath) !== compareKey(item.srcRealPath)) {
+						if (!samePath) {
 							checkpointEntries.push({
 								realPath: item.destTargetPath,
 								displayPath: item.destDisplayPath,
 								root: item.destRoot,
 								existed: false,
+								postWriteVersion: movedVersion,
 							});
 						}
 						summaries.push({
@@ -1417,7 +1459,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							path: item.srcDisplayPath,
 							movePath: item.destDisplayPath,
 							previousVersion: item.origVersion,
-							newVersion: sha256BufferHex(item.newBuffer),
+							newVersion: movedVersion,
 							bytesBefore: item.origRaw.length,
 							bytesAfter: item.newBuffer.length,
 							hunksApplied: item.hunksApplied,
@@ -1427,7 +1469,15 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 				}
 			} catch (err) {
 				const hadApplied = undoStack.length > 0;
-				await rollbackApplied();
+				const rollbackErrors = await rollbackApplied();
+				if (rollbackErrors.length > 0) {
+					const failedDesc = rollbackErrors.map((e) => `${e.path}: ${e.error}`).join("; ");
+					return errorResult<FilePatchDetails>(
+						`Failed to commit multi-file patch AND partial rollback failed for [${failedDesc}]: ${err instanceof Error ? err.message : String(err)}`,
+						"PATCH_ROLLBACK_PARTIAL_FAILURE",
+						{ rolledBack: false, rollbackErrors },
+					);
+				}
 				if (err instanceof PreCommitConflictError) {
 					return errorResult<FilePatchDetails>(err.message, err.code, { rolledBack: hadApplied });
 				}
@@ -1468,6 +1518,184 @@ export interface FileCheckpointRestoreToolOptions {
 	checkpointStore: FileCheckpointStore;
 }
 
+async function authorizeCheckpointRestoreTarget(
+	entry: CheckpointFileEntry,
+	writeRoots: readonly string[],
+): Promise<{ ok: true; currentVersion?: string; exists: boolean } | { ok: false; code: string; message: string }> {
+	const matched = findMatchingRoot(entry.realPath, writeRoots, false);
+	if (!matched || isSensitiveRelativePath(path.relative(matched, entry.realPath))) {
+		return {
+			ok: false,
+			code: "OUTSIDE_ALLOWED_ROOT",
+			message: `Checkpoint entry "${entry.displayPath}" is outside authorized writable roots.`,
+		};
+	}
+
+	// Verify nearest existing ancestor resolves inside writeRoots (defends against parent symlink swaps).
+	let cur = path.dirname(entry.realPath);
+	let ancestorReal: string | undefined;
+	let ancestorPath: string | undefined;
+	while (true) {
+		try {
+			ancestorReal = await fs.realpath(cur);
+			ancestorPath = cur;
+			break;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+				return {
+					ok: false,
+					code: "OUTSIDE_ALLOWED_ROOT",
+					message: `Unable to verify parent directory for "${entry.displayPath}".`,
+				};
+			}
+			const parent = path.dirname(cur);
+			if (parent === cur) break;
+			cur = parent;
+		}
+	}
+	if (!ancestorReal || !ancestorPath) {
+		return {
+			ok: false,
+			code: "OUTSIDE_ALLOWED_ROOT",
+			message: `Parent directory for "${entry.displayPath}" is inaccessible.`,
+		};
+	}
+	const ancRoot = findMatchingRoot(ancestorReal, writeRoots, true);
+	if (!ancRoot) {
+		return {
+			ok: false,
+			code: "OUTSIDE_ALLOWED_ROOT",
+			message: `Parent directory for "${entry.displayPath}" resolves outside authorized writable roots.`,
+		};
+	}
+	const reconstructed = path.join(ancestorReal, path.relative(ancestorPath, entry.realPath));
+	const recRoot = findMatchingRoot(reconstructed, writeRoots, false);
+	if (!recRoot || isSensitiveRelativePath(path.relative(recRoot, reconstructed))) {
+		return {
+			ok: false,
+			code: "OUTSIDE_ALLOWED_ROOT",
+			message: `Resolved target "${entry.displayPath}" is outside authorized writable roots or sensitive.`,
+		};
+	}
+
+	try {
+		const lst = await fs.lstat(entry.realPath);
+		if (lst.isSymbolicLink()) {
+			return {
+				ok: false,
+				code: "OUTSIDE_ALLOWED_ROOT",
+				message: `Refusing to restore over symbolic link at "${entry.displayPath}".`,
+			};
+		}
+		if (!lst.isFile()) {
+			return {
+				ok: false,
+				code: "RESTORE_ERROR",
+				message: `Target "${entry.displayPath}" is not a regular file.`,
+			};
+		}
+		const loaded = await readRegularFileForHashOrPatch(entry.realPath, DEFAULT_MAX_FILE_BYTES);
+		if (!loaded.ok) {
+			return { ok: false, code: loaded.code, message: loaded.message };
+		}
+		return { ok: true, exists: true, currentVersion: loaded.version };
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+			return { ok: true, exists: false };
+		}
+		return {
+			ok: false,
+			code: "RESTORE_ERROR",
+			message: `Failed to inspect "${entry.displayPath}": ${err instanceof Error ? err.message : String(err)}`,
+		};
+	}
+}
+
+export async function restoreFileCheckpoint(options: {
+	allowedWriteRoots: readonly string[];
+	checkpointStore: FileCheckpointStore;
+	checkpointId?: string;
+	force?: boolean;
+	signal?: AbortSignal;
+}): Promise<AgentToolResult<FileCheckpointRestoreDetails>> {
+	if (options.signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+	const writeRoots = resolveAllowedRoots(options.allowedWriteRoots);
+	if (writeRoots.length === 0) {
+		return errorResult("No writable directory was granted.", "NO_ALLOWED_ROOTS");
+	}
+	const cp = options.checkpointId
+		? options.checkpointStore.get(options.checkpointId.trim())
+		: options.checkpointStore.getLatest();
+	if (!cp) {
+		return errorResult(
+			options.checkpointId
+				? `Checkpoint "${options.checkpointId}" not found.`
+				: "No file checkpoints available to restore.",
+			"CHECKPOINT_NOT_FOUND",
+		);
+	}
+
+	const force = options.force === true;
+	const conflictPaths: string[] = [];
+	for (const entry of cp.entries) {
+		if (options.signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+		const check = await authorizeCheckpointRestoreTarget(entry, writeRoots);
+		if (!check.ok) {
+			return errorResult(check.message, check.code);
+		}
+		if (!force) {
+			if (entry.postWriteVersion !== undefined) {
+				if (!check.exists || check.currentVersion !== entry.postWriteVersion) {
+					conflictPaths.push(entry.displayPath);
+				}
+			} else if (check.exists) {
+				conflictPaths.push(entry.displayPath);
+			}
+		}
+	}
+	if (conflictPaths.length > 0) {
+		return errorResult<FileCheckpointRestoreDetails>(
+			`Refusing to overwrite externally modified file(s): ${conflictPaths.join(", ")}. Re-read or pass force=true to override.`,
+			"CHECKPOINT_CONFLICT",
+			{ checkpointId: cp.id, conflictPaths },
+		);
+	}
+
+	const restoredPaths: string[] = [];
+	const deletedPaths: string[] = [];
+	try {
+		for (const entry of cp.entries) {
+			if (options.signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+			if (entry.existed && entry.content !== undefined) {
+				await fs.mkdir(path.dirname(entry.realPath), { recursive: true });
+				await atomicReplaceWithMode(entry.realPath, entry.content, entry.mode ?? DEFAULT_CREATE_FILE_MODE);
+				restoredPaths.push(entry.displayPath);
+			} else {
+				await fs.unlink(entry.realPath).catch((err) => {
+					if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+				});
+				deletedPaths.push(entry.displayPath);
+			}
+		}
+	} catch (err) {
+		return errorResult(
+			`Failed to restore checkpoint "${cp.id}": ${err instanceof Error ? err.message : String(err)}`,
+			"RESTORE_ERROR",
+		);
+	}
+
+	const text = `[file_checkpoint_restore] checkpointId=${cp.id} restored=${restoredPaths.length} deleted=${deletedPaths.length}`;
+	return {
+		content: [{ type: "text", text }],
+		details: {
+			ok: true,
+			checkpointId: cp.id,
+			restoredPaths,
+			deletedPaths,
+		},
+	};
+}
+
 export function createFileCheckpointRestoreTool(
 	options: FileCheckpointRestoreToolOptions,
 ): AgentTool<any, FileCheckpointRestoreDetails> {
@@ -1480,75 +1708,29 @@ export function createFileCheckpointRestoreTool(
 					"Optional checkpoint ID returned by file_write or file_patch. Omit to restore the most recent checkpoint.",
 			}),
 		),
+		force: opt(
+			bool({
+				description:
+					"Set to true to overwrite files that were modified externally after the checkpoint was recorded (default false).",
+			}),
+		),
 	});
 
 	return {
 		name: "file_checkpoint_restore",
 		label: "Restore File Checkpoint",
 		description:
-			"Restore files to their exact pre-edit state from a checkpoint recorded by file_write or file_patch (restores original content and POSIX permissions, or deletes newly created files).",
+			"Restore files to their exact pre-edit state from a checkpoint recorded by file_write or file_patch (restores original content and POSIX permissions, or deletes newly created files; detects external modifications unless force=true).",
 		parameters,
 		replay: "never",
 		async execute(_toolCallId, params, signal) {
-			if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-			if (writeRoots.length === 0) {
-				return errorResult("No writable directory was granted.", "NO_ALLOWED_ROOTS");
-			}
-			const cp = params.checkpointId
-				? options.checkpointStore.get(params.checkpointId.trim())
-				: options.checkpointStore.getLatest();
-			if (!cp) {
-				return errorResult(
-					params.checkpointId
-						? `Checkpoint "${params.checkpointId}" not found.`
-						: "No file checkpoints available to restore.",
-					"CHECKPOINT_NOT_FOUND",
-				);
-			}
-
-			// Verify all checkpoint paths are still strictly inside granted writeRoots and non-sensitive.
-			for (const entry of cp.entries) {
-				const matched = findMatchingRoot(entry.realPath, writeRoots, false);
-				if (!matched || isSensitiveRelativePath(path.relative(matched, entry.realPath))) {
-					return errorResult(
-						`Checkpoint entry "${entry.displayPath}" is outside authorized writable roots.`,
-						"OUTSIDE_ALLOWED_ROOT",
-					);
-				}
-			}
-
-			const restoredPaths: string[] = [];
-			const deletedPaths: string[] = [];
-			try {
-				for (const entry of cp.entries) {
-					if (entry.existed && entry.content !== undefined) {
-						await fs.mkdir(path.dirname(entry.realPath), { recursive: true });
-						await atomicReplaceWithMode(entry.realPath, entry.content, entry.mode ?? DEFAULT_CREATE_FILE_MODE);
-						restoredPaths.push(entry.displayPath);
-					} else {
-						await fs.unlink(entry.realPath).catch((err) => {
-							if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-						});
-						deletedPaths.push(entry.displayPath);
-					}
-				}
-			} catch (err) {
-				return errorResult(
-					`Failed to restore checkpoint "${cp.id}": ${err instanceof Error ? err.message : String(err)}`,
-					"RESTORE_ERROR",
-				);
-			}
-
-			const text = `[file_checkpoint_restore] checkpointId=${cp.id} restored=${restoredPaths.length} deleted=${deletedPaths.length}`;
-			return {
-				content: [{ type: "text", text }],
-				details: {
-					ok: true,
-					checkpointId: cp.id,
-					restoredPaths,
-					deletedPaths,
-				},
-			};
+			return restoreFileCheckpoint({
+				allowedWriteRoots: writeRoots,
+				checkpointStore: options.checkpointStore,
+				checkpointId: params.checkpointId,
+				force: params.force,
+				signal,
+			});
 		},
 	};
 }
@@ -1560,19 +1742,26 @@ export function createFilePatchVersionGetter(
 	const writeRoots = resolveAllowedRoots(allowedWriteRoots);
 	return async (args: unknown): Promise<string | undefined> => {
 		const a = (args ?? {}) as { path?: unknown; patch?: unknown };
-		if (typeof a.path === "string" && a.path.trim().length > 0) {
-			const auth = await resolveAndAuthorizePath(a.path, writeRoots);
-			if (!auth.ok) return undefined;
-			const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
-			return loaded.ok ? loaded.version : undefined;
-		}
 		if (typeof a.patch === "string" && a.patch.trim().length > 0) {
 			try {
 				const ops = parseApplyPatch(a.patch);
+				if (ops.length === 1 && ops[0]!.type === "update" && !ops[0]!.movePath) {
+					const singlePath = typeof a.path === "string" && a.path.trim().length > 0 ? a.path : ops[0]!.path;
+					const auth = await resolveAndAuthorizePath(singlePath, writeRoots);
+					if (!auth.ok) return undefined;
+					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+					return loaded.ok ? loaded.version : undefined;
+				}
 				const versions: string[] = [];
 				for (const op of ops) {
 					if (op.type === "add") {
-						versions.push(`add:${op.path}`);
+						const newAuth = await resolveAndAuthorizeNewPath(op.path, writeRoots);
+						if (!newAuth.ok) return undefined;
+						const exists = await fs
+							.lstat(newAuth.target.targetPath)
+							.then(() => true)
+							.catch(() => false);
+						versions.push(`add:${newAuth.target.displayPath}:${exists ? "exists" : "absent"}`);
 						continue;
 					}
 					const auth = await resolveAndAuthorizePath(op.path, writeRoots);
@@ -1580,11 +1769,26 @@ export function createFilePatchVersionGetter(
 					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
 					if (!loaded.ok) return undefined;
 					versions.push(`${op.type}:${auth.target.displayPath}:${loaded.version}`);
+					if (op.type === "update" && op.movePath) {
+						const destAuth = await resolveAndAuthorizeNewPath(op.movePath, writeRoots);
+						if (!destAuth.ok) return undefined;
+						const destExists = await fs
+							.lstat(destAuth.target.targetPath)
+							.then(() => true)
+							.catch(() => false);
+						versions.push(`move:${destAuth.target.displayPath}:${destExists ? "exists" : "absent"}`);
+					}
 				}
 				return versions.length > 0 ? sha256BufferHex(Buffer.from(versions.join("\n"), "utf8")) : undefined;
 			} catch {
-				return undefined;
+				// Fall through to single-path fallback when patch cannot be parsed.
 			}
+		}
+		if (typeof a.path === "string" && a.path.trim().length > 0) {
+			const auth = await resolveAndAuthorizePath(a.path, writeRoots);
+			if (!auth.ok) return undefined;
+			const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+			return loaded.ok ? loaded.version : undefined;
 		}
 		return undefined;
 	};

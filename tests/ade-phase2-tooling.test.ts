@@ -161,6 +161,29 @@ describe("ADE Phase 2 — File Editing Reliability & Ergonomics", () => {
 		expect(fs.readFileSync(path.join(root, "sub/b-moved.txt"), "utf8")).toBe("movedNow\n");
 		expect(fs.existsSync(path.join(root, "c.txt"))).toBe(false);
 		expect(fs.readFileSync(path.join(root, "sub/d-added.txt"), "utf8")).toBe("addedLine\n");
+
+		// 3. Real mid-apply failure (second op fails during commit phase after first op was written) rolls back cleanly
+		const roDir = path.join(root, "locked");
+		fs.mkdirSync(roDir, { recursive: true });
+		fs.chmodSync(roDir, 0o555);
+		try {
+			const midFailPatch = [
+				"*** Begin Patch",
+				"*** Update File: a.txt",
+				"-newA",
+				"+midApplyWrite",
+				"*** Add File: locked/cant-create.txt",
+				"+blocked",
+				"*** End Patch",
+			].join("\n");
+			const midFailRes = await patchTool.execute("p-mid-fail", { patch: midFailPatch });
+			expect(midFailRes.isError).toBe(true);
+			expect(midFailRes.details.code).toBe("WRITE_ERROR");
+			expect(midFailRes.details.rolledBack).toBe(true);
+			expect(fs.readFileSync(path.join(root, "a.txt"), "utf8")).toBe("line1\nnewA\n");
+		} finally {
+			fs.chmodSync(roDir, 0o755);
+		}
 	});
 
 	it("records pre-edit checkpoints and restores both file_write and multi-file file_patch via file_checkpoint_restore", async () => {

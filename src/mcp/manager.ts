@@ -153,6 +153,7 @@ export class McpManager {
 	private readonly defs = new Map<string, TrustedMcpServerDefinition>();
 	private readonly enabled = new Map<string, boolean>();
 	private readonly active = new Map<string, ActiveConnection>();
+	private readonly cachedTools = new Map<string, McpToolBinding[]>();
 	private readonly errors = new Map<string, string>();
 	private readonly connecting = new Set<string>();
 	private readonly connectInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
@@ -200,6 +201,8 @@ export class McpManager {
 		this.enabled.set(serverId, enable);
 		if (!enable) {
 			await this.disconnectServer(serverId);
+			this.cachedTools.delete(serverId);
+			this.reconnectState.delete(serverId);
 			this.errors.delete(serverId);
 			return { ok: true };
 		}
@@ -241,19 +244,14 @@ export class McpManager {
 		if (this.closed || !this.enabled.get(serverId)) return undefined;
 		const existing = this.active.get(serverId);
 		if (existing && !existing.closedByUs) return existing;
-		const state = this.reconnectState.get(serverId) ?? { attempts: 0, nextRetryAt: 0 };
-		const now = Date.now();
-		if (now < state.nextRetryAt) {
+		const state = this.reconnectState.get(serverId);
+		if (state && Date.now() < state.nextRetryAt) {
 			return undefined;
 		}
 		const res = await this.connectServer(serverId);
 		if (res.ok) {
-			this.reconnectState.delete(serverId);
 			return this.active.get(serverId);
 		}
-		const nextAttempts = state.attempts + 1;
-		const backoffMs = Math.min(30_000, 500 * 2 ** Math.min(nextAttempts - 1, 6));
-		this.reconnectState.set(serverId, { attempts: nextAttempts, nextRetryAt: Date.now() + backoffMs });
 		return undefined;
 	}
 
@@ -373,10 +371,15 @@ export class McpManager {
 			}
 			this.reconnectState.delete(serverId);
 			this.active.set(serverId, conn);
+			this.cachedTools.set(serverId, [...conn.tools]);
 			return { ok: true };
 		} catch (err) {
 			const msg = this.redactText(summarizeError(err), 300);
 			this.errors.set(serverId, msg);
+			const prev = this.reconnectState.get(serverId) ?? { attempts: 0, nextRetryAt: 0 };
+			const nextAttempts = prev.attempts + 1;
+			const backoffMs = Math.min(30_000, 500 * 2 ** Math.min(nextAttempts - 1, 6));
+			this.reconnectState.set(serverId, { attempts: nextAttempts, nextRetryAt: Date.now() + backoffMs });
 			await client?.close().catch(() => {});
 			await transport?.close().catch(() => {});
 			return { ok: false, error: msg };
@@ -511,15 +514,24 @@ export class McpManager {
 
 	getToolBindings(): McpToolBinding[] {
 		const out: McpToolBinding[] = [];
-		for (const conn of this.active.values()) {
-			out.push(...conn.tools);
+		for (const id of this.defs.keys()) {
+			if (!this.enabled.get(id)) continue;
+			const conn = this.active.get(id);
+			if (conn) {
+				out.push(...conn.tools);
+			} else {
+				const cached = this.cachedTools.get(id);
+				if (cached) out.push(...cached);
+			}
 		}
 		return out;
 	}
 
 	getToolLabel(toolName: string): string | undefined {
-		for (const conn of this.active.values()) {
-			const hit = conn.tools.find((t) => t.toolName === toolName);
+		for (const id of this.defs.keys()) {
+			if (!this.enabled.get(id)) continue;
+			const tools = this.active.get(id)?.tools ?? this.cachedTools.get(id);
+			const hit = tools?.find((t) => t.toolName === toolName);
 			if (hit) return hit.label;
 		}
 		return undefined;
@@ -558,6 +570,8 @@ export class McpManager {
 
 	async closeAll(): Promise<void> {
 		this.closed = true;
+		this.cachedTools.clear();
+		this.reconnectState.clear();
 		const ids = [...this.active.keys()];
 		await Promise.all(ids.map((id) => this.disconnectServer(id)));
 	}

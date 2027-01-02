@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream, realpathSync, statSync, type WriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, realpathSync, statSync, type WriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import type { RuntimeToolSpec } from "../runtime/types.ts";
@@ -18,6 +19,59 @@ export const MAX_SHELL_COMMAND_LENGTH = 16 * 1024;
 export const DEFAULT_EXIT_CLOSE_GRACE_MS = 2_000;
 const MAX_SPILL_BYTES = 16 * 1024 * 1024;
 const TASKKILL_TIMEOUT_MS = 5_000;
+const SHELL_SPILL_DIR = path.join(os.tmpdir(), "mini-buddy-shell-spills");
+const MAX_TRACKED_SPILL_FILES = 64;
+const SPILL_STALE_TTL_MS = 60 * 60 * 1000;
+const MAX_REDACT_LINE_BUFFER_CHARS = 64 * 1024;
+
+const trackedSpillFiles = new Map<string, number>();
+let spillStartupSweepStarted = false;
+
+function sweepStaleSpillFilesOnce(): void {
+	if (spillStartupSweepStarted) return;
+	spillStartupSweepStarted = true;
+	const cutoff = Date.now() - SPILL_STALE_TTL_MS;
+	const sweepDir = async (dir: string) => {
+		try {
+			const entries = await fs.readdir(dir);
+			for (const name of entries) {
+				if (!name.startsWith("mini-buddy-shell-") || !name.endsWith(".log")) continue;
+				const full = path.join(dir, name);
+				try {
+					const st = await fs.stat(full);
+					if (st.isFile() && st.mtimeMs < cutoff) {
+						await fs.unlink(full).catch(() => {});
+					}
+				} catch {
+					// ignore vanished files
+				}
+			}
+		} catch {
+			// ignore missing dirs
+		}
+	};
+	void Promise.all([sweepDir(SHELL_SPILL_DIR), sweepDir(os.tmpdir())]);
+}
+
+function registerSpillFile(filePath: string): void {
+	trackedSpillFiles.set(filePath, Date.now());
+	while (trackedSpillFiles.size > MAX_TRACKED_SPILL_FILES) {
+		const oldest = trackedSpillFiles.keys().next().value;
+		if (!oldest) break;
+		trackedSpillFiles.delete(oldest);
+		void fs.unlink(oldest).catch(() => {});
+	}
+}
+
+/**
+ * Remove all tracked temporary shell output spill files created in this process.
+ * Safe to call multiple times (e.g. during host shutdown).
+ */
+export async function cleanupShellSpillFiles(): Promise<void> {
+	const paths = Array.from(trackedSpillFiles.keys());
+	trackedSpillFiles.clear();
+	await Promise.all(paths.map((p) => fs.unlink(p).catch(() => {})));
+}
 
 export interface ShellToolOptions {
 	/** Explicitly granted starting directories (`readDirs` / `writeDirs`). Never acts as a filesystem sandbox. */
@@ -361,6 +415,9 @@ class BoundedStreamCollector {
 	private spillStream: WriteStream | undefined;
 	private spilledBytes = 0;
 	private spillFailed = false;
+	private spillDecoder: StringDecoder | undefined;
+	private spillLineBuf = "";
+	private drainCallbacks: Array<() => void> = [];
 	spillPath: string | undefined;
 	totalBytes = 0;
 	truncated = false;
@@ -368,40 +425,91 @@ class BoundedStreamCollector {
 	private readonly headBudget: number;
 	private readonly tailBudget: number;
 	private readonly streamName: string;
+	private readonly redactText?: (text: string, maxChars?: number) => string;
 
-	constructor(maxBytes: number, streamName: string) {
+	constructor(maxBytes: number, streamName: string, redactText?: (text: string, maxChars?: number) => string) {
 		this.maxBytes = maxBytes;
 		this.headBudget = Math.max(64, Math.floor(maxBytes * 0.25));
 		this.tailBudget = Math.max(64, maxBytes - this.headBudget);
 		this.streamName = streamName;
+		this.redactText = redactText;
 	}
 
-	private openSpill(initial: Buffer): void {
+	private flushDrainCallbacks(): void {
+		if (this.drainCallbacks.length === 0) return;
+		const cbs = this.drainCallbacks;
+		this.drainCallbacks = [];
+		for (const cb of cbs) cb();
+	}
+
+	onDrain(cb: () => void): void {
+		if (!this.spillStream || this.spillFailed) {
+			cb();
+			return;
+		}
+		this.drainCallbacks.push(cb);
+	}
+
+	private openSpill(initial: Buffer): boolean {
 		try {
-			const filePath = path.join(os.tmpdir(), `mini-buddy-shell-${randomUUID()}-${this.streamName}.log`);
+			mkdirSync(SHELL_SPILL_DIR, { recursive: true, mode: 0o700 });
+			sweepStaleSpillFilesOnce();
+			const filePath = path.join(SHELL_SPILL_DIR, `mini-buddy-shell-${randomUUID()}-${this.streamName}.log`);
 			const ws = createWriteStream(filePath, { mode: 0o600 });
+			ws.on("drain", () => {
+				this.flushDrainCallbacks();
+			});
 			ws.on("error", () => {
 				this.spillFailed = true;
+				this.flushDrainCallbacks();
 			});
 			this.spillPath = filePath;
 			this.spillStream = ws;
-			this.writeSpill(initial);
+			this.spillDecoder = new StringDecoder("utf8");
+			registerSpillFile(filePath);
+			return this.writeSpill(initial);
 		} catch {
 			this.spillFailed = true;
 			this.spillPath = undefined;
+			return true;
 		}
 	}
 
-	private writeSpill(chunk: Buffer): void {
-		if (!this.spillStream || this.spillFailed || this.spilledBytes >= MAX_SPILL_BYTES) return;
+	private writeRawToSpill(data: string | Buffer): boolean {
+		if (!this.spillStream || this.spillFailed || this.spilledBytes >= MAX_SPILL_BYTES) return true;
+		const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
 		const remaining = MAX_SPILL_BYTES - this.spilledBytes;
-		const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+		const slice = buf.length <= remaining ? buf : buf.subarray(0, remaining);
 		this.spilledBytes += slice.length;
 		try {
-			this.spillStream.write(slice);
+			return this.spillStream.write(slice);
 		} catch {
 			this.spillFailed = true;
+			return true;
 		}
+	}
+
+	private writeSpill(chunk: Buffer): boolean {
+		if (!this.spillStream || this.spillFailed || this.spilledBytes >= MAX_SPILL_BYTES) return true;
+		if (!this.redactText) {
+			return this.writeRawToSpill(chunk);
+		}
+		const decoded = (this.spillDecoder ?? new StringDecoder("utf8")).write(chunk);
+		this.spillLineBuf += decoded;
+		const lastNl = this.spillLineBuf.lastIndexOf("\n");
+		if (lastNl >= 0) {
+			const toEmit = this.spillLineBuf.slice(0, lastNl + 1);
+			this.spillLineBuf = this.spillLineBuf.slice(lastNl + 1);
+			const redacted = this.redactText(toEmit, Math.max(toEmit.length + 1024, 4096));
+			return this.writeRawToSpill(redacted);
+		}
+		if (this.spillLineBuf.length >= MAX_REDACT_LINE_BUFFER_CHARS) {
+			const toEmit = this.spillLineBuf;
+			this.spillLineBuf = "";
+			const redacted = this.redactText(toEmit, Math.max(toEmit.length + 1024, 4096));
+			return this.writeRawToSpill(redacted);
+		}
+		return true;
 	}
 
 	private appendTail(chunk: Buffer): void {
@@ -425,13 +533,13 @@ class BoundedStreamCollector {
 		}
 	}
 
-	push(chunk: Buffer): void {
-		if (chunk.length === 0) return;
+	push(chunk: Buffer): boolean {
+		if (chunk.length === 0) return true;
 		this.totalBytes += chunk.length;
 		if (!this.truncated) {
 			if (this.totalBytes <= this.maxBytes) {
 				this.preSpillChunks.push(chunk);
-				return;
+				return true;
 			}
 			// Transition to head+tail + full log spill mode.
 			this.truncated = true;
@@ -440,16 +548,25 @@ class BoundedStreamCollector {
 			this.headBuf = Buffer.from(combined.subarray(0, this.headBudget));
 			const tailStart = Math.max(this.headBudget, combined.length - this.tailBudget);
 			this.appendTail(Buffer.from(combined.subarray(tailStart)));
-			this.openSpill(combined);
-			return;
+			return this.openSpill(combined);
 		}
 		this.appendTail(chunk);
-		this.writeSpill(chunk);
+		return this.writeSpill(chunk);
 	}
 
 	async finalize(): Promise<void> {
+		this.flushDrainCallbacks();
 		const ws = this.spillStream;
 		if (!ws) return;
+		if (this.redactText && !this.spillFailed) {
+			const tailDecoded = this.spillDecoder ? this.spillDecoder.end() : "";
+			const remainder = this.spillLineBuf + tailDecoded;
+			this.spillLineBuf = "";
+			if (remainder.length > 0) {
+				const redacted = this.redactText(remainder, Math.max(remainder.length + 1024, 4096));
+				this.writeRawToSpill(redacted);
+			}
+		}
 		this.spillStream = undefined;
 		await new Promise<void>((resolve) => {
 			let done = false;
@@ -470,7 +587,12 @@ class BoundedStreamCollector {
 			}
 		});
 		if (this.spillFailed) {
+			const failedPath = this.spillPath;
 			this.spillPath = undefined;
+			if (failedPath) {
+				trackedSpillFiles.delete(failedPath);
+				await fs.unlink(failedPath).catch(() => {});
+			}
 		}
 	}
 
@@ -739,8 +861,8 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 			const startedAt = performance.now();
 
 			return await new Promise<AgentToolResult<ShellToolDetails>>((resolve) => {
-				const stdoutCol = new BoundedStreamCollector(maxOutputBytes, "stdout");
-				const stderrCol = new BoundedStreamCollector(maxOutputBytes, "stderr");
+				const stdoutCol = new BoundedStreamCollector(maxOutputBytes, "stdout", opts.redactText);
+				const stderrCol = new BoundedStreamCollector(maxOutputBytes, "stderr", opts.redactText);
 				let timedOut = false;
 				let cancelled = false;
 				let settled = false;
@@ -864,10 +986,16 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 				}
 
 				child.stdout?.on("data", (chunk: Buffer) => {
-					stdoutCol.push(chunk);
+					if (!stdoutCol.push(chunk)) {
+						child.stdout?.pause();
+						stdoutCol.onDrain(() => child.stdout?.resume());
+					}
 				});
 				child.stderr?.on("data", (chunk: Buffer) => {
-					stderrCol.push(chunk);
+					if (!stderrCol.push(chunk)) {
+						child.stderr?.pause();
+						stderrCol.onDrain(() => child.stderr?.resume());
+					}
 				});
 				child.once("error", (err) => {
 					spawnError = err;

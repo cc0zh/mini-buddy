@@ -724,14 +724,15 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			foldedCount: stats.foldedCount,
 			nonFoldableToolResults: stats.protectedCount,
 			level: "normal",
-			disableUsageAnchor: true,
-			prefixInvalidationReason: "unfolded_restoration",
+			prefixInvalidationReason: input.prefixInvalidationReason,
 			overhead: input.overhead,
+			trailingViewsCharDelta: input.trailingViewsCharDelta,
 		});
 		if (
 			budget.overBudget ||
 			budget.level !== "normal" ||
 			budget.estimatedInputTokens > softLimit ||
+			(budget.conservativeEstimateTokens ?? 0) > softLimit ||
 			(latestProviderInput > 0 && latestProviderInput + extraConservativeTok > softLimit)
 		) {
 			return base;
@@ -800,6 +801,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 						level: tier.level,
 						prefixInvalidationReason: input.prefixInvalidationReason,
 						overhead: input.overhead,
+						trailingViewsCharDelta: input.trailingViewsCharDelta,
 					})
 				: undefined;
 			return {
@@ -1212,6 +1214,7 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 					level: tier.level,
 					prefixInvalidationReason: input.prefixInvalidationReason,
 					overhead: input.overhead,
+					trailingViewsCharDelta: input.trailingViewsCharDelta,
 					irreducibleRecallGap,
 				})
 			: undefined;

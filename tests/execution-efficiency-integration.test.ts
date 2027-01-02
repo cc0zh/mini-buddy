@@ -399,7 +399,7 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 					);
 				}
 				if (lStep === 2) {
-					layeredResultText = extractText(ctx.messages.at(-1));
+					layeredResultText = extractText(ctx.messages.findLast((m) => m.role === "toolResult"));
 					return streamFromMessage(
 						asstMsg(
 							[
@@ -414,7 +414,7 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 						),
 					);
 				}
-				layeredSecondResultText = extractText(ctx.messages.at(-1));
+				layeredSecondResultText = extractText(ctx.messages.findLast((m) => m.role === "toolResult"));
 				return streamFromMessage(asstMsg([{ type: "text", text: "layered ok" }]));
 			},
 		});

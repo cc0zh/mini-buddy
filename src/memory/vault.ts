@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Bm25fIndex, type Bm25fOptions } from "./bm25f.ts";
@@ -26,6 +27,7 @@ const MAX_ABSTRACT_CHARS = 240;
 const MAX_BODY_CHARS = 8_000;
 const MAX_KEYWORDS = 24;
 const MAX_ALIASES = 16;
+const SYNC_TTL_MS = 250;
 
 export interface StructuredMemoryVaultOptions {
 	memoryDir: string;
@@ -64,6 +66,8 @@ export class StructuredMemoryVault {
 	private readonly entriesByPath = new Map<string, StructuredMemoryEntry>();
 	private readonly pathByKey = new Map<string, string>();
 	private readonly fileMtimes = new Map<string, number>();
+	private readonly dirMtimes = new Map<MemoryCategory, number>();
+	private lastSyncCheckAt = 0;
 
 	constructor(options: StructuredMemoryVaultOptions) {
 		this.memoryDir = path.resolve(options.memoryDir);
@@ -95,10 +99,12 @@ export class StructuredMemoryVault {
 		this.entriesByPath.clear();
 		this.pathByKey.clear();
 		this.fileMtimes.clear();
+		this.dirMtimes.clear();
 		for (const category of MEMORY_CATEGORIES) {
 			const catDir = path.join(this.memoryDir, category);
 			let files: string[];
 			try {
+				this.dirMtimes.set(category, fs.statSync(catDir).mtimeMs);
 				files = fs.readdirSync(catDir).filter((f) => f.endsWith(".md"));
 			} catch {
 				continue;
@@ -127,9 +133,31 @@ export class StructuredMemoryVault {
 			}
 		}
 		this.index.rebuild(Array.from(this.entriesByPath.values()));
+		this.lastSyncCheckAt = this.now();
 	}
 
-	private syncIfChangedOnDisk(): void {
+	private syncIfChangedOnDisk(force = false): void {
+		const nowMs = this.now();
+		if (!force && nowMs - this.lastSyncCheckAt < SYNC_TTL_MS) {
+			let dirChanged = false;
+			for (const category of MEMORY_CATEGORIES) {
+				const catDir = path.join(this.memoryDir, category);
+				let mtimeMs: number | undefined;
+				try {
+					mtimeMs = fs.statSync(catDir).mtimeMs;
+				} catch {
+					mtimeMs = undefined;
+				}
+				if (mtimeMs !== this.dirMtimes.get(category)) {
+					dirChanged = true;
+					break;
+				}
+			}
+			if (!dirChanged) {
+				return;
+			}
+		}
+		this.lastSyncCheckAt = nowMs;
 		let seenCount = 0;
 		for (const category of MEMORY_CATEGORIES) {
 			const catDir = path.join(this.memoryDir, category);
@@ -168,11 +196,21 @@ export class StructuredMemoryVault {
 		const full = this.resolveDiskPath(entry.relativePath);
 		if (!full) throw new Error(`Invalid memory path: ${entry.relativePath}`);
 		const markdown = serializeStructuredMemory(entry.frontmatter, entry.body);
-		const tmp = `${full}.${process.pid}.tmp`;
-		fs.writeFileSync(tmp, markdown, "utf8");
-		fs.renameSync(tmp, full);
+		const tmp = `${full}.${process.pid}.${randomUUID()}.tmp`;
+		try {
+			fs.writeFileSync(tmp, markdown, "utf8");
+			fs.renameSync(tmp, full);
+		} catch (err) {
+			try {
+				fs.unlinkSync(tmp);
+			} catch {
+				// Best-effort cleanup of temp file.
+			}
+			throw err;
+		}
 		try {
 			this.fileMtimes.set(entry.relativePath, fs.statSync(full).mtimeMs);
+			this.dirMtimes.set(entry.category, fs.statSync(path.join(this.memoryDir, entry.category)).mtimeMs);
 		} catch {
 			// Best-effort mtime tracking.
 		}
@@ -180,7 +218,7 @@ export class StructuredMemoryVault {
 
 	upsertEntry(input: StructuredMemoryWriteInput): StructuredUpsertResult {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
-		this.syncIfChangedOnDisk();
+		this.syncIfChangedOnDisk(true);
 		if (!isMemoryCategory(input.category)) {
 			return { ok: false, code: "INVALID_INPUT", error: `Unsupported memory category: ${String(input.category)}` };
 		}
@@ -312,6 +350,7 @@ export class StructuredMemoryVault {
 
 	deprecateEntry(relativePathOrKey: string, supersededBy?: string): StructuredMemoryEntry | undefined {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.syncIfChangedOnDisk(true);
 		const target = this.readByPathOrKey(relativePathOrKey);
 		if (!target) return undefined;
 		const nowIso = new Date(this.now()).toISOString();
@@ -330,11 +369,14 @@ export class StructuredMemoryVault {
 		return updated;
 	}
 
-	deleteByKey(key: string): boolean {
+	deleteByPath(relativePath: string): boolean {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
-		const rel = this.pathByKey.get(key);
-		if (!rel) return false;
-		const full = this.resolveDiskPath(rel);
+		this.syncIfChangedOnDisk(true);
+		const norm = normalizeMemoryRelativePath(relativePath);
+		if (!norm) return false;
+		const existing = this.entriesByPath.get(norm);
+		if (!existing) return false;
+		const full = this.resolveDiskPath(norm);
 		if (full) {
 			try {
 				fs.unlinkSync(full);
@@ -342,11 +384,21 @@ export class StructuredMemoryVault {
 				// already gone
 			}
 		}
-		this.entriesByPath.delete(rel);
-		this.pathByKey.delete(key);
-		this.fileMtimes.delete(rel);
-		this.index.remove(rel);
+		this.entriesByPath.delete(norm);
+		if (existing.frontmatter.key && this.pathByKey.get(existing.frontmatter.key) === norm) {
+			this.pathByKey.delete(existing.frontmatter.key);
+		}
+		this.fileMtimes.delete(norm);
+		this.index.remove(norm);
 		return true;
+	}
+
+	deleteByKey(key: string): boolean {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.syncIfChangedOnDisk(true);
+		const rel = this.pathByKey.get(key);
+		if (!rel) return false;
+		return this.deleteByPath(rel);
 	}
 
 	readByPath(relativePath: string): StructuredMemoryEntry | undefined {

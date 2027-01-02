@@ -193,6 +193,8 @@ export interface ContextTransformInput {
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined;
 	/** Out-of-band request overhead (tool schemas and system prompt not inside `messages`). */
 	overhead?: ContextBudgetOverhead;
+	/** Positive char growth in trailing ephemeral views since the last anchored turn. */
+	trailingViewsCharDelta?: number;
 	/** Explicit invalidation signal from the hook layer (summary/view/tools/projection changed). */
 	prefixInvalidationReason?: UsageAnchorInvalidationReason;
 	/**

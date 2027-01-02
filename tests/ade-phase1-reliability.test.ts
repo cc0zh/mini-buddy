@@ -271,8 +271,8 @@ describe("Phase 1 Area 1 — Runtime Lifecycle, Concurrency, Shutdown & Locking"
 
 		const runOrder: string[] = [];
 		const streamFn = createSimpleStreamFn(async (_idx, context) => {
-			const sysText = JSON.stringify(context.messages[0] ?? "");
-			if (sysText.includes("compaction") || sysText.includes("摘要") || sysText.includes("summar")) {
+			const promptText = JSON.stringify(context.messages[0] ?? "");
+			if (promptText.includes("compaction") || promptText.includes("摘要") || promptText.includes("summar")) {
 				runOrder.push("compact_start");
 				summaryStartedResolve();
 				await summaryGate;
@@ -291,29 +291,26 @@ describe("Phase 1 Area 1 — Runtime Lifecycle, Concurrency, Shutdown & Locking"
 
 		try {
 			const session = runtime.createSession({});
-			const r1 = runtime.submit(session.id, "first prompt");
-			await runtime.waitForRun(session.id, r1.runId);
-			const r2 = runtime.submit(session.id, "second prompt");
-			await runtime.waitForRun(session.id, r2.runId);
-			const r3 = runtime.submit(session.id, "third prompt");
-			await runtime.waitForRun(session.id, r3.runId);
+			for (let i = 1; i <= 8; i++) {
+				const r = runtime.submit(session.id, `prompt ${i} ${"context ".repeat(40)}`);
+				await runtime.waitForRun(session.id, r.runId);
+			}
 			runOrder.length = 0;
 
 			const compactPromise = runtime.compactSession(session.id);
 			const submitted = runtime.submit(session.id, "queued during compaction");
 
-			await Promise.race([summaryHasStarted, new Promise((r) => setTimeout(r, 50))]);
+			await summaryHasStarted;
 			summaryGateResolve();
 
-			await compactPromise;
+			const compactRes = await compactPromise;
+			expect(compactRes.ok).toBe(true);
 			await runtime.waitForRun(session.id, submitted.runId);
 
 			const compactEndIdx = runOrder.indexOf("compact_end");
 			const turnIdx = runOrder.indexOf("turn");
-			expect(turnIdx).toBeGreaterThanOrEqual(0);
-			if (compactEndIdx >= 0) {
-				expect(turnIdx).toBeGreaterThan(compactEndIdx);
-			}
+			expect(compactEndIdx).toBeGreaterThanOrEqual(0);
+			expect(turnIdx).toBeGreaterThan(compactEndIdx);
 		} finally {
 			summaryGateResolve();
 			await runtime.close();

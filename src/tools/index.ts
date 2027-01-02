@@ -65,6 +65,7 @@ export {
 	type FileWriteDetails,
 	type FileWriteToolOptions,
 	MAX_LIST_ENTRIES,
+	restoreFileCheckpoint,
 } from "./file-ops.ts";
 export {
 	createFileReadTool,
@@ -185,6 +186,7 @@ export {
 } from "./run-code/index.ts";
 export {
 	buildMinimalShellEnv,
+	cleanupShellSpillFiles,
 	createShellApprovalDescriber,
 	createShellTool,
 	createShellToolSpec,

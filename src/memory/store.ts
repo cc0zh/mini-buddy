@@ -239,6 +239,11 @@ export class MemoryStore {
 		return this.vault?.deprecateEntry(pathOrKey, supersededBy);
 	}
 
+	deleteStructured(pathOrKey: string): boolean {
+		if (!this.vault) return false;
+		return this.vault.deleteByPath(pathOrKey) || this.vault.deleteByKey(pathOrKey);
+	}
+
 	private hasTable(): boolean {
 		const row = this.db
 			.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'memories' LIMIT 1")

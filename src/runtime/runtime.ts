@@ -278,6 +278,8 @@ export class Runtime {
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly compactingSessions = new Map<string, AbortController>();
 	private readonly recoveryControllers = new Map<string, AbortController>();
+	private readonly recoveringRuns = new Set<string>();
+	private readonly recoveringSessions = new Set<string>();
 	private readonly activeSubagentControllers = new Set<AbortController>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
@@ -1214,6 +1216,9 @@ export class Runtime {
 		if (this.compactingSessions.has(sessionId)) {
 			return { ok: false, error: "当前会话正在压缩中，请稍候。" };
 		}
+		if (this.recoveringSessions.has(sessionId)) {
+			return { ok: false, error: "当前会话正在恢复中，请稍候。" };
+		}
 		const runs = this.store.listRuns(sessionId);
 		const hasActive = runs.some(
 			(r) =>
@@ -1798,6 +1803,7 @@ export class Runtime {
 			blocking ||
 			this.activeBySession.has(sessionId) ||
 			this.compactingSessions.has(sessionId) ||
+			this.recoveringSessions.has(sessionId) ||
 			!slotAvailable ||
 			depsPending
 		) {
@@ -2033,6 +2039,11 @@ export class Runtime {
 	 */
 	async resumeRun(sessionId: string, runId: string): Promise<ResumeRunResult> {
 		this.assertWritable();
+		if (this.recoveringRuns.has(runId) || this.recoveringSessions.has(sessionId)) {
+			return { sessionId, runId, status: "not_resumable", reason: "Session or run is already recovering." };
+		}
+		this.recoveringRuns.add(runId);
+		this.recoveringSessions.add(sessionId);
 		let finishOp!: () => void;
 		const opPromise = new Promise<void>((r) => {
 			finishOp = r;
@@ -2041,8 +2052,13 @@ export class Runtime {
 		try {
 			return await this.resumeRunInternal(sessionId, runId);
 		} finally {
+			this.recoveringRuns.delete(runId);
+			this.recoveringSessions.delete(sessionId);
 			this.activeOperations.delete(opPromise);
 			finishOp();
+			if (!this.closing && !this.closed) {
+				this.pumpQueues();
+			}
 		}
 	}
 
@@ -2065,7 +2081,7 @@ export class Runtime {
 
 		if (run.status === "ready") {
 			this.activatedSessions.add(sessionId);
-			const started = this.startReadyRun(run);
+			const started = this.startReadyRun(run, { allowDuringRecovery: true });
 			return started
 				? { sessionId, runId, status: "resumed" }
 				: { sessionId, runId, status: "not_resumable", reason: "Run state changed concurrently." };
@@ -2807,8 +2823,9 @@ export class Runtime {
 
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
 
-	private startReadyRun(run: RunRecord): RunRecord | undefined {
+	private startReadyRun(run: RunRecord, options?: { allowDuringRecovery?: boolean }): RunRecord | undefined {
 		if (this.compactingSessions.has(run.sessionId)) return undefined;
+		if (!options?.allowDuringRecovery && this.recoveringSessions.has(run.sessionId)) return undefined;
 		if (this.invalidateStaleApprovals([run.id], { pump: false }) > 0) {
 			const fresh = this.store.getRun(run.sessionId, run.id);
 			if (!fresh || fresh.status !== "ready") return undefined;
@@ -2856,6 +2873,7 @@ export class Runtime {
 			if (this.activeByRun.size >= this.maxConcurrentRuns) break;
 			if (this.activeBySession.has(sessionId)) continue;
 			if (this.compactingSessions.has(sessionId)) continue;
+			if (this.recoveringSessions.has(sessionId)) continue;
 			if (!this.canStartRun(sessionId)) continue;
 
 			const ready = this.store.getReadyRun(sessionId);

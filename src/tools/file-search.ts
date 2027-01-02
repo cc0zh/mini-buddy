@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { type Dirent, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import {
@@ -961,6 +962,7 @@ async function runRgGlob(
 	},
 ): Promise<{
 	aborted: boolean;
+	failed: boolean;
 	internal: Array<GlobEntry & { actualPath: string }>;
 	totalVisited: number;
 	skippedUnsafe: number;
@@ -976,6 +978,22 @@ async function runRgGlob(
 	let truncated = false;
 	let truncationReason: GlobTruncationReason | undefined;
 	let aborted = false;
+	let failed = false;
+
+	const RG_SENSITIVE_GLOBS = [
+		"!.env",
+		"!.env.*",
+		"!**/.env",
+		"!**/.env.*",
+		"!**/.git/**",
+		"!**/.ssh/**",
+		"!**/.aws/**",
+		"!**/.gnupg/**",
+		"!**/*.pem",
+		"!**/*.key",
+		"!**/*.p12",
+		"!**/*.pfx",
+	];
 
 	for (const target of targets) {
 		if (opts.signal?.aborted) {
@@ -993,10 +1011,21 @@ async function runRgGlob(
 		for (const g of RG_DEFAULT_IGNORE_GLOBS) {
 			args.push("--glob", g);
 		}
+		for (const g of RG_SENSITIVE_GLOBS) {
+			args.push("--glob", g);
+		}
+		for (const p of compiled.patterns) {
+			if (!p.startsWith("!")) {
+				args.push("--glob", p);
+			}
+		}
 		args.push(".");
 
 		const relPaths: string[] = [];
 		let timedOut = false;
+		let killedEarly = false;
+		let spawnErrored = false;
+		let exitCode: number | null = 0;
 		await new Promise<void>((resolve) => {
 			let settled = false;
 			const done = () => {
@@ -1036,42 +1065,57 @@ async function runRgGlob(
 			);
 			timer.unref?.();
 
+			const decoder = new StringDecoder("utf8");
 			let leftover = "";
 			child.stdout?.on("data", (chunk: Buffer) => {
-				leftover += chunk.toString("utf8");
-				let nl = leftover.indexOf("\n");
+				const text = leftover + decoder.write(chunk);
+				let start = 0;
+				let nl = text.indexOf("\n", start);
 				while (nl !== -1) {
-					const line = leftover.slice(0, nl).replace(/\r$/, "");
-					leftover = leftover.slice(nl + 1);
-					if (line.length > 0) {
-						relPaths.push(normalizeRgRelPath(line));
+					let end = nl;
+					if (end > start && text.charCodeAt(end - 1) === 13) end--;
+					if (end > start) {
+						relPaths.push(normalizeRgRelPath(text.slice(start, end)));
 						if (relPaths.length > opts.maxVisited + 64) {
+							killedEarly = true;
 							try {
 								child.kill("SIGKILL");
 							} catch {
 								// ignore
 							}
-							break;
+							leftover = "";
+							return;
 						}
 					}
-					nl = leftover.indexOf("\n");
+					start = nl + 1;
+					nl = text.indexOf("\n", start);
 				}
+				leftover = start < text.length ? text.slice(start) : "";
 			});
-			child.once("error", () => done());
-			child.once("close", () => {
-				const tail = leftover.replace(/\r$/, "").trim();
+			child.once("error", () => {
+				spawnErrored = true;
+				done();
+			});
+			child.once("close", (code) => {
+				exitCode = code;
+				const tail = (leftover + decoder.end()).replace(/\r$/, "").trim();
 				if (tail.length > 0) relPaths.push(normalizeRgRelPath(tail));
 				done();
 			});
 		});
 
 		if (aborted) break;
+		if (spawnErrored || (!timedOut && !killedEarly && exitCode !== null && exitCode >= 2)) {
+			failed = true;
+			break;
+		}
 		if (timedOut) {
 			truncated = true;
 			truncationReason = truncationReason ?? "timeout";
 		}
 
 		relPaths.sort((a, b) => a.localeCompare(b));
+		const matchedCandidates: Array<{ absPath: string; displayPath: string; entryRoot: string }> = [];
 		for (const rel of relPaths) {
 			totalVisited++;
 			if (totalVisited > opts.maxVisited) {
@@ -1102,22 +1146,32 @@ async function runRgGlob(
 			const displayPath = toDisplayRelativePath(absPath, entryRoot);
 			if (!compiled.match(rel) && !compiled.match(displayPath)) continue;
 
-			if (internal.length >= opts.cap) {
+			if (internal.length + matchedCandidates.length >= opts.cap) {
 				truncated = true;
 				truncationReason = "max_results";
 				break;
 			}
-			const st = await fs.stat(absPath).catch(() => undefined);
-			if (!st?.isFile()) continue;
-			const isWritable = findMostSpecificRoot(absPath, writeResolved, false) !== undefined;
-			internal.push({
-				path: displayPath,
-				rootLabel: path.basename(entryRoot),
-				access: isWritable ? "read-write" : "read-only",
-				kind: "file",
-				sizeBytes: st.size,
-				actualPath: absPath,
-			});
+			matchedCandidates.push({ absPath, displayPath, entryRoot });
+		}
+
+		// Stat matched candidates in bounded concurrent batches of 16.
+		for (let i = 0; i < matchedCandidates.length; i += GREP_SCAN_CONCURRENCY) {
+			const batch = matchedCandidates.slice(i, i + GREP_SCAN_CONCURRENCY);
+			const stats = await Promise.all(batch.map((c) => fs.stat(c.absPath).catch(() => undefined)));
+			for (let j = 0; j < batch.length; j++) {
+				const st = stats[j];
+				if (!st?.isFile()) continue;
+				const c = batch[j]!;
+				const isWritable = findMostSpecificRoot(c.absPath, writeResolved, false) !== undefined;
+				internal.push({
+					path: c.displayPath,
+					rootLabel: path.basename(c.entryRoot),
+					access: isWritable ? "read-write" : "read-only",
+					kind: "file",
+					sizeBytes: st.size,
+					actualPath: c.absPath,
+				});
+			}
 		}
 		if (
 			truncated &&
@@ -1131,7 +1185,7 @@ async function runRgGlob(
 		truncated = true;
 		truncationReason = truncationReason ?? "max_depth";
 	}
-	return { aborted, internal, totalVisited, skippedUnsafe, skippedDepthLimit, truncated, truncationReason };
+	return { aborted, failed, internal, totalVisited, skippedUnsafe, skippedDepthLimit, truncated, truncationReason };
 }
 
 interface RgMatchedFile {
@@ -1157,6 +1211,7 @@ async function runRgGrep(
 		maxMatches: number;
 		maxPerFile: number;
 		maxFileBytes: number;
+		maxFilesScanned: number;
 		maxDepth: number;
 		maxRegexLineChars: number;
 		deadline: number;
@@ -1164,6 +1219,7 @@ async function runRgGrep(
 	},
 ): Promise<{
 	aborted: boolean;
+	failed: boolean;
 	filesSearched: number;
 	matchedFiles: RgMatchedFile[];
 	skippedUnsafe: number;
@@ -1182,6 +1238,22 @@ async function runRgGrep(
 	let truncated = false;
 	let truncationReason: GrepTruncationReason | undefined;
 	let aborted = false;
+	let failed = false;
+
+	const RG_SENSITIVE_GLOBS = [
+		"!.env",
+		"!.env.*",
+		"!**/.env",
+		"!**/.env.*",
+		"!**/.git/**",
+		"!**/.ssh/**",
+		"!**/.aws/**",
+		"!**/.gnupg/**",
+		"!**/*.pem",
+		"!**/*.key",
+		"!**/*.p12",
+		"!**/*.pfx",
+	];
 
 	const runOne = async (cwd: string, targetArg: string, isSingle: boolean) => {
 		if (opts.signal?.aborted) {
@@ -1214,6 +1286,16 @@ async function runRgGrep(
 			for (const g of RG_DEFAULT_IGNORE_GLOBS) {
 				args.push("--glob", g);
 			}
+			for (const g of RG_SENSITIVE_GLOBS) {
+				args.push("--glob", g);
+			}
+			if (opts.globMatcher) {
+				for (const p of opts.globMatcher.patterns) {
+					if (!p.startsWith("!")) {
+						args.push("--glob", p);
+					}
+				}
+			}
 		}
 		args.push("--", opts.pattern, targetArg);
 
@@ -1228,6 +1310,9 @@ async function runRgGrep(
 		};
 		const byPath = new Map<string, FileAcc>();
 		let timedOut = false;
+		let killedEarly = false;
+		let spawnErrored = false;
+		let exitCode: number | null = 0;
 
 		await new Promise<void>((resolve) => {
 			let settled = false;
@@ -1245,6 +1330,7 @@ async function runRgGrep(
 				windowsHide: true,
 			});
 			const killChild = () => {
+				killedEarly = true;
 				try {
 					child.kill("SIGKILL");
 				} catch {
@@ -1360,6 +1446,12 @@ async function runRgGrep(
 						});
 						return;
 					}
+					if (seenReal.size >= opts.maxFilesScanned) {
+						truncated = true;
+						truncationReason = truncationReason ?? "max_files_scanned";
+						killChild();
+						return;
+					}
 					seenReal.add(key);
 					byPath.set(key, {
 						realPath: absPath,
@@ -1417,24 +1509,35 @@ async function runRgGrep(
 				}
 			};
 
+			const decoder = new StringDecoder("utf8");
 			let leftover = "";
 			child.stdout?.on("data", (chunk: Buffer) => {
-				leftover += chunk.toString("utf8");
-				let nl = leftover.indexOf("\n");
+				const text = leftover + decoder.write(chunk);
+				let start = 0;
+				let nl = text.indexOf("\n", start);
 				while (nl !== -1) {
-					const line = leftover.slice(0, nl);
-					leftover = leftover.slice(nl + 1);
-					processJsonLine(line);
-					nl = leftover.indexOf("\n");
+					processJsonLine(text.slice(start, nl));
+					start = nl + 1;
+					nl = text.indexOf("\n", start);
 				}
+				leftover = start < text.length ? text.slice(start) : "";
 			});
-			child.once("error", () => done());
-			child.once("close", () => {
-				if (leftover.trim().length > 0) processJsonLine(leftover);
+			child.once("error", () => {
+				spawnErrored = true;
+				done();
+			});
+			child.once("close", (code) => {
+				exitCode = code;
+				const tail = leftover + decoder.end();
+				if (tail.trim().length > 0) processJsonLine(tail);
 				done();
 			});
 		});
 
+		if (spawnErrored || (!aborted && !timedOut && !killedEarly && exitCode !== null && exitCode >= 2)) {
+			failed = true;
+			return;
+		}
 		if (timedOut) {
 			truncated = true;
 			truncationReason = truncationReason ?? "timeout";
@@ -1472,6 +1575,7 @@ async function runRgGrep(
 	}
 	return {
 		aborted,
+		failed,
 		filesSearched,
 		matchedFiles,
 		skippedUnsafe,
@@ -1588,6 +1692,8 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 			let truncationReason: GlobTruncationReason | undefined;
 			const internal: Array<GlobEntry & { actualPath: string }> = [];
 
+			const patternMatchesOnlyFiles = compiled.matcher.patterns.every((p) => /\.[A-Za-z0-9_-]+$/.test(p.trim()));
+			let usedRgGlob = false;
 			if (scope.isSingleFile) {
 				const f = scope.isSingleFile;
 				if (compiled.matcher.match(f.displayPath) || compiled.matcher.match(path.basename(f.realPath))) {
@@ -1604,7 +1710,7 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 						});
 					}
 				}
-			} else if (useRipgrep && isRipgrepAvailable()) {
+			} else if (useRipgrep && patternMatchesOnlyFiles && isRipgrepAvailable()) {
 				const rgRes = await runRgGlob(scope.targets, allRoots, writeResolved, compiled.matcher, {
 					cap,
 					maxVisited,
@@ -1613,15 +1719,19 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 					signal,
 				});
 				if (rgRes.aborted) return errorResult("Operation aborted.", "ABORTED");
-				internal.push(...rgRes.internal);
-				totalVisited = rgRes.totalVisited;
-				skippedUnsafe = rgRes.skippedUnsafe;
-				skippedDepthLimit = rgRes.skippedDepthLimit;
-				if (rgRes.truncated) {
-					truncated = true;
-					truncationReason = rgRes.truncationReason;
+				if (!rgRes.failed) {
+					usedRgGlob = true;
+					internal.push(...rgRes.internal);
+					totalVisited = rgRes.totalVisited;
+					skippedUnsafe = rgRes.skippedUnsafe;
+					skippedDepthLimit = rgRes.skippedDepthLimit;
+					if (rgRes.truncated) {
+						truncated = true;
+						truncationReason = rgRes.truncationReason;
+					}
 				}
-			} else {
+			}
+			if (!scope.isSingleFile && !usedRgGlob) {
 				const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
 					maxVisited,
 					maxDepth,
@@ -1962,6 +2072,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				return true;
 			};
 
+			let usedRgGrep = false;
 			if (useRipgrep && isRipgrepAvailable()) {
 				const rgRes = await runRgGrep(scope.targets, scope.isSingleFile, allRoots, {
 					pattern: params.pattern,
@@ -1973,29 +2084,34 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 					maxMatches,
 					maxPerFile,
 					maxFileBytes,
+					maxFilesScanned,
 					maxDepth,
 					maxRegexLineChars,
 					deadline,
 					signal,
 				});
 				if (rgRes.aborted) return errorResult("Operation aborted.", "ABORTED");
-				filesSearched = rgRes.filesSearched;
-				skippedUnsafe += rgRes.skippedUnsafe;
-				skippedDepthLimit += rgRes.skippedDepthLimit;
-				skippedLongLines += rgRes.skippedLongLines;
-				if (rgRes.truncated) {
-					truncated = true;
-					truncationReason = rgRes.truncationReason;
+				if (!rgRes.failed) {
+					usedRgGrep = true;
+					filesSearched = rgRes.filesSearched;
+					skippedUnsafe += rgRes.skippedUnsafe;
+					skippedDepthLimit += rgRes.skippedDepthLimit;
+					skippedLongLines += rgRes.skippedLongLines;
+					if (rgRes.truncated) {
+						truncated = true;
+						truncationReason = rgRes.truncationReason;
+					}
+					const pathCounts = new Map<string, number>();
+					for (const mf of rgRes.matchedFiles) {
+						const k = compareKey(mf.displayPath);
+						pathCounts.set(k, (pathCounts.get(k) ?? 0) + 1);
+					}
+					for (const mf of rgRes.matchedFiles) {
+						if (!appendMatchedFile(mf, pathCounts)) break;
+					}
 				}
-				const pathCounts = new Map<string, number>();
-				for (const mf of rgRes.matchedFiles) {
-					const k = compareKey(mf.displayPath);
-					pathCounts.set(k, (pathCounts.get(k) ?? 0) + 1);
-				}
-				for (const mf of rgRes.matchedFiles) {
-					if (!appendMatchedFile(mf, pathCounts)) break;
-				}
-			} else {
+			}
+			if (!usedRgGrep) {
 				const filesToSearch: CandidateFile[] = [];
 				if (scope.isSingleFile) {
 					const f = scope.isSingleFile;
@@ -2071,12 +2187,30 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 						const sniffSize = Math.min(st.size, BINARY_SNIFF_BYTES);
 						const sniffBuf = Buffer.allocUnsafe(sniffSize);
 						const sniffRead = await handle.read(sniffBuf, 0, sniffSize, 0);
-						if (sniffBuf.subarray(0, sniffRead.bytesRead).includes(0)) {
+						const sniffSlice = sniffBuf.subarray(0, sniffRead.bytesRead);
+						if (sniffSlice.includes(0)) {
 							return { status: "skip", reason: "binary" };
 						}
-						raw = await handle.readFile();
-						if (raw.length > maxFileBytes) return { status: "skip", reason: "too_large" };
-						if (raw.includes(0)) return { status: "skip", reason: "binary" };
+						if (st.size <= BINARY_SNIFF_BYTES || sniffRead.bytesRead < sniffSize) {
+							raw = sniffSlice;
+						} else {
+							const restLen = st.size - sniffRead.bytesRead;
+							const fullBuf = Buffer.allocUnsafe(st.size);
+							sniffSlice.copy(fullBuf, 0);
+							let offset = sniffRead.bytesRead;
+							let remaining = restLen;
+							while (remaining > 0) {
+								const r = await handle.read(fullBuf, offset, remaining, offset);
+								if (r.bytesRead === 0) break;
+								offset += r.bytesRead;
+								remaining -= r.bytesRead;
+							}
+							raw = offset === st.size ? fullBuf : fullBuf.subarray(0, offset);
+							if (raw.length > maxFileBytes) return { status: "skip", reason: "too_large" };
+							if (raw.subarray(sniffRead.bytesRead).includes(0)) {
+								return { status: "skip", reason: "binary" };
+							}
+						}
 					} catch {
 						return { status: "skip", reason: "unreadable" };
 					} finally {
@@ -2107,6 +2241,20 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 									),
 								};
 						if (re.ok) {
+							const lineStarts: number[] = [0];
+							for (let pos = text.indexOf("\n"); pos !== -1; pos = text.indexOf("\n", pos + 1)) {
+								lineStarts.push(pos + 1);
+							}
+							const findLineIdx = (offset: number): number => {
+								let lo = 0;
+								let hi = lineStarts.length - 1;
+								while (lo < hi) {
+									const mid = (lo + hi + 1) >> 1;
+									if (lineStarts[mid]! <= offset) lo = mid;
+									else hi = mid - 1;
+								}
+								return lo;
+							};
 							const globalRe = new RegExp(re.regex.source, `${re.regex.flags.includes("i") ? "i" : ""}gm`);
 							let m = globalRe.exec(text);
 							while (m !== null) {
@@ -2115,7 +2263,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 									m = globalRe.exec(text);
 									continue;
 								}
-								const lineIdx = text.slice(0, m.index).split("\n").length - 1;
+								const lineIdx = findLineIdx(m.index);
 								if (matchIndices.at(-1) !== lineIdx) {
 									if (matchIndices.length >= maxPerFile) {
 										fileMatchesTruncated = true;

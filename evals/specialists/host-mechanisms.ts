@@ -107,6 +107,7 @@ export async function runHostMechanismsSpecialist(): Promise<SpecialistReport> {
 					"purifier-log.txt": { kind: "purifier_log", seed: 20270215 },
 					"hvac-log.txt": { kind: "hvac_log", seed: 20270216 },
 					"boiler-log.txt": { kind: "boiler_log", seed: 20270217 },
+					"chiller-log.txt": { kind: "hvac_log", seed: 20270218 },
 				},
 			}),
 			mode: "offline-scripted",
@@ -119,7 +120,7 @@ export async function runHostMechanismsSpecialist(): Promise<SpecialistReport> {
 						if (sStep === 1) {
 							return streamMsg(
 								assistantMsg({
-									toolCalls: [{ id: "sc", name: "session_create", arguments: { title: "fold-check", task: "读三份日志并回查" } }],
+									toolCalls: [{ id: "sc", name: "session_create", arguments: { title: "fold-check", task: "读四份日志并回查" } }],
 								}),
 							);
 						}
@@ -129,10 +130,11 @@ export async function runHostMechanismsSpecialist(): Promise<SpecialistReport> {
 					if (wStep === 1) return streamMsg(assistantMsg({ toolCalls: [{ id: "w1", name: "file_read", arguments: { path: "purifier-log.txt" } }] }));
 					if (wStep === 2) return streamMsg(assistantMsg({ toolCalls: [{ id: "w2", name: "file_read", arguments: { path: "hvac-log.txt" } }] }));
 					if (wStep === 3) return streamMsg(assistantMsg({ toolCalls: [{ id: "w3", name: "file_read", arguments: { path: "boiler-log.txt" } }] }));
+					if (wStep === 4) return streamMsg(assistantMsg({ toolCalls: [{ id: "w4", name: "file_read", arguments: { path: "chiller-log.txt" } }] }));
 					const ref = extractRefFromMessages(ctx.messages);
-					if (wStep === 4 && ref) {
+					if (wStep === 5 && ref) {
 						sawFolded = true;
-						return streamMsg(assistantMsg({ toolCalls: [{ id: "w4", name: "history_read", arguments: { ref } }] }));
+						return streamMsg(assistantMsg({ toolCalls: [{ id: "w5", name: "history_read", arguments: { ref } }] }));
 					}
 					if (stepHasContract(ctx.messages)) recalledContract = true;
 					return streamMsg(assistantMsg({ text: "HW-2026-0314 完成" }));

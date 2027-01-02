@@ -463,7 +463,8 @@ export class RuntimeStore {
 		}
 		this.db = new DatabaseSync(dbPath);
 		this.db.exec("PRAGMA journal_mode = WAL;");
-		this.db.exec("PRAGMA synchronous = FULL;");
+		this.db.exec("PRAGMA synchronous = NORMAL;");
+		this.db.exec("PRAGMA journal_size_limit = 67108864;");
 		this.db.exec("PRAGMA foreign_keys = ON;");
 		this.db.exec("PRAGMA busy_timeout = 5000;");
 		this.migrate();
@@ -566,6 +567,13 @@ export class RuntimeStore {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		if (!this.readOnly) {
+			try {
+				this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+			} catch {
+				// Best-effort WAL truncation on shutdown.
+			}
+		}
 		this.db.close();
 	}
 

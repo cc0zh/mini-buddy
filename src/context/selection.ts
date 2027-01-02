@@ -175,16 +175,46 @@ export function analyzeTranscriptSignals(
 			}
 			// Track snapshot superseding only for completed non-error reads/writes.
 			if (!msg.isError && pairedIndices.has(i)) {
-				if (msg.toolName === "file_write" || msg.toolName === "file_patch") {
+				if (
+					msg.toolName === "file_write" ||
+					msg.toolName === "file_patch" ||
+					msg.toolName === "file_checkpoint_restore"
+				) {
 					const det = asRecord(msg.details);
-					const wp = typeof det?.path === "string" && det.path ? det.path : undefined;
 					const writeRef = resolveRef(msg)?.ref;
-					if (wp && writeRef) {
-						const prefix = `file_read:${wp}:`;
-						for (const [key, prev] of latestSnapshotByKey.entries()) {
-							if (key.startsWith(prefix)) {
-								supersededSnapshotByIdx.set(prev.idx, writeRef);
-								latestSnapshotByKey.delete(key);
+					if (writeRef) {
+						const affectedPaths = new Set<string>();
+						if (typeof det?.path === "string" && det.path) {
+							affectedPaths.add(det.path);
+						}
+						if (Array.isArray(det?.operations)) {
+							for (const op of det.operations) {
+								const opRec = asRecord(op);
+								if (typeof opRec?.path === "string" && opRec.path) {
+									affectedPaths.add(opRec.path);
+								}
+								if (typeof opRec?.movePath === "string" && opRec.movePath) {
+									affectedPaths.add(opRec.movePath);
+								}
+							}
+						}
+						if (Array.isArray(det?.restoredPaths)) {
+							for (const rp of det.restoredPaths) {
+								if (typeof rp === "string" && rp) affectedPaths.add(rp);
+							}
+						}
+						if (Array.isArray(det?.deletedPaths)) {
+							for (const dp of det.deletedPaths) {
+								if (typeof dp === "string" && dp) affectedPaths.add(dp);
+							}
+						}
+						for (const wp of affectedPaths) {
+							const prefix = `file_read:${wp}:`;
+							for (const [key, prev] of latestSnapshotByKey.entries()) {
+								if (key.startsWith(prefix)) {
+									supersededSnapshotByIdx.set(prev.idx, writeRef);
+									latestSnapshotByKey.delete(key);
+								}
 							}
 						}
 					}

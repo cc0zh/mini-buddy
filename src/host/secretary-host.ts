@@ -24,6 +24,7 @@ import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator
 import {
 	type BrowserEmbeddedCdpProvider,
 	BrowserSessionManager,
+	cleanupShellSpillFiles,
 	createBrowserTool,
 	createCalculateTool,
 	createFileCheckpointRestoreTool,
@@ -47,6 +48,7 @@ import {
 	DEFAULT_RUN_CODE_LIMITS,
 	DEFAULT_SUBAGENT_LIMITS,
 	describeFileWriteApproval,
+	type FileCheckpointRestoreDetails,
 	FileCheckpointStore,
 	type HostResolver,
 	isLoopbackBaseUrl,
@@ -54,6 +56,7 @@ import {
 	nativeSearchKindFor,
 	resolveEligibleSubagentTools,
 	resolveShellExecutable,
+	restoreFileCheckpoint,
 	type SkillEntry,
 	SubagentSemaphore,
 	type WebFetchFn,
@@ -143,6 +146,8 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 export interface WorkerBindingFactoryOptions {
 	allowDirs: readonly string[];
 	allowWriteDirs: readonly string[];
+	/** Optional shared host-scoped checkpoint store so checkpoints survive Worker rebinding. */
+	checkpointStore?: FileCheckpointStore;
 	enableCalculate: boolean;
 	enableWeb: boolean;
 	isWebEnabled?: () => boolean;
@@ -204,7 +209,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools.push(createGitLogTool({ allowedRoots: allReadRoots, redactText: opts.redactText }));
 		}
 		if (opts.allowWriteDirs.length > 0) {
-			const checkpointStore = new FileCheckpointStore();
+			const checkpointStore = opts.checkpointStore ?? new FileCheckpointStore();
 			tools.push({
 				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
@@ -424,6 +429,19 @@ export interface SecretaryHostHandle {
 	writeRoots: string[];
 	fastModelActive: boolean;
 	secretaryContextWindow?: number;
+	getCheckpointStore(): FileCheckpointStore;
+	revertCheckpoint(
+		checkpointId?: string,
+		options?: { force?: boolean; signal?: AbortSignal },
+	): Promise<{
+		ok: boolean;
+		code?: string;
+		checkpointId?: string;
+		restoredPaths?: string[];
+		deletedPaths?: string[];
+		conflictPaths?: string[];
+		text: string;
+	}>;
 	close(): Promise<void>;
 }
 
@@ -536,9 +554,11 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 					redactText,
 				}))
 			: undefined;
+		const checkpointStore = new FileCheckpointStore();
 		const createWorkerBinding = createWorkerBindingFactory({
 			allowDirs,
 			allowWriteDirs,
+			checkpointStore,
 			enableCalculate,
 			enableWeb,
 			isWebEnabled: opts.isWebEnabled,
@@ -632,6 +652,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 				hasFileRead: allReadRoots.length > 0,
 				hasFileWrite: allowWriteDirs.length > 0,
 				hasFilePatch: allowWriteDirs.length > 0,
+				hasGit: allReadRoots.length > 0,
+				hasCheckpointRestore: allowWriteDirs.length > 0,
 				hasCalculate: enableCalculate,
 				hasShell: enableShell && allReadRoots.length > 0,
 				shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
@@ -700,19 +722,54 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			...(typeof secretaryBundle.model.contextWindow === "number" && secretaryBundle.model.contextWindow > 0
 				? { secretaryContextWindow: secretaryBundle.model.contextWindow }
 				: {}),
+			getCheckpointStore() {
+				return checkpointStore;
+			},
+			async revertCheckpoint(checkpointId?: string, revertOpts?: { force?: boolean; signal?: AbortSignal }) {
+				const res = await restoreFileCheckpoint({
+					allowedWriteRoots: allowWriteDirs,
+					checkpointStore,
+					checkpointId,
+					force: revertOpts?.force,
+					signal: revertOpts?.signal,
+				});
+				const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+				const det = res.details as FileCheckpointRestoreDetails;
+				return {
+					ok: det.ok,
+					...(det.code ? { code: det.code } : {}),
+					...(det.checkpointId ? { checkpointId: det.checkpointId } : {}),
+					...(det.restoredPaths ? { restoredPaths: det.restoredPaths } : {}),
+					...(det.deletedPaths ? { deletedPaths: det.deletedPaths } : {}),
+					...(det.conflictPaths ? { conflictPaths: det.conflictPaths } : {}),
+					text,
+				};
+			},
 			async close() {
 				if (closed) return;
 				closed = true;
 				activeScheduler.stop();
-				const coordinatorStopPromise = activeCoordinator.stop();
+				const stopTimer = setTimeout(() => {}, 5_000);
+				stopTimer.unref?.();
+				try {
+					await Promise.race([
+						activeCoordinator.stop(),
+						new Promise<void>((resolve) => {
+							const t = setTimeout(resolve, 5_000);
+							t.unref?.();
+						}),
+					]);
+				} finally {
+					clearTimeout(stopTimer);
+				}
 				await runtime.close();
-				await coordinatorStopPromise;
 				if (ownsBrowserManager && activeBrowserManager) {
 					await activeBrowserManager.close();
 				} else if (opts.browserManager) {
 					await opts.browserManager.closeActiveSession();
 				}
 				await activeMcpManager.closeAll();
+				await cleanupShellSpillFiles().catch(() => {});
 			},
 		};
 	} catch (error) {
@@ -721,15 +778,23 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		} catch {
 			// Best-effort cleanup on startup failure.
 		}
-		const coordinatorStopPromise = coordinator ? coordinator.stop().catch(() => {}) : Promise.resolve();
+		if (coordinator) {
+			await Promise.race([
+				coordinator.stop().catch(() => {}),
+				new Promise<void>((resolve) => {
+					const t = setTimeout(resolve, 5_000);
+					t.unref?.();
+				}),
+			]);
+		}
 		await runtime.close().catch(() => {});
-		await coordinatorStopPromise;
 		if (ownsBrowserManager && browserManager) {
 			await browserManager.close().catch(() => {});
 		} else if (opts.browserManager) {
 			await opts.browserManager.closeActiveSession().catch(() => {});
 		}
 		await mcpManager?.closeAll().catch(() => {});
+		await cleanupShellSpillFiles().catch(() => {});
 		throw error;
 	}
 }

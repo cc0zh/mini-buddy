@@ -219,11 +219,25 @@ export function insertEventTimeViews(
 	prefixViews: readonly AgentMessage[],
 	timeViews: readonly AgentMessage[],
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
-	options?: { keepOnlyLatest?: boolean; trailingViews?: readonly AgentMessage[] },
+	options?: {
+		keepOnlyLatest?: boolean;
+		trailingViews?: readonly AgentMessage[];
+		appendSingleBoundaryTrailingAtEnd?: boolean;
+	},
 ): { messages: AgentMessage[]; injectedViews: AgentMessage[]; prefixInjectedViews: AgentMessage[] } {
 	const trailingViews = options?.trailingViews ?? [];
+	const origLastBoundaryIdx = findLastTrustedBoundaryIndex(messages, resolveMessageSource);
+	const firstNonSystemIdx = messages[0]?.role === "system" ? 1 : 0;
+	const appendTrailingAtEnd =
+		options?.appendSingleBoundaryTrailingAtEnd !== false &&
+		trailingViews.length > 0 &&
+		origLastBoundaryIdx === firstNonSystemIdx &&
+		messages.length > origLastBoundaryIdx + 1;
 	const applyTrailing = (baseMsgs: AgentMessage[]): AgentMessage[] => {
 		if (trailingViews.length === 0) return baseMsgs;
+		if (appendTrailingAtEnd) {
+			return [...baseMsgs, ...trailingViews];
+		}
 		const boundaryIdx = findLastTrustedBoundaryIndex(baseMsgs, resolveMessageSource);
 		if (boundaryIdx >= 0) {
 			const next = baseMsgs.slice();
@@ -261,7 +275,7 @@ export function insertEventTimeViews(
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i]!;
 		if (isTrustedBoundaryMessage(msg, resolveMessageSource) && (!keepOnlyLatest || i === lastBoundaryIdx)) {
-			if (i === lastBoundaryIdx && trailingViews.length > 0) {
+			if (i === lastBoundaryIdx && trailingViews.length > 0 && !appendTrailingAtEnd) {
 				out.push(...trailingViews);
 			}
 			const info = resolveMessageSource?.(msg);
@@ -284,6 +298,9 @@ export function insertEventTimeViews(
 			}
 		}
 		out.push(msg);
+	}
+	if (appendTrailingAtEnd) {
+		out.push(...trailingViews);
 	}
 
 	const policyNote: AgentMessage[] =
@@ -392,6 +409,7 @@ export function attachViewOnlyContextHook(
 		sourceInfo?: MessageSourceInfo,
 	) => AgentMessage,
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
+	role?: string,
 ): void {
 	const viewSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 	agent.transformContext = async (messages, signal) => {
@@ -411,6 +429,7 @@ export function attachViewOnlyContextHook(
 		const sourceFn = (m: AgentMessage) => viewSourceMap.get(m) ?? safeResolveSource(m);
 		const { messages: withViews, injectedViews } = insertEventTimeViews(base, prefixViews, timeViews, sourceFn, {
 			trailingViews,
+			appendSingleBoundaryTrailingAtEnd: role === "worker",
 		});
 		for (const vm of injectedViews) viewSourceMap.set(vm, { sourceKind: "ephemeral_view" });
 		return withViews;
@@ -462,6 +481,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
 	let lastAnchorFp: AnchorFingerprint | undefined;
+	let lastTrailingViewsChars = 0;
 	const priorFoldedIds = deps.priorFoldedIds ?? new Set<string>();
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
@@ -544,6 +564,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			? insertEventTimeViews(projected, prefixViews, timeViews, finalSourceFn, {
 					keepOnlyLatest: pressureOverride === "tight",
 					trailingViews,
+					appendSingleBoundaryTrailingAtEnd: deps.role === "worker",
 				})
 			: {
 					messages: projected,
@@ -579,6 +600,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			projectedChanged,
 		};
 		const prefixInvalidationReason = computeInvalidationReason(currentFp);
+		const trailingViewsChars = trailingViews.reduce((sum, m) => sum + JSON.stringify(m).length, 0);
+		const trailingViewsCharDelta = lastAnchorFp ? Math.max(0, trailingViewsChars - lastTrailingViewsChars) : 0;
 		const result = contextStrategy.transform({
 			sessionId: deps.sessionId,
 			role: deps.role,
@@ -588,6 +611,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			priorFoldedIds,
 			canRecall,
 			overhead,
+			trailingViewsCharDelta,
 			prefixInvalidationReason,
 			resolveMessageSource: finalSourceFn,
 			resolveToolResultRef: finalRefFn,
@@ -611,7 +635,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 				estimatedInputTokens: result.budget?.estimatedInputTokens,
 			});
 		}
-		return { result, currentFp };
+		return { result, currentFp, trailingViewsChars };
 	};
 
 	const tryCompact = async (
@@ -826,6 +850,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		}
 		lastSentMessages = rendered.result.messages;
 		lastAnchorFp = rendered.result.stats.foldedCount === 0 ? rendered.currentFp : undefined;
+		lastTrailingViewsChars = rendered.trailingViewsChars;
 		return rendered.result.messages;
 	};
 

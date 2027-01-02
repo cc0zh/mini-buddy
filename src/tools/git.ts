@@ -1,7 +1,13 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
-import { fitCodePointsToUtf8Bytes } from "./path-security.ts";
+import {
+	fitCodePointsToUtf8Bytes,
+	isPathInsideOrEqualRoot,
+	isSensitiveRelativePath,
+	resolveAndAuthorizePath,
+} from "./path-security.ts";
 import {
 	buildMinimalShellEnv,
 	killProcessTree,
@@ -113,7 +119,118 @@ function validateSafeGitArg(
 	if (/[\0\r\n]/.test(trimmed)) {
 		return { ok: false, message: `${label} must not contain NUL or newline characters.` };
 	}
+	if (trimmed.startsWith(":(") || (label === "file" && trimmed.startsWith(":"))) {
+		return { ok: false, message: `${label} must not use git pathspec magic (':(...)' or leading ':').` };
+	}
 	return { ok: true, value: trimmed };
+}
+
+async function authorizeGitFilePath(
+	rawFile: string,
+	cwd: string,
+	allowedRoots: readonly string[],
+	signal?: AbortSignal,
+): Promise<{ ok: true; pathspec: string } | { ok: false; errorCode: string; message: string }> {
+	const check = validateSafeGitArg(rawFile, "file");
+	if (!check.ok) {
+		return { ok: false, errorCode: "GIT_INVALID_ARG", message: check.message };
+	}
+	const auth = await resolveAndAuthorizePath(check.value, allowedRoots, signal, {
+		allowMissingLeaf: true,
+		allowRootSelf: true,
+	});
+	if (!auth.ok) {
+		return { ok: false, errorCode: auth.code, message: auth.message };
+	}
+	if (!isPathInsideOrEqualRoot(auth.target.realPath, cwd)) {
+		return {
+			ok: false,
+			errorCode: "OUTSIDE_ALLOWED_ROOT",
+			message: `Access denied: file "${rawFile}" is outside the target git directory.`,
+		};
+	}
+	const rel = path.relative(cwd, auth.target.realPath).split(path.sep).join("/");
+	return { ok: true, pathspec: rel || "." };
+}
+
+function filterSensitiveDiffSections(rawDiff: string): string {
+	if (!rawDiff) return rawDiff;
+	const sections = rawDiff.split(/(?=^diff --git )/m);
+	const kept: string[] = [];
+	for (const sec of sections) {
+		if (!sec) continue;
+		const headerLine = sec.split(/\r?\n/, 1)[0] ?? "";
+		const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(headerLine);
+		if (m && (isSensitiveRelativePath(m[1]!) || isSensitiveRelativePath(m[2]!))) {
+			continue;
+		}
+		kept.push(sec);
+	}
+	return kept.join("");
+}
+
+function filterSensitiveStatLines(statBlock: string): string {
+	if (!statBlock) return statBlock;
+	const out: string[] = [];
+	for (const line of statBlock.split(/\r?\n/)) {
+		const pipeIdx = line.indexOf("|");
+		if (pipeIdx > 0) {
+			const filePart = line.slice(0, pipeIdx).trim();
+			if (filePart && isSensitiveRelativePath(filePart)) {
+				continue;
+			}
+		}
+		out.push(line);
+	}
+	return out.join("\n");
+}
+
+interface OutputCollector {
+	readonly totalBytes: number;
+	readonly truncated: boolean;
+	push(chunk: Buffer): void;
+	toString(): string;
+}
+
+class PrefixBoundaryCollector implements OutputCollector {
+	private readonly maxBytes: number;
+	private readonly delimiterByte: number;
+	private readonly chunks: Buffer[] = [];
+	private keptBytes = 0;
+	totalBytes = 0;
+	truncated = false;
+
+	constructor(maxBytes: number, delimiterByte: number) {
+		this.maxBytes = Math.max(256, maxBytes);
+		this.delimiterByte = delimiterByte;
+	}
+
+	push(chunk: Buffer): void {
+		if (chunk.length === 0) return;
+		this.totalBytes += chunk.length;
+		if (this.truncated) return;
+		if (this.keptBytes + chunk.length <= this.maxBytes) {
+			this.chunks.push(chunk);
+			this.keptBytes += chunk.length;
+			return;
+		}
+		const remaining = this.maxBytes - this.keptBytes;
+		if (remaining > 0) {
+			this.chunks.push(chunk.subarray(0, remaining));
+			this.keptBytes += remaining;
+		}
+		this.truncated = true;
+	}
+
+	toString(): string {
+		const buf = Buffer.concat(this.chunks, this.keptBytes);
+		if (!this.truncated) {
+			return buf.toString("utf8");
+		}
+		const lastDelim = buf.lastIndexOf(this.delimiterByte);
+		const safeBuf = lastDelim > 0 ? buf.subarray(0, lastDelim) : trimIncompleteUtf8Tail(buf);
+		return safeBuf.toString("utf8");
+	}
 }
 
 class HeadTailCollector {
@@ -180,7 +297,13 @@ class HeadTailCollector {
 async function runGitCommand(
 	cwd: string,
 	args: string[],
-	opts: { timeoutMs: number; maxOutputBytes: number; signal?: AbortSignal },
+	opts: {
+		timeoutMs: number;
+		maxOutputBytes: number;
+		signal?: AbortSignal;
+		collectorMode?: "head_tail" | "prefix_line" | "prefix_record";
+		terminateOnCap?: boolean;
+	},
 ): Promise<GitCommandResult | GitCommandError> {
 	if (opts.signal?.aborted) {
 		return { ok: false, errorCode: "GIT_CANCELLED", message: "git command cancelled before execution." };
@@ -190,10 +313,16 @@ async function runGitCommand(
 		let settled = false;
 		let timedOut = false;
 		let cancelled = false;
-		const stdoutCol = new HeadTailCollector(opts.maxOutputBytes);
+		let cappedEarly = false;
+		const stdoutCol: OutputCollector =
+			opts.collectorMode === "prefix_line"
+				? new PrefixBoundaryCollector(opts.maxOutputBytes, 0x0a)
+				: opts.collectorMode === "prefix_record"
+					? new PrefixBoundaryCollector(opts.maxOutputBytes, 0x1e)
+					: new HeadTailCollector(opts.maxOutputBytes);
 		const stderrCol = new HeadTailCollector(4096);
 
-		const child = spawn("git", ["-c", "core.quotepath=false", ...args], {
+		const child = spawn("git", ["-c", "core.quotepath=false", "--literal-pathspecs", ...args], {
 			cwd,
 			env: buildGitEnv(),
 			stdio: ["ignore", "pipe", "pipe"],
@@ -219,8 +348,15 @@ async function runGitCommand(
 			timedOut = true;
 			void killProcessTree(child.pid, child);
 		}, opts.timeoutMs);
+		timer.unref?.();
 
-		child.stdout?.on("data", (chunk: Buffer) => stdoutCol.push(chunk));
+		child.stdout?.on("data", (chunk: Buffer) => {
+			stdoutCol.push(chunk);
+			if (opts.terminateOnCap && stdoutCol.truncated && !cappedEarly) {
+				cappedEarly = true;
+				void killProcessTree(child.pid, child);
+			}
+		});
 		child.stderr?.on("data", (chunk: Buffer) => stderrCol.push(chunk));
 
 		child.once("error", (err: NodeJS.ErrnoException) => {
@@ -245,7 +381,7 @@ async function runGitCommand(
 				return;
 			}
 			const stderrText = stderrCol.toString().trim();
-			if (code !== 0) {
+			if (code !== 0 && !cappedEarly) {
 				if (/not a git repository/i.test(stderrText)) {
 					finish({
 						ok: false,
@@ -326,10 +462,12 @@ export function createGitStatusTool(options: GitToolOptions): AgentTool<any, Git
 				);
 			}
 
-			const res = await runGitCommand(auth.cwd, ["status", "--porcelain=v2", "--branch"], {
+			const res = await runGitCommand(auth.cwd, ["status", "--porcelain=v2", "--branch", "--", "."], {
 				timeoutMs,
 				maxOutputBytes,
 				signal,
+				collectorMode: "prefix_line",
+				terminateOnCap: true,
 			});
 			if (!res.ok) {
 				return gitErrorResult<GitStatusDetails>(
@@ -378,8 +516,10 @@ export function createGitStatusTool(options: GitToolOptions): AgentTool<any, Git
 					if (parts.length >= 9) {
 						const xy = parts[1];
 						const filePath = parts.slice(8).join(" ");
-						if (xy[0] && xy[0] !== ".") staged.push(`${xy[0]} ${filePath}`);
-						if (xy[1] && xy[1] !== ".") unstaged.push(`${xy[1]} ${filePath}`);
+						if (!isSensitiveRelativePath(filePath)) {
+							if (xy[0] && xy[0] !== ".") staged.push(`${xy[0]} ${filePath}`);
+							if (xy[1] && xy[1] !== ".") unstaged.push(`${xy[1]} ${filePath}`);
+						}
 					}
 				} else if (rawLine.startsWith("2 ")) {
 					// 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
@@ -390,17 +530,25 @@ export function createGitStatusTool(options: GitToolOptions): AgentTool<any, Git
 					if (parts.length >= 10) {
 						const xy = parts[1];
 						const newPath = parts.slice(9).join(" ");
-						const display = origPath ? `${origPath} -> ${newPath}` : newPath;
-						if (xy[0] && xy[0] !== ".") staged.push(`${xy[0]} ${display}`);
-						if (xy[1] && xy[1] !== ".") unstaged.push(`${xy[1]} ${display}`);
+						if (!isSensitiveRelativePath(newPath) && (!origPath || !isSensitiveRelativePath(origPath))) {
+							const display = origPath ? `${origPath} -> ${newPath}` : newPath;
+							if (xy[0] && xy[0] !== ".") staged.push(`${xy[0]} ${display}`);
+							if (xy[1] && xy[1] !== ".") unstaged.push(`${xy[1]} ${display}`);
+						}
 					}
 				} else if (rawLine.startsWith("u ")) {
 					const parts = rawLine.split(" ");
 					if (parts.length >= 11) {
-						unmerged.push(`${parts[1]} ${parts.slice(10).join(" ")}`);
+						const filePath = parts.slice(10).join(" ");
+						if (!isSensitiveRelativePath(filePath)) {
+							unmerged.push(`${parts[1]} ${filePath}`);
+						}
 					}
 				} else if (rawLine.startsWith("? ")) {
-					untracked.push(rawLine.slice(2));
+					const filePath = rawLine.slice(2);
+					if (!isSensitiveRelativePath(filePath)) {
+						untracked.push(filePath);
+					}
 				}
 			}
 
@@ -509,11 +657,11 @@ export function createGitDiffTool(options: GitToolOptions): AgentTool<any, GitDi
 
 			let safeFile: string | undefined;
 			if (params.file !== undefined) {
-				const check = validateSafeGitArg(params.file, "file");
-				if (!check.ok) {
+				const fileAuth = await authorizeGitFilePath(params.file, auth.cwd, auth.roots, signal);
+				if (!fileAuth.ok) {
 					return gitErrorResult<GitDiffDetails>(
-						"GIT_INVALID_ARG",
-						check.message,
+						fileAuth.errorCode,
+						fileAuth.message,
 						{
 							cwd: auth.cwd,
 							staged,
@@ -526,15 +674,21 @@ export function createGitDiffTool(options: GitToolOptions): AgentTool<any, GitDi
 						options.redactText,
 					);
 				}
-				safeFile = check.value;
+				safeFile = fileAuth.pathspec;
 			}
 
 			const args = ["diff", "--no-ext-diff", "--no-color", `-U${contextLines}`];
 			if (staged) args.push("--cached");
 			if (safeRef) args.push(safeRef);
-			if (safeFile) args.push("--", safeFile);
+			args.push("--", safeFile ?? ".");
 
-			const res = await runGitCommand(auth.cwd, args, { timeoutMs, maxOutputBytes, signal });
+			const res = await runGitCommand(auth.cwd, args, {
+				timeoutMs,
+				maxOutputBytes,
+				signal,
+				collectorMode: "prefix_line",
+				terminateOnCap: true,
+			});
 			if (!res.ok) {
 				return gitErrorResult<GitDiffDetails>(
 					res.errorCode,
@@ -553,8 +707,13 @@ export function createGitDiffTool(options: GitToolOptions): AgentTool<any, GitDi
 				);
 			}
 
-			const empty = res.stdout.trim().length === 0;
-			const text = empty ? (staged ? "(no staged diff)" : "(no diff)") : applyRedact(res.stdout, options.redactText);
+			const filteredDiff = filterSensitiveDiffSections(res.stdout);
+			const empty = filteredDiff.trim().length === 0;
+			const text = empty
+				? staged
+					? "(no staged diff)"
+					: "(no diff)"
+				: applyRedact(filteredDiff, options.redactText);
 
 			return {
 				content: [{ type: "text", text }],
@@ -626,11 +785,11 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 
 			let safeFile: string | undefined;
 			if (params.file !== undefined) {
-				const check = validateSafeGitArg(params.file, "file");
-				if (!check.ok) {
+				const fileAuth = await authorizeGitFilePath(params.file, auth.cwd, auth.roots, signal);
+				if (!fileAuth.ok) {
 					return gitErrorResult<GitLogDetails>(
-						"GIT_INVALID_ARG",
-						check.message,
+						fileAuth.errorCode,
+						fileAuth.message,
 						{
 							cwd: auth.cwd,
 							limit,
@@ -642,7 +801,7 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 						options.redactText,
 					);
 				}
-				safeFile = check.value;
+				safeFile = fileAuth.pathspec;
 			}
 
 			const args = [
@@ -655,10 +814,33 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 			];
 			if (stat) args.push("--stat");
 			if (safeRef) args.push(safeRef);
-			if (safeFile) args.push("--", safeFile);
+			args.push("--", safeFile ?? ".");
 
-			const res = await runGitCommand(auth.cwd, args, { timeoutMs, maxOutputBytes, signal });
+			const res = await runGitCommand(auth.cwd, args, {
+				timeoutMs,
+				maxOutputBytes,
+				signal,
+				collectorMode: "prefix_record",
+				terminateOnCap: true,
+			});
 			if (!res.ok) {
+				if (
+					!safeRef &&
+					res.errorCode === "GIT_COMMAND_FAILED" &&
+					/does not have any commits yet/i.test(res.message)
+				) {
+					return {
+						content: [{ type: "text", text: "(no commits)" }],
+						details: {
+							cwd: auth.cwd,
+							limit,
+							...(safeFile ? { file: safeFile } : {}),
+							stat,
+							commits: [],
+							truncated: false,
+						},
+					};
+				}
 				return gitErrorResult<GitLogDetails>(
 					res.errorCode,
 					res.message,
@@ -681,7 +863,8 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 				if (!record.trim()) continue;
 				const newlineIdx = record.indexOf("\n");
 				const headerLine = newlineIdx >= 0 ? record.slice(0, newlineIdx) : record;
-				const rest = newlineIdx >= 0 ? record.slice(newlineIdx + 1).trimEnd() : "";
+				const rawRest = newlineIdx >= 0 ? record.slice(newlineIdx + 1).trimEnd() : "";
+				const rest = stat && rawRest ? filterSensitiveStatLines(rawRest) : rawRest;
 				const fields = headerLine.split("\x1f");
 				if (fields.length >= 5) {
 					const [hash, shortHash, date, author, subject] = fields;
