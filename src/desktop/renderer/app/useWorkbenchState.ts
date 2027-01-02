@@ -12,7 +12,7 @@ import type {
 	WorkerDetailView,
 } from "../../shared/contracts.ts";
 
-export type AppRoute = "chat" | "schedules" | "library" | "settings";
+export type AppRoute = "chat" | "schedules" | "library";
 export type SidebarMode = "classic" | "activity";
 export type UiScaleId = "small" | "default" | "large" | "xlarge";
 export type SettingsPageId =
@@ -85,6 +85,7 @@ export function useWorkbenchState() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
 	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
 	const [route, setRoute] = useState<AppRoute>("chat");
+	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [settingsPage, setSettingsPage] = useState<SettingsPageId>("appearance");
 	const [uiScale, setUiScale] = useState<UiScaleId>(readInitialScale);
 	const [maximized, setMaximized] = useState(false);
@@ -271,6 +272,7 @@ export function useWorkbenchState() {
 				}
 			} else if (ev.type === "navigate") {
 				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
+				setSettingsOpen(false);
 				setRoute("chat");
 				setNavNonce((n) => n + 1);
 			} else if (ev.type === "window_state") {
@@ -329,7 +331,11 @@ export function useWorkbenchState() {
 
 	const openSettings = useCallback((page: SettingsPageId = "appearance") => {
 		setSettingsPage(page);
-		setRoute("settings");
+		setSettingsOpen(true);
+	}, []);
+
+	const closeSettings = useCallback(() => {
+		setSettingsOpen(false);
 	}, []);
 
 	const handleSelectConversation = useCallback(
@@ -419,9 +425,12 @@ export function useWorkbenchState() {
 		streaming,
 		route,
 		setRoute,
+		settingsOpen,
+		setSettingsOpen,
 		settingsPage,
 		setSettingsPage,
 		openSettings,
+		closeSettings,
 		uiScale,
 		setUiScale,
 		maximized,

@@ -149,26 +149,48 @@ const stats = {
 	waitingApprovalReplies: [],
 };
 
-const rejectCmd = [
-	"# 合成拒绝样例（不应执行）",
-	"$msg = '来自中文多行审批的拒绝测试'",
-	`Set-Content -Path '${rejectMarker}' -Value $msg -Encoding UTF8`,
-	"Write-Output $msg",
-].join("\n");
+const isWin = process.platform === "win32";
+const rejectCmd = isWin
+	? [
+			"# 合成拒绝样例（不应执行）",
+			"$msg = '来自中文多行审批的拒绝测试'",
+			`Set-Content -Path '${rejectMarker}' -Value $msg -Encoding UTF8`,
+			"Write-Output $msg",
+		].join("\n")
+	: [
+			"# 合成拒绝样例（不应执行）",
+			"msg='来自中文多行审批的拒绝测试'",
+			`printf '%s\\n' "$msg" > '${rejectMarker}'`,
+			'echo "$msg"',
+		].join("\n");
 
-const approveCmd = [
-	"# 合成批准样例（无害写入临时目录）",
-	"$line1 = '第一行：中文审批通过'",
-	"$line2 = '第二行：多行脚本执行成功'",
-	`Set-Content -Path '${approveMarker}' -Value \"$line1\`n$line2\" -Encoding UTF8`,
-	"Write-Output \"$line1 | $line2\"",
-].join("\n");
+const approveCmd = isWin
+	? [
+			"# 合成批准样例（无害写入临时目录）",
+			"$line1 = '第一行：中文审批通过'",
+			"$line2 = '第二行：多行脚本执行成功'",
+			`Set-Content -Path '${approveMarker}' -Value \"$line1\`n$line2\" -Encoding UTF8`,
+			'Write-Output "$line1 | $line2"',
+		].join("\n")
+	: [
+			"# 合成批准样例（无害写入临时目录）",
+			"line1='第一行：中文审批通过'",
+			"line2='第二行：多行脚本执行成功'",
+			`printf '%s\\n%s\\n' "$line1" "$line2" > '${approveMarker}'`,
+			'printf \'%s | %s\\n\' "$line1" "$line2"',
+		].join("\n");
 
-const cancelCmd = [
-	"# 合成取消样例",
-	"Start-Sleep -Seconds 20",
-	`Set-Content -Path '${cancelMarker}' -Value 'should-not-run' -Encoding UTF8`,
-].join("\n");
+const cancelCmd = isWin
+	? [
+			"# 合成取消样例",
+			"Start-Sleep -Seconds 20",
+			`Set-Content -Path '${cancelMarker}' -Value 'should-not-run' -Encoding UTF8`,
+		].join("\n")
+	: [
+			"# 合成取消样例",
+			"sleep 20",
+			`printf 'should-not-run\\n' > '${cancelMarker}'`,
+		].join("\n");
 
 const server = http.createServer((req, res) => {
 	const chunks = [];
@@ -451,8 +473,7 @@ try {
 	);
 	assert.equal(savedDirs.ok, true, `saveConfig dirs failed: ${savedDirs.error}`);
 
-	// 2. Open Settings -> 工具与技能 tab, inspect & enable Web, Shell, run_code
-	await page.getByTestId("nav-settings").click();
+	// 2. Settings -> 工具与技能 tab, inspect & enable Web, Shell, run_code
 	await page.getByTestId("settings-nav-tools").click();
 	for (const sk of ["meeting-brief", "source-fact-check", "pdf", "docx", "xlsx", "pptx"]) {
 		await page.getByTestId(`skill-item-${sk}`).waitFor({ state: "visible", timeout: 5000 });
@@ -469,7 +490,7 @@ try {
 	assert.ok(webBodyText?.includes("默认关闭"), "Expected 默认关闭 retained in WebSettingsSection description");
 
 	// Enable Web + domain whitelist
-	await page.locator("#mb-web-domains").fill("example.com");
+	await page.locator("#k-web-domains").fill("example.com");
 	await page.getByTestId("toggle-web-btn").locator("button").click();
 	await page.waitForFunction(() => document.querySelector('[data-testid="toggle-web-btn"] button')?.getAttribute("aria-checked") === "true");
 
@@ -485,7 +506,8 @@ try {
 	await page.waitForFunction(() => document.querySelector('[data-testid="toggle-run-code-btn"] button')?.getAttribute("aria-checked") === "true");
 
 	await page.screenshot({ path: path.join(SHOT_DIR, "02-settings-capabilities.png") });
-	await page.getByTestId("nav-chat").click();
+	await page.keyboard.press("Escape");
+	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 
 	// 3. Close & relaunch Electron to verify persistence across restart
 	await app.close();
@@ -513,8 +535,9 @@ try {
 	const webSecReloaded = page2.getByTestId("web-settings-section");
 	await webSecReloaded.waitFor({ state: "visible", timeout: 8000 });
 	assert.equal(await page2.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "true", "Reopened modal DOM should show Web ON");
-	assert.equal(await page2.locator("#mb-web-domains").inputValue(), "example.com", "Reopened modal DOM should retain example.com");
-	await page2.getByTestId("nav-chat").click();
+	assert.equal(await page2.locator("#k-web-domains").inputValue(), "example.com", "Reopened modal DOM should retain example.com");
+	await page2.keyboard.press("Escape");
+	await page2.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 
 	// 4. Composite task through real Electron window
 	const sendUiMessage = async (text) => {

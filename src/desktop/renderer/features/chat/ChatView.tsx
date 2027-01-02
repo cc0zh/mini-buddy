@@ -403,6 +403,11 @@ export function ChatView({
 					<Composer
 						configured={snapshot.configured}
 						modelId={snapshot.config.modelId}
+						authorizedDirCount={snapshot.config.readDirs.length + snapshot.config.writeDirs.length}
+						activeWorkerCount={
+							snapshot.workers.filter((w) => w.status === "running" || w.status === "queued").length
+						}
+						pendingCount={pendingDecisions.length}
 						draft={draft}
 						onDraftChange={onDraftChange}
 						quote={quote}
@@ -410,6 +415,7 @@ export function ChatView({
 						attachments={attachments}
 						onAttachClick={() => void handleAttachClick()}
 						onRemoveAttachment={onRemoveAttachment}
+						onOpenSettings={onOpenSettings}
 						sending={sending}
 						isSecRunning={isSecRunning}
 						activeSecRunId={activeSecRunId}

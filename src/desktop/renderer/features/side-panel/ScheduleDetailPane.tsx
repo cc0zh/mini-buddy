@@ -27,15 +27,10 @@ export function ScheduleDetailPane({ schedule, onJumpToSession, onEdit, onCancel
 
 	return (
 		<section className="k-pane" data-testid="schedule-detail-pane" aria-label="日程详情">
-			<div className="k-pane-head">
-				<div className="k-pane-head-text">
-					<div className="k-pane-title" title={schedule.name}>
-						{schedule.name}
-					</div>
-					<div className="k-pane-meta">
-						<span>{describeScheduleTiming(schedule)}</span>
-						<span>· {schedule.timezone}</span>
-					</div>
+			<div className="k-pane-meta-bar">
+				<div className="k-pane-meta">
+					<span>{describeScheduleTiming(schedule)}</span>
+					<span>· {schedule.timezone}</span>
 				</div>
 			</div>
 

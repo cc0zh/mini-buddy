@@ -67,27 +67,25 @@ export function WorkerPane({
 
 	return (
 		<section className="k-pane" data-testid="worker-pane" aria-label="任务详情">
-			<div className="k-pane-head">
-				<div className="k-pane-head-text">
-					<div className="k-pane-title" title={detail.title}>
+			<div className="k-pane-meta-bar">
+				<div className="k-pane-meta">
+					<span className="k-pane-meta-title" title={detail.title}>
 						{detail.title}
-					</div>
-					<div className="k-pane-meta">
-						<span
-							className={`k-badge ${
-								isWaiting
-									? "is-warn"
-									: detail.status === "completed"
-										? "is-success"
-										: detail.status === "failed" || detail.status === "interrupted"
-											? "is-danger"
-											: "is-neutral"
-							}`}
-						>
-							{WORKER_STATUS_LABEL[detail.status]}
-						</span>
-						<span>{detail.tools.length} 步调用</span>
-					</div>
+					</span>
+					<span
+						className={`k-badge ${
+							isWaiting
+								? "is-warn"
+								: detail.status === "completed"
+									? "is-success"
+									: detail.status === "failed" || detail.status === "interrupted"
+										? "is-danger"
+										: "is-neutral"
+						}`}
+					>
+						{WORKER_STATUS_LABEL[detail.status]}
+					</span>
+					<span>{detail.tools.length} 步调用</span>
 				</div>
 				{activeRun && (
 					<div className="k-pane-head-actions">

@@ -198,8 +198,6 @@ export function App() {
 	}
 
 	const snapshot = wb.snapshot;
-	const totalPendingCount =
-		snapshot.conversations.reduce((acc, c) => acc + c.pendingCount, 0) || snapshot.pendingDecisionCount;
 	const activeSideTab = wb.sideTabs.find((t) => t.id === wb.activeSideTabId) ?? wb.sideTabs[0] ?? null;
 	const selectedScheduleId = activeSideTab?.kind === "schedule" ? activeSideTab.schedule.id : null;
 
@@ -227,10 +225,11 @@ export function App() {
 						mode={wb.sidebarMode}
 						explorerOpen={wb.explorerOpen}
 						route={wb.route}
+						settingsOpen={wb.settingsOpen}
 						conversations={snapshot.conversations}
 						activeSessionId={snapshot.activeSessionId}
-						totalPendingCount={totalPendingCount}
 						onNavigate={(next) => wb.setRoute(next)}
+						onOpenSettings={() => wb.openSettings("appearance")}
 						onSelectConversation={(sid) => void wb.handleSelectConversation(sid)}
 						onNewChat={() => void handleNewConversation()}
 						onToggleMode={() => wb.setSidebarMode((m) => (m === "classic" ? "activity" : "classic"))}
@@ -407,19 +406,21 @@ export function App() {
 						onOpenSettings={() => wb.openSettings("model")}
 					/>
 				)}
-
-				{wb.route === "settings" && (
-					<SettingsView
-						config={snapshot.config}
-						initialPage={wb.settingsPage}
-						uiScale={wb.uiScale}
-						restartImpact={snapshot.restartImpact}
-						onUiScaleChange={wb.setUiScale}
-						onSaveConfig={wb.handleSaveConfig}
-						onSetTheme={wb.handleSetTheme}
-					/>
-				)}
 			</WorkbenchShell>
+
+			{wb.settingsOpen && (
+				<SettingsView
+					config={snapshot.config}
+					initialPage={wb.settingsPage}
+					uiScale={wb.uiScale}
+					restartImpact={snapshot.restartImpact}
+					fallbackFocusRef={wb.composerRef}
+					onClose={wb.closeSettings}
+					onUiScaleChange={wb.setUiScale}
+					onSaveConfig={wb.handleSaveConfig}
+					onSetTheme={wb.handleSetTheme}
+				/>
+			)}
 
 			{wb.paletteState.open && (
 				<CommandPalette
@@ -434,6 +435,7 @@ export function App() {
 					onLocateMessage={(sid, mid) => void wb.handleLocateMessage(sid, mid)}
 					onNewConversation={() => void handleNewConversation()}
 					onNavigate={(next) => wb.setRoute(next)}
+					onOpenSettings={() => wb.openSettings("appearance")}
 					onToggleSidebarMode={() => wb.setSidebarMode((m) => (m === "classic" ? "activity" : "classic"))}
 					onSetTheme={(t) => void wb.handleSetTheme(t)}
 				/>

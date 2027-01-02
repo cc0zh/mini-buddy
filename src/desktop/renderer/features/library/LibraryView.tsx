@@ -4,7 +4,7 @@ import {
 	Folder01Icon,
 	MoreHorizontalIcon,
 	MoreVerticalIcon,
-	QuoteDownIcon,
+	PencilEdit02Icon,
 	RefreshIcon,
 	Search01Icon,
 	Sorting01Icon,
@@ -112,7 +112,7 @@ function RowMenu({
 							onContinueEdit();
 						}}
 					>
-						<AppIcon icon={QuoteDownIcon} size={14} />
+						<AppIcon icon={PencilEdit02Icon} size={14} />
 						<span>带着目标续改</span>
 					</button>
 					<div className="k-menu-divider" />
@@ -209,10 +209,41 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 	return (
 		<div className="k-page-scroll" data-testid="library-view">
 			<div className="k-page-container">
-				<div className="k-page-header">
-					<div>
-						<h1 className="k-page-title">成果库</h1>
-						{items.length > 1 && <p className="k-page-subtitle k-tabular">{items.length} 份已落盘文件</p>}
+				<div className="k-page-toolbar">
+					<div className="k-toolbar-left">
+						{showCategoryTabs ? (
+							<div className="k-segmented" role="tablist" aria-label="产出分类">
+								<button
+									type="button"
+									role="tab"
+									aria-selected={tab === "all"}
+									className={`k-seg-btn${tab === "all" ? " is-active" : ""}`}
+									onClick={() => setTab("all")}
+								>
+									全部 <span className="k-seg-count">{counts.all}</span>
+								</button>
+								<button
+									type="button"
+									role="tab"
+									aria-selected={tab === "created"}
+									className={`k-seg-btn${tab === "created" ? " is-active" : ""}`}
+									onClick={() => setTab("created")}
+								>
+									新建 <span className="k-seg-count">{counts.created}</span>
+								</button>
+								<button
+									type="button"
+									role="tab"
+									aria-selected={tab === "patched"}
+									className={`k-seg-btn${tab === "patched" ? " is-active" : ""}`}
+									onClick={() => setTab("patched")}
+								>
+									已修订 <span className="k-seg-count">{counts.patched}</span>
+								</button>
+							</div>
+						) : items.length > 1 ? (
+							<span className="k-toolbar-count k-tabular">{items.length} 份文件</span>
+						) : null}
 					</div>
 					<div className="k-page-actions">
 						{showSearchBtn && (
@@ -228,7 +259,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 									});
 								}}
 							>
-								<AppIcon icon={Search01Icon} size={15} />
+								<AppIcon icon={Search01Icon} size={14.5} />
 							</button>
 						)}
 						<div className="k-row-menu-wrap" ref={optionsRef}>
@@ -240,7 +271,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 								title="更多选项"
 								onClick={() => setOptionsOpen((v) => !v)}
 							>
-								<AppIcon icon={MoreHorizontalIcon} size={15} />
+								<AppIcon icon={MoreHorizontalIcon} size={14.5} />
 							</button>
 							{optionsOpen && (
 								<div className="k-menu-pop" role="menu" aria-label="成果库选项">
@@ -308,38 +339,6 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 								<AppIcon icon={Cancel01Icon} size={13} />
 							</button>
 						)}
-					</div>
-				)}
-
-				{showCategoryTabs && (
-					<div className="k-segmented" role="tablist" aria-label="产出分类">
-						<button
-							type="button"
-							role="tab"
-							aria-selected={tab === "all"}
-							className={`k-seg-btn${tab === "all" ? " is-active" : ""}`}
-							onClick={() => setTab("all")}
-						>
-							全部 <span className="k-seg-count">{counts.all}</span>
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={tab === "created"}
-							className={`k-seg-btn${tab === "created" ? " is-active" : ""}`}
-							onClick={() => setTab("created")}
-						>
-							新建 <span className="k-seg-count">{counts.created}</span>
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={tab === "patched"}
-							className={`k-seg-btn${tab === "patched" ? " is-active" : ""}`}
-							onClick={() => setTab("patched")}
-						>
-							已修订 <span className="k-seg-count">{counts.patched}</span>
-						</button>
 					</div>
 				)}
 

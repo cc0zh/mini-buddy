@@ -2,7 +2,9 @@ import {
 	ArrowUp02Icon,
 	Attachment01Icon,
 	Cancel01Icon,
+	CpuIcon,
 	File02Icon,
+	Folder01Icon,
 	MailReply01Icon,
 	StopIcon,
 } from "@hugeicons/core-free-icons";
@@ -14,6 +16,9 @@ import { AppIcon } from "../../ui/Icon.tsx";
 interface ComposerProps {
 	configured: boolean;
 	modelId: string;
+	authorizedDirCount: number;
+	activeWorkerCount: number;
+	pendingCount: number;
 	draft: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
@@ -21,6 +26,7 @@ interface ComposerProps {
 	attachments: ReferenceFileItem[];
 	onAttachClick: () => void;
 	onRemoveAttachment: (fullPath: string) => void;
+	onOpenSettings: (page?: "model" | "folders") => void;
 	sending: boolean;
 	isSecRunning: boolean;
 	activeSecRunId?: string;
@@ -33,6 +39,9 @@ interface ComposerProps {
 export function Composer({
 	configured,
 	modelId,
+	authorizedDirCount,
+	activeWorkerCount,
+	pendingCount,
 	draft,
 	onDraftChange,
 	quote,
@@ -40,6 +49,7 @@ export function Composer({
 	attachments,
 	onAttachClick,
 	onRemoveAttachment,
+	onOpenSettings,
 	sending,
 	isSecRunning,
 	activeSecRunId,
@@ -57,11 +67,15 @@ export function Composer({
 	}, [draft, composerRef]);
 
 	const canSubmit = Boolean(draft.trim() || attachments.length > 0);
-	const statusParts = [
-		configured ? modelId || "本地模型" : "未配置模型",
-		attachments.length > 0 ? `${attachments.length} 个参考文件` : "",
-		isSecRunning ? "回复中" : "",
-	].filter(Boolean);
+	const runStateText = isSecRunning
+		? "回复中"
+		: activeWorkerCount > 0
+			? `${activeWorkerCount} 项后台处理中`
+			: pendingCount > 0
+				? `${pendingCount} 项待确认`
+				: attachments.length > 0
+					? `${attachments.length} 个引用`
+					: "";
 
 	return (
 		<div className="k-composer-card">
@@ -143,7 +157,36 @@ export function Composer({
 					>
 						<AppIcon icon={Attachment01Icon} size={15} />
 					</button>
-					<span className="k-composer-status">{statusParts.join(" · ")}</span>
+					<span className="k-composer-sep" aria-hidden="true" />
+					<button
+						type="button"
+						className="k-composer-ctx-btn"
+						title={configured ? `当前模型：${modelId || "本地模型"}` : "点击配置模型连接"}
+						onClick={() => onOpenSettings("model")}
+					>
+						<AppIcon icon={CpuIcon} size={12.5} className="k-shrink-0" />
+						<span className="k-composer-ctx-label">{configured ? modelId || "本地模型" : "未配置模型"}</span>
+					</button>
+					<button
+						type="button"
+						className="k-composer-ctx-btn"
+						title={authorizedDirCount > 0 ? `已授权 ${authorizedDirCount} 个目录` : "尚未授权本地目录"}
+						onClick={() => onOpenSettings("folders")}
+					>
+						<AppIcon icon={Folder01Icon} size={12.5} className="k-shrink-0" />
+						<span className="k-composer-ctx-label">
+							{authorizedDirCount > 0 ? `${authorizedDirCount} 个目录` : "未授权目录"}
+						</span>
+					</button>
+					{runStateText && (
+						<span className="k-composer-state">
+							<span
+								className={`k-dot ${isSecRunning || activeWorkerCount > 0 ? "is-live" : pendingCount > 0 ? "is-warn" : ""}`}
+								aria-hidden="true"
+							/>
+							<span>{runStateText}</span>
+						</span>
+					)}
 				</div>
 
 				{isSecRunning && activeSecRunId ? (

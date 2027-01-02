@@ -603,6 +603,8 @@ async function run() {
 		console.log("SETTINGS_AND_MEMORY_OK");
 
 		// 7. Edge variants: 980x650 + 720x520 narrow deny (same-row reachable buttons) + external conflict + Ctrl+K search
+		await win2.keyboard.press("Escape");
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 		await win2.locator('[data-testid="nav-chat"]').click();
 		await win2.setViewportSize({ width: 980, height: 650 });
 		await win2.waitForTimeout(150);

@@ -11,11 +11,30 @@
 	padding: 64px 16px 24px;
 }
 
+.k-modal-scrim.is-centered {
+	align-items: center;
+	padding: 24px 20px;
+}
+
 .k-modal-backdrop {
 	position: fixed;
 	inset: 0;
 	background: var(--overlay-scrim);
 	cursor: default;
+}
+
+.k-settings-modal {
+	position: relative;
+	z-index: 61;
+	width: min(860px, calc(100vw - 40px));
+	height: min(620px, calc(100vh - 56px));
+	display: flex;
+	background: var(--bg-surface);
+	border: var(--border-width) solid var(--border-strong);
+	border-radius: var(--radius-lg);
+	box-shadow: var(--shadow-popover);
+	overflow: hidden;
+	outline: none;
 }
 
 .k-command-palette {

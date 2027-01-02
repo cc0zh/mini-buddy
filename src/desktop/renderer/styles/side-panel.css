@@ -124,6 +124,36 @@
 	overflow: hidden;
 }
 
+.k-pane-meta-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 32px;
+	padding: 5px 10px 5px 12px;
+	border-bottom: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-surface);
+	flex-shrink: 0;
+}
+
+.k-pane-meta-bar .k-pane-meta {
+	flex: 1;
+	min-width: 0;
+	flex-wrap: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.k-pane-meta-title {
+	font-weight: 600;
+	color: var(--text-strong);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
 .k-pane-head {
 	display: flex;
 	align-items: flex-start;
