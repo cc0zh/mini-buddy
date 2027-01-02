@@ -1,7 +1,8 @@
-import { Check, Copy } from "lucide-react";
+import { Copy01Icon, Tick01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { AppIcon } from "./Icon.tsx";
 
 function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
 	const [copied, setCopied] = useState(false);
@@ -14,11 +15,11 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 		});
 	};
 	return (
-		<div className="mb-code-block">
-			<div className="mb-code-head">
+		<div className="k-code-block">
+			<div className="k-code-head">
 				<span>{lang || "代码"}</span>
-				<button type="button" className="mb-code-copy" onClick={handleCopy} aria-label="复制代码">
-					{copied ? <Check size={12} /> : <Copy size={12} />}
+				<button type="button" className="k-code-copy" onClick={handleCopy} aria-label="复制代码">
+					<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={12.5} />
 					<span>{copied ? "已复制" : "复制"}</span>
 				</button>
 			</div>
@@ -31,18 +32,18 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 
 export function SafeMarkdown({ text }: { text: string }) {
 	return (
-		<div className="mb-md">
+		<div className="k-md">
 			<ReactMarkdown
 				remarkPlugins={[remarkGfm]}
 				skipHtml
 				components={{
 					// Never auto-navigate or passively fetch external images/links inside desktop renderer.
 					a: ({ children, href }) => (
-						<span className="mb-md-link-inert" title={href ?? ""}>
+						<span className="k-md-link-inert" title={href ?? ""}>
 							{children}
 						</span>
 					),
-					img: ({ alt }) => <span className="mb-pill">[图片：{alt || "未加载"}]</span>,
+					img: ({ alt }) => <span className="k-badge is-neutral">[图片：{alt || "未加载"}]</span>,
 					pre: ({ children }) => <>{children}</>,
 					code: ({ className, children }) => {
 						const content = String(children ?? "");
@@ -50,7 +51,7 @@ export function SafeMarkdown({ text }: { text: string }) {
 						if (isBlock) {
 							return <CodeBlock className={className}>{content}</CodeBlock>;
 						}
-						return <code className="mb-inline-code">{children}</code>;
+						return <code className="k-inline-code">{children}</code>;
 					},
 				}}
 			>

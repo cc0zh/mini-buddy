@@ -99,7 +99,11 @@ async function run() {
 	let app;
 	try {
 		app = await electron.launch({
-			args: [path.resolve("dist/desktop/main.mjs"), `--user-data-dir=${ud}`],
+			args: [
+				...(process.platform === "linux" ? ["--no-sandbox"] : []),
+				path.resolve("dist/desktop/main.mjs"),
+				`--user-data-dir=${ud}`,
+			],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();
@@ -108,13 +112,13 @@ async function run() {
 
 		// Scroll to top where older button and first visible message (#15) sit
 		await win.evaluate(() => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			if (sc) sc.scrollTop = 0;
 		});
 		await win.waitForTimeout(200);
 
 		const before = await win.evaluate(() => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			const scRect = sc.getBoundingClientRect();
 			const msg = Array.from(sc.querySelectorAll("[data-message-id]")).find(
 				(el) => el.getBoundingClientRect().top > scRect.top + 40,
@@ -138,7 +142,7 @@ async function run() {
 		await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 		const after = await win.evaluate((mid) => {
-			const sc = document.querySelector(".mb-chat-scroll");
+			const sc = document.querySelector(".k-chat-scroll");
 			const scRect = sc.getBoundingClientRect();
 			const msg = sc.querySelector(`[data-message-id="${mid}"]`);
 			const mRect = msg?.getBoundingClientRect();

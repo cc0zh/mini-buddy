@@ -1,20 +1,20 @@
 import {
-	ArrowUpDown,
-	Check,
-	Copy,
-	Eye,
-	FolderOpen,
-	MoreHorizontal,
-	MoreVertical,
-	Quote,
-	RefreshCw,
-	Search,
-	X,
-} from "lucide-react";
+	Cancel01Icon,
+	Copy01Icon,
+	Folder01Icon,
+	MoreHorizontalIcon,
+	MoreVerticalIcon,
+	QuoteDownIcon,
+	RefreshIcon,
+	Search01Icon,
+	Sorting01Icon,
+	Tick01Icon,
+	ViewIcon,
+} from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryArtifactView } from "../../../shared/contracts.ts";
 import { formatFileSize, formatRelativeTime, shouldShowOwnerTitle } from "../../lib/format.ts";
-import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
+import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 
 interface LibraryViewProps {
 	configured: boolean;
@@ -58,10 +58,10 @@ function RowMenu({
 	}, [open]);
 
 	return (
-		<div className="mb-row-menu-wrap" ref={ref}>
+		<div className="k-row-menu-wrap" ref={ref}>
 			<button
 				type="button"
-				className="mb-icon-btn is-round"
+				className="k-icon-btn"
 				aria-label={`更多操作：${item.label}`}
 				aria-expanded={open}
 				onClick={(e) => {
@@ -69,11 +69,11 @@ function RowMenu({
 					setOpen((v) => !v);
 				}}
 			>
-				<MoreVertical size={16} strokeWidth={1.8} />
+				<AppIcon icon={MoreVerticalIcon} size={15} />
 			</button>
 			{open && (
 				<div
-					className="mb-menu-pop"
+					className="k-menu-pop"
 					role="menu"
 					onClick={(e) => e.stopPropagation()}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -81,51 +81,51 @@ function RowMenu({
 					<button
 						type="button"
 						role="menuitem"
-						className="mb-menu-item"
+						className="k-menu-item"
 						onClick={() => {
 							setOpen(false);
 							onPreview();
 						}}
 					>
-						<Eye size={14} />
+						<AppIcon icon={ViewIcon} size={14} />
 						<span>预览内容</span>
 					</button>
 					<button
 						type="button"
 						role="menuitem"
-						className="mb-menu-item"
+						className="k-menu-item"
 						disabled={!item.exists}
 						onClick={() => {
 							setOpen(false);
 							onReveal();
 						}}
 					>
-						<FolderOpen size={14} />
+						<AppIcon icon={Folder01Icon} size={14} />
 						<span>在文件夹中显示</span>
 					</button>
 					<button
 						type="button"
 						role="menuitem"
-						className="mb-menu-item"
+						className="k-menu-item"
 						onClick={() => {
 							setOpen(false);
 							onContinueEdit();
 						}}
 					>
-						<Quote size={14} />
+						<AppIcon icon={QuoteDownIcon} size={14} />
 						<span>带着目标续改</span>
 					</button>
-					<div className="mb-menu-divider" />
+					<div className="k-menu-divider" />
 					<button
 						type="button"
 						role="menuitem"
-						className="mb-menu-item"
+						className="k-menu-item"
 						onClick={() => {
 							setOpen(false);
 							void navigator.clipboard?.writeText(item.fullPath ?? item.path);
 						}}
 					>
-						<Copy size={14} />
+						<AppIcon icon={Copy01Icon} size={14} />
 						<span>复制文件路径</span>
 					</button>
 				</div>
@@ -202,22 +202,23 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 		}
 		return filtered;
 	}, [items, tab, query, sortMode]);
+
 	const showCategoryTabs = items.length > 1 && counts.created > 0 && counts.patched > 0;
 	const showSearchBtn = items.length > 1 || Boolean(query);
 
 	return (
-		<div className="mb-page-scroll" data-testid="library-view">
-			<div className="mb-page-container is-library">
-				<div className="mb-page-header">
+		<div className="k-page-scroll" data-testid="library-view">
+			<div className="k-page-container">
+				<div className="k-page-header">
 					<div>
-						<h1 className="mb-page-title">成果库</h1>
-						{items.length > 1 && <p className="mb-page-subtitle">{items.length} 份已落盘文件</p>}
+						<h1 className="k-page-title">成果库</h1>
+						{items.length > 1 && <p className="k-page-subtitle k-tabular">{items.length} 份已落盘文件</p>}
 					</div>
-					<div className="mb-page-actions">
+					<div className="k-page-actions">
 						{showSearchBtn && (
 							<button
 								type="button"
-								className={`mb-circle-btn${searchOpen ? " is-active" : ""}`}
+								className={`k-icon-btn${searchOpen ? " is-active" : ""}`}
 								aria-label="搜索产出文件"
 								title="搜索产出文件"
 								onClick={() => {
@@ -227,63 +228,63 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 									});
 								}}
 							>
-								<Search size={15} strokeWidth={1.85} />
+								<AppIcon icon={Search01Icon} size={15} />
 							</button>
 						)}
-						<div className="mb-row-menu-wrap" ref={optionsRef}>
+						<div className="k-row-menu-wrap" ref={optionsRef}>
 							<button
 								type="button"
-								className={`mb-circle-btn${optionsOpen ? " is-active" : ""}`}
+								className={`k-icon-btn${optionsOpen ? " is-active" : ""}`}
 								aria-label="更多选项"
 								aria-expanded={optionsOpen}
 								title="更多选项"
 								onClick={() => setOptionsOpen((v) => !v)}
 							>
-								<MoreHorizontal size={16} strokeWidth={1.85} />
+								<AppIcon icon={MoreHorizontalIcon} size={15} />
 							</button>
 							{optionsOpen && (
-								<div className="mb-menu-pop" role="menu" aria-label="成果库选项">
+								<div className="k-menu-pop" role="menu" aria-label="成果库选项">
 									<button
 										type="button"
 										role="menuitem"
-										className="mb-menu-item is-split"
+										className="k-menu-item is-split"
 										onClick={() => {
 											setSortMode("recent");
 											setOptionsOpen(false);
 										}}
 									>
-										<span className="mb-menu-item-left">
-											<ArrowUpDown size={14} />
+										<span className="k-menu-item-left">
+											<AppIcon icon={Sorting01Icon} size={14} />
 											<span>按最近更新</span>
 										</span>
-										{sortMode === "recent" && <Check size={14} />}
+										{sortMode === "recent" && <AppIcon icon={Tick01Icon} size={13.5} />}
 									</button>
 									<button
 										type="button"
 										role="menuitem"
-										className="mb-menu-item is-split"
+										className="k-menu-item is-split"
 										onClick={() => {
 											setSortMode("name");
 											setOptionsOpen(false);
 										}}
 									>
-										<span className="mb-menu-item-left">
-											<ArrowUpDown size={14} />
+										<span className="k-menu-item-left">
+											<AppIcon icon={Sorting01Icon} size={14} />
 											<span>按文件名排序</span>
 										</span>
-										{sortMode === "name" && <Check size={14} />}
+										{sortMode === "name" && <AppIcon icon={Tick01Icon} size={13.5} />}
 									</button>
-									<div className="mb-menu-divider" />
+									<div className="k-menu-divider" />
 									<button
 										type="button"
 										role="menuitem"
-										className="mb-menu-item"
+										className="k-menu-item"
 										onClick={() => {
 											setOptionsOpen(false);
 											void load();
 										}}
 									>
-										<RefreshCw size={14} />
+										<AppIcon icon={RefreshIcon} size={14} />
 										<span>刷新列表</span>
 									</button>
 								</div>
@@ -293,8 +294,8 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 				</div>
 
 				{searchOpen && (
-					<div className="mb-inline-search is-pill">
-						<Search size={14} className="mb-tone-muted" />
+					<div className="k-inline-search">
+						<AppIcon icon={Search01Icon} size={14} className="k-tone-muted" />
 						<input
 							ref={searchRef}
 							type="text"
@@ -303,65 +304,65 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 							onChange={(e) => setQuery(e.target.value)}
 						/>
 						{query && (
-							<button type="button" className="mb-icon-btn" aria-label="清空筛选" onClick={() => setQuery("")}>
-								<X size={13} />
+							<button type="button" className="k-icon-btn" aria-label="清空筛选" onClick={() => setQuery("")}>
+								<AppIcon icon={Cancel01Icon} size={13} />
 							</button>
 						)}
 					</div>
 				)}
 
 				{showCategoryTabs && (
-					<div className="mb-pill-tabs" role="tablist" aria-label="产出分类">
+					<div className="k-segmented" role="tablist" aria-label="产出分类">
 						<button
 							type="button"
 							role="tab"
 							aria-selected={tab === "all"}
-							className={`mb-pill-tab${tab === "all" ? " is-active" : ""}`}
+							className={`k-seg-btn${tab === "all" ? " is-active" : ""}`}
 							onClick={() => setTab("all")}
 						>
-							全部 <span className="mb-tab-count">{counts.all}</span>
+							全部 <span className="k-seg-count">{counts.all}</span>
 						</button>
 						<button
 							type="button"
 							role="tab"
 							aria-selected={tab === "created"}
-							className={`mb-pill-tab${tab === "created" ? " is-active" : ""}`}
+							className={`k-seg-btn${tab === "created" ? " is-active" : ""}`}
 							onClick={() => setTab("created")}
 						>
-							新建 <span className="mb-tab-count">{counts.created}</span>
+							新建 <span className="k-seg-count">{counts.created}</span>
 						</button>
 						<button
 							type="button"
 							role="tab"
 							aria-selected={tab === "patched"}
-							className={`mb-pill-tab${tab === "patched" ? " is-active" : ""}`}
+							className={`k-seg-btn${tab === "patched" ? " is-active" : ""}`}
 							onClick={() => setTab("patched")}
 						>
-							已修订 <span className="mb-tab-count">{counts.patched}</span>
+							已修订 <span className="k-seg-count">{counts.patched}</span>
 						</button>
 					</div>
 				)}
 
 				{!configured ? (
-					<div className="mb-library-empty">
-						<span className="mb-empty-circle is-lg">
-							<FolderOpen size={22} strokeWidth={1.6} />
+					<div className="k-empty-surface">
+						<span className="k-empty-icon" aria-hidden="true">
+							<AppIcon icon={Folder01Icon} size={18} />
 						</span>
-						<h2 className="mb-empty-title">连接模型后查看产出文件</h2>
-						<p className="mb-empty-desc">完成模型与目录连接后，跨对话确认落盘的文件会汇总在这里。</p>
-						<button type="button" className="mb-btn is-primary is-pill" onClick={onOpenSettings}>
+						<h2 className="k-empty-title">连接模型后查看产出文件</h2>
+						<p className="k-empty-desc">完成模型与目录连接后，跨对话确认落盘的文件会汇总在这里。</p>
+						<button type="button" className="k-btn is-primary" onClick={onOpenSettings}>
 							前往设置
 						</button>
 					</div>
 				) : loading ? (
-					<div className="mb-empty-inline">正在加载成果库…</div>
+					<div className="k-empty-inline">正在加载成果库…</div>
 				) : visible.length === 0 ? (
-					<div className="mb-library-empty">
-						<span className="mb-empty-circle is-lg">
-							<FolderOpen size={22} strokeWidth={1.6} />
+					<div className="k-empty-surface">
+						<span className="k-empty-icon" aria-hidden="true">
+							<AppIcon icon={Folder01Icon} size={18} />
 						</span>
-						<h2 className="mb-empty-title">{items.length === 0 ? "还没有已落盘的文件" : "没有匹配的文件"}</h2>
-						<p className="mb-empty-desc">
+						<h2 className="k-empty-title">{items.length === 0 ? "还没有已落盘的文件" : "没有匹配的文件"}</h2>
+						<p className="k-empty-desc">
 							{items.length === 0
 								? "在对话中让 Mini Buddy 整理文档并确认写入后，会自动收录到这里。"
 								: "换一个关键词或清空筛选条件试试。"}
@@ -369,7 +370,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 						{items.length > 0 && (query || tab !== "all") && (
 							<button
 								type="button"
-								className="mb-btn is-sm is-pill"
+								className="k-btn is-sm"
 								onClick={() => {
 									setQuery("");
 									setTab("all");
@@ -380,7 +381,7 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 						)}
 					</div>
 				) : (
-					<ul className="mb-library-list">
+					<ul className="k-library-list">
 						{visible.map((item) => {
 							const rootTag = item.displayRoot || item.rootLabel || "";
 							const originLabel = `${item.workerTitle}${
@@ -394,15 +395,17 @@ export function LibraryView({ configured, onPreview, onReveal, onContinueEdit, o
 								item.updatedAt ? formatRelativeTime(item.updatedAt) : "",
 							].filter(Boolean);
 							return (
-								<li key={item.id} className="mb-library-row">
-									<button type="button" className="mb-library-row-btn" onClick={() => onPreview(item)}>
-										<FileTypeIcon filename={item.label} size={36} />
-										<div className="mb-library-meta">
-											<div className="mb-library-name-row">
-												<span className="mb-library-name">{item.label}</span>
-												{!item.exists && <span className="mb-badge is-neutral">已移走或未授权</span>}
+								<li key={item.id} className="k-library-row">
+									<button type="button" className="k-library-row-btn" onClick={() => onPreview(item)}>
+										<span className="k-library-icon" aria-hidden="true">
+											<AppIcon icon={fileIconForName(item.label)} size={16} />
+										</span>
+										<div className="k-library-meta">
+											<div className="k-library-name-row">
+												<span className="k-library-name">{item.label}</span>
+												{!item.exists && <span className="k-badge is-neutral">已移走或未授权</span>}
 											</div>
-											<div className="mb-library-sub" title={item.fullPath ?? item.path}>
+											<div className="k-library-sub" title={item.fullPath ?? item.path}>
 												{subParts.join(" · ")}
 											</div>
 										</div>

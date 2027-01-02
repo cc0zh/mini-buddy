@@ -2,9 +2,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App.tsx";
 import "./styles/tokens.css";
-import "./styles/app.css";
+import "./styles/base.css";
+import "./styles/shell.css";
+import "./styles/chat.css";
+import "./styles/side-panel.css";
+import "./styles/pages.css";
+import "./styles/dialogs.css";
 
-// OPC-style quiet scrollbars: reveal thin thumbs only while actively scrolling.
+// Quiet scrollbars: reveal thin thumbs only while actively scrolling.
 if (typeof document !== "undefined") {
 	const timers = new WeakMap<Element, number>();
 	document.addEventListener(

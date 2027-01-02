@@ -1,28 +1,24 @@
 import {
-	AlertTriangle,
-	CheckCircle2,
-	ChevronDown,
-	ChevronRight,
-	Eye,
-	FolderOpen,
-	Send,
-	Square,
-	X,
-	XCircle,
-} from "lucide-react";
-import { type RefObject, useRef, useState } from "react";
+	Alert02Icon,
+	ArrowDown01Icon,
+	ArrowRight01Icon,
+	CancelCircleIcon,
+	CheckmarkCircle02Icon,
+	Folder01Icon,
+	SentIcon,
+	StopIcon,
+	ViewIcon,
+} from "@hugeicons/core-free-icons";
+import { useState } from "react";
 import type { ArtifactRef, WorkerDetailView } from "../../../shared/contracts.ts";
 import { formatFileSize, resolveToolLabel, WORKER_STATUS_LABEL } from "../../lib/format.ts";
-import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
+import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
-import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
-interface TaskDrawerProps {
-	detail: WorkerDetailView;
+interface WorkerPaneProps {
+	detail: WorkerDetailView | null;
 	followText: string;
 	onFollowTextChange: (value: string) => void;
-	fallbackFocusRef?: RefObject<HTMLElement | null>;
-	onClose: () => void;
 	onStopRun: (sessionId: string, runId: string) => Promise<void>;
 	onJumpToDecision: (sessionId: string, askId: string) => void;
 	onPreviewArtifact: (art: ArtifactRef) => void;
@@ -30,29 +26,27 @@ interface TaskDrawerProps {
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
 }
 
-export function TaskDrawer({
+export function WorkerPane({
 	detail,
 	followText,
 	onFollowTextChange,
-	fallbackFocusRef,
-	onClose,
 	onStopRun,
 	onJumpToDecision,
 	onPreviewArtifact,
 	onRevealArtifact,
 	onFollowUp,
-}: TaskDrawerProps) {
+}: WorkerPaneProps) {
 	const [showSteps, setShowSteps] = useState(false);
 	const [showTech, setShowTech] = useState(false);
 	const [sending, setSending] = useState(false);
-	const drawerRef = useRef<HTMLElement>(null);
-	useOverlayFocus({
-		active: true,
-		containerRef: drawerRef,
-		onClose,
-		trapFocus: false,
-		fallbackFocusRef,
-	});
+
+	if (!detail) {
+		return (
+			<div className="k-pane" data-testid="worker-pane">
+				<div className="k-empty-inline">正在加载任务详情…</div>
+			</div>
+		);
+	}
 
 	const activeRun = detail.runs.find((r) => r.runId === detail.activeRunId);
 	const isWaiting = detail.status === "awaiting_approval" || detail.status === "awaiting_input";
@@ -72,19 +66,19 @@ export function TaskDrawer({
 	};
 
 	return (
-		<aside ref={drawerRef} tabIndex={-1} className="mb-task-drawer" aria-label="任务详情" data-testid="task-drawer">
-			<div className="mb-drawer-head">
-				<div className="mb-drawer-head-text">
-					<div className="mb-drawer-title" title={detail.title}>
+		<section className="k-pane" data-testid="worker-pane" aria-label="任务详情">
+			<div className="k-pane-head">
+				<div className="k-pane-head-text">
+					<div className="k-pane-title" title={detail.title}>
 						{detail.title}
 					</div>
-					<div className="mb-drawer-meta">
+					<div className="k-pane-meta">
 						<span
-							className={`mb-badge ${
+							className={`k-badge ${
 								isWaiting
 									? "is-warn"
 									: detail.status === "completed"
-										? "is-accent"
+										? "is-success"
 										: detail.status === "failed" || detail.status === "interrupted"
 											? "is-danger"
 											: "is-neutral"
@@ -95,32 +89,29 @@ export function TaskDrawer({
 						<span>{detail.tools.length} 步调用</span>
 					</div>
 				</div>
-				<div className="mb-drawer-head-actions">
-					{activeRun && (
+				{activeRun && (
+					<div className="k-pane-head-actions">
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							title="停止该后台任务"
 							aria-label="停止该后台任务"
 							onClick={() => void onStopRun(detail.sessionId, activeRun.runId)}
 						>
-							<Square size={13} />
+							<AppIcon icon={StopIcon} size={13.5} />
 						</button>
-					)}
-					<button type="button" className="mb-icon-btn" aria-label="关闭任务详情" onClick={onClose}>
-						<X size={16} />
-					</button>
-				</div>
+					</div>
+				)}
 			</div>
 
-			<div className="mb-drawer-body">
+			<div className="k-pane-body">
 				{detail.pendingDecisions.length > 0 && (
-					<div className="mb-alert-strip is-warn">
-						<AlertTriangle size={14} className="mb-shrink-0" />
-						<span>有 {detail.pendingDecisions.length} 项待你在主对话中确认</span>
+					<div className="k-alert-strip is-warn">
+						<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
+						<span style={{ flex: 1 }}>有 {detail.pendingDecisions.length} 项待你在主对话中确认</span>
 						<button
 							type="button"
-							className="mb-link-btn"
+							className="k-link-btn"
 							onClick={() =>
 								onJumpToDecision(detail.pendingDecisions[0].sessionId, detail.pendingDecisions[0].askId)
 							}
@@ -131,40 +122,42 @@ export function TaskDrawer({
 				)}
 
 				{detail.artifacts.length > 0 && (
-					<section className="mb-drawer-section">
-						<div className="mb-drawer-section-title">产出文件（{detail.artifacts.length}）</div>
-						<div className="mb-drawer-artifacts">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">产出文件（{detail.artifacts.length}）</div>
+						<div className="k-pane-artifacts">
 							{detail.artifacts.map((art) => (
-								<div key={art.id} className="mb-file-card is-compact">
-									<FileTypeIcon filename={art.label} size={26} />
-									<div className="mb-file-card-meta">
-										<div className="mb-file-card-name" title={art.fullPath ?? art.path}>
+								<div key={art.id} className="k-file-card">
+									<span className="k-deliverable-icon" aria-hidden="true">
+										<AppIcon icon={fileIconForName(art.label)} size={14.5} />
+									</span>
+									<div className="k-file-card-meta">
+										<div className="k-file-card-name" title={art.fullPath ?? art.path}>
 											{art.label}
 										</div>
-										<div className="mb-file-card-sub">
+										<div className="k-file-card-sub">
 											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
 											{art.kind === "created" ? "新建" : "已修订"}
 											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
 										</div>
 									</div>
-									<div className="mb-file-card-actions">
+									<div className="k-file-card-actions">
 										<button
 											type="button"
-											className="mb-icon-btn"
+											className="k-icon-btn"
 											title="预览文件"
 											aria-label={`预览 ${art.label}`}
 											onClick={() => onPreviewArtifact(art)}
 										>
-											<Eye size={14} />
+											<AppIcon icon={ViewIcon} size={14} />
 										</button>
 										<button
 											type="button"
-											className="mb-icon-btn"
+											className="k-icon-btn"
 											title="在文件夹中定位"
 											aria-label={`定位 ${art.label}`}
 											onClick={() => onRevealArtifact(art)}
 										>
-											<FolderOpen size={14} />
+											<AppIcon icon={Folder01Icon} size={14} />
 										</button>
 									</div>
 								</div>
@@ -174,45 +167,45 @@ export function TaskDrawer({
 				)}
 
 				{detail.latestResultText && (
-					<section className="mb-drawer-section">
-						<div className="mb-drawer-section-title">最新结论</div>
-						<div className="mb-drawer-result">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">最新结论</div>
+						<div className="k-drawer-result">
 							<SafeMarkdown text={detail.latestResultText} />
 						</div>
 					</section>
 				)}
 
 				{detail.tools.length > 0 && (
-					<section className="mb-drawer-section">
+					<section className="k-pane-section">
 						<button
 							type="button"
-							className="mb-collapse-head"
+							className="k-collapse-head"
 							aria-expanded={showSteps}
 							onClick={() => setShowSteps((v) => !v)}
 						>
-							{showSteps ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+							<AppIcon icon={showSteps ? ArrowDown01Icon : ArrowRight01Icon} size={13.5} />
 							<span>处理过程（{detail.tools.length} 步）</span>
 						</button>
 						{showSteps && (
-							<div className="mb-drawer-steps">
-								<div className="mb-drawer-steps-toggle">
-									<button type="button" className="mb-link-btn" onClick={() => setShowTech((v) => !v)}>
+							<div className="k-pane-steps">
+								<div>
+									<button type="button" className="k-link-btn" onClick={() => setShowTech((v) => !v)}>
 										{showTech ? "隐藏技术参数" : "展开技术细节"}
 									</button>
 								</div>
 								{detail.tools.map((t) => (
-									<div key={`${t.runId}-${t.toolCallId}`} className="mb-step-row">
-										{t.isError ? (
-											<XCircle size={13} className="mb-tone-danger mb-shrink-0" />
-										) : (
-											<CheckCircle2 size={13} className="mb-tone-accent mb-shrink-0" />
-										)}
-										<span className="mb-step-label">{resolveToolLabel(t.toolName, t.isError)}</span>
-										<span className="mb-step-path" title={t.targetPath ?? t.errorSummary ?? ""}>
+									<div key={`${t.runId}-${t.toolCallId}`} className="k-step-row">
+										<AppIcon
+											icon={t.isError ? CancelCircleIcon : CheckmarkCircle02Icon}
+											size={13}
+											className={t.isError ? "k-tone-danger k-shrink-0" : "k-tone-success k-shrink-0"}
+										/>
+										<span className="k-step-label">{resolveToolLabel(t.toolName, t.isError)}</span>
+										<span className="k-step-path" title={t.targetPath ?? t.errorSummary ?? ""}>
 											{t.targetPath ?? t.errorSummary ?? ""}
 										</span>
 										{showTech && (
-											<span className="mb-step-tech">
+											<span className="k-step-tech">
 												{t.toolName}
 												{t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
 											</span>
@@ -225,13 +218,13 @@ export function TaskDrawer({
 				)}
 
 				{detail.resolvedDecisions.length > 0 && (
-					<section className="mb-drawer-section">
-						<div className="mb-drawer-section-title">历史确认</div>
-						<div className="mb-drawer-steps">
+					<section className="k-pane-section">
+						<div className="k-pane-section-title">历史确认</div>
+						<div className="k-pane-steps">
 							{detail.resolvedDecisions.map((d) => (
-								<div key={d.askId} className="mb-step-row">
+								<div key={d.askId} className="k-step-row">
 									<span
-										className={`mb-badge ${d.status === "approved" || d.status === "answered" ? "is-accent" : "is-neutral"}`}
+										className={`k-badge ${d.status === "approved" || d.status === "answered" ? "is-success" : "is-neutral"}`}
 									>
 										{d.status === "approved"
 											? "已允许"
@@ -241,7 +234,7 @@ export function TaskDrawer({
 													? "已回答"
 													: d.status}
 									</span>
-									<span className="mb-step-path" title={d.targetPath ?? d.summary}>
+									<span className="k-step-path" title={d.targetPath ?? d.summary}>
 										{d.targetPath ?? d.summary}
 									</span>
 								</div>
@@ -251,12 +244,12 @@ export function TaskDrawer({
 				)}
 			</div>
 
-			<div className="mb-drawer-footer">
-				<div className="mb-drawer-target-label">{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}</div>
-				<div className="mb-drawer-input-row">
+			<div className="k-pane-footer">
+				<div className="k-pane-section-title">{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}</div>
+				<div className="k-drawer-input-row">
 					<textarea
 						rows={2}
-						className="mb-textarea"
+						className="k-textarea"
 						placeholder={canSteer ? "补充要求或修正方向…" : "例如：把重点行动项再精简为 3 条"}
 						value={followText}
 						disabled={sending}
@@ -270,15 +263,15 @@ export function TaskDrawer({
 					/>
 					<button
 						type="button"
-						className="mb-send-btn"
+						className="k-send-btn"
 						aria-label={canSteer ? "补充说明" : "继续修改"}
 						disabled={sending || !followText.trim()}
 						onClick={() => void submitFollow()}
 					>
-						<Send size={14} />
+						<AppIcon icon={SentIcon} size={14} />
 					</button>
 				</div>
 			</div>
-		</aside>
+		</section>
 	);
 }

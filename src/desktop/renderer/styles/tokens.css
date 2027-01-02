@@ -1,176 +1,157 @@
 /*
- * Mini Buddy design tokens — calibrated to OPC / Buddy desktop craft.
- * Neutral light-first canvas with a single calm jade-green accent, tight desktop
- * typography scale, restrained elevation, and dark-mode surface depth.
+ * Mini Buddy — Kettu neutral design tokens.
+ * Desk & Sheets architecture, crisp hairline borders, tabular numerals,
+ * and strict accent discipline (#0060e2 controls, #f2581b send & attention dot).
  */
 :root {
 	color-scheme: light;
 
-	/* Surfaces */
-	--app-bg: #ececef;
-	--chrome-bg: #ffffff;
-	--rail-bg: #f6f6f7;
-	--sidebar-bg: #f8f8f9;
-	--panel-bg: #ffffff;
-	--surface: #ffffff;
-	--surface-muted: #f4f4f6;
-	--surface-hover: #eeeef1;
-	--surface-active: #e6e6ea;
-	--surface-highlight: rgba(255, 255, 255, 0.72);
+	/* Desk & Sheets Surfaces */
+	--bg-desk: #f4f4f5;
+	--bg-surface: #ffffff;
+	--bg-subtle: #f8f8f8;
+	--bg-hover: #f0f0f2;
+	--bg-active: #e7e7eb;
+	--bg-user-msg: #f4f4f5;
 
-	/* Lines */
-	--border: #e8e8ec;
-	--border-strong: #d8d8df;
+	/* Ink */
+	--text-primary: #383838;
+	--text-strong: #1e1e20;
+	--text-secondary: #63636a;
+	--text-muted: #8a8a93;
 
-	/* Text */
-	--text-primary: #18181b;
-	--text-secondary: #52525b;
-	--text-tertiary: #71717a;
-	--text-quaternary: #a1a1aa;
+	/* Hairline Borders */
+	--border-hairline: rgba(0, 0, 0, 0.09);
+	--border-strong: rgba(0, 0, 0, 0.16);
+	--border-width: 0.5px;
 
-	/* Brand / Semantic (unified jade-green signature accent) */
-	--accent: #168352;
-	--accent-hover: #126b43;
-	--accent-soft: rgba(22, 131, 82, 0.1);
-	--accent-text: #136c45;
-	--danger: #dc4c4c;
-	--danger-soft: rgba(220, 76, 76, 0.09);
-	--success: #1a9a5c;
-	--success-soft: rgba(26, 154, 92, 0.1);
-	--warning: #c9821e;
-	--warning-soft: rgba(201, 130, 30, 0.11);
-	--info: #2563eb;
-	--info-soft: rgba(37, 99, 235, 0.09);
+	/* Accent Discipline */
+	--control-on: #0060e2;
+	--control-on-hover: #0052c2;
+	--control-on-soft: rgba(0, 96, 226, 0.09);
+	--send: #f2581b;
+	--send-hover: #dc4b12;
+	--attention-dot: #f2581b;
 
-	/* Primary editorial action */
-	--primary-btn-bg: #18181b;
-	--primary-btn-hover: #2d2d33;
-	--primary-btn-text: #ffffff;
+	/* Semantic Status */
+	--danger: #d13438;
+	--danger-soft: rgba(209, 52, 56, 0.08);
+	--success: #16794f;
+	--success-soft: rgba(22, 121, 79, 0.09);
+	--warning: #b36b00;
+	--warning-soft: rgba(179, 107, 0, 0.1);
 
-	/* Message bubbles */
-	--bubble-user: #f3f3f5;
-	--bubble-user-border: #e9e9ed;
-	--bubble-user-text: #18181b;
+	/* Primary neutral button */
+	--btn-primary-bg: #26262a;
+	--btn-primary-hover: #141416;
+	--btn-primary-fg: #ffffff;
 
 	/* Code & Diff */
-	--code-bg: #f7f7f8;
-	--code-header-bg: #f0f0f2;
-	--inline-code-bg: #f2f2f5;
-	--diff-add-bg: #dafbe1;
-	--diff-add-fg: #116329;
-	--diff-del-bg: #ffebe9;
-	--diff-del-fg: #82071e;
-	--diff-hunk-bg: #f1f5f9;
-	--diff-hunk-fg: #475569;
+	--code-bg: #f8f8f8;
+	--code-head-bg: #f1f1f3;
+	--inline-code-bg: #f1f1f3;
+	--diff-add-bg: #e7f6ec;
+	--diff-add-fg: #14532d;
+	--diff-del-bg: #fdecec;
+	--diff-del-fg: #7f1d1d;
+	--diff-hunk-bg: #f3f4f6;
+	--diff-hunk-fg: #4b5563;
 
-	/* Elevation */
-	--shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
-	--shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.04);
-	--shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.045), 0 1px 2px rgba(0, 0, 0, 0.025);
-	--shadow-composer-focus: 0 6px 22px rgba(0, 0, 0, 0.075), 0 1px 4px rgba(0, 0, 0, 0.04);
-	--overlay-scrim: rgba(15, 16, 20, 0.34);
+	/* Restrained Elevation */
+	--shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.03);
+	--shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.04);
+	--overlay-scrim: rgba(20, 20, 24, 0.28);
 	--scrollbar-thumb: rgba(0, 0, 0, 0.16);
 	--scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
 
-	/* Motion */
-	--ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
-
-	/* Layout */
-	--rail-width: 64px;
-	--titlebar-height: 44px;
-	/* Outer container includes 24px side gutters so inner content/composer = exact 760px. */
-	--chat-max-width: 808px;
-	--schedules-max-width: 760px;
-	--library-max-width: 780px;
-	--settings-nav-width: 232px;
-
-	/* Typography (strictly local system fonts, zero network fetch) */
+	/* Typography & Scale */
+	--ui-scale: 1;
+	--ui-px: calc(13px * var(--ui-scale));
 	--font-ui:
 		"Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
 		"Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 	--font-mono:
-		"JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular,
-		Menlo, Consolas, "Microsoft YaHei UI", monospace;
+		"JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+		monospace;
 
-	/* Radii */
-	--radius-sm: 7px;
-	--radius-md: 10px;
-	--radius-lg: 14px;
-	--radius-xl: 20px;
+	/* Layout Dimensions */
+	--topbar-h: 44px;
+	--activity-bar-w: 36px;
+	--sidebar-classic-w: 236px;
+	--sidebar-explorer-w: 216px;
+	--desk-gap: 6px;
+	--sheet-radius: 10px;
+	--radius-sm: 6px;
+	--radius-md: 8px;
+	--radius-lg: 12px;
+	--composer-radius: 16px;
+	--chat-max-w: 760px;
+	--page-max-w: 840px;
 }
 
 [data-theme="dark"] {
 	color-scheme: dark;
 
-	--app-bg: #0e0f11;
-	--chrome-bg: #141518;
-	--rail-bg: #101114;
-	--sidebar-bg: #14161a;
-	--panel-bg: #141518;
-	--surface: #1b1d22;
-	--surface-muted: #22252b;
-	--surface-hover: #272b32;
-	--surface-active: #2f343d;
-	--surface-highlight: rgba(255, 255, 255, 0.055);
+	--bg-desk: #141416;
+	--bg-surface: #1b1b1e;
+	--bg-subtle: #222226;
+	--bg-hover: #28282d;
+	--bg-active: #313137;
+	--bg-user-msg: #242429;
 
-	--border: #262930;
-	--border-strong: #343842;
+	--text-primary: #e4e4e7;
+	--text-strong: #f4f4f5;
+	--text-secondary: #a1a1aa;
+	--text-muted: #767680;
 
-	--text-primary: #eceef2;
-	--text-secondary: #b4b9c4;
-	--text-tertiary: #848a96;
-	--text-quaternary: #626874;
+	--border-hairline: rgba(255, 255, 255, 0.1);
+	--border-strong: rgba(255, 255, 255, 0.18);
 
-	--accent: #38b679;
-	--accent-hover: #4ac78a;
-	--accent-soft: rgba(56, 182, 121, 0.14);
-	--accent-text: #67d59e;
+	--control-on: #3b82f6;
+	--control-on-hover: #2563eb;
+	--control-on-soft: rgba(59, 130, 246, 0.15);
+	--send: #f2581b;
+	--send-hover: #ff692e;
+	--attention-dot: #f2581b;
+
 	--danger: #f06a6f;
 	--danger-soft: rgba(240, 106, 111, 0.14);
 	--success: #3ecf74;
-	--success-soft: rgba(62, 207, 116, 0.14);
-	--warning: #e6a947;
-	--warning-soft: rgba(230, 169, 71, 0.14);
-	--info: #60a5fa;
-	--info-soft: rgba(96, 165, 250, 0.14);
+	--success-soft: rgba(62, 207, 116, 0.13);
+	--warning: #e5a93c;
+	--warning-soft: rgba(229, 169, 60, 0.14);
 
-	--primary-btn-bg: #eceef2;
-	--primary-btn-hover: #ffffff;
-	--primary-btn-text: #141518;
+	--btn-primary-bg: #e4e4e7;
+	--btn-primary-hover: #ffffff;
+	--btn-primary-fg: #141416;
 
-	--bubble-user: #23262d;
-	--bubble-user-border: #2e323b;
-	--bubble-user-text: #eceef2;
-
-	--code-bg: #181a1f;
-	--code-header-bg: #20232a;
-	--inline-code-bg: #252830;
-	--diff-add-bg: rgba(70, 149, 74, 0.22);
-	--diff-add-fg: #b4f1b4;
-	--diff-del-bg: rgba(229, 83, 75, 0.22);
-	--diff-del-fg: #ffd8d3;
-	--diff-hunk-bg: #1d222b;
+	--code-bg: #17171a;
+	--code-head-bg: #202024;
+	--inline-code-bg: #26262b;
+	--diff-add-bg: rgba(46, 160, 67, 0.18);
+	--diff-add-fg: #a7f3d0;
+	--diff-del-bg: rgba(248, 81, 73, 0.18);
+	--diff-del-fg: #fecaca;
+	--diff-hunk-bg: #20232a;
 	--diff-hunk-fg: #93c5fd;
 
-	--shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-	--shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-	--shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-	--shadow-composer-focus: 0 8px 28px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-	--overlay-scrim: rgba(0, 0, 0, 0.56);
+	--shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.25);
+	--shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.3);
+	--overlay-scrim: rgba(0, 0, 0, 0.52);
 	--scrollbar-thumb: rgba(255, 255, 255, 0.16);
 	--scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 }
 
 html[data-scale="small"] {
-	font-size: 90%;
+	--ui-scale: 0.92;
 }
 html[data-scale="default"],
 html:not([data-scale]) {
-	font-size: 100%;
+	--ui-scale: 1;
 }
 html[data-scale="large"] {
-	font-size: 108%;
+	--ui-scale: 1.08;
 }
 html[data-scale="xlarge"] {
-	font-size: 116%;
+	--ui-scale: 1.16;
 }

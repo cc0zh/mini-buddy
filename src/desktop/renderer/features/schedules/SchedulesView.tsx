@@ -1,49 +1,41 @@
 import {
-	CalendarClock,
-	ChevronDown,
-	ChevronRight,
-	ExternalLink,
-	Pencil,
-	Plus,
-	RefreshCw,
-	Repeat2,
-	Search,
-	Sparkles,
-	Trash2,
-	X,
-} from "lucide-react";
+	Add01Icon,
+	ArrowDown01Icon,
+	ArrowRight01Icon,
+	Calendar03Icon,
+	Cancel01Icon,
+	RefreshIcon,
+	RepeatIcon,
+	Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConversationSummaryView, ScheduleFormInput, ScheduleItemView } from "../../../shared/contracts.ts";
+import type { ConversationSummaryView, ScheduleItemView } from "../../../shared/contracts.ts";
 import {
 	describeScheduleTiming,
 	formatCountdown,
 	formatFriendlyScheduleTime,
 	formatShortTime,
 } from "../../lib/format.ts";
-import { BrandMark } from "../../ui/BrandMark.tsx";
+import { AppIcon } from "../../ui/Icon.tsx";
 import { Switch } from "../../ui/Switch.tsx";
-import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
+import { ScheduleFormDialog, type ScheduleTemplate } from "./ScheduleFormDialog.tsx";
 
 interface SchedulesViewProps {
 	activeSessionId: string;
 	conversations: ConversationSummaryView[];
 	configured: boolean;
-	onJumpToSession: (sessionId: string) => void;
+	selectedScheduleId: string | null;
+	refreshNonce: number;
+	editingRequest: ScheduleItemView | null;
+	onClearEditingRequest: () => void;
+	onSelectSchedule: (schedule: ScheduleItemView) => void;
+	onUpdateScheduleTab: (schedule: ScheduleItemView) => void;
 	onOpenSettings: () => void;
 }
 
 type FilterKey = "all" | "active" | "paused" | "ended";
 
-const QUICK_TEMPLATES: Array<{
-	id: string;
-	title: string;
-	ruleBadge: string;
-	desc: string;
-	preset: ScheduleFormInput["preset"];
-	timeOfDay: string;
-	dayOfWeek?: number;
-	action: "notify" | "run";
-}> = [
+const QUICK_TEMPLATES: ScheduleTemplate[] = [
 	{
 		id: "morning-brief",
 		title: "每日晨间简报",
@@ -74,21 +66,16 @@ const QUICK_TEMPLATES: Array<{
 	},
 ];
 
-const PRESET_OPTIONS: Array<{ key: ScheduleFormInput["preset"]; label: string }> = [
-	{ key: "once_after", label: "几分钟后一次" },
-	{ key: "once_at", label: "指定时间一次" },
-	{ key: "daily", label: "每天" },
-	{ key: "weekdays", label: "工作日" },
-	{ key: "weekly", label: "每周" },
-	{ key: "hourly", label: "每小时" },
-	{ key: "custom_cron", label: "高级表达式" },
-];
-
 export function SchedulesView({
 	activeSessionId,
 	conversations,
 	configured,
-	onJumpToSession,
+	selectedScheduleId,
+	refreshNonce,
+	editingRequest,
+	onClearEditingRequest,
+	onSelectSchedule,
+	onUpdateScheduleTab,
 	onOpenSettings,
 }: SchedulesViewProps) {
 	const [items, setItems] = useState<ScheduleItemView[]>([]);
@@ -96,56 +83,38 @@ export function SchedulesView({
 	const [filter, setFilter] = useState<FilterKey>("all");
 	const [query, setQuery] = useState("");
 	const [endedExpanded, setEndedExpanded] = useState(false);
-	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [error, setError] = useState<string | undefined>();
 	const [busyId, setBusyId] = useState<string | null>(null);
-	const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
-	const drawerRef = useRef<HTMLElement>(null);
-	const modalRef = useRef<HTMLDivElement>(null);
-	const newBtnRef = useRef<HTMLButtonElement>(null);
+	const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
 
 	const [modalOpen, setModalOpen] = useState(false);
 	const [editing, setEditing] = useState<ScheduleItemView | null>(null);
-	const [ownerSessionId, setOwnerSessionId] = useState(activeSessionId);
-	const [name, setName] = useState("");
-	const [message, setMessage] = useState("");
-	const [action, setAction] = useState<"notify" | "run">("notify");
-	const [preset, setPreset] = useState<ScheduleFormInput["preset"]>("daily");
-	const [afterMinutes, setAfterMinutes] = useState(15);
-	const [at, setAt] = useState("");
-	const [timeOfDay, setTimeOfDay] = useState("09:00");
-	const [dayOfWeek, setDayOfWeek] = useState(1);
-	const [cron, setCron] = useState("0 9 * * *");
-	const [saving, setSaving] = useState(false);
-	const [formError, setFormError] = useState<string | undefined>();
-	const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
+	const [template, setTemplate] = useState<ScheduleTemplate | null>(null);
+	const newBtnRef = useRef<HTMLButtonElement>(null);
 
 	const load = useCallback(async () => {
 		const res = await window.miniBuddy.listSchedules();
 		setDefaultTz(res.defaultTimezone);
 		setItems(res.items);
 		setSyncedAtMs(Date.now());
-	}, []);
+		for (const s of res.items) {
+			if (s.id === selectedScheduleId) onUpdateScheduleTab(s);
+		}
+	}, [selectedScheduleId, onUpdateScheduleTab]);
 
 	useEffect(() => {
+		void refreshNonce;
 		void load();
-	}, [load]);
+	}, [load, refreshNonce]);
 
-	useOverlayFocus({
-		active: Boolean(selectedId) && !modalOpen,
-		containerRef: drawerRef,
-		onClose: () => setSelectedId(null),
-		trapFocus: false,
-		fallbackFocusRef: newBtnRef,
-	});
-	useOverlayFocus({
-		active: modalOpen,
-		containerRef: modalRef,
-		onClose: () => setModalOpen(false),
-		trapFocus: true,
-		closeOnEscape: !saving,
-		fallbackFocusRef: newBtnRef,
-	});
+	useEffect(() => {
+		if (editingRequest) {
+			setEditing(editingRequest);
+			setTemplate(null);
+			setModalOpen(true);
+			onClearEditingRequest();
+		}
+	}, [editingRequest, onClearEditingRequest]);
 
 	const activeList = useMemo(() => items.filter((s) => s.state === "active"), [items]);
 	const pausedList = useMemo(() => items.filter((s) => s.state === "paused"), [items]);
@@ -177,53 +146,10 @@ export function SchedulesView({
 	const runningVisible = liveVisible.filter((s) => s.state === "active");
 	const pausedVisible = liveVisible.filter((s) => s.state === "paused");
 	const endedVisible = filtered.filter((s) => s.state === "completed" || s.state === "cancelled");
-	const selected = items.find((s) => s.id === selectedId) ?? null;
 
-	const openCreate = (tpl?: (typeof QUICK_TEMPLATES)[number]) => {
+	const openCreate = (tpl?: ScheduleTemplate) => {
 		setEditing(null);
-		setOwnerSessionId(activeSessionId);
-		setName(tpl?.title ?? "");
-		setMessage(tpl?.desc ?? "");
-		setAction(tpl?.action ?? "notify");
-		setPreset(tpl?.preset ?? "daily");
-		setAfterMinutes(15);
-		setAt("");
-		setTimeOfDay(tpl?.timeOfDay ?? "09:00");
-		setDayOfWeek(tpl?.dayOfWeek ?? 1);
-		setCron("0 9 * * *");
-		setFormError(undefined);
-		setModalOpen(true);
-	};
-
-	const openEdit = (item: ScheduleItemView) => {
-		setEditing(item);
-		setOwnerSessionId(item.ownerSessionId);
-		setName(item.name);
-		setMessage(item.message);
-		setAction(item.action);
-		setFormError(undefined);
-		if (item.kind === "once") {
-			setPreset("once_at");
-			setAt(item.atLocal ?? "");
-		} else if (item.cronExpr) {
-			const parts = item.cronExpr.trim().split(/\s+/);
-			const [min, hour, dom, mon, dow] = parts;
-			if (parts.length === 5 && dom === "*" && mon === "*" && /^\d+$/.test(min) && /^\d+$/.test(hour)) {
-				setTimeOfDay(`${hour.padStart(2, "0")}:${min.padStart(2, "0")}`);
-				if (dow === "*") setPreset("daily");
-				else if (dow === "1-5") setPreset("weekdays");
-				else if (/^[0-6]$/.test(dow)) {
-					setPreset("weekly");
-					setDayOfWeek(Number(dow));
-				} else {
-					setPreset("custom_cron");
-					setCron(item.cronExpr);
-				}
-			} else {
-				setPreset("custom_cron");
-				setCron(item.cronExpr);
-			}
-		}
+		setTemplate(tpl ?? null);
 		setModalOpen(true);
 	};
 
@@ -241,83 +167,39 @@ export function SchedulesView({
 		}
 	};
 
-	const handleCancel = async (item: ScheduleItemView) => {
-		setBusyId(item.id);
-		setError(undefined);
-		try {
-			const res = await window.miniBuddy.cancelSchedule(item.ownerSessionId, item.id);
-			if (!res.ok) setError(res.error ?? "删除日程失败");
-			setConfirmCancelId(null);
-			if (selectedId === item.id) setSelectedId(null);
-			await load();
-		} finally {
-			setBusyId(null);
-		}
-	};
-
-	const handleSubmit = async () => {
-		setSaving(true);
-		setFormError(undefined);
-		try {
-			const form: ScheduleFormInput = {
-				name,
-				message,
-				action,
-				preset,
-				afterMinutes,
-				at,
-				timeOfDay,
-				dayOfWeek,
-				cron,
-				timezone: editing?.timezone ?? defaultTz,
-			};
-			const res = editing
-				? await window.miniBuddy.updateSchedule(editing.ownerSessionId, editing.id, editing.revision, form)
-				: await window.miniBuddy.createSchedule(form, ownerSessionId);
-			if (!res.ok) {
-				setFormError(res.error ?? "保存日程失败");
-				return;
-			}
-			setModalOpen(false);
-			await load();
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	const renderCard = (s: ScheduleItemView) => {
+	const renderRow = (s: ScheduleItemView) => {
 		const isActive = s.state === "active";
 		const isPaused = s.state === "paused";
 		const isEnded = s.state === "completed" || s.state === "cancelled";
-		const dotCls = isActive ? "is-accent" : isPaused ? "is-warn" : "is-muted";
+		const dotCls = isActive ? "is-accent" : isPaused ? "is-warn" : "";
 		const hasFailedLatest = s.latestRun?.status === "failed";
 		return (
 			<article
 				key={s.id}
-				className={`mb-schedule-card${selectedId === s.id ? " is-selected" : ""}${isEnded ? " is-ended" : ""}`}
+				className={`k-schedule-card${selectedScheduleId === s.id ? " is-selected" : ""}${isEnded ? " is-ended" : ""}`}
 				data-testid={`schedule-card-${s.id}`}
 			>
-				<button type="button" className="mb-schedule-main" onClick={() => setSelectedId(s.id)}>
-					<div className="mb-schedule-head">
-						<span className={`mb-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
-						<span className="mb-schedule-title">{s.name}</span>
-						<span className="mb-schedule-rule-pill">
-							{s.kind === "once" ? <CalendarClock size={11} /> : <Repeat2 size={11} />}
+				<button type="button" className="k-schedule-main" onClick={() => onSelectSchedule(s)}>
+					<div className="k-schedule-head">
+						<span className={`k-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
+						<span className="k-schedule-title">{s.name}</span>
+						<span className="k-schedule-rule-pill">
+							<AppIcon icon={s.kind === "once" ? Calendar03Icon : RepeatIcon} size={11.5} />
 							<span>{describeScheduleTiming(s)}</span>
 						</span>
-						<span className="mb-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
-						{hasFailedLatest && <span className="mb-badge is-danger">上次失败</span>}
+						<span className="k-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
+						{hasFailedLatest && <span className="k-badge is-danger">上次失败</span>}
 					</div>
-					<p className="mb-schedule-desc">{s.message}</p>
-					<div className="mb-schedule-foot">
+					<p className="k-schedule-desc">{s.message}</p>
+					<div className="k-schedule-foot">
 						<span title={isActive && s.nextRunAtLocal ? `${s.nextRunAtLocal}（${s.timezone}）` : undefined}>
 							{isActive && s.nextRunAtLocal ? (
 								<>
-									<span className="mb-tone-muted">下次运行 · </span>
-									<strong className="mb-schedule-next-val">
+									<span className="k-tone-muted">下次运行 · </span>
+									<strong className="k-schedule-next-val">
 										{formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)}
 									</strong>
-									<span className="mb-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
+									<span className="k-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
 								</>
 							) : isPaused ? (
 								"已暂停"
@@ -334,7 +216,7 @@ export function SchedulesView({
 					</div>
 				</button>
 				{!isEnded && (
-					<div className="mb-schedule-toggle">
+					<div className="k-schedule-toggle">
 						<Switch
 							checked={isActive}
 							disabled={busyId === s.id}
@@ -348,49 +230,48 @@ export function SchedulesView({
 	};
 
 	return (
-		<div className="mb-page-scroll is-schedules-bg" data-testid="schedules-view">
-			<div className="mb-sched-ambient" aria-hidden="true" />
-			<div className="mb-page-container is-schedules">
-				<div className="mb-page-header">
+		<div className="k-page-scroll" data-testid="schedules-view">
+			<div className="k-page-container">
+				<div className="k-page-header">
 					<div>
-						<h1 className="mb-page-title">日程</h1>
-						<p className="mb-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
+						<h1 className="k-page-title">日程</h1>
+						<p className="k-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
 					</div>
-					<div className="mb-page-actions">
+					<div className="k-page-actions">
 						<button
 							type="button"
-							className="mb-sync-pill"
+							className="k-sync-pill"
 							onClick={() => void load()}
 							aria-label="刷新日程状态"
 							title="同步日程状态"
 						>
-							<RefreshCw size={13} />
+							<AppIcon icon={RefreshIcon} size={13} />
 							<span>已同步 {formatShortTime(syncedAtMs)}</span>
 						</button>
 						<button
 							ref={newBtnRef}
 							type="button"
-							className="mb-btn is-primary is-pill"
+							className="k-btn is-primary"
 							data-testid="btn-new-schedule"
 							disabled={!configured}
 							onClick={() => openCreate()}
 						>
-							<Plus size={15} />
+							<AppIcon icon={Add01Icon} size={14.5} />
 							<span>新建日程</span>
 						</button>
 					</div>
 				</div>
 
 				{error && (
-					<div className="mb-banner-error" role="alert">
+					<div className="k-banner-error" role="alert">
 						<span>{error}</span>
 						<button
 							type="button"
-							className="mb-icon-btn"
+							className="k-icon-btn"
 							onClick={() => setError(undefined)}
 							aria-label="关闭提示"
 						>
-							<X size={13} />
+							<AppIcon icon={Cancel01Icon} size={13} />
 						</button>
 					</div>
 				)}
@@ -398,28 +279,28 @@ export function SchedulesView({
 				{nextUpcoming && activeList.length > 3 && (
 					<button
 						type="button"
-						className="mb-upnext-bar"
+						className="k-upnext-bar"
 						title={
 							nextUpcoming.nextRunAtLocal
 								? `${nextUpcoming.nextRunAtLocal}（${nextUpcoming.timezone}）`
 								: undefined
 						}
-						onClick={() => setSelectedId(nextUpcoming.id)}
+						onClick={() => onSelectSchedule(nextUpcoming)}
 					>
-						<span className="mb-dot is-accent" aria-hidden="true" />
-						<span className="mb-upnext-label">下次运行</span>
-						<span className="mb-upnext-time">
+						<span className="k-dot is-accent" aria-hidden="true" />
+						<span className="k-upnext-label">下次运行</span>
+						<span className="k-upnext-time">
 							{formatFriendlyScheduleTime(nextUpcoming.nextRunAtMs, nextUpcoming.nextRunAtLocal)} ·{" "}
 							{formatCountdown(nextUpcoming.nextRunAtMs)}
 						</span>
-						<span className="mb-upnext-name">{nextUpcoming.name}</span>
-						<ChevronRight size={14} className="mb-tone-muted" />
+						<span className="k-upnext-name">{nextUpcoming.name}</span>
+						<AppIcon icon={ArrowRight01Icon} size={14} className="k-tone-muted" />
 					</button>
 				)}
 
 				{items.length > 1 && (
-					<div className="mb-filter-bar">
-						<div className="mb-segmented">
+					<div className="k-filter-bar">
+						<div className="k-segmented">
 							{(
 								[
 									["all", "全部", items.length],
@@ -433,16 +314,16 @@ export function SchedulesView({
 									<button
 										key={key}
 										type="button"
-										className={`mb-seg-btn${filter === key ? " is-active" : ""}`}
+										className={`k-seg-btn${filter === key ? " is-active" : ""}`}
 										onClick={() => setFilter(key)}
 									>
 										{label}
-										<span className="mb-seg-count">{count}</span>
+										<span className="k-seg-count">{count}</span>
 									</button>
 								))}
 						</div>
-						<div className="mb-filter-search">
-							<Search size={13.5} className="mb-tone-muted" />
+						<div className="k-filter-search">
+							<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
 							<input
 								type="text"
 								placeholder="筛选标题、内容或归属对话…"
@@ -454,58 +335,57 @@ export function SchedulesView({
 				)}
 
 				{!configured ? (
-					<div className="mb-sched-empty-surface">
-						<BrandMark size={40} />
-						<h2 className="mb-empty-title">连接模型后即可安排日程</h2>
-						<p className="mb-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
-						<button type="button" className="mb-btn is-primary is-pill" onClick={onOpenSettings}>
+					<div className="k-empty-surface">
+						<span className="k-empty-icon" aria-hidden="true">
+							<AppIcon icon={Calendar03Icon} size={18} />
+						</span>
+						<h2 className="k-empty-title">连接模型后即可安排日程</h2>
+						<p className="k-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
+						<button type="button" className="k-btn is-primary" onClick={onOpenSettings}>
 							前往设置
 						</button>
 					</div>
 				) : filtered.length === 0 ? (
 					items.length === 0 ? (
-						<div className="mb-sched-empty-surface">
-							<div className="mb-sched-empty-hero">
-								<BrandMark size={40} />
-								<h2 className="mb-empty-title">还没有日程安排</h2>
-								<p className="mb-empty-desc">
-									把周期性汇报、提醒或资料核对交给 Mini Buddy，也可以直接从下方常用模板开始。
-								</p>
-								<button type="button" className="mb-btn is-primary is-pill" onClick={() => openCreate()}>
-									<Plus size={14} />
-									<span>新建日程</span>
-								</button>
-							</div>
-							<div className="mb-sched-templates">
-								<div className="mb-sched-templates-head">
-									<Sparkles size={13} className="mb-tone-accent" />
-									<span>快速开始</span>
-								</div>
-								<div className="mb-sched-template-grid">
+						<div className="k-empty-surface">
+							<span className="k-empty-icon" aria-hidden="true">
+								<AppIcon icon={Calendar03Icon} size={18} />
+							</span>
+							<h2 className="k-empty-title">还没有日程安排</h2>
+							<p className="k-empty-desc">
+								把周期性汇报、提醒或资料核对交给 Mini Buddy，也可以直接从下方常用模板开始。
+							</p>
+							<button type="button" className="k-btn is-primary" onClick={() => openCreate()}>
+								<AppIcon icon={Add01Icon} size={14} />
+								<span>新建日程</span>
+							</button>
+							<div className="k-sched-templates">
+								<div className="k-sched-templates-head">常用模板</div>
+								<div className="k-sched-template-grid">
 									{QUICK_TEMPLATES.map((tpl) => (
 										<button
 											key={tpl.id}
 											type="button"
-											className="mb-sched-template-card"
+											className="k-sched-template-card"
 											onClick={() => openCreate(tpl)}
 										>
-											<span className="mb-sched-template-title">{tpl.title}</span>
-											<span className="mb-sched-template-pill">{tpl.ruleBadge}</span>
-											<p className="mb-sched-template-desc">{tpl.desc}</p>
+											<span className="k-sched-template-title">{tpl.title}</span>
+											<span className="k-sched-template-pill">{tpl.ruleBadge}</span>
+											<p className="k-sched-template-desc">{tpl.desc}</p>
 										</button>
 									))}
 								</div>
 							</div>
 						</div>
 					) : (
-						<div className="mb-sched-empty-surface is-compact">
-							<span className="mb-empty-circle">
-								<CalendarClock size={18} />
+						<div className="k-empty-surface">
+							<span className="k-empty-icon" aria-hidden="true">
+								<AppIcon icon={Calendar03Icon} size={18} />
 							</span>
-							<p className="mb-empty-desc">没有匹配的日程。</p>
+							<p className="k-empty-desc">没有匹配的日程。</p>
 							<button
 								type="button"
-								className="mb-btn is-sm is-pill"
+								className="k-btn is-sm"
 								onClick={() => {
 									setFilter("all");
 									setQuery("");
@@ -516,55 +396,55 @@ export function SchedulesView({
 						</div>
 					)
 				) : (
-					<div className="mb-schedule-groups">
+					<div className="k-schedule-groups">
 						{filter === "all" ? (
 							<>
 								{runningVisible.length > 0 && (
-									<div className="mb-sched-group">
-										<div className="mb-sched-group-head is-active">
-											<span className="mb-dot is-accent" aria-hidden="true" />
+									<div className="k-sched-group">
+										<div className="k-sched-group-head">
+											<span className="k-dot is-accent" aria-hidden="true" />
 											<span>进行中</span>
-											<span className="mb-sched-group-count">{runningVisible.length}</span>
-											<span className="mb-sched-group-line" aria-hidden="true" />
+											<span className="k-seg-count">{runningVisible.length}</span>
+											<span className="k-sched-group-line" aria-hidden="true" />
 										</div>
-										<div className="mb-schedule-list">{runningVisible.map(renderCard)}</div>
+										<div className="k-schedule-list">{runningVisible.map(renderRow)}</div>
 									</div>
 								)}
 								{pausedVisible.length > 0 && (
-									<div className="mb-sched-group">
-										<div className="mb-sched-group-head is-paused">
-											<span className="mb-dot is-warn" aria-hidden="true" />
+									<div className="k-sched-group">
+										<div className="k-sched-group-head">
+											<span className="k-dot is-warn" aria-hidden="true" />
 											<span>已暂停</span>
-											<span className="mb-sched-group-count">{pausedVisible.length}</span>
-											<span className="mb-sched-group-line" aria-hidden="true" />
+											<span className="k-seg-count">{pausedVisible.length}</span>
+											<span className="k-sched-group-line" aria-hidden="true" />
 										</div>
-										<div className="mb-schedule-list">{pausedVisible.map(renderCard)}</div>
+										<div className="k-schedule-list">{pausedVisible.map(renderRow)}</div>
 									</div>
 								)}
 							</>
 						) : (
-							liveVisible.length > 0 && <div className="mb-schedule-list">{liveVisible.map(renderCard)}</div>
+							liveVisible.length > 0 && <div className="k-schedule-list">{liveVisible.map(renderRow)}</div>
 						)}
+
 						{endedVisible.length > 0 && (
-							<div className="mb-ended-section">
+							<div className="k-sched-group">
 								<button
 									type="button"
-									className="mb-ended-toggle"
+									className="k-ended-toggle"
 									aria-expanded={filter === "ended" || endedExpanded}
 									onClick={() => setEndedExpanded((v) => !v)}
 								>
-									<span className="mb-dot is-muted" aria-hidden="true" />
+									<span className="k-dot" aria-hidden="true" />
 									<span>已结束日程</span>
-									<span className="mb-seg-count">{endedVisible.length}</span>
-									<span className="mb-sched-group-line" aria-hidden="true" />
-									{filter === "ended" || endedExpanded ? (
-										<ChevronDown size={14} />
-									) : (
-										<ChevronRight size={14} />
-									)}
+									<span className="k-seg-count">{endedVisible.length}</span>
+									<span className="k-sched-group-line" aria-hidden="true" />
+									<AppIcon
+										icon={filter === "ended" || endedExpanded ? ArrowDown01Icon : ArrowRight01Icon}
+										size={14}
+									/>
 								</button>
 								{(filter === "ended" || endedExpanded) && (
-									<div className="mb-schedule-list">{endedVisible.map(renderCard)}</div>
+									<div className="k-schedule-list">{endedVisible.map(renderRow)}</div>
 								)}
 							</div>
 						)}
@@ -572,287 +452,17 @@ export function SchedulesView({
 				)}
 			</div>
 
-			{selected && (
-				<aside ref={drawerRef} tabIndex={-1} className="mb-task-drawer" aria-label="日程详情">
-					<div className="mb-drawer-head">
-						<div className="mb-drawer-head-text">
-							<div className="mb-drawer-title">{selected.name}</div>
-							<div className="mb-drawer-meta">
-								<span>{describeScheduleTiming(selected)}</span>
-								<span>· {selected.timezone}</span>
-							</div>
-						</div>
-						<button
-							type="button"
-							className="mb-icon-btn"
-							aria-label="关闭详情"
-							onClick={() => setSelectedId(null)}
-						>
-							<X size={16} />
-						</button>
-					</div>
-					<div className="mb-drawer-body">
-						<div className="mb-drawer-section">
-							<div className="mb-drawer-section-title">提醒或检查内容</div>
-							<p className="mb-detail-copy">{selected.message}</p>
-						</div>
-						<div className="mb-drawer-section">
-							<div className="mb-drawer-section-title">归属对话</div>
-							<button
-								type="button"
-								className="mb-owner-link"
-								onClick={() => {
-									setSelectedId(null);
-									onJumpToSession(selected.ownerSessionId);
-								}}
-							>
-								<span>{selected.ownerTitle}</span>
-								<ExternalLink size={13} />
-							</button>
-						</div>
-						<div className="mb-drawer-section">
-							<div className="mb-drawer-section-title">最近执行记录（{selected.recentRuns.length}）</div>
-							{selected.recentRuns.length === 0 ? (
-								<div className="mb-hint">暂无执行记录。</div>
-							) : (
-								<div className="mb-run-history">
-									{selected.recentRuns.map((r) => (
-										<div key={r.id} className="mb-run-row">
-											<div className="mb-run-row-head">
-												<span
-													className={`mb-badge ${
-														r.status === "failed"
-															? "is-danger"
-															: r.status === "delivered" || r.status === "notified"
-																? "is-accent"
-																: "is-neutral"
-													}`}
-												>
-													{r.statusLabel}
-												</span>
-												<span className="mb-hint">{r.scheduledForLocal}</span>
-											</div>
-											{r.detail && <div className="mb-hint">{r.detail}</div>}
-										</div>
-									))}
-								</div>
-							)}
-						</div>
-					</div>
-					{(selected.state === "active" || selected.state === "paused") && (
-						<div className="mb-drawer-footer is-row">
-							<button type="button" className="mb-btn" onClick={() => openEdit(selected)}>
-								<Pencil size={13.5} />
-								<span>编辑</span>
-							</button>
-							{confirmCancelId === selected.id ? (
-								<div className="mb-confirm-inline">
-									<button
-										type="button"
-										className="mb-btn is-danger"
-										disabled={busyId === selected.id}
-										onClick={() => void handleCancel(selected)}
-									>
-										确认删除
-									</button>
-									<button type="button" className="mb-btn" onClick={() => setConfirmCancelId(null)}>
-										取消
-									</button>
-								</div>
-							) : (
-								<button
-									type="button"
-									className="mb-btn is-danger-outline"
-									onClick={() => setConfirmCancelId(selected.id)}
-								>
-									<Trash2 size={13.5} />
-									<span>取消日程</span>
-								</button>
-							)}
-						</div>
-					)}
-				</aside>
-			)}
-
-			{modalOpen && (
-				<div className="mb-modal-scrim">
-					<button
-						type="button"
-						className="mb-modal-backdrop"
-						aria-label="关闭日程窗口"
-						tabIndex={-1}
-						disabled={saving}
-						onClick={() => setModalOpen(false)}
-					/>
-					<div
-						ref={modalRef}
-						tabIndex={-1}
-						className="mb-form-modal"
-						role="dialog"
-						aria-modal="true"
-						aria-label={editing ? "编辑日程" : "新建日程"}
-					>
-						<div className="mb-modal-head">
-							<h2>{editing ? "编辑日程" : "新建日程"}</h2>
-							<button
-								type="button"
-								className="mb-icon-btn"
-								aria-label="关闭"
-								onClick={() => setModalOpen(false)}
-							>
-								<X size={16} />
-							</button>
-						</div>
-						<div className="mb-modal-body">
-							<label className="mb-field">
-								<span>名称</span>
-								<input
-									type="text"
-									className="mb-input"
-									placeholder="例如：工作日下班前核对"
-									value={name}
-									onChange={(e) => setName(e.target.value)}
-								/>
-							</label>
-							<label className="mb-field">
-								<span>内容或检查条件</span>
-								<textarea
-									rows={3}
-									className="mb-textarea"
-									placeholder="到期提醒你做什么，或让 Mini Buddy 检查什么"
-									value={message}
-									onChange={(e) => setMessage(e.target.value)}
-								/>
-							</label>
-							<div className="mb-field-row">
-								<label className="mb-field">
-									<span>执行方式</span>
-									<select
-										className="mb-input"
-										value={action}
-										onChange={(e) => setAction(e.target.value === "run" ? "run" : "notify")}
-									>
-										<option value="notify">仅系统提醒</option>
-										<option value="run">自动检查并汇报</option>
-									</select>
-								</label>
-								{!editing && conversations.length > 0 && (
-									<label className="mb-field">
-										<span>归属对话</span>
-										<select
-											className="mb-input"
-											value={ownerSessionId}
-											onChange={(e) => setOwnerSessionId(e.target.value)}
-										>
-											{conversations.map((c) => (
-												<option key={c.sessionId} value={c.sessionId}>
-													{c.title}
-												</option>
-											))}
-										</select>
-									</label>
-								)}
-							</div>
-							<div className="mb-field-row">
-								<label className="mb-field">
-									<span>触发频率</span>
-									<select
-										className="mb-input"
-										value={preset}
-										onChange={(e) => setPreset(e.target.value as ScheduleFormInput["preset"])}
-									>
-										{PRESET_OPTIONS.map((p) => (
-											<option key={p.key} value={p.key}>
-												{p.label}
-											</option>
-										))}
-									</select>
-								</label>
-								{preset === "once_after" && (
-									<label className="mb-field">
-										<span>多少分钟后</span>
-										<input
-											type="number"
-											min={1}
-											max={10080}
-											className="mb-input"
-											value={afterMinutes}
-											onChange={(e) => setAfterMinutes(Number(e.target.value))}
-										/>
-									</label>
-								)}
-								{preset === "once_at" && (
-									<label className="mb-field">
-										<span>本地时间</span>
-										<input
-											type="text"
-											className="mb-input"
-											placeholder="2027-01-02 09:30"
-											value={at}
-											onChange={(e) => setAt(e.target.value)}
-										/>
-									</label>
-								)}
-								{(preset === "daily" || preset === "weekdays" || preset === "weekly") && (
-									<label className="mb-field">
-										<span>时间（HH:MM）</span>
-										<input
-											type="time"
-											className="mb-input"
-											value={timeOfDay}
-											onChange={(e) => setTimeOfDay(e.target.value)}
-										/>
-									</label>
-								)}
-								{preset === "custom_cron" && (
-									<label className="mb-field">
-										<span>Cron 表达式</span>
-										<input
-											type="text"
-											className="mb-input"
-											placeholder="0 9 * * 1-5"
-											value={cron}
-											onChange={(e) => setCron(e.target.value)}
-										/>
-									</label>
-								)}
-							</div>
-							{preset === "weekly" && (
-								<label className="mb-field">
-									<span>星期几</span>
-									<select
-										className="mb-input"
-										value={dayOfWeek}
-										onChange={(e) => setDayOfWeek(Number(e.target.value))}
-									>
-										<option value={1}>周一</option>
-										<option value={2}>周二</option>
-										<option value={3}>周三</option>
-										<option value={4}>周四</option>
-										<option value={5}>周五</option>
-										<option value={6}>周六</option>
-										<option value={0}>周日</option>
-									</select>
-								</label>
-							)}
-							{formError && <div className="mb-alert-strip is-danger">{formError}</div>}
-						</div>
-						<div className="mb-modal-foot">
-							<button type="button" className="mb-btn" disabled={saving} onClick={() => setModalOpen(false)}>
-								取消
-							</button>
-							<button
-								type="button"
-								className="mb-btn is-primary"
-								disabled={saving}
-								onClick={() => void handleSubmit()}
-							>
-								{saving ? "保存中…" : editing ? "保存修改" : "创建日程"}
-							</button>
-						</div>
-					</div>
-				</div>
-			)}
+			<ScheduleFormDialog
+				open={modalOpen}
+				editing={editing}
+				template={template}
+				activeSessionId={activeSessionId}
+				conversations={conversations}
+				defaultTz={defaultTz}
+				fallbackFocusRef={newBtnRef}
+				onClose={() => setModalOpen(false)}
+				onSaved={load}
+			/>
 		</div>
 	);
 }

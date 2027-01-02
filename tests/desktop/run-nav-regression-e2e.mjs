@@ -198,19 +198,19 @@ async function run() {
 	let app;
 	try {
 		app = await electron.launch({
-			args: [mainEntry, `--user-data-dir=${userDataDir}`],
+			args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 			env: { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" },
 		});
 		const win = await app.firstWindow();
 		await win.setViewportSize({ width: 1280, height: 800 });
-		await win.waitForSelector(".mb-starter-card", { timeout: 15_000 });
+		await win.waitForSelector(".k-starter-card", { timeout: 15_000 });
 
 		const switchViaHistory = async (labelPattern) => {
 			await win.keyboard.press("Control+k");
-			await win.waitForSelector('[data-testid="search-history-modal"]');
-			await win.locator('[data-testid="search-history-modal"]').getByRole("button", { name: /全部会话/ }).click();
-			await win.locator(".mb-search-row", { hasText: labelPattern }).first().click();
-			await win.waitForFunction(() => !document.querySelector('[data-testid="search-history-modal"]'));
+			await win.waitForSelector('[data-testid="command-palette"]');
+			await win.locator('[data-testid="command-palette"]').getByRole("button", { name: /全部会话/ }).click();
+			await win.locator(".k-search-row", { hasText: labelPattern }).first().click();
+			await win.waitForFunction(() => !document.querySelector('[data-testid="command-palette"]'));
 		};
 
 		// 1. Trigger Session A / Worker A pending approval on LONG_FILENAME (with underscores!)
@@ -246,9 +246,9 @@ async function run() {
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 5_000 });
 		assert.equal(await win.getByTestId("composer-input").inputValue(), "未发送的草稿备忘_保留", "Draft must survive view switch");
 		assert.equal(await win.locator('[data-testid^="approval-card-"]').isVisible(), true);
-		await win.locator(".mb-approval-origin.is-link").first().click();
-		await win.waitForSelector('[data-testid="task-drawer"]');
-		const panelText = await win.getByTestId("task-drawer").innerText();
+		await win.locator(".k-approval-origin.is-link").first().click();
+		await win.waitForSelector('[data-testid="worker-pane"]');
+		const panelText = await win.getByTestId("worker-pane").innerText();
 		assert.ok(panelText.includes("去处理"), `Expected jump action in task drawer: ${panelText}`);
 		assert.equal(panelText.includes("后台正在整理结果"), false);
 		await win.waitForTimeout(200);
@@ -290,7 +290,7 @@ async function run() {
 
 		// 5. Cross-session confusing pending requests: Session B has pending Question while Session A has pending Approval!
 		await win.getByTestId("btn-new-chat").click();
-		await win.waitForSelector(".mb-starter-card");
+		await win.waitForSelector(".k-starter-card");
 		await win.getByTestId("composer-input").fill("任务B_预算提问");
 		await win.getByTestId("btn-send").click();
 		await win.waitForSelector('[data-testid^="question-card-"]', { timeout: 15_000 });
@@ -310,7 +310,7 @@ async function run() {
 
 		// 5b. Approval remark draft preservation across view switch, panel open/close, and session switch!
 		const approvalNoteDraft = "备注草稿_A_不丢失";
-		await win.locator(".mb-approval-note").fill(approvalNoteDraft);
+		await win.locator(".k-approval-note").fill(approvalNoteDraft);
 		await win.getByTestId("nav-schedules").click();
 		await win.waitForSelector('[data-testid="schedules-view"]');
 		await switchViaHistory(/任务B_预算提问/);
@@ -318,7 +318,7 @@ async function run() {
 		await switchViaHistory(/任务A_采购核对/);
 		await win.waitForSelector('[data-testid^="approval-card-"]');
 		assert.equal(
-			await win.locator(".mb-approval-note").inputValue(),
+			await win.locator(".k-approval-note").inputValue(),
 			approvalNoteDraft,
 			"Approval remark draft must persist across view & conversation switches",
 		);
@@ -326,12 +326,12 @@ async function run() {
 
 		// 5c. 1024px wide check: keeps chat pane wide (>= 420px)!
 		await win.setViewportSize({ width: 1024, height: 720 });
-		await win.locator(".mb-approval-origin.is-link, .mb-record-toggle").first().click();
-		if (!(await win.locator('[data-testid="task-drawer"]').isVisible().catch(() => false))) {
+		await win.locator(".k-approval-origin.is-link, .k-record-toggle").first().click();
+		if (!(await win.locator('[data-testid="worker-pane"]').isVisible().catch(() => false))) {
 			await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
 		}
-		await win.waitForSelector('[data-testid="task-drawer"]');
-		const mainPane1024 = await win.locator(".mb-chat-page").boundingBox();
+		await win.waitForSelector('[data-testid="worker-pane"]');
+		const mainPane1024 = await win.locator(".k-chat-page").boundingBox();
 		assert.ok(mainPane1024 && mainPane1024.width >= 420, `1024px chat pane too narrow: ${mainPane1024?.width}`);
 		await win.getByRole("button", { name: "关闭任务详情" }).click();
 		console.log("WIDTH_1024_CHAT_BREATHING_ROOM_OK");
@@ -344,20 +344,20 @@ async function run() {
 		]) {
 			await win.setViewportSize({ width: vw, height: vh });
 			await win.waitForFunction((w) => window.innerWidth <= w + 5, vw, { timeout: 5_000 });
-			await win.locator(".mb-approval-origin.is-link, .mb-record-toggle").first().click();
-			if (!(await win.locator('[data-testid="task-drawer"]').isVisible().catch(() => false))) {
+			await win.locator(".k-approval-origin.is-link, .k-record-toggle").first().click();
+			if (!(await win.locator('[data-testid="worker-pane"]').isVisible().catch(() => false))) {
 				await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
 			}
-			await win.waitForSelector('[data-testid="task-drawer"]');
-			const panelBox = await win.getByTestId("task-drawer").boundingBox();
+			await win.waitForSelector('[data-testid="worker-pane"]');
+			const panelBox = await win.getByTestId("worker-pane").boundingBox();
 			assert.ok(
 				panelBox && panelBox.y + panelBox.height <= vh + 1,
 				`Overlay panel overflowed bottom at ${vw}x${vh}: bottom=${panelBox ? panelBox.y + panelBox.height : "null"}`,
 			);
-			const jumpBtn = win.getByTestId("task-drawer").getByRole("button", { name: "去处理" });
+			const jumpBtn = win.getByTestId("worker-pane").getByRole("button", { name: "去处理" });
 			assert.ok(await jumpBtn.isVisible(), `Jump button must be visible inside panel at ${vw}x${vh}`);
 			await jumpBtn.click();
-			await win.waitForFunction(() => !document.querySelector('[data-testid="task-drawer"]'), null, { timeout: 5_000 });
+			await win.waitForFunction(() => !document.querySelector('[data-testid="worker-pane"]'), null, { timeout: 5_000 });
 			await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
 			const hitResult = await win.evaluate(() => {
 				const card = document.querySelector('[data-testid^="approval-card-"]');
@@ -383,7 +383,7 @@ async function run() {
 			assert.equal(fs.existsSync(targetFile), false, `Jump at ${vw}x${vh} must NOT auto-approve`);
 		}
 		assert.equal(
-			await win.locator(".mb-approval-note").inputValue(),
+			await win.locator(".k-approval-note").inputValue(),
 			approvalNoteDraft,
 			"Approval remark draft must survive opening/closing right panel and jumping",
 		);
@@ -396,7 +396,7 @@ async function run() {
 		await win.waitForSelector('[data-testid="schedules-view"]');
 		assert.equal(await app.evaluate((_e, id) => globalThis.__mbE2E.clickNotification(id), approvalNoteA.id), true);
 		await win.waitForSelector(`[data-session-id="${workerAId}"]`, { timeout: 5_000 });
-		assert.equal(await win.locator('[data-testid="task-drawer"]').count(), 0, "Narrow viewport must NOT occlude pending decision card with overlay panel");
+		assert.equal(await win.locator('[data-testid="worker-pane"]').count(), 0, "Narrow viewport must NOT occlude pending decision card with overlay panel");
 		assert.equal(await win.locator('[data-testid^="approval-card-"]').isVisible(), true);
 		await win.waitForTimeout(200);
 		await win.screenshot({ path: path.join(SHOT_DIR, "02-narrow-860x580-pending-dark.png") });
@@ -404,11 +404,11 @@ async function run() {
 
 		// 7. Approve Worker A -> verify underscore preserved in summary & composer send button inside bounds!
 		await win.getByRole("button", { name: "允许本次" }).click();
-		await win.waitForSelector(".mb-deliverable-name", { timeout: 10_000 });
-		await win.locator(".mb-record-toggle").first().click();
+		await win.waitForSelector(".k-deliverable-name", { timeout: 10_000 });
+		await win.locator(".k-record-toggle").first().click();
 		await win.getByRole("button", { name: /查看完整执行详情/ }).first().click();
-		await win.waitForSelector('[data-testid="task-drawer"] .mb-drawer-result', { timeout: 5_000 });
-		const cardSummaryText = await win.locator('[data-testid="task-drawer"] .mb-drawer-result').innerText();
+		await win.waitForSelector('[data-testid="worker-pane"] .k-drawer-result', { timeout: 5_000 });
+		const cardSummaryText = await win.locator('[data-testid="worker-pane"] .k-drawer-result').innerText();
 		assert.ok(cardSummaryText.includes(LONG_FILENAME), `Underscore corrupted in summary: ${cardSummaryText}`);
 		await win.getByRole("button", { name: "关闭任务详情" }).click();
 		console.log("UNDERSCORE_PRESERVED_OK:", cardSummaryText);
@@ -422,7 +422,7 @@ async function run() {
 
 		const closePanelBtn = win.getByRole("button", { name: "关闭任务详情" });
 		if (await closePanelBtn.count()) await closePanelBtn.click();
-		const composerRect = await win.locator(".mb-composer-card").boundingBox();
+		const composerRect = await win.locator(".k-composer-card").boundingBox();
 		const sendRect = await win.getByTestId("btn-send").boundingBox();
 		assert.ok(sendRect.x + sendRect.width <= composerRect.x + composerRect.width + 2, "Send button overflowed composer");
 		await win.waitForTimeout(200);
@@ -431,15 +431,15 @@ async function run() {
 
 		// 8. Preview modal & clean dismiss via Escape on wide screen
 		await win.setViewportSize({ width: 1280, height: 800 });
-		await win.locator(".mb-deliverable-name").first().click();
-		await win.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win.locator(".k-deliverable-name").first().click();
+		await win.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win.keyboard.press("Escape");
-		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
+		await win.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
 		console.log("ARTIFACT_PREVIEW_ESC_OK");
 
 		// 9. Empty conversation reuse: creating new chat while already blank reuses the same sessionId!
 		await win.getByTestId("btn-new-chat").click();
-		await win.waitForSelector(".mb-starter-card");
+		await win.waitForSelector(".k-starter-card");
 		const blankId1 = await app.evaluate(() => globalThis.__mbE2E.getActiveSessionId());
 		const reuseCheck = await win.evaluate(() => window.miniBuddy.createConversation());
 		assert.equal(reuseCheck.sessionId, blankId1, "Truly blank conversation must be reused");
@@ -452,7 +452,7 @@ async function run() {
 		await win.getByTestId("btn-send").click();
 		await win.waitForSelector('[data-testid^="approval-card-"]', { timeout: 15_000 });
 		const note720 = "保留此备注_720";
-		await win.locator(".mb-approval-note").fill(note720);
+		await win.locator(".k-approval-note").fill(note720);
 		await win.getByTestId("composer-input").fill("任务B_预算提问");
 		await win.getByTestId("btn-send").click();
 		await win.waitForSelector('[data-testid^="question-card-"]', { timeout: 15_000 });
@@ -463,19 +463,19 @@ async function run() {
 		// Shrink wide -> narrow 720x520, open drawer on approval worker, click "去处理"
 		await win.setViewportSize({ width: 720, height: 520 });
 		await win.waitForFunction(() => window.innerWidth <= 725, null, { timeout: 5_000 });
-		await win.locator(".mb-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).scrollIntoViewIfNeeded();
-		await win.locator(".mb-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).click();
-		await win.waitForSelector('[data-testid="task-drawer"]', { timeout: 5_000 });
-		await win.getByTestId("task-drawer").getByRole("button", { name: "去处理" }).click();
-		await win.waitForFunction(() => !document.querySelector('[data-testid="task-drawer"]'), null, { timeout: 5_000 });
+		await win.locator(".k-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).scrollIntoViewIfNeeded();
+		await win.locator(".k-approval-origin.is-link", { hasText: "任务C_淘汰草稿" }).click();
+		await win.waitForSelector('[data-testid="worker-pane"]', { timeout: 5_000 });
+		await win.getByTestId("worker-pane").getByRole("button", { name: "去处理" }).click();
+		await win.waitForFunction(() => !document.querySelector('[data-testid="worker-pane"]'), null, { timeout: 5_000 });
 		await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
 		await win.waitForTimeout(200);
 		await win.screenshot({ path: path.join(SHOT_DIR, "04-narrow-720x520-after-jump-fixed.png") });
 
 		const narrowCheck = await win.evaluate(() => {
 			const card = document.querySelector('[data-testid^="approval-card-"]');
-			const target = card?.querySelector(".mb-approval-target");
-			const note = card?.querySelector(".mb-approval-note");
+			const target = card?.querySelector(".k-approval-target");
+			const note = card?.querySelector(".k-approval-note");
 			const allow = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "允许本次");
 			const deny = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "拒绝");
 			const scrollBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "回到底部");

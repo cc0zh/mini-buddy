@@ -23,33 +23,33 @@ export function DiffView({
 	const delCount = visible.filter((l) => l.type === "del").length;
 
 	return (
-		<section className="mb-diff-box" aria-label="文件变更对比">
+		<section className="k-diff-box" aria-label="文件变更对比">
 			{(addCount > 0 || delCount > 0) && (
-				<div className="mb-diff-stats">
+				<div className="k-diff-stats">
 					{addCount > 0 && <span className="is-add">+{addCount}</span>}
 					{delCount > 0 && <span className="is-del">-{delCount}</span>}
 					{canCollapse && (
-						<button type="button" className="mb-diff-toggle" onClick={() => setExpanded((v) => !v)}>
+						<button type="button" className="k-diff-toggle" onClick={() => setExpanded((v) => !v)}>
 							{expanded ? "收起差异" : `展开全部 ${visible.length} 行`}
 						</button>
 					)}
 				</div>
 			)}
-			<div className="mb-diff-scroll">
+			<div className="k-diff-scroll">
 				{shown.map((line, idx) => {
 					if (line.type === "meta" || line.type === "hunk") {
 						return (
-							<div key={`${line.type}-${idx}`} className={`mb-diff-row is-${line.type}`}>
+							<div key={`${line.type}-${idx}`} className={`k-diff-row is-${line.type}`}>
 								{line.text}
 							</div>
 						);
 					}
 					const sign = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
 					return (
-						<div key={`${line.type}-${idx}`} className={`mb-diff-row is-${line.type}`}>
-							<span className="mb-diff-ln">{line.oldLine ?? line.newLine ?? ""}</span>
-							<span className="mb-diff-sign">{sign}</span>
-							<span className="mb-diff-text">{line.text || " "}</span>
+						<div key={`${line.type}-${idx}`} className={`k-diff-row is-${line.type}`}>
+							<span className="k-diff-ln">{line.oldLine ?? line.newLine ?? ""}</span>
+							<span className="k-diff-sign">{sign}</span>
+							<span className="k-diff-text">{line.text || " "}</span>
 						</div>
 					);
 				})}

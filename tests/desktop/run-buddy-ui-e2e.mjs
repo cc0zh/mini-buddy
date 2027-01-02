@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-97266ff-v6";
+const SHOT_DIR = process.env.MINI_BUDDY_E2E_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-ui-kettu-full");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -326,7 +326,7 @@ async function launchApp(userDataDir, cwd) {
 	const env = { ...process.env, MINI_BUDDY_E2E_CAPTURE_NOTIFY: "1" };
 	delete env.ELECTRON_RUN_AS_NODE;
 	const app = await electron.launch({
-		args: [mainEntry, `--user-data-dir=${userDataDir}`],
+		args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), mainEntry, `--user-data-dir=${userDataDir}`],
 		cwd,
 		env,
 	});
@@ -354,7 +354,7 @@ async function run() {
 		const win = await app.firstWindow();
 		await win.setViewportSize({ width: 1260, height: 800 });
 		await win.waitForTimeout(300);
-		const welcomeUnconf = await win.locator(".mb-welcome-title").innerText();
+		const welcomeUnconf = await win.locator(".k-welcome-title").innerText();
 		assert.ok(welcomeUnconf.includes("欢迎"), "First-use state should show welcome onboarding");
 		await win.getByRole("button", { name: "前往设置" }).click();
 		await win.waitForSelector('[data-testid="settings-view"]');
@@ -370,9 +370,9 @@ async function run() {
 			(_electron, dirs) => globalThis.__mbE2E.setNextOpenDialogResult({ canceled: false, filePaths: dirs }),
 			[dirA, dirB],
 		);
-		await win.locator(".mb-card-section").nth(1).getByRole("button", { name: "添加目录" }).click();
+		await win.locator(".k-card-section").nth(1).getByRole("button", { name: "添加目录" }).click();
 		await win.waitForFunction(
-			() => document.querySelectorAll(".mb-dir-row").length >= 2,
+			() => document.querySelectorAll(".k-dir-row").length >= 2,
 			null,
 			{ timeout: 10_000 },
 		);
@@ -389,23 +389,23 @@ async function run() {
 		await win2.evaluate(() => window.miniBuddy.setTheme("light"));
 		await win2.waitForTimeout(350);
 
-		// 2. Measure OPC-calibrated geometry on configured welcome view
+		// 2. Measure Kettu Desk & Sheets geometry on configured welcome view
 		const geom = await win2.evaluate(() => {
-			const rail = document.querySelector(".mb-rail")?.getBoundingClientRect();
-			const titlebar = document.querySelector(".mb-titlebar")?.getBoundingClientRect();
-			const composer = document.querySelector(".mb-composer-card")?.getBoundingClientRect();
+			const sidebar = document.querySelector('[data-testid="sidebar"]')?.getBoundingClientRect();
+			const topbar = document.querySelector('[data-testid="topbar"]')?.getBoundingClientRect();
+			const composer = document.querySelector(".k-composer-card")?.getBoundingClientRect();
 			return {
-				railW: rail?.width ?? 0,
-				titleH: titlebar?.height ?? 0,
+				sidebarW: sidebar?.width ?? 0,
+				titleH: topbar?.height ?? 0,
 				composerW: composer?.width ?? 0,
 				overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
 			};
 		});
-		assert.equal(Math.round(geom.railW), 64, "NavRail must be 64px wide");
-		assert.equal(Math.round(geom.titleH), 44, "TitleBar must be 44px tall");
-		assert.equal(Math.round(geom.composerW), 760, `Composer width ${geom.composerW} must match exact OPC 760px`);
+		assert.ok(geom.sidebarW >= 236 && geom.sidebarW <= 244, `Classic Sidebar width ${geom.sidebarW} must be ~240px`);
+		assert.equal(Math.round(geom.titleH), 44, "TopBar must be 44px tall");
+		assert.ok(geom.composerW >= 500 && geom.composerW <= 761, `Composer width ${geom.composerW} must fit centered column <=760px`);
 		assert.equal(geom.overflowX, false, "Welcome view must have zero horizontal overflow");
-		console.log("GEOMETRY_760_OK", geom);
+		console.log("GEOMETRY_KETTU_OK", geom);
 
 		// 3. Test Chinese IME composition guard + streaming + same-name dual-directory writes
 		const composer = win2.locator('[data-testid="composer-input"]');
@@ -433,7 +433,7 @@ async function run() {
 			{ timeout: 10_000 },
 		);
 		// Assert B's approval card actually targets dirB (beta/notes/notes.md), not stale A!
-		const bCardTarget = await win2.locator('[data-testid^="approval-card-"] .mb-approval-target').innerText();
+		const bCardTarget = await win2.locator('[data-testid^="approval-card-"] .k-approval-target').innerText();
 		assert.ok(bCardTarget.includes(path.basename(parentB)), `Pending approval must target beta/notes, got: ${bCardTarget}`);
 		// Verify B is NOT written yet and UI does NOT prematurely claim both briefs are saved!
 		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must exist once A is approved");
@@ -462,11 +462,11 @@ async function run() {
 		);
 		await win2.waitForTimeout(250);
 		// Keep natural bottom reading position so the full final conclusion & top Online status are visible (zero scrollTop=0 clip!)
-		assert.ok((await win2.locator(".mb-row.is-user").count()) >= 1, "Chat must display user bubble");
-		assert.ok((await win2.locator(".mb-deliverable-row").count()) === 2, "Chat must display 2 deliverable rows");
+		assert.ok((await win2.locator(".k-row.is-user").count()) >= 1, "Chat must display user bubble");
+		assert.ok((await win2.locator(".k-deliverable-row").count()) === 2, "Chat must display 2 deliverable rows");
 		assert.equal(await win2.locator('[data-testid^="approval-card-"]').count(), 0, "No pending approval card may remain after both approved");
-		assert.equal(await win2.locator('[data-testid="task-drawer"]').count(), 0, "Drawer must be closed for clean full chat delivery shot");
-		const chatText = await win2.locator(".mb-chat-column").innerText();
+		assert.equal(await win2.locator('[data-testid="worker-pane"]').count(), 0, "Drawer must be closed for clean full chat delivery shot");
+		const chatText = await win2.locator(".k-chat-column").innerText();
 		assert.equal(chatText.includes("已受理并交办后台执行（wrk_"), false, "Superseded kernel auto-acceptance receipt with internal wrk_ ID must NOT remain in main chat");
 		assert.equal(chatText.includes("已允许 · 已执行"), false, "Settled approval pill must NOT compete with delivered prose");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "02-chat-completed-light.png") });
@@ -474,26 +474,25 @@ async function run() {
 		// Verify direct preview + continue-edit directly from chat deliverable card
 		const dirATag = `${path.basename(parentA)}/notes`;
 		const dirBTag = `${path.basename(parentB)}/notes`;
-		await win2.locator(".mb-record-toggle").first().click();
+		await win2.locator(".k-record-toggle").first().click();
 		await win2.getByRole("button", { name: /查看完整执行详情/ }).first().click();
-		await win2.waitForSelector('[data-testid="task-drawer"]');
-		const drawerText = await win2.getByTestId("task-drawer").innerText();
+		await win2.waitForSelector('[data-testid="worker-pane"]');
+		const drawerText = await win2.getByTestId("worker-pane").innerText();
 		assert.ok(drawerText.includes(dirATag) && drawerText.includes(dirBTag), `TaskDrawer must display disambiguated parent/root labels: ${drawerText}`);
-		const drawerCardH = await win2.getByTestId("task-drawer").locator(".mb-file-card").first().evaluate((el) => el.getBoundingClientRect().height);
+		const drawerCardH = await win2.getByTestId("worker-pane").locator(".k-file-card").first().evaluate((el) => el.getBoundingClientRect().height);
 		assert.ok(drawerCardH > 36 && drawerCardH < 100, `TaskDrawer file card must stay compact (<100px), got ${drawerCardH}px`);
-		await win2.screenshot({ path: path.join(SHOT_DIR, "02-task-drawer-compact-card.png") });
-		await win2.getByTestId("task-drawer").locator(".mb-file-card", { hasText: dirBTag }).getByRole("button", { name: /预览/ }).click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
-		const modalSub = await win2.locator('[data-testid="artifact-preview-modal"] .mb-preview-sub').innerText();
-		assert.ok(modalSub.includes(dirBTag), `ArtifactPreviewModal subtitle must display ${dirBTag}, got: ${modalSub}`);
+		await win2.screenshot({ path: path.join(SHOT_DIR, "02-worker-pane-compact-card.png") });
+		await win2.getByTestId("worker-pane").locator(".k-file-card", { hasText: dirBTag }).getByRole("button", { name: /预览/ }).click();
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
+		const modalSub = await win2.locator('[data-testid="artifact-preview-pane"] .k-preview-sub').innerText();
+		assert.ok(modalSub.includes(dirBTag), `ArtifactPreviewPane subtitle must display ${dirBTag}, got: ${modalSub}`);
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-same-name-preview-light.png") });
 		await win2.keyboard.press("Escape");
-		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
-		await win2.getByRole("button", { name: "关闭任务详情" }).click();
-		await win2.locator(".mb-deliverable-name").first().click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
+		await win2.locator(".k-deliverable-name").first().click();
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win2.keyboard.press("Escape");
-		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-modal"]'));
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="artifact-preview-pane"]'));
 		assert.equal(fs.existsSync(gw.briefA), true, "dirA/notes.md must be written after Allow");
 		assert.equal(fs.existsSync(gw.briefB), true, "dirB/notes.md must be written after Allow");
 		assert.ok(fs.readFileSync(gw.briefA, "utf8").includes("目录 A"));
@@ -504,26 +503,26 @@ async function run() {
 		await win2.locator('[data-testid="nav-library"]').click();
 		await win2.waitForSelector('[data-testid="library-view"]');
 		await win2.waitForTimeout(300);
-		const libRows = await win2.locator(".mb-library-row").count();
+		const libRows = await win2.locator(".k-library-row").count();
 		assert.equal(libRows, 2, `Library must keep both dirA/notes.md and dirB/notes.md distinct, got ${libRows}`);
-		const libWidth = await win2.locator(".mb-page-container.is-library").evaluate((el) => el.getBoundingClientRect().width);
-		assert.ok(libWidth <= 781, `Library width ${libWidth} must match narrow OPC <=780px`);
+		const libWidth = await win2.locator(".k-page-container").evaluate((el) => el.getBoundingClientRect().width);
+		assert.ok(libWidth <= 961, `Library width ${libWidth} must stay bounded <=960px`);
 		// Both items are 'created' (0 patched), so empty category tabs must stay hidden!
-		assert.equal(await win2.locator(".mb-pill-tabs").count(), 0, "Library must hide empty category tabs when only one file kind exists");
+		assert.equal(await win2.locator(".k-pill-tabs").count(), 0, "Library must hide empty category tabs when only one file kind exists");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "03-library-light.png") });
 		console.log("SHOT 03-library-light.png saved");
 
 		// Preview dirB/notes.md and assert exact content B
-		await win2.locator(".mb-library-row").filter({ hasText: dirBTag }).locator(".mb-library-row-btn").click();
-		await win2.waitForSelector('[data-testid="artifact-preview-modal"]');
+		await win2.locator(".k-library-row").filter({ hasText: dirBTag }).locator(".k-library-row-btn").click();
+		await win2.waitForSelector('[data-testid="artifact-preview-pane"]');
 		await win2.waitForFunction(
-			() => document.querySelector('[data-testid="artifact-preview-modal"]')?.innerText.includes("目录 B 内容独立保存"),
+			() => document.querySelector('[data-testid="artifact-preview-pane"]')?.innerText.includes("目录 B 内容独立保存"),
 			null,
 			{ timeout: 10_000 },
 		);
 		await win2.getByRole("button", { name: "继续修改" }).click();
-		await win2.waitForSelector(".mb-chip.is-quote");
-		const quoteText = await win2.locator(".mb-chip.is-quote").innerText();
+		await win2.waitForSelector(".k-chip.is-quote");
+		const quoteText = await win2.locator(".k-chip.is-quote").innerText();
 		assert.ok(quoteText.includes(dirBTag), "Continue-edit quote must stay bound to exact parent/root beta/notes");
 		await win2.getByRole("button", { name: "取消引用" }).click();
 		console.log("LIBRARY_DISAMBIGUATED_PREVIEW_AND_CONTINUE_OK");
@@ -532,19 +531,19 @@ async function run() {
 		await win2.locator('[data-testid="nav-schedules"]').click();
 		await win2.waitForSelector('[data-testid="schedules-view"]');
 		await win2.locator('[data-testid="btn-new-schedule"]').click();
-		await win2.locator('.mb-form-modal input[type="text"]').first().fill("工作日傍晚工作核对");
-		await win2.locator(".mb-form-modal textarea").fill("整理今天已完成的交付与明天优先级。");
-		await win2.locator(".mb-form-modal select").nth(2).selectOption("weekdays");
-		await win2.locator('.mb-form-modal input[type="time"]').fill("18:00");
+		await win2.locator('.k-form-modal input[type="text"]').first().fill("工作日傍晚工作核对");
+		await win2.locator(".k-form-modal textarea").fill("整理今天已完成的交付与明天优先级。");
+		await win2.locator(".k-form-modal select").nth(2).selectOption("weekdays");
+		await win2.locator('.k-form-modal input[type="time"]').fill("18:00");
 		await win2.getByRole("button", { name: "创建日程" }).click();
 		await win2.waitForSelector('[data-testid^="schedule-card-"]');
 
 		await win2.locator('[data-testid="btn-new-schedule"]').click();
-		await win2.locator('.mb-form-modal input[type="text"]').first().fill("每周一风险回顾");
-		await win2.locator(".mb-form-modal textarea").fill("回顾本周需要关注的阻塞项与待审批改动。");
-		await win2.locator(".mb-form-modal select").nth(2).selectOption("weekly");
-		await win2.locator('.mb-form-modal input[type="time"]').fill("09:30");
-		await win2.locator(".mb-form-modal select").nth(3).selectOption("1");
+		await win2.locator('.k-form-modal input[type="text"]').first().fill("每周一风险回顾");
+		await win2.locator(".k-form-modal textarea").fill("回顾本周需要关注的阻塞项与待审批改动。");
+		await win2.locator(".k-form-modal select").nth(2).selectOption("weekly");
+		await win2.locator('.k-form-modal input[type="time"]').fill("09:30");
+		await win2.locator(".k-form-modal select").nth(3).selectOption("1");
 		await win2.getByRole("button", { name: "创建日程" }).click();
 		await win2.waitForFunction(
 			() => document.body.innerText.includes("工作日 18:00") && document.body.innerText.includes("每周一 09:30"),
@@ -556,29 +555,29 @@ async function run() {
 		console.log("SHOT 04-schedules-light.png saved");
 
 		// Toggle green switch to pause the first schedule (pausing re-sorts it below active schedules)
-		const targetCard = win2.locator(".mb-schedule-card").first();
+		const targetCard = win2.locator(".k-schedule-card").first();
 		const targetCardId = await targetCard.getAttribute("data-testid");
 		assert.ok(targetCardId, "Expected schedule card data-testid");
-		await targetCard.locator(".mb-switch").click();
+		await targetCard.locator(".k-switch").click();
 		await win2.waitForTimeout(250);
 		assert.equal(
-			await win2.locator(`[data-testid="${targetCardId}"] .mb-switch`).getAttribute("aria-checked"),
+			await win2.locator(`[data-testid="${targetCardId}"] .k-switch`).getAttribute("aria-checked"),
 			"false",
 			"Paused schedule switch must report aria-checked=false after re-sort",
 		);
 		// Verify Paused tab count updates to 1
 		await win2.getByRole("button", { name: /已暂停\s*1/ }).click();
-		assert.equal(await win2.locator(".mb-schedule-card").count(), 1, "Paused tab must show the 1 paused schedule");
+		assert.equal(await win2.locator(".k-schedule-card").count(), 1, "Paused tab must show the 1 paused schedule");
 		// Re-enable from paused tab and verify it moves back to Active
-		await win2.locator(`[data-testid="${targetCardId}"] .mb-switch`).click();
+		await win2.locator(`[data-testid="${targetCardId}"] .k-switch`).click();
 		await win2.waitForTimeout(250);
 		await win2.getByRole("button", { name: /进行中\s*2/ }).click();
-		assert.equal(await win2.locator(".mb-schedule-card").count(), 2, "Re-enabled schedule must return to Active tab");
+		assert.equal(await win2.locator(".k-schedule-card").count(), 2, "Re-enabled schedule must return to Active tab");
 		// Test inline cancel confirmation inside Schedule detail drawer
-		await win2.locator(`[data-testid="${targetCardId}"] .mb-schedule-main`).click();
+		await win2.locator(`[data-testid="${targetCardId}"] .k-schedule-main`).click();
 		await win2.getByRole("button", { name: "取消日程" }).click();
 		await win2.getByRole("button", { name: "确认删除" }).click();
-		await win2.waitForFunction(() => document.querySelectorAll(".mb-schedule-card").length === 1, null, { timeout: 5_000 });
+		await win2.waitForFunction(() => document.querySelectorAll(".k-schedule-card").length === 1, null, { timeout: 5_000 });
 		// Quick dark-theme check & readback (zero regression)
 		await win2.evaluate(() => window.miniBuddy.setTheme("dark"));
 		await win2.waitForTimeout(150);
@@ -591,12 +590,11 @@ async function run() {
 		await win2.locator('[data-testid="nav-settings"]').click();
 		await win2.waitForSelector('[data-testid="settings-view"]');
 		await win2.waitForTimeout(250);
-		const settingsNavText = await win2.locator(".mb-settings-nav").innerText();
+		const settingsNavText = await win2.locator(".k-settings-nav").innerText();
 		assert.equal(settingsNavText.includes("远程"), false, "No fake remote entry");
 		assert.equal(settingsNavText.includes("语音"), false, "No fake voice entry");
 		assert.equal(settingsNavText.includes("桌宠"), false, "No fake pet entry");
-		const firstThemeW = await win2.locator(".mb-theme-card").first().evaluate((el) => el.getBoundingClientRect().width);
-		assert.ok(firstThemeW >= 120 && firstThemeW <= 145, `Theme preview card width ${firstThemeW} must stay compact ~132px`);
+		assert.equal(await win2.locator('[data-testid="theme-btn-light"]').getAttribute("aria-pressed"), "true");
 		await win2.screenshot({ path: path.join(SHOT_DIR, "05-settings-light.png") });
 		console.log("SHOT 05-settings-light.png saved");
 
@@ -655,8 +653,8 @@ async function run() {
 		);
 		// Denied worker card MUST show 已拒绝 (NOT green 已完成!)
 		await win2.waitForFunction(() => {
-			const note = document.querySelector(".mb-delivery-status-note")?.textContent ?? "";
-			const settled = document.querySelector(".mb-settled-row.is-denied")?.textContent ?? "";
+			const note = document.querySelector(".k-delivery-status-note")?.textContent ?? "";
+			const settled = document.querySelector(".k-settled-row.is-denied")?.textContent ?? "";
 			return note.includes("已拒绝") || settled.includes("已拒绝");
 		}, null, { timeout: 5_000 });
 		console.log("NARROW_720_DENY_OK");
@@ -691,7 +689,7 @@ async function run() {
 		await win2.getByTestId("settings-nav-memory").click();
 		await win2.getByRole("switch", { name: "启用个人记忆" }).click();
 		await win2.waitForSelector('[data-testid="restart-confirm-dialog"]', { timeout: 5_000 });
-		const warningBannerCount = await win2.locator("output.mb-alert-strip").count();
+		const warningBannerCount = await win2.locator("output.k-alert-strip").count();
 		assert.equal(warningBannerCount, 0, "Duplicate top warning banner MUST hide while restart-confirm-dialog is open");
 		const liveImpact = await win2.evaluate(() => window.miniBuddy.getHostRestartImpact());
 		const dialogText = await win2.getByTestId("restart-confirm-dialog").innerText();
@@ -713,10 +711,10 @@ async function run() {
 
 		// Ctrl+K search modal finds message across conversations
 		await win2.keyboard.press("Control+k");
-		await win2.waitForSelector('[data-testid="search-history-modal"]');
-		await win2.locator(".mb-search-input").fill("双目录");
+		await win2.waitForSelector('[data-testid="command-palette"]');
+		await win2.locator(".k-search-input").fill("双目录");
 		await win2.waitForTimeout(350);
-		const hitCount = await win2.locator(".mb-search-row").count();
+		const hitCount = await win2.locator(".k-search-row").count();
 		assert.ok(hitCount >= 1, "Search modal must find cross-conversation message");
 		await win2.keyboard.press("Escape");
 		await win2.waitForTimeout(150);
