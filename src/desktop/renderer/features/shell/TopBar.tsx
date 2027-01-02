@@ -2,6 +2,7 @@ import {
 	Add01Icon,
 	Cancel01Icon,
 	FolderSearchIcon,
+	Globe02Icon,
 	MaximizeScreenIcon,
 	MinusSignIcon,
 	PanelRightIcon,
@@ -25,6 +26,8 @@ interface TopBarProps {
 	onNewChat: () => void;
 	onOpenPalette: (mode: "sessions" | "messages") => void;
 	onOpenActivity: () => void;
+	onOpenBrowser: () => void;
+	browserActive: boolean;
 	onJumpPending: () => void;
 	onOpenSettings: () => void;
 }
@@ -47,6 +50,8 @@ export function TopBar({
 	onNewChat,
 	onOpenPalette,
 	onOpenActivity,
+	onOpenBrowser,
+	browserActive,
 	onJumpPending,
 	onOpenSettings,
 }: TopBarProps) {
@@ -131,6 +136,16 @@ export function TopBar({
 					onClick={() => onOpenPalette("sessions")}
 				>
 					<AppIcon icon={Search01Icon} size={14.5} />
+				</button>
+				<button
+					type="button"
+					className={`k-icon-btn${browserActive ? " is-active" : ""}`}
+					data-testid="btn-open-browser"
+					title="内置浏览器"
+					aria-label="内置浏览器"
+					onClick={onOpenBrowser}
+				>
+					<AppIcon icon={Globe02Icon} size={14.5} />
 				</button>
 				<button
 					type="button"

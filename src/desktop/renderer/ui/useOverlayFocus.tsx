@@ -1,9 +1,35 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 /**
  * Global stack tracking active overlays so Escape closes ONLY the topmost layer.
  */
 const activeOverlayStack: symbol[] = [];
+
+/**
+ * Global set tracking active blocking modals (trapFocus: true) so native views
+ * like Electron's WebContentsView can immediately hide with zero modal bleed-through.
+ */
+const blockingModalTokens = new Set<symbol>();
+const blockingModalListeners = new Set<() => void>();
+
+function notifyBlockingModalChange(): void {
+	for (const listener of blockingModalListeners) {
+		listener();
+	}
+}
+
+export function useHasBlockingModal(): boolean {
+	const [hasModal, setHasModal] = useState(() => blockingModalTokens.size > 0);
+	useEffect(() => {
+		const sync = () => setHasModal(blockingModalTokens.size > 0);
+		blockingModalListeners.add(sync);
+		sync();
+		return () => {
+			blockingModalListeners.delete(sync);
+		};
+	}, []);
+	return hasModal;
+}
 
 const FOCUSABLE_SELECTOR = [
 	"a[href]",
@@ -59,6 +85,10 @@ export function useOverlayFocus({
 		if (!active) return;
 		const token = Symbol("overlay");
 		activeOverlayStack.push(token);
+		if (trapFocus) {
+			blockingModalTokens.add(token);
+			notifyBlockingModalChange();
+		}
 		const savedTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
 		const focusInitial = () => {
@@ -117,6 +147,9 @@ export function useOverlayFocus({
 			window.removeEventListener("keydown", onKeyDown, true);
 			const idx = activeOverlayStack.lastIndexOf(token);
 			if (idx >= 0) activeOverlayStack.splice(idx, 1);
+			if (blockingModalTokens.delete(token)) {
+				notifyBlockingModalChange();
+			}
 
 			// Restore focus cleanly: if non-modal and user intentionally moved focus elsewhere, don't steal it.
 			const cur = document.activeElement;
