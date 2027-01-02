@@ -281,6 +281,9 @@ export function FoldersSection({
 	configured,
 	readDirs,
 	writeDirs,
+	fileWatcherEnabled,
+	watcherBusy,
+	onToggleFileWatcher,
 	onPickDir,
 	onRemoveReadDir,
 	onRemoveWriteDir,
@@ -288,6 +291,9 @@ export function FoldersSection({
 	configured: boolean;
 	readDirs: string[];
 	writeDirs: string[];
+	fileWatcherEnabled: boolean;
+	watcherBusy: boolean;
+	onToggleFileWatcher: (enabled: boolean) => Promise<void>;
 	onPickDir: (kind: "read" | "write") => Promise<void>;
 	onRemoveReadDir: (dir: string) => void;
 	onRemoveWriteDir: (dir: string) => void;
@@ -364,25 +370,57 @@ export function FoldersSection({
 				)}
 				{!configured && <div className="k-hint">目录已加入草稿，请前往「模型连接」保存并连接后生效。</div>}
 			</section>
+
+			<section className="k-card-section" data-testid="watcher-settings-section">
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<span>实时监听目录文件变更</span>
+							<span className={`k-badge ${fileWatcherEnabled ? "is-ok" : "is-neutral"}`}>
+								{fileWatcherEnabled ? "已开启" : "已关闭"}
+							</span>
+						</div>
+						<div className="k-setting-desc">
+							自动防抖汇总已授权目录中的文件新增、修改与删除事件，默认忽略
+							.git、node_modules、构建产物与敏感文件。
+						</div>
+					</div>
+					<div data-testid="toggle-watcher-btn">
+						<Switch
+							checked={fileWatcherEnabled}
+							disabled={watcherBusy}
+							label="实时监听目录文件变更"
+							onChange={(next) => void onToggleFileWatcher(next)}
+						/>
+					</div>
+				</div>
+			</section>
 		</div>
 	);
 }
 
 export function WebSection({
 	webEnabled,
+	browserEnabled,
 	domainsText,
 	caps,
 	saving,
+	browserBusy,
 	onDomainsTextChange,
 	onSaveWeb,
+	onToggleBrowser,
 }: {
 	webEnabled: boolean;
+	browserEnabled: boolean;
 	domainsText: string;
 	caps: CapabilitiesView | null;
 	saving: boolean;
+	browserBusy: boolean;
 	onDomainsTextChange: (v: string) => void;
 	onSaveWeb: (nextEnabled?: boolean) => Promise<void>;
+	onToggleBrowser: (nextEnabled: boolean) => Promise<void>;
 }) {
+	const browserInfo = caps?.browser;
 	return (
 		<div className="k-settings-sections">
 			<section className="k-card-section" data-testid="web-settings-section">
@@ -431,6 +469,46 @@ export function WebSection({
 					>
 						保存域名设置
 					</button>
+				</div>
+			</section>
+
+			<section className="k-card-section" data-testid="browser-settings-section">
+				<div className="k-setting-row">
+					<div>
+						<div className="k-setting-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<AppIcon icon={Globe02Icon} size={14} className="k-tone-muted" />
+							<span>无头浏览器自动化（Playwright · 仅 Worker）</span>
+							<span
+								className={`k-badge ${
+									browserInfo?.available ? (browserEnabled ? "is-ok" : "is-neutral") : "is-warn"
+								}`}
+								data-testid="browser-availability-badge"
+							>
+								{browserInfo
+									? browserInfo.available
+										? `内核就绪${browserInfo.executableLabel ? ` · ${browserInfo.executableLabel}` : ""}`
+										: "未检测到内核"
+									: "检测中…"}
+							</span>
+						</div>
+						<div className="k-setting-desc">
+							默认关闭。启用后仅后台 Worker
+							可使用无头浏览器打开公开网页、读取页面结构、交互与截图；共享上方域名白名单，自动防内网访问、脱敏输出并在空闲或退出时自动清理进程。
+						</div>
+						{browserInfo && !browserInfo.available && browserInfo.reason && (
+							<div className="k-hint" style={{ marginTop: 4 }}>
+								{browserInfo.reason}
+							</div>
+						)}
+					</div>
+					<div data-testid="toggle-browser-btn">
+						<Switch
+							checked={browserEnabled}
+							disabled={saving || browserBusy}
+							label="启用无头浏览器自动化"
+							onChange={(next) => void onToggleBrowser(next)}
+						/>
+					</div>
 				</div>
 			</section>
 		</div>

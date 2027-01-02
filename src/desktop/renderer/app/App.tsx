@@ -216,6 +216,7 @@ export function App() {
 						onToggleSidePanel={handleToggleSidePanel}
 						onNewChat={() => void handleNewConversation()}
 						onOpenPalette={(mode) => wb.setPaletteState({ open: true, mode })}
+						onOpenActivity={wb.openActivityTab}
 						onJumpPending={wb.handleJumpPending}
 						onOpenSettings={() => wb.openSettings("model")}
 					/>
@@ -281,6 +282,9 @@ export function App() {
 								wb.setRoute("schedules");
 							}}
 							onCancelSchedule={handleCancelScheduleFromPane}
+							watcherStatus={snapshot.watcherStatus}
+							recentFileChanges={snapshot.recentFileChanges}
+							onClearWorkspaceChanges={wb.handleClearWorkspaceChanges}
 						/>
 					) : undefined
 				}

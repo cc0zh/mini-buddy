@@ -1,6 +1,12 @@
-import { Calendar03Icon, Cancel01Icon, CodeIcon, CpuIcon } from "@hugeicons/core-free-icons";
+import { Calendar03Icon, Cancel01Icon, CodeIcon, CpuIcon, FolderSearchIcon } from "@hugeicons/core-free-icons";
 import { type RefObject, useEffect, useRef, useState } from "react";
-import type { ArtifactRef, ScheduleItemView, WorkerDetailView } from "../../../shared/contracts.ts";
+import type {
+	ArtifactRef,
+	ScheduleItemView,
+	WorkerDetailView,
+	WorkspaceWatchEvent,
+	WorkspaceWatcherStatusView,
+} from "../../../shared/contracts.ts";
 import type { SidePanelTab } from "../../app/useWorkbenchState.ts";
 import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
@@ -8,6 +14,7 @@ import { ArtifactPreviewPane } from "./ArtifactPreviewPane.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { ScheduleDetailPane } from "./ScheduleDetailPane.tsx";
 import { WorkerPane } from "./WorkerPane.tsx";
+import { WorkspaceActivityPane } from "./WorkspaceActivityPane.tsx";
 
 interface SidePanelAreaProps {
 	tabs: SidePanelTab[];
@@ -36,6 +43,9 @@ interface SidePanelAreaProps {
 	onJumpToSession: (sessionId: string) => void;
 	onEditSchedule: (schedule: ScheduleItemView) => void;
 	onCancelSchedule: (schedule: ScheduleItemView) => Promise<void>;
+	watcherStatus?: WorkspaceWatcherStatusView;
+	recentFileChanges?: WorkspaceWatchEvent[];
+	onClearWorkspaceChanges: () => Promise<void>;
 }
 
 const OVERLAY_BREAKPOINT = 1060;
@@ -62,6 +72,9 @@ export function SidePanelArea({
 	onJumpToSession,
 	onEditSchedule,
 	onCancelSchedule,
+	watcherStatus,
+	recentFileChanges,
+	onClearWorkspaceChanges,
 }: SidePanelAreaProps) {
 	const panelRef = useRef<HTMLElement>(null);
 	const [dragging, setDragging] = useState(false);
@@ -112,6 +125,7 @@ export function SidePanelArea({
 		if (tab.kind === "worker") return CpuIcon;
 		if (tab.kind === "artifact") return fileIconForName(tab.artifact.label);
 		if (tab.kind === "diff") return CodeIcon;
+		if (tab.kind === "activity") return FolderSearchIcon;
 		return Calendar03Icon;
 	};
 
@@ -205,6 +219,15 @@ export function SidePanelArea({
 						onJumpToSession={onJumpToSession}
 						onEdit={onEditSchedule}
 						onCancel={onCancelSchedule}
+					/>
+				)}
+
+				{activeTab.kind === "activity" && (
+					<WorkspaceActivityPane
+						status={watcherStatus}
+						changes={recentFileChanges ?? []}
+						onPreviewFile={onPreviewArtifact}
+						onClear={onClearWorkspaceChanges}
 					/>
 				)}
 			</div>

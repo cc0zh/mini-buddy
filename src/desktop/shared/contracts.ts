@@ -66,6 +66,8 @@ export interface DesktopConfig extends ModelConnectionConfig {
 	mcpEnabled?: Record<string, boolean>;
 	webEnabled?: boolean;
 	webAllowedDomains?: string[];
+	browserEnabled?: boolean;
+	fileWatcherEnabled?: boolean;
 	supportsVision?: boolean;
 }
 
@@ -107,6 +109,32 @@ export interface WebCapabilitiesView {
 	fallbackEndpoint: string;
 }
 
+export interface BrowserCapabilitiesView {
+	enabled: boolean;
+	available: boolean;
+	executableLabel?: string;
+	reason?: string;
+}
+
+export interface WorkspaceWatchEvent {
+	id: string;
+	rootPath: string;
+	rootLabel: string;
+	relativePath: string;
+	fullPath: string;
+	kind: "created" | "modified" | "deleted";
+	coalescedCount: number;
+	timestamp: number;
+}
+
+export interface WorkspaceWatcherStatusView {
+	enabled: boolean;
+	state: "disabled" | "idle" | "watching" | "error";
+	watchedDirs: string[];
+	error?: string;
+	lastEventAt?: number;
+}
+
 export interface CapabilitiesView {
 	hasReadDirs: boolean;
 	hasWriteDirs: boolean;
@@ -116,6 +144,8 @@ export interface CapabilitiesView {
 	shellDialectLabel: string;
 	codeExecutionEnabled: boolean;
 	web: WebCapabilitiesView;
+	browser: BrowserCapabilitiesView;
+	fileWatcherEnabled: boolean;
 	skills: SkillInfoView[];
 	mcpServers: McpServerView[];
 }
@@ -458,14 +488,23 @@ export interface WorkerDetailView {
 	activeRunId?: string;
 }
 
+export interface PdfPreviewPage {
+	page: number;
+	text: string;
+}
+
 export type ArtifactPreviewResult =
 	| {
 			ok: true;
 			path: string;
 			displayPath: string;
 			rootLabel: string;
-			contentKind: "markdown" | "text" | "diff";
+			contentKind: "markdown" | "text" | "diff" | "pdf" | "table" | "mermaid";
 			content: string;
+			tableFormat?: "csv" | "tsv";
+			pdfPages?: PdfPreviewPage[];
+			pdfTotalPages?: number;
+			pdfNoText?: boolean;
 			diffLines?: DiffLine[];
 			bytes: number;
 			truncated: boolean;
@@ -523,6 +562,8 @@ export interface DesktopSnapshot {
 	pendingDecisionCount: number;
 	restartImpact?: HostRestartImpact;
 	telegramStatus?: TelegramBridgeStatusView;
+	watcherStatus?: WorkspaceWatcherStatusView;
+	recentFileChanges?: WorkspaceWatchEvent[];
 	chat: ChatItem[];
 	hasOlderChat?: boolean;
 	olderChatCount?: number;
@@ -536,6 +577,7 @@ export interface DesktopSnapshot {
 export type DesktopPushEvent =
 	| { type: "snapshot"; snapshot: DesktopSnapshot }
 	| { type: "stream"; sessionId: string; runId: string; phase: "streaming" | "clear"; text: string }
+	| { type: "file_watch"; status: WorkspaceWatcherStatusView; recentChanges: WorkspaceWatchEvent[] }
 	| { type: "navigate"; sessionId?: string; workerSessionId?: string }
 	| { type: "window_state"; maximized: boolean };
 
@@ -591,6 +633,9 @@ export interface MiniBuddyDesktopApi {
 	setMemoryEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
+	setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
+	setFileWatcherEnabled(enabled: boolean): Promise<ActionResult>;
+	clearWorkspaceChanges(): Promise<ActionResult>;
 	getCapabilities(): Promise<CapabilitiesView>;
 	setMcpServerEnabled(serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	restartMcpServer(serverId: string): Promise<ActionResult>;

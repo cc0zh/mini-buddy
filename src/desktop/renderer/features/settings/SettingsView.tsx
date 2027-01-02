@@ -188,6 +188,8 @@ export function SettingsView({
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
+	const [browserEnabled, setBrowserEnabled] = useState(config.browserEnabled === true);
+	const [fileWatcherEnabled, setFileWatcherEnabled] = useState(config.fileWatcherEnabled !== false);
 	const [domainsText, setDomainsText] = useState((config.webAllowedDomains ?? []).join("\n"));
 	const [telegramEnabled, setTelegramEnabled] = useState(config.telegram?.enabled === true);
 	const [telegramTokenEnv, setTelegramTokenEnv] = useState(
@@ -228,6 +230,8 @@ export function SettingsView({
 		setReadDirs(config.readDirs);
 		setWriteDirs(config.writeDirs);
 		setWebEnabled(config.webEnabled === true);
+		setBrowserEnabled(config.browserEnabled === true);
+		setFileWatcherEnabled(config.fileWatcherEnabled !== false);
 		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
 		setTelegramEnabled(config.telegram?.enabled === true);
 		setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
@@ -371,6 +375,41 @@ export function SettingsView({
 				setDomainsText((config.webAllowedDomains ?? []).join("\n"));
 			},
 		});
+	};
+
+	const toggleBrowser = async (nextEnabled: boolean) => {
+		await executeHostAction({
+			label: nextEnabled ? "启用浏览器自动化" : "关闭浏览器自动化",
+			successText: nextEnabled ? "已启用 Worker 浏览器自动化。" : "已关闭浏览器自动化并释放会话。",
+			invoke: (confirm) => window.miniBuddy.setBrowserEnabled(nextEnabled, confirm),
+			onSuccess: async () => {
+				setBrowserEnabled(nextEnabled);
+				await loadCaps();
+			},
+			onCancel: () => {
+				setBrowserEnabled(config.browserEnabled === true);
+			},
+			busySetter: (b) => setCapBusyId(b ? "browser" : null),
+		});
+	};
+
+	const toggleFileWatcher = async (nextEnabled: boolean) => {
+		setCapBusyId("watcher");
+		setFeedback(null);
+		try {
+			const res = await window.miniBuddy.setFileWatcherEnabled(nextEnabled);
+			if (res.ok) {
+				setFileWatcherEnabled(nextEnabled);
+				setFeedback({
+					kind: "ok",
+					text: nextEnabled ? "已开启授权目录实时文件监听。" : "已停用目录实时文件监听。",
+				});
+			} else {
+				setFeedback({ kind: "error", text: res.error ?? "切换文件监听状态失败。" });
+			}
+		} finally {
+			setCapBusyId(null);
+		}
 	};
 
 	const testTelegram = async () => {
@@ -617,6 +656,9 @@ export function SettingsView({
 									configured={config.configured}
 									readDirs={readDirs}
 									writeDirs={writeDirs}
+									fileWatcherEnabled={fileWatcherEnabled}
+									watcherBusy={capBusyId === "watcher"}
+									onToggleFileWatcher={toggleFileWatcher}
 									onPickDir={pickDir}
 									onRemoveReadDir={(dir) => {
 										const next = readDirs.filter((d) => d !== dir);
@@ -634,11 +676,14 @@ export function SettingsView({
 							{page === "web" && (
 								<WebSection
 									webEnabled={webEnabled}
+									browserEnabled={browserEnabled}
 									domainsText={domainsText}
 									caps={caps}
 									saving={saving}
+									browserBusy={capBusyId === "browser"}
 									onDomainsTextChange={setDomainsText}
 									onSaveWeb={saveWeb}
+									onToggleBrowser={toggleBrowser}
 								/>
 							)}
 

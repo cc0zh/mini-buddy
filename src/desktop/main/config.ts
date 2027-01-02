@@ -171,6 +171,8 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	mcpEnabled: {},
 	webEnabled: false,
 	webAllowedDomains: [],
+	browserEnabled: false,
+	fileWatcherEnabled: true,
 	supportsVision: false,
 };
 
@@ -307,6 +309,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		raw?.webAllowedDomains !== undefined
 			? sanitizeDomainList(raw.webAllowedDomains)
 			: sanitizeDomainList(fallback.webAllowedDomains);
+	const browserEnabled =
+		typeof raw?.browserEnabled === "boolean" ? raw.browserEnabled : (fallback.browserEnabled ?? false);
+	const fileWatcherEnabled =
+		typeof raw?.fileWatcherEnabled === "boolean" ? raw.fileWatcherEnabled : (fallback.fileWatcherEnabled ?? true);
 
 	const supportsVision =
 		typeof raw?.supportsVision === "boolean" ? raw.supportsVision : (fallback.supportsVision ?? false);
@@ -334,6 +340,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		mcpEnabled,
 		webEnabled,
 		webAllowedDomains,
+		browserEnabled,
+		fileWatcherEnabled,
 		supportsVision,
 	};
 }
@@ -410,6 +418,8 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		mcpEnabled: sanitizeMcpEnabled(config.mcpEnabled),
 		webEnabled: config.webEnabled === true,
 		webAllowedDomains: sanitizeDomainList(config.webAllowedDomains),
+		browserEnabled: config.browserEnabled === true,
+		fileWatcherEnabled: config.fileWatcherEnabled !== false,
 		supportsVision: config.supportsVision === true,
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;

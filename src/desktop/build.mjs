@@ -24,7 +24,7 @@ async function run() {
 		banner: {
 			js: 'import { createRequire as __mbCreateRequire } from "node:module"; const require = __mbCreateRequire(import.meta.url);',
 		},
-		external: ["electron", "node:*"],
+		external: ["electron", "node:*", "playwright-core"],
 	});
 
 	// Preload (CJS — required by Electron sandboxed preload).

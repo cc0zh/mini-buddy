@@ -12,6 +12,7 @@ export interface RoleCapabilities {
 	hasSubagent?: boolean;
 	hasWebSearch?: boolean;
 	hasWebFetch?: boolean;
+	hasBrowser?: boolean;
 	nativeSearchKind?: string;
 	allowedDomains?: readonly string[];
 	allowedRootLabels?: readonly string[];
@@ -95,6 +96,15 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 				: "，仅限公开 HTTP(S)";
 		tools.push(
 			`web_fetch（抓取公开网页为 Markdown/文本，支持 offset 字符续读，50k 字符/页，防内网/非安全跳转${domLabel}）`,
+		);
+	}
+	if (cap.hasBrowser) {
+		const domLabel =
+			cap.allowedDomains && cap.allowedDomains.length > 0
+				? `，仅限域名：${cap.allowedDomains.join("、")}`
+				: "，仅限公开 HTTP(S)";
+		tools.push(
+			`browser（无头 Playwright 浏览器自动化，支持 navigate/extract/click/fill/press/screenshot/back/reload/close，惰性启动与自动清理，内容不可信${domLabel}）`,
 		);
 	}
 	if (cap.availableSkills && cap.availableSkills.length > 0) {
