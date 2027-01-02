@@ -4,6 +4,7 @@ import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
 	buildHostModelBundle,
+	buildRoleCapabilities,
 	createWorkerBindingFactory,
 	DEFAULT_SECRETARY_MAX_CONCURRENT,
 	resolveChildConcurrencyCap,
@@ -14,7 +15,7 @@ import { formatMissingConfigHint, type SupportedCustomApi } from "../model/index
 import { openRuntime, type Runtime } from "../runtime/index.ts";
 import { formatNotificationLine, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, deletePersonalMemory, SecretaryCoordinator } from "../secretary/index.ts";
-import { loadTrustedSkillCatalog, nativeSearchKindFor } from "../tools/index.ts";
+import { loadTrustedSkillCatalog } from "../tools/index.ts";
 
 export interface SecretaryCliOptions {
 	dbPath: string;
@@ -628,7 +629,6 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 		maxChildConcurrentRuns,
 	});
 
-	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const skillCatalog = opts.skillDirs.length > 0 ? await loadTrustedSkillCatalog(opts.skillDirs) : [];
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs: opts.allowDirs,
@@ -681,25 +681,16 @@ export async function runSecretaryCli(argv: readonly string[]): Promise<void> {
 
 	const coordinator = new SecretaryCoordinator({
 		runtime,
-		capabilities: {
-			hasFileList: allReadRoots.length > 0,
-			hasGlob: allReadRoots.length > 0,
-			hasGrep: allReadRoots.length > 0,
-			hasFileRead: allReadRoots.length > 0,
-			hasFileWrite: opts.allowWriteDirs.length > 0,
-			hasFilePatch: opts.allowWriteDirs.length > 0,
-			hasCalculate: opts.enableCalculate,
-			hasWebSearch: opts.enableWeb,
-			hasWebFetch: opts.enableWeb,
-			nativeSearchKind: opts.enableWeb
-				? nativeSearchKindFor(modelBundle.model.api, modelBundle.model.baseUrl)
-				: undefined,
-			allowedDomains: [],
-			allowedRootLabels: opts.allowDirs.map((d) => path.basename(d)),
-			writableRootLabels: opts.allowWriteDirs.map((d) => path.basename(d)),
-			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+		capabilities: buildRoleCapabilities({
+			allowDirs: opts.allowDirs,
+			allowWriteDirs: opts.allowWriteDirs,
+			enableCalculate: opts.enableCalculate,
+			enableWeb: opts.enableWeb,
+			allowDomains: [],
+			model: modelBundle.model,
+			skillCatalog,
 			schedulerEnabled: true,
-		},
+		}),
 		createWorkerBinding,
 		secretaryBinding: {
 			model: modelBundle.model,

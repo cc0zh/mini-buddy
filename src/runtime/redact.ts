@@ -9,9 +9,14 @@ const SECRET_TEXT_PATTERNS: readonly RegExp[] = [
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
 	/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi,
 	/\b(sk-[A-Za-z0-9_-]{12,})\b/g,
-	/\b(gh[po]_[A-Za-z0-9]{16,})\b/g,
+	/\b(github_pat_[A-Za-z0-9_]{20,})\b/g,
+	/\b(gh[pousr]_[A-Za-z0-9]{16,})\b/g,
 	/\b(xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
 	/\b(AIza[A-Za-z0-9_-]{20,})\b/g,
+	/\b(AKIA[0-9A-Z]{16})\b/g,
+	/\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+	/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
 	/(bot|\b)(\d{6,}:[A-Za-z0-9_-]{20,})\b/g,
 	/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
 ];
@@ -56,8 +61,13 @@ export function createRedactor(explicitSecrets: readonly string[] = []): Redacto
 		out = out.replace(SECRET_TEXT_PATTERNS[3], REDACTED);
 		out = out.replace(SECRET_TEXT_PATTERNS[4], REDACTED);
 		out = out.replace(SECRET_TEXT_PATTERNS[5], REDACTED);
-		out = out.replace(SECRET_TEXT_PATTERNS[6], `$1${REDACTED}`);
-		out = out.replace(SECRET_TEXT_PATTERNS[7], `$1${REDACTED}`);
+		out = out.replace(SECRET_TEXT_PATTERNS[6], REDACTED);
+		out = out.replace(SECRET_TEXT_PATTERNS[7], REDACTED);
+		out = out.replace(SECRET_TEXT_PATTERNS[8], REDACTED);
+		out = out.replace(SECRET_TEXT_PATTERNS[9], REDACTED);
+		out = out.replace(SECRET_TEXT_PATTERNS[10], `$1${REDACTED}@`);
+		out = out.replace(SECRET_TEXT_PATTERNS[11], `$1${REDACTED}`);
+		out = out.replace(SECRET_TEXT_PATTERNS[12], `$1${REDACTED}`);
 		if (maxChars !== undefined && out.length > maxChars) {
 			return `${out.slice(0, maxChars)}…[truncated:${out.length - maxChars}chars]`;
 		}

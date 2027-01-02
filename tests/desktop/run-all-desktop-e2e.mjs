@@ -27,6 +27,7 @@ function runSuite(suite) {
 		const started = Date.now();
 		const child = spawn(process.execPath, [path.resolve(suite.file)], {
 			stdio: "inherit",
+			detached: process.platform !== "win32",
 			env: { ...process.env },
 		});
 		let finished = false;
@@ -34,7 +35,19 @@ function runSuite(suite) {
 			if (finished) return;
 			finished = true;
 			console.error(`[test:desktop] TIMEOUT after ${suite.timeoutMs}ms: ${suite.name}`);
-			child.kill("SIGKILL");
+			try {
+				if (process.platform !== "win32" && child.pid) {
+					process.kill(-child.pid, "SIGKILL");
+				} else {
+					child.kill("SIGKILL");
+				}
+			} catch {
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// already exited
+				}
+			}
 			resolve({ name: suite.name, ok: false, code: -1, timedOut: true, ms: Date.now() - started });
 		}, suite.timeoutMs);
 		child.on("exit", (code) => {

@@ -30,6 +30,7 @@ import {
 import { WorkspaceFileWatcher } from "../../watcher/index.ts";
 import type {
 	ActionResult,
+	ApprovalMode,
 	ArtifactPreviewResult,
 	ArtifactRef,
 	CapabilitiesView,
@@ -42,9 +43,11 @@ import type {
 	LibraryArtifactView,
 	MemoryListView,
 	MessageSearchResultView,
+	ModelConnectionTestInput,
 	NotificationChatItem,
 	PdfPreviewPage,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ScheduleItemView,
 	TelegramBridgeStatusView,
@@ -55,14 +58,19 @@ import type {
 } from "../shared/contracts.ts";
 import {
 	DEFAULT_TELEGRAM_BOT_CONFIG,
+	decryptApiKey,
+	encryptApiKey,
 	isFastModelConfigured,
 	loadDesktopConfig,
 	normalizeDesktopConfig,
 	normalizeTelegramConfig,
 	resolveTelegramBotToken,
+	type SecretStorageAdapter,
 	saveDesktopConfig,
 	toConfigView,
+	UNAVAILABLE_SECRET_STORAGE,
 	validateDesktopConfigForConnection,
+	validateModelConnectionConfig,
 	validateTelegramConfig,
 	validateTelegramTokenEnvName,
 } from "./config.ts";
@@ -92,6 +100,7 @@ const MAX_PREVIEW_BYTES = 256 * 1024;
 const MAX_PREVIEW_CHARS = 32_000;
 const MAX_PREVIEW_PDF_PAGES = 20;
 const SNAPSHOT_PUSH_COALESCE_MS = 40;
+const STREAM_PUSH_THROTTLE_MS = 40;
 
 export interface DesktopControllerOptions {
 	userDataDir: string;
@@ -110,6 +119,89 @@ export interface DesktopControllerOptions {
 	fileWatcherDebounceMs?: number;
 	/** Optional Desktop inline embedded WebContentsView CDP provider for Worker browser automation. */
 	browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
+	/** Optional OS-backed secret storage adapter (Electron safeStorage in desktop runtime). */
+	secretStorage?: SecretStorageAdapter;
+}
+
+const SHELL_CHAIN_OR_REDIRECT_RE = /(&&|\|\||[;|`<>]|\$\(|\r|\n)/;
+const MULTI_WORD_SHELL_CLIS = new Set([
+	"git",
+	"pnpm",
+	"npm",
+	"yarn",
+	"npx",
+	"cargo",
+	"go",
+	"docker",
+	"kubectl",
+	"pytest",
+	"vitest",
+	"node",
+	"python",
+	"python3",
+]);
+const SAFE_AUTO_EDIT_SHELL_SINGLE = new Set(["ls", "pwd", "wc", "rg", "which", "vitest", "pytest", "tsc"]);
+const SAFE_AUTO_EDIT_SHELL_TWO_WORD = new Set([
+	"git status",
+	"git diff",
+	"git log",
+	"git branch",
+	"git show",
+	"git rev-parse",
+	"pnpm test",
+	"npm test",
+	"cargo test",
+	"cargo check",
+	"go test",
+]);
+const SAFE_AUTO_EDIT_SHELL_RUN_SCRIPTS = new Set(["test", "lint", "typecheck", "build", "check"]);
+
+export function extractShellCommandPrefix(command: string): string | undefined {
+	const trimmed = command.trim();
+	if (!trimmed || SHELL_CHAIN_OR_REDIRECT_RE.test(trimmed)) return undefined;
+	const tokens = trimmed.split(/\s+/);
+	const first = tokens[0]?.toLowerCase();
+	if (!first) return undefined;
+	if (MULTI_WORD_SHELL_CLIS.has(first) && tokens.length >= 2 && !tokens[1]!.startsWith("-")) {
+		const second = tokens[1]!.toLowerCase();
+		if (
+			(first === "pnpm" || first === "npm" || first === "yarn") &&
+			second === "run" &&
+			tokens[2] &&
+			!tokens[2].startsWith("-")
+		) {
+			return `${first} run ${tokens[2].toLowerCase()}`;
+		}
+		return `${first} ${second}`;
+	}
+	return first;
+}
+
+export function isSafeAutoEditShellCommand(command: string): boolean {
+	const trimmed = command.trim();
+	if (!trimmed || SHELL_CHAIN_OR_REDIRECT_RE.test(trimmed)) return false;
+	const tokens = trimmed.split(/\s+/);
+	const first = tokens[0]?.toLowerCase();
+	if (!first) return false;
+	if (SAFE_AUTO_EDIT_SHELL_SINGLE.has(first)) return true;
+	const second = tokens[1]?.toLowerCase();
+	if (!second) return false;
+	if (SAFE_AUTO_EDIT_SHELL_TWO_WORD.has(`${first} ${second}`)) return true;
+	if (
+		(first === "pnpm" || first === "npm" || first === "yarn") &&
+		second === "run" &&
+		tokens[2] &&
+		SAFE_AUTO_EDIT_SHELL_RUN_SCRIPTS.has(tokens[2].toLowerCase())
+	) {
+		return true;
+	}
+	return false;
+}
+
+function extractShellCommandArg(args: unknown): string | undefined {
+	if (!args || typeof args !== "object") return undefined;
+	const cmd = (args as { command?: unknown }).command;
+	return typeof cmd === "string" && cmd.trim().length > 0 ? cmd : undefined;
 }
 
 export class DesktopController {
@@ -140,9 +232,31 @@ export class DesktopController {
 	private lastError?: string;
 	private notificationsBySession = new Map<string, NotificationChatItem[]>();
 	private chatLimitBySession = new Map<string, number>();
-	private streamingState?: { runId: string; text: string };
+	private streamingBySession = new Map<string, { runId: string; text: string }>();
+	private streamFlushTimers = new Map<string, NodeJS.Timeout>();
+	private lastStreamPushAt = new Map<string, number>();
+	private restartInFlight?: Promise<ActionResult>;
+	private restartPending = false;
+	private restartPendingPromise?: Promise<ActionResult>;
+	private restartPendingResolve?: (res: ActionResult) => void;
 	private pushTimer?: NodeJS.Timeout;
 	private disposed = false;
+	private snapshotSeq = 0;
+	private cachedRestartImpact?: HostRestartImpact;
+	private workspacePathsCache?: { key: string; paths: string[] };
+	private configMutationChain: Promise<unknown> = Promise.resolve();
+	private sessionAllowedTools = new Map<string, Set<string>>();
+	private readonly secretStorage: SecretStorageAdapter;
+
+	private runSerializedConfigMutation<T>(fn: () => Promise<T>): Promise<T> {
+		const next = this.configMutationChain.then(fn, fn);
+		this.configMutationChain = next.catch(() => {});
+		return next;
+	}
+
+	private invalidateRestartImpactCache(): void {
+		this.cachedRestartImpact = undefined;
+	}
 
 	constructor(opts: DesktopControllerOptions) {
 		this.userDataDir = path.resolve(opts.userDataDir);
@@ -158,12 +272,16 @@ export class DesktopController {
 		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
 		this.telegramFetchFn = opts.telegramFetchFn;
 		this.browserEmbeddedCdpProvider = opts.browserEmbeddedCdpProvider;
+		this.secretStorage = opts.secretStorage ?? UNAVAILABLE_SECRET_STORAGE;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 		this.fileWatcher = new WorkspaceFileWatcher({
 			debounceMs: opts.fileWatcherDebounceMs,
 			redactText: (t, max) => (this.host ? this.host.runtime.getRedactor().text(t, max) : max ? t.slice(0, max) : t),
-			onBatch: () => {
+			onBatch: (batch) => {
 				if (this.disposed) return;
+				if (batch.events.some((e) => e.kind === "created" || e.kind === "deleted")) {
+					this.workspacePathsCache = undefined;
+				}
 				this.pushFileWatchState();
 			},
 			onStatusChange: () => {
@@ -225,9 +343,24 @@ export class DesktopController {
 		return { ok: true };
 	}
 
+	async setApprovalMode(mode: ApprovalMode): Promise<ActionResult> {
+		return this.runSerializedConfigMutation(async () => {
+			if (mode !== "ask" && mode !== "auto-edit") {
+				return { ok: false, error: "无效的执行审批模式。" };
+			}
+			if ((this.config.approvalMode ?? "ask") === mode) {
+				return { ok: true };
+			}
+			this.config = { ...this.config, approvalMode: mode };
+			saveDesktopConfig(this.userDataDir, this.config);
+			this.pushSnapshotNow();
+			return { ok: true };
+		});
+	}
+
 	async init(): Promise<void> {
 		this.syncFileWatcher();
-		const err = validateDesktopConfigForConnection(this.config);
+		const err = validateDesktopConfigForConnection(this.config, this.secretStorage);
 		if (err) {
 			this.lastError = undefined;
 			await this.syncTelegramBridge();
@@ -333,6 +466,64 @@ export class DesktopController {
 		}
 	}
 
+	private clearAllStreamTimers(): void {
+		for (const timer of this.streamFlushTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.streamFlushTimers.clear();
+		this.lastStreamPushAt.clear();
+	}
+
+	private clearSessionStreamTimer(sessionId: string): void {
+		const timer = this.streamFlushTimers.get(sessionId);
+		if (timer) {
+			clearTimeout(timer);
+			this.streamFlushTimers.delete(sessionId);
+		}
+	}
+
+	private emitStreamUpdate(sessionId: string, runId: string, phase: "streaming" | "clear", text: string): void {
+		if (this.disposed) return;
+		if (phase === "clear") {
+			this.clearSessionStreamTimer(sessionId);
+			this.lastStreamPushAt.delete(sessionId);
+			if (sessionId === this.activeSessionId) {
+				this.onPush({ type: "stream", sessionId, runId, phase: "clear", text });
+			}
+			return;
+		}
+		const now = Date.now();
+		const lastAt = this.lastStreamPushAt.get(sessionId) ?? 0;
+		const elapsed = now - lastAt;
+		if (elapsed >= STREAM_PUSH_THROTTLE_MS) {
+			this.clearSessionStreamTimer(sessionId);
+			this.lastStreamPushAt.set(sessionId, now);
+			if (sessionId === this.activeSessionId) {
+				this.onPush({ type: "stream", sessionId, runId, phase: "streaming", text });
+			}
+			return;
+		}
+		if (this.streamFlushTimers.has(sessionId)) return;
+		const delay = Math.max(1, STREAM_PUSH_THROTTLE_MS - elapsed);
+		const timer = setTimeout(() => {
+			this.streamFlushTimers.delete(sessionId);
+			if (this.disposed) return;
+			const current = this.streamingBySession.get(sessionId);
+			if (!current) return;
+			this.lastStreamPushAt.set(sessionId, Date.now());
+			if (sessionId === this.activeSessionId) {
+				this.onPush({
+					type: "stream",
+					sessionId,
+					runId: current.runId,
+					phase: "streaming",
+					text: current.text,
+				});
+			}
+		}, delay);
+		this.streamFlushTimers.set(sessionId, timer);
+	}
+
 	private async teardownHost(): Promise<void> {
 		this.ghostCompleter.cancel();
 		this.mainModelBundle = undefined;
@@ -342,11 +533,13 @@ export class DesktopController {
 			clearTimeout(this.pushTimer);
 			this.pushTimer = undefined;
 		}
+		this.clearAllStreamTimers();
 		this.unsubEvents?.();
 		this.unsubEvents = undefined;
 		this.unsubStream?.();
 		this.unsubStream = undefined;
-		this.streamingState = undefined;
+		this.streamingBySession.clear();
+		this.invalidateRestartImpactCache();
 		const old = this.host;
 		this.host = undefined;
 		if (old) {
@@ -354,9 +547,53 @@ export class DesktopController {
 		}
 	}
 
-	private async restartHost(): Promise<ActionResult> {
+	private restartHost(): Promise<ActionResult> {
+		if (this.disposed) {
+			return Promise.resolve({ ok: false, error: "控制器已关闭。" });
+		}
+		if (this.restartInFlight) {
+			this.restartPending = true;
+			if (!this.restartPendingPromise) {
+				this.restartPendingPromise = new Promise<ActionResult>((resolve) => {
+					this.restartPendingResolve = resolve;
+				});
+			}
+			return this.restartPendingPromise;
+		}
+		const runLoop = async (): Promise<ActionResult> => {
+			let lastResult = await this.executeRestartHost();
+			while (this.restartPending && !this.disposed) {
+				this.restartPending = false;
+				const resolveWaiters = this.restartPendingResolve;
+				this.restartPendingPromise = undefined;
+				this.restartPendingResolve = undefined;
+				lastResult = await this.executeRestartHost();
+				resolveWaiters?.(lastResult);
+			}
+			if (this.restartPendingResolve) {
+				const resolveWaiters = this.restartPendingResolve;
+				this.restartPending = false;
+				this.restartPendingPromise = undefined;
+				this.restartPendingResolve = undefined;
+				resolveWaiters({ ok: false, error: "控制器已关闭。" });
+			}
+			return lastResult;
+		};
+		const task = runLoop().finally(() => {
+			if (this.restartInFlight === task) {
+				this.restartInFlight = undefined;
+			}
+		});
+		this.restartInFlight = task;
+		return task;
+	}
+
+	private async executeRestartHost(): Promise<ActionResult> {
 		await this.teardownHost();
-		const validationError = validateDesktopConfigForConnection(this.config);
+		if (this.disposed) {
+			return { ok: false, error: "控制器已关闭。" };
+		}
+		const validationError = validateDesktopConfigForConnection(this.config, this.secretStorage);
 		if (validationError) {
 			this.lastError = validationError;
 			this.pushSnapshotNow();
@@ -364,23 +601,34 @@ export class DesktopController {
 		}
 		try {
 			const toHostModelOptions = (
-				cfg: Pick<DesktopConfig, "baseUrl" | "modelId" | "api" | "apiKeyEnv" | "authMode">,
+				cfg: Pick<DesktopConfig, "baseUrl" | "modelId" | "api" | "apiKeyEnv" | "authMode" | "encryptedApiKey">,
 				extra: { supportsVision: boolean; providerId?: string },
-			) => ({
-				baseUrl: cfg.baseUrl,
-				modelId: cfg.modelId,
-				api: cfg.api,
-				apiKeyEnv: cfg.apiKeyEnv,
-				noApiKey: cfg.authMode === "keyless",
-				supportsVision: extra.supportsVision,
-				...(extra.providerId ? { providerId: extra.providerId } : {}),
-			});
+			) => {
+				let resolvedApiKey: string | undefined;
+				if (cfg.authMode === "stored") {
+					const dec = decryptApiKey(cfg.encryptedApiKey, this.secretStorage);
+					if (!dec.ok) {
+						throw new Error(dec.error);
+					}
+					resolvedApiKey = dec.apiKey;
+				}
+				return {
+					baseUrl: cfg.baseUrl,
+					modelId: cfg.modelId,
+					api: cfg.api,
+					apiKeyEnv: cfg.apiKeyEnv,
+					noApiKey: cfg.authMode === "keyless",
+					...(resolvedApiKey ? { resolvedApiKey } : {}),
+					supportsVision: extra.supportsVision,
+					...(extra.providerId ? { providerId: extra.providerId } : {}),
+				};
+			};
 			const modelBundle = await buildHostModelBundle(
 				toHostModelOptions(this.config, { supportsVision: this.config.supportsVision === true }),
 			);
 			const fastModelCfg = this.config.fastModel;
 			const fastModelBundle =
-				fastModelCfg && isFastModelConfigured(fastModelCfg)
+				fastModelCfg && isFastModelConfigured(fastModelCfg, this.secretStorage)
 					? await buildHostModelBundle(
 							toHostModelOptions(fastModelCfg, { supportsVision: false, providerId: "custom-fast" }),
 						)
@@ -394,6 +642,7 @@ export class DesktopController {
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
 				memoryDir: path.join(this.userDataDir, "memory"),
+				checkpointPersistDir: path.join(this.userDataDir, "checkpoints"),
 				sessionId: this.activeSessionId,
 				modelBundle,
 				...(fastModelBundle ? { fastModelBundle } : {}),
@@ -421,6 +670,30 @@ export class DesktopController {
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				redactSecrets: this.getResolvedTelegramSecrets(),
+				shouldRequireApproval: ({ sessionId, toolName, args }) => {
+					const mode = this.config.approvalMode ?? "ask";
+					if (mode === "auto-edit" && (toolName === "file_write" || toolName === "file_patch")) {
+						return false;
+					}
+					const sess = this.host?.runtime.getSession(sessionId);
+					const rootId = sess?.parentSessionId ?? sessionId;
+					const allowedSet = this.sessionAllowedTools.get(rootId);
+					if (toolName === "shell") {
+						const cmd = extractShellCommandArg(args);
+						if (mode === "auto-edit" && cmd && isSafeAutoEditShellCommand(cmd)) {
+							return false;
+						}
+						const prefix = cmd ? extractShellCommandPrefix(cmd) : undefined;
+						if (prefix && allowedSet?.has(`shell:${prefix}`)) {
+							return false;
+						}
+						return true;
+					}
+					if (allowedSet?.has(toolName)) {
+						return false;
+					}
+					return true;
+				},
 				onNotify: (event) => {
 					const sev =
 						event.severity === "error"
@@ -456,17 +729,23 @@ export class DesktopController {
 					return true;
 				},
 			});
+			if (this.disposed) {
+				await handle.close().catch(() => {});
+				return { ok: false, error: "控制器已关闭。" };
+			}
 			// Bind all other persisted secretary sessions so switching conversations never duplicates Runtime or loses pending work.
 			for (const sec of handle.runtime.listSessions({ role: "secretary" })) {
 				if (sec.parentSessionId !== undefined || sec.id === handle.secretary.id) continue;
 				handle.coordinator.ensureSecretarySession({ id: sec.id });
 			}
 			this.host = handle;
+			this.invalidateRestartImpactCache();
 			this.mainModelBundle = modelBundle;
 			this.fastModelBundle = fastModelBundle;
 			this.activeSessionId = handle.secretary.id;
 			this.lastError = undefined;
 			this.unsubEvents = handle.runtime.subscribe((ev) => {
+				this.invalidateRestartImpactCache();
 				if (ev.type === "run.waiting_approval" || ev.type === "run.waiting_input") {
 					const sess = handle.runtime.getSession(ev.sessionId);
 					const rootSessionId =
@@ -504,21 +783,21 @@ export class DesktopController {
 				this.scheduleSnapshotPush();
 			});
 			this.unsubStream = handle.runtime.subscribeStream((ev) => {
-				if (ev.sessionId !== this.activeSessionId) return;
 				if (ev.phase === "clear") {
-					if (this.streamingState?.runId === ev.runId) {
-						this.streamingState = undefined;
+					const existing = this.streamingBySession.get(ev.sessionId);
+					if (existing?.runId === ev.runId) {
+						this.streamingBySession.delete(ev.sessionId);
+						this.scheduleSnapshotPush();
 					}
+					this.emitStreamUpdate(ev.sessionId, ev.runId, "clear", ev.text);
 				} else {
-					this.streamingState = { runId: ev.runId, text: ev.text };
+					const wasStreaming = this.streamingBySession.has(ev.sessionId);
+					this.streamingBySession.set(ev.sessionId, { runId: ev.runId, text: ev.text });
+					if (!wasStreaming) {
+						this.scheduleSnapshotPush();
+					}
+					this.emitStreamUpdate(ev.sessionId, ev.runId, "streaming", ev.text);
 				}
-				this.onPush({
-					type: "stream",
-					sessionId: ev.sessionId,
-					runId: ev.runId,
-					phase: ev.phase,
-					text: ev.text,
-				});
 			});
 			await this.syncTelegramBridge();
 			this.pushSnapshotNow();
@@ -541,6 +820,10 @@ export class DesktopController {
 
 	private pushSnapshotNow(): void {
 		if (this.disposed) return;
+		if (this.pushTimer) {
+			clearTimeout(this.pushTimer);
+			this.pushTimer = undefined;
+		}
 		const snapshot = this.getSnapshot();
 		const totalPending = snapshot.conversations.reduce((acc, c) => acc + c.pendingCount, 0);
 		this.onPendingCountChange?.(totalPending);
@@ -740,55 +1023,27 @@ export class DesktopController {
 				signature: "no-host",
 			};
 		}
-		const runtime = this.host.runtime;
-		const sessions = runtime.listSessions({});
-		let runningCount = 0;
-		let queuedCount = 0;
-		let pendingCount = 0;
-		let interruptedCount = 0;
-		const affectedIds = new Set<string>();
-		const sigParts: string[] = [];
-
-		for (const sess of sessions) {
-			const ownerConversationId = sess.parentSessionId ?? sess.id;
-			const runs = runtime.listRuns(sess.id);
-			for (const r of runs) {
-				if (r.status === "running" || r.status === "ready") {
-					runningCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`r:${sess.id}:${r.id}:${r.status}`);
-				} else if (r.status === "queued") {
-					queuedCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`q:${sess.id}:${r.id}`);
-				} else if (r.status === "interrupted") {
-					interruptedCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`i:${sess.id}:${r.id}`);
-				}
-			}
-			const pending = runtime.getPendingRequests(sess.id, false);
-			for (const p of pending) {
-				pendingCount++;
-				affectedIds.add(ownerConversationId);
-				sigParts.push(`p:${sess.id}:${p.id}:${p.kind}`);
-			}
+		if (this.cachedRestartImpact) {
+			return this.cachedRestartImpact;
 		}
-		sigParts.sort();
-		const totalAffected = runningCount + queuedCount + pendingCount + interruptedCount;
+		const summary = this.host.runtime.getActiveWorkloadSummary();
+		const totalAffected =
+			summary.runningCount + summary.queuedCount + summary.pendingCount + summary.interruptedCount;
 		const signature =
 			totalAffected === 0
 				? "idle"
-				: createHash("sha256").update(sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
-		return {
+				: createHash("sha256").update(summary.sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
+		const impact: HostRestartImpact = {
 			totalAffected,
-			affectedSessions: affectedIds.size,
-			runningCount,
-			queuedCount,
-			pendingCount,
-			interruptedCount,
+			affectedSessions: summary.affectedSessionIds.length,
+			runningCount: summary.runningCount,
+			queuedCount: summary.queuedCount,
+			pendingCount: summary.pendingCount,
+			interruptedCount: summary.interruptedCount,
 			signature,
 		};
+		this.cachedRestartImpact = impact;
+		return impact;
 	}
 
 	private checkRestartGuard(confirm?: RestartConfirmToken): ActionResult | null {
@@ -815,24 +1070,56 @@ export class DesktopController {
 		};
 	}
 
+	private async applyRestartingConfigChange(
+		nextConfig: DesktopConfig,
+		restartConfirm?: RestartConfirmToken,
+		opts?: { syncWatcher?: boolean },
+	): Promise<ActionResult> {
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
+		const prevConfig = this.config;
+		const prevWebLive = this.webEnabledLive;
+		const prevBrowserLive = this.browserEnabledLive;
+		this.config = nextConfig;
+		this.webEnabledLive = nextConfig.webEnabled !== false;
+		this.browserEnabledLive = nextConfig.browserEnabled !== false;
+		if (!this.host) {
+			saveDesktopConfig(this.userDataDir, this.config);
+			if (opts?.syncWatcher) this.syncFileWatcher();
+			this.pushSnapshotNow();
+			return { ok: true };
+		}
+		const res = await this.restartHost();
+		if (res.ok) {
+			saveDesktopConfig(this.userDataDir, this.config);
+			if (opts?.syncWatcher) this.syncFileWatcher();
+			return res;
+		}
+		// Roll back in-memory config & live flags if restart failed so disk and memory stay consistent.
+		this.config = prevConfig;
+		this.webEnabledLive = prevWebLive;
+		this.browserEnabledLive = prevBrowserLive;
+		if (opts?.syncWatcher) this.syncFileWatcher();
+		this.pushSnapshotNow();
+		return res;
+	}
+
 	async setMcpServerEnabled(
 		serverId: string,
 		enabled: boolean,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult> {
-		const defs = this.getTrustedMcpDefinitions();
-		if (!defs.some((d) => d.id === serverId)) {
-			return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
-		}
-		const currentEnabled = this.config.mcpEnabled?.[serverId] ?? defs.find((d) => d.id === serverId)?.defaultEnabled;
-		if (currentEnabled === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
-		this.config = { ...this.config, mcpEnabled: nextOverrides };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			const defs = this.getTrustedMcpDefinitions();
+			if (!defs.some((d) => d.id === serverId)) {
+				return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
+			}
+			const currentEnabled =
+				this.config.mcpEnabled?.[serverId] ?? defs.find((d) => d.id === serverId)?.defaultEnabled;
+			if (currentEnabled === Boolean(enabled)) return { ok: true };
+			const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
+			return this.applyRestartingConfigChange({ ...this.config, mcpEnabled: nextOverrides }, restartConfirm);
+		});
 	}
 
 	async restartMcpServer(serverId: string): Promise<ActionResult> {
@@ -847,51 +1134,35 @@ export class DesktopController {
 	}
 
 	async setMemoryEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.memoryEnabled ?? true) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, memoryEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.memoryEnabled ?? true) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, memoryEnabled: Boolean(enabled) }, restartConfirm);
+		});
 	}
 
 	async setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.shellEnabled ?? false) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, shellEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.shellEnabled ?? false) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, shellEnabled: Boolean(enabled) }, restartConfirm);
+		});
 	}
 
 	async setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.codeExecutionEnabled ?? false) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, codeExecutionEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.codeExecutionEnabled ?? false) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange(
+				{ ...this.config, codeExecutionEnabled: Boolean(enabled) },
+				restartConfirm,
+			);
+		});
 	}
 
 	async setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		const nextEnabled = Boolean(enabled);
-		if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		if (!nextEnabled) {
-			this.browserEnabledLive = false;
-		}
-		this.config = { ...this.config, browserEnabled: nextEnabled };
-		this.browserEnabledLive = nextEnabled;
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) {
-			this.pushSnapshotNow();
-			return { ok: true };
-		}
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			const nextEnabled = Boolean(enabled);
+			if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, browserEnabled: nextEnabled }, restartConfirm);
+		});
 	}
 
 	getTheme(): ThemeMode {
@@ -899,10 +1170,12 @@ export class DesktopController {
 	}
 
 	getSnapshot(): DesktopSnapshot {
-		const configView = toConfigView(this.config, this.dbPath, this.lastError);
+		const snapshotSeq = ++this.snapshotSeq;
+		const configView = toConfigView(this.config, this.dbPath, this.lastError, this.secretStorage);
 		const notes = this.notificationsBySession.get(this.activeSessionId) ?? [];
 		if (!this.host) {
 			return {
+				snapshotSeq,
 				ready: true,
 				configured: false,
 				config: configView,
@@ -926,12 +1199,14 @@ export class DesktopController {
 			secretarySessionId: this.activeSessionId,
 			config: configView,
 			notifications: notes,
-			streaming: this.streamingState,
+			streaming: this.streamingBySession.get(this.activeSessionId),
+			streamingSessionIds: new Set(this.streamingBySession.keys()),
 			chatLimit: this.chatLimitBySession.get(this.activeSessionId),
 			contextWindow: this.host.secretaryContextWindow,
 		});
 		return {
 			...snap,
+			snapshotSeq,
 			restartImpact: this.getHostRestartImpact(),
 			telegramStatus: { ...this.telegramStatus },
 			watcherStatus: this.fileWatcher.getStatus(),
@@ -971,7 +1246,6 @@ export class DesktopController {
 		if (existingBlank) {
 			this.host.coordinator.ensureSecretarySession({ id: existingBlank.id });
 			this.activeSessionId = existingBlank.id;
-			this.streamingState = undefined;
 			this.config = { ...this.config, lastSessionId: existingBlank.id };
 			saveDesktopConfig(this.userDataDir, this.config);
 			this.pushSnapshotNow();
@@ -980,7 +1254,6 @@ export class DesktopController {
 		const id = `sec-${randomUUID().slice(0, 8)}`;
 		this.host.coordinator.ensureSecretarySession({ id });
 		this.activeSessionId = id;
-		this.streamingState = undefined;
 		this.config = { ...this.config, lastSessionId: id };
 		saveDesktopConfig(this.userDataDir, this.config);
 		this.pushSnapshotNow();
@@ -995,11 +1268,98 @@ export class DesktopController {
 		}
 		this.host.coordinator.ensureSecretarySession({ id: target.id });
 		this.activeSessionId = target.id;
-		this.streamingState = undefined;
 		this.config = { ...this.config, lastSessionId: target.id };
 		saveDesktopConfig(this.userDataDir, this.config);
 		this.pushSnapshotNow();
+		const activeStream = this.streamingBySession.get(target.id);
+		if (activeStream) {
+			this.onPush({
+				type: "stream",
+				sessionId: target.id,
+				runId: activeStream.runId,
+				phase: "streaming",
+				text: activeStream.text,
+			});
+		}
 		return { ok: true };
+	}
+
+	renameConversation(sessionId: string, title: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		const trimmed = title.trim().slice(0, 80);
+		if (!trimmed) {
+			return { ok: false, error: "对话名称不能为空。" };
+		}
+		const updated = this.host.runtime.renameSession(sessionId, trimmed);
+		if (!updated) return { ok: false, error: "重命名失败。" };
+		this.pushSnapshotNow();
+		return { ok: true };
+	}
+
+	async deleteConversation(sessionId: string): Promise<ActionResult> {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		const deleted = await this.host.runtime.deleteSession(sessionId);
+		if (!deleted) return { ok: false, error: "删除对话失败。" };
+		this.notificationsBySession.delete(sessionId);
+		this.chatLimitBySession.delete(sessionId);
+		this.streamingBySession.delete(sessionId);
+		this.clearSessionStreamTimer(sessionId);
+		this.sessionAllowedTools.delete(sessionId);
+		this.invalidateRestartImpactCache();
+		if (this.activeSessionId === sessionId) {
+			const remaining = this.host.runtime
+				.listSessions({ role: "secretary" })
+				.filter((s) => s.parentSessionId === undefined);
+			if (remaining.length > 0) {
+				const next = remaining[0]!;
+				this.host.coordinator.ensureSecretarySession({ id: next.id });
+				this.activeSessionId = next.id;
+			} else {
+				const id = `sec-${randomUUID().slice(0, 8)}`;
+				this.host.coordinator.ensureSecretarySession({ id });
+				this.activeSessionId = id;
+			}
+			this.config = { ...this.config, lastSessionId: this.activeSessionId };
+			saveDesktopConfig(this.userDataDir, this.config);
+		}
+		this.pushSnapshotNow();
+		return { ok: true };
+	}
+
+	async revertCheckpoint(
+		checkpointId?: string,
+		force?: boolean,
+	): Promise<
+		ActionResult & {
+			code?: string;
+			checkpointId?: string;
+			restoredPaths?: string[];
+			deletedPaths?: string[];
+			conflictPaths?: string[];
+			text?: string;
+		}
+	> {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const res = await this.host.revertCheckpoint(checkpointId, { force });
+		this.pushSnapshotNow();
+		return {
+			ok: res.ok,
+			...(res.ok ? {} : { error: res.text || "撤销修改失败。" }),
+			...(res.code ? { code: res.code } : {}),
+			...(res.checkpointId ? { checkpointId: res.checkpointId } : {}),
+			...(res.restoredPaths ? { restoredPaths: res.restoredPaths } : {}),
+			...(res.deletedPaths ? { deletedPaths: res.deletedPaths } : {}),
+			...(res.conflictPaths ? { conflictPaths: res.conflictPaths } : {}),
+			text: res.text,
+		};
 	}
 
 	async compactSession(
@@ -1014,8 +1374,14 @@ export class DesktopController {
 		return res;
 	}
 
-	async listWorkspacePaths(limit = 250): Promise<string[]> {
-		return listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
+	async listWorkspacePaths(limit = 5000): Promise<string[]> {
+		const cacheKey = `${limit}|${this.config.readDirs.join("\0")}|${this.config.writeDirs.join("\0")}`;
+		if (this.workspacePathsCache && this.workspacePathsCache.key === cacheKey) {
+			return [...this.workspacePathsCache.paths];
+		}
+		const paths = await listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
+		this.workspacePathsCache = { key: cacheKey, paths };
+		return [...paths];
 	}
 
 	async completeComposerGhostText(req: ComposerGhostCompleteRequest): Promise<ComposerGhostCompleteResult> {
@@ -1029,82 +1395,227 @@ export class DesktopController {
 		this.ghostCompleter.cancel(requestId);
 	}
 
+	async testModelConnection(
+		input: ModelConnectionTestInput,
+	): Promise<ActionResult & { latencyMs?: number; httpStatus?: number }> {
+		const isFast = input.target === "fast";
+		const existingEncrypted = isFast ? this.config.fastModel?.encryptedApiKey : this.config.encryptedApiKey;
+		const draftCfg = {
+			baseUrl: typeof input.baseUrl === "string" ? input.baseUrl.trim() : "",
+			modelId: typeof input.modelId === "string" ? input.modelId.trim() : "",
+			api: input.api === "openai-completions" ? ("openai-completions" as const) : ("openai-responses" as const),
+			authMode: input.authMode === "env" || input.authMode === "stored" ? input.authMode : ("keyless" as const),
+			apiKeyEnv: typeof input.apiKeyEnv === "string" ? input.apiKeyEnv.trim() : "OPENAI_API_KEY",
+			encryptedApiKey: input.apiKey?.trim() ? "__PENDING_PLAINTEXT__" : existingEncrypted,
+		};
+		const validationErr = validateModelConnectionConfig(draftCfg, {
+			label: isFast ? "轻量" : "",
+			secretStorage: input.apiKey?.trim() ? undefined : this.secretStorage,
+		});
+		if (validationErr) {
+			return { ok: false, error: validationErr };
+		}
+		let bearerKey: string | undefined;
+		if (draftCfg.authMode === "env") {
+			bearerKey = process.env[draftCfg.apiKeyEnv]?.trim();
+		} else if (draftCfg.authMode === "stored") {
+			if (input.apiKey?.trim()) {
+				bearerKey = input.apiKey.trim();
+			} else {
+				const dec = decryptApiKey(existingEncrypted, this.secretStorage);
+				if (!dec.ok) return { ok: false, error: dec.error };
+				bearerKey = dec.apiKey;
+			}
+		}
+		const base = draftCfg.baseUrl.replace(/\/+$/, "");
+		const url = `${base}/models`;
+		const headers: Record<string, string> = { Accept: "application/json" };
+		if (bearerKey) {
+			headers.Authorization = `Bearer ${bearerKey}`;
+		}
+		const startedAt = Date.now();
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 10_000);
+		timer.unref?.();
+		try {
+			const res = await fetch(url, {
+				method: "GET",
+				headers,
+				signal: controller.signal,
+			});
+			const latencyMs = Date.now() - startedAt;
+			if (res.status === 401 || res.status === 403) {
+				return {
+					ok: false,
+					httpStatus: res.status,
+					latencyMs,
+					error: `认证失败（HTTP ${res.status}），请检查 API Key 或环境变量是否正确。`,
+				};
+			}
+			if (res.ok) {
+				return { ok: true, httpStatus: res.status, latencyMs };
+			}
+			if (res.status === 404 || res.status === 405) {
+				// Some compatible gateways do not expose GET /models; treat reachability without auth error as reachable.
+				return { ok: true, httpStatus: res.status, latencyMs };
+			}
+			return {
+				ok: false,
+				httpStatus: res.status,
+				latencyMs,
+				error: `服务端返回异常状态（HTTP ${res.status}），请检查服务地址与模型网关状态。`,
+			};
+		} catch (err) {
+			const latencyMs = Date.now() - startedAt;
+			const aborted = err instanceof Error && err.name === "AbortError";
+			return {
+				ok: false,
+				latencyMs,
+				error: aborted
+					? "连接超时（10 秒内未响应），请检查服务地址与网络连通性。"
+					: `无法连接到模型服务：${err instanceof Error ? err.message : String(err)}`,
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async saveConfig(
-		input: Partial<DesktopConfig>,
+		input: SaveDesktopConfigInput,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
-		const next = normalizeDesktopConfig(input, this.config);
-		const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
-		const watcherConfigChanged =
-			next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
-			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
-			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
-		const uiOnlyChanged =
-			next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled || next.theme !== this.config.theme;
-		if (telegramChanged) {
-			const tgErr = validateTelegramConfig(next.telegram);
-			if (tgErr) {
-				return { ok: false, error: tgErr, snapshot: this.getSnapshot() };
+		return this.runSerializedConfigMutation(async () => {
+			const { apiKey: mainApiKey, clearStoredApiKey: clearMainKey, fastModel: fastInput, ...restInput } = input;
+			let nextMainEncrypted = this.config.encryptedApiKey;
+			if (clearMainKey) {
+				nextMainEncrypted = undefined;
+			} else if (typeof mainApiKey === "string" && mainApiKey.trim().length > 0) {
+				const enc = encryptApiKey(mainApiKey, this.secretStorage);
+				if (!enc.ok) {
+					return { ok: false, error: enc.error, snapshot: this.getSnapshot() };
+				}
+				nextMainEncrypted = enc.encrypted;
 			}
-		}
-		const hostConfigChanged =
-			next.baseUrl !== this.config.baseUrl ||
-			next.modelId !== this.config.modelId ||
-			next.api !== this.config.api ||
-			next.authMode !== this.config.authMode ||
-			next.apiKeyEnv !== this.config.apiKeyEnv ||
-			next.supportsVision !== this.config.supportsVision ||
-			JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
-			next.memoryEnabled !== this.config.memoryEnabled ||
-			next.shellEnabled !== this.config.shellEnabled ||
-			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
-			next.webEnabled !== this.config.webEnabled ||
-			next.browserEnabled !== this.config.browserEnabled ||
-			next.browserHeadless !== this.config.browserHeadless ||
-			(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
-			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
-			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
-			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
-			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-		if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged)) {
-			this.config = next;
-			saveDesktopConfig(this.userDataDir, this.config);
-			if (this.config.composerGhostTextEnabled === false) {
-				this.ghostCompleter.cancel();
+
+			let nextFastPatch: Partial<DesktopConfig["fastModel"]> | undefined;
+			if (fastInput !== undefined) {
+				const { apiKey: fastApiKey, clearStoredApiKey: clearFastKey, ...restFast } = fastInput;
+				let nextFastEncrypted = this.config.fastModel?.encryptedApiKey;
+				if (clearFastKey) {
+					nextFastEncrypted = undefined;
+				} else if (typeof fastApiKey === "string" && fastApiKey.trim().length > 0) {
+					const enc = encryptApiKey(fastApiKey, this.secretStorage);
+					if (!enc.ok) {
+						return { ok: false, error: enc.error, snapshot: this.getSnapshot() };
+					}
+					nextFastEncrypted = enc.encrypted;
+				}
+				nextFastPatch = {
+					...restFast,
+					encryptedApiKey: nextFastEncrypted ?? "",
+				};
 			}
-			if (watcherConfigChanged) {
-				this.syncFileWatcher();
-			}
+
+			const normalizedInput: Partial<DesktopConfig> = {
+				...restInput,
+				...(clearMainKey || (typeof mainApiKey === "string" && mainApiKey.trim().length > 0)
+					? { encryptedApiKey: nextMainEncrypted ?? "" }
+					: {}),
+				...(nextFastPatch !== undefined ? { fastModel: nextFastPatch as DesktopConfig["fastModel"] } : {}),
+			};
+			const next = normalizeDesktopConfig(normalizedInput, this.config);
+			const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
+			const watcherConfigChanged =
+				next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
+				JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+				JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
+			const uiOnlyChanged =
+				next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled ||
+				next.theme !== this.config.theme ||
+				next.approvalMode !== this.config.approvalMode;
+			const modelConfigChanged =
+				next.baseUrl !== this.config.baseUrl ||
+				next.modelId !== this.config.modelId ||
+				next.api !== this.config.api ||
+				next.authMode !== this.config.authMode ||
+				next.apiKeyEnv !== this.config.apiKeyEnv ||
+				(next.encryptedApiKey ?? "") !== (this.config.encryptedApiKey ?? "") ||
+				next.supportsVision !== this.config.supportsVision ||
+				JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel);
 			if (telegramChanged) {
-				await this.syncTelegramBridge();
+				const tgErr = validateTelegramConfig(next.telegram);
+				if (tgErr) {
+					return { ok: false, error: tgErr, snapshot: this.getSnapshot() };
+				}
 			}
+			const hostConfigChanged =
+				modelConfigChanged ||
+				next.memoryEnabled !== this.config.memoryEnabled ||
+				next.shellEnabled !== this.config.shellEnabled ||
+				next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
+				next.webEnabled !== this.config.webEnabled ||
+				next.browserEnabled !== this.config.browserEnabled ||
+				next.browserHeadless !== this.config.browserHeadless ||
+				(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
+				JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+				JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
+				JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
+				JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
+			const dirsOnlyWhileUnconfigured = !this.host && !modelConfigChanged && watcherConfigChanged;
+			if (
+				dirsOnlyWhileUnconfigured ||
+				(!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged))
+			) {
+				this.config = next;
+				saveDesktopConfig(this.userDataDir, this.config);
+				if (this.config.composerGhostTextEnabled === false) {
+					this.ghostCompleter.cancel();
+				}
+				if (watcherConfigChanged) {
+					this.syncFileWatcher();
+				}
+				if (telegramChanged) {
+					await this.syncTelegramBridge();
+				}
+				this.pushSnapshotNow();
+				return { ok: true, snapshot: this.getSnapshot() };
+			}
+			const validationError = validateDesktopConfigForConnection(next, this.secretStorage);
+			if (validationError) {
+				return { ok: false, error: validationError, snapshot: this.getSnapshot() };
+			}
+			const guard = this.checkRestartGuard(restartConfirm);
+			if (guard) {
+				return { ...guard, snapshot: this.getSnapshot() };
+			}
+			const prevConfig = this.config;
+			const prevWebLive = this.webEnabledLive;
+			const prevBrowserLive = this.browserEnabledLive;
+			// Synchronously revoke live web/browser access right away when turning them off.
+			if (next.webEnabled === false) {
+				this.webEnabledLive = false;
+			}
+			if (next.browserEnabled === false) {
+				this.browserEnabledLive = false;
+			}
+			this.config = next;
+			this.webEnabledLive = next.webEnabled !== false;
+			this.browserEnabledLive = next.browserEnabled !== false;
+			const res = await this.restartHost();
+			if (res.ok) {
+				saveDesktopConfig(this.userDataDir, this.config);
+				if (watcherConfigChanged) {
+					this.syncFileWatcher();
+				}
+				return { ...res, snapshot: this.getSnapshot() };
+			}
+			// Roll back in-memory config if restartHost failed.
+			this.config = prevConfig;
+			this.webEnabledLive = prevWebLive;
+			this.browserEnabledLive = prevBrowserLive;
 			this.pushSnapshotNow();
-			return { ok: true, snapshot: this.getSnapshot() };
-		}
-		const validationError = validateDesktopConfigForConnection(next);
-		if (validationError) {
-			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
-		}
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) {
-			return { ...guard, snapshot: this.getSnapshot() };
-		}
-		// Synchronously revoke live web/browser access right away when turning them off.
-		if (next.webEnabled === false) {
-			this.webEnabledLive = false;
-		}
-		if (next.browserEnabled === false) {
-			this.browserEnabledLive = false;
-		}
-		this.config = next;
-		this.webEnabledLive = next.webEnabled !== false;
-		this.browserEnabledLive = next.browserEnabled !== false;
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (watcherConfigChanged) {
-			this.syncFileWatcher();
-		}
-		const res = await this.restartHost();
-		return { ...res, snapshot: this.getSnapshot() };
+			return { ...res, snapshot: this.getSnapshot() };
+		});
 	}
 
 	setTheme(theme: ThemeMode): ActionResult {
@@ -1244,7 +1755,13 @@ export class DesktopController {
 		return { ok: res.ok, ...(res.ok ? { status: res.runStatus } : { error: res.reason ?? "答复失败。" }) };
 	}
 
-	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): ActionResult {
+	decideApproval(
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+		allowForSession?: boolean,
+	): ActionResult {
 		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
 		if (!this.isOwnedSession(sessionId)) {
 			return { ok: false, error: "无权审批该会话。" };
@@ -1256,8 +1773,27 @@ export class DesktopController {
 		if (pending.kind !== "approval") {
 			return { ok: false, error: "这是普通提问，不能作为操作审批处理。" };
 		}
+		if (approved && allowForSession && pending.toolName) {
+			const sess = this.host.runtime.getSession(sessionId);
+			const rootId = sess?.parentSessionId ?? sessionId;
+			let allowed = this.sessionAllowedTools.get(rootId);
+			if (!allowed) {
+				allowed = new Set();
+				this.sessionAllowedTools.set(rootId, allowed);
+			}
+			if (pending.toolName === "shell") {
+				const cmd = extractShellCommandArg(pending.argsSummary);
+				const prefix = cmd ? extractShellCommandPrefix(cmd) : undefined;
+				if (prefix) {
+					allowed.add(`shell:${prefix}`);
+				}
+			} else {
+				allowed.add(pending.toolName);
+			}
+		}
 		const safeNote = note?.trim() ? note.trim().slice(0, 500) : undefined;
 		const res = this.host.runtime.decideApproval(sessionId, askId, { approved, note: safeNote });
+		this.invalidateRestartImpactCache();
 		this.pushSnapshotNow();
 		return { ok: res.ok, ...(res.ok ? { status: res.runStatus } : { error: res.reason ?? "审批提交失败。" }) };
 	}
@@ -1631,9 +2167,13 @@ export class DesktopController {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.restartPending = false;
 		this.webEnabledLive = false;
 		this.browserEnabledLive = false;
 		this.fileWatcher.close();
+		if (this.restartInFlight) {
+			await this.restartInFlight.catch(() => {});
+		}
 		await this.teardownHost();
 	}
 }

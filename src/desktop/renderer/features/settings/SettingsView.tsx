@@ -12,7 +12,7 @@ import {
 	TelegramIcon,
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
-import { type RefObject, useCallback, useEffect, useMemo, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.tsx";
 import { cn } from "@/lib/utils.ts";
@@ -22,12 +22,12 @@ import {
 	type CapabilitiesView,
 	DEFAULT_FAST_MODEL_CONFIG,
 	DEFAULT_TELEGRAM_BOT_CONFIG,
-	type DesktopConfig,
 	type DesktopConfigView,
 	type FastModelConfig,
 	type HostRestartImpact,
 	type MemoryListView,
 	type RestartConfirmToken,
+	type SaveDesktopConfigInput,
 	type TelegramBridgeStatusView,
 	type ThemeMode,
 } from "../../../shared/contracts.ts";
@@ -55,7 +55,7 @@ interface SettingsViewProps {
 	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onUiScaleChange: (scale: UiScaleId) => void;
-	onSaveConfig: (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) => Promise<ActionResult>;
+	onSaveConfig: (patch: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken) => Promise<ActionResult>;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
 }
 
@@ -131,7 +131,8 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	folders: {
 		group: "权限与安全",
 		title: "文件目录权限",
-		subtitle: "所有文件访问仅限以下授权目录；新建与修改文件始终需要你逐次确认。",
+		subtitle:
+			"所有文件访问仅限以下授权目录；「逐次确认」模式下修改前弹出差异对比，「自动编辑」模式下自动应用并保留撤销快照。",
 	},
 	web: {
 		group: "权限与安全",
@@ -161,7 +162,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	about: {
 		group: "工具与技能",
 		title: "关于 Mini Buddy",
-		subtitle: "个人桌面 AI 秘书，对话与记录保存在本机。",
+		subtitle: "本地优先的跨平台桌面智能体开发环境（ADE），对话、代码任务与记录全部保存在本机。",
 	},
 };
 
@@ -189,8 +190,14 @@ export function SettingsView({
 	const [api, setApi] = useState(config.api);
 	const [authMode, setAuthMode] = useState<AuthMode>(config.authMode);
 	const [apiKeyEnv, setApiKeyEnv] = useState(config.apiKeyEnv);
+	const [apiKeyInput, setApiKeyInput] = useState("");
+	const [clearStoredApiKey, setClearStoredApiKey] = useState(false);
 	const [supportsVision, setSupportsVision] = useState(config.supportsVision === true);
 	const [fastModel, setFastModel] = useState<FastModelConfig>(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
+	const [fastApiKeyInput, setFastApiKeyInput] = useState("");
+	const [clearFastStoredApiKey, setClearFastStoredApiKey] = useState(false);
+	const [testingModel, setTestingModel] = useState(false);
+	const [modelTestFeedback, setModelTestFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled !== false);
@@ -227,25 +234,39 @@ export function SettingsView({
 	const [memQuery, setMemQuery] = useState("");
 	const [trayAvailable, setTrayAvailable] = useState<boolean | null>(null);
 
+	const prevConfigRef = useRef(config);
 	useEffect(() => {
-		setBaseUrl(config.baseUrl);
-		setModelId(config.modelId);
-		setApi(config.api);
-		setAuthMode(config.authMode);
-		setApiKeyEnv(config.apiKeyEnv);
-		setSupportsVision(config.supportsVision === true);
-		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
-		setReadDirs(config.readDirs);
-		setWriteDirs(config.writeDirs);
-		setWebEnabled(config.webEnabled !== false);
-		setBrowserEnabled(config.browserEnabled !== false);
-		setBrowserHeadless(config.browserHeadless === true);
-		setBrowserCdpUrl(config.browserCdpUrl ?? "");
-		setFileWatcherEnabled(config.fileWatcherEnabled !== false);
-		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
-		setTelegramEnabled(config.telegram?.enabled === true);
-		setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
-		setTelegramChatIdsText((config.telegram?.allowedChatIds ?? []).join("\n"));
+		const prev = prevConfigRef.current;
+		prevConfigRef.current = config;
+		if (prev === config) return;
+		if (prev.baseUrl !== config.baseUrl) setBaseUrl(config.baseUrl);
+		if (prev.modelId !== config.modelId) setModelId(config.modelId);
+		if (prev.api !== config.api) setApi(config.api);
+		if (prev.authMode !== config.authMode) setAuthMode(config.authMode);
+		if (prev.apiKeyEnv !== config.apiKeyEnv) setApiKeyEnv(config.apiKeyEnv);
+		if (prev.supportsVision !== config.supportsVision) setSupportsVision(config.supportsVision === true);
+		if (JSON.stringify(prev.fastModel) !== JSON.stringify(config.fastModel)) {
+			setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
+		}
+		if (JSON.stringify(prev.readDirs) !== JSON.stringify(config.readDirs)) setReadDirs(config.readDirs);
+		if (JSON.stringify(prev.writeDirs) !== JSON.stringify(config.writeDirs)) setWriteDirs(config.writeDirs);
+		if (prev.webEnabled !== config.webEnabled) setWebEnabled(config.webEnabled !== false);
+		if (prev.browserEnabled !== config.browserEnabled) setBrowserEnabled(config.browserEnabled !== false);
+		if (prev.browserHeadless !== config.browserHeadless) setBrowserHeadless(config.browserHeadless === true);
+		if (prev.browserCdpUrl !== config.browserCdpUrl) setBrowserCdpUrl(config.browserCdpUrl ?? "");
+		if (prev.fileWatcherEnabled !== config.fileWatcherEnabled) {
+			setFileWatcherEnabled(config.fileWatcherEnabled !== false);
+		}
+		if (JSON.stringify(prev.webAllowedDomains) !== JSON.stringify(config.webAllowedDomains)) {
+			setDomainsText((config.webAllowedDomains ?? []).join("\n"));
+		}
+		if (prev.telegram?.enabled !== config.telegram?.enabled) setTelegramEnabled(config.telegram?.enabled === true);
+		if (prev.telegram?.tokenEnv !== config.telegram?.tokenEnv) {
+			setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
+		}
+		if (JSON.stringify(prev.telegram?.allowedChatIds) !== JSON.stringify(config.telegram?.allowedChatIds)) {
+			setTelegramChatIdsText((config.telegram?.allowedChatIds ?? []).join("\n"));
+		}
 	}, [config]);
 
 	const executeHostAction = useCallback(async (opts: ExecuteHostActionOpts) => {
@@ -317,6 +338,7 @@ export function SettingsView({
 	useEffect(() => {
 		setFeedback(null);
 		setTelegramTestFeedback(null);
+		setModelTestFeedback(null);
 		if (page === "tools" || page === "execution" || page === "web") {
 			void loadCaps();
 		}
@@ -328,19 +350,73 @@ export function SettingsView({
 		}
 	}, [page, loadCaps, loadMemories]);
 
+	const testModel = async () => {
+		setTestingModel(true);
+		setModelTestFeedback(null);
+		try {
+			const res = await window.miniBuddy.testModelConnection({
+				baseUrl,
+				modelId,
+				api,
+				authMode,
+				apiKeyEnv,
+				...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+				target: "main",
+			});
+			if (res.ok) {
+				const ms = typeof res.latencyMs === "number" ? `（${res.latencyMs}ms）` : "";
+				setModelTestFeedback({ kind: "ok", text: `连接测试成功：服务地址可达且认证通过${ms}。` });
+			} else {
+				setModelTestFeedback({ kind: "error", text: res.error ?? "模型连接测试失败。" });
+			}
+		} catch (err) {
+			setModelTestFeedback({
+				kind: "error",
+				text: err instanceof Error ? err.message : "模型连接测试失败。",
+			});
+		} finally {
+			setTestingModel(false);
+		}
+	};
+
 	const saveModel = async () => {
 		await executeHostAction({
 			label: "保存模型连接",
 			successText: "已保存模型设置并重新连接运行时。",
 			invoke: (confirm) =>
-				onSaveConfig({ baseUrl, modelId, api, authMode, apiKeyEnv, supportsVision, fastModel }, confirm),
+				onSaveConfig(
+					{
+						baseUrl,
+						modelId,
+						api,
+						authMode,
+						apiKeyEnv,
+						...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+						...(clearStoredApiKey ? { clearStoredApiKey: true } : {}),
+						supportsVision,
+						readDirs,
+						writeDirs,
+						fastModel: {
+							...fastModel,
+							...(fastApiKeyInput.trim() ? { apiKey: fastApiKeyInput.trim() } : {}),
+							...(clearFastStoredApiKey ? { clearStoredApiKey: true } : {}),
+						},
+					},
+					confirm,
+				),
+			onSuccess: () => {
+				setApiKeyInput("");
+				setClearStoredApiKey(false);
+				setFastApiKeyInput("");
+				setClearFastStoredApiKey(false);
+			},
 		});
 	};
 
 	const saveFolders = async (nextRead = readDirs, nextWrite = writeDirs) => {
 		await executeHostAction({
 			label: "更新授权目录",
-			successText: "已更新授权目录并立即生效。",
+			successText: config.configured ? "已更新授权目录并立即生效。" : "已保存授权目录，配置模型连接后即可使用。",
 			invoke: (confirm) => onSaveConfig({ readDirs: nextRead, writeDirs: nextWrite }, confirm),
 			onSuccess: () => {
 				setReadDirs(nextRead);
@@ -358,12 +434,10 @@ export function SettingsView({
 		if (!res.ok || res.paths.length === 0) return;
 		if (kind === "read") {
 			const next = Array.from(new Set([...readDirs, ...res.paths]));
-			if (config.configured) await saveFolders(next, writeDirs);
-			else setReadDirs(next);
+			await saveFolders(next, writeDirs);
 		} else {
 			const next = Array.from(new Set([...writeDirs, ...res.paths]));
-			if (config.configured) await saveFolders(readDirs, next);
-			else setWriteDirs(next);
+			await saveFolders(readDirs, next);
 		}
 	};
 
@@ -531,7 +605,6 @@ export function SettingsView({
 			<DialogContent
 				showCloseButton={false}
 				finalFocus={fallbackFocusRef}
-				aria-label="设置"
 				data-testid="settings-view"
 				className="flex h-[min(620px,calc(100vh-56px))] w-[min(860px,calc(100vw-40px))] max-w-none flex-row gap-0 overflow-hidden rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border-strong bg-card p-0 shadow-[var(--shadow-popover)] sm:max-w-none"
 			>
@@ -539,7 +612,7 @@ export function SettingsView({
 					className="k-settings-nav flex w-[172px] min-w-[172px] flex-col overflow-hidden border-r-[length:var(--border-width)] border-border bg-background min-[721px]:w-[220px] min-[721px]:min-w-[220px]"
 					aria-label="设置分组"
 				>
-					<div className="mx-2.5 mt-2.5 mb-2 flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card px-2 focus-within:border-border-strong">
+					<div className="mx-2.5 mt-2.5 mb-2 flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card px-2 focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/40">
 						<AppIcon icon={Search01Icon} size={13.5} className="shrink-0 text-muted-foreground" />
 						<input
 							type="text"
@@ -658,12 +731,12 @@ export function SettingsView({
 
 							{pendingRestart && (
 								<div
-									className="flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]"
+									className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]"
 									role="alertdialog"
 									aria-label="确认重启运行时"
 									data-testid="restart-confirm-dialog"
 								>
-									<span className="flex-1">{pendingRestart.message}</span>
+									<span className="min-w-[200px] flex-1">{pendingRestart.message}</span>
 									<Button variant="outline" size="sm" disabled={saving} onClick={cancelPendingRestart}>
 										取消
 									</Button>
@@ -710,16 +783,39 @@ export function SettingsView({
 									api={api}
 									authMode={authMode}
 									apiKeyEnv={apiKeyEnv}
+									apiKeyInput={apiKeyInput}
+									hasStoredApiKey={Boolean(config.hasStoredApiKey && !clearStoredApiKey)}
 									supportsVision={supportsVision}
 									fastModel={fastModel}
+									fastApiKeyInput={fastApiKeyInput}
+									fastHasStoredApiKey={Boolean(config.fastModelHasStoredApiKey && !clearFastStoredApiKey)}
 									saving={saving}
+									testing={testingModel}
+									testFeedback={modelTestFeedback}
 									onBaseUrlChange={setBaseUrl}
 									onModelIdChange={setModelId}
 									onApiChange={setApi}
 									onAuthModeChange={setAuthMode}
 									onApiKeyEnvChange={setApiKeyEnv}
+									onApiKeyInputChange={(v) => {
+										setApiKeyInput(v);
+										if (v.trim()) setClearStoredApiKey(false);
+									}}
+									onClearStoredApiKey={() => {
+										setApiKeyInput("");
+										setClearStoredApiKey(true);
+									}}
 									onSupportsVisionChange={setSupportsVision}
 									onFastModelChange={(patch) => setFastModel((prev) => ({ ...prev, ...patch }))}
+									onFastApiKeyInputChange={(v) => {
+										setFastApiKeyInput(v);
+										if (v.trim()) setClearFastStoredApiKey(false);
+									}}
+									onClearFastStoredApiKey={() => {
+										setFastApiKeyInput("");
+										setClearFastStoredApiKey(true);
+									}}
+									onTestConnection={testModel}
 									onSave={saveModel}
 								/>
 							)}
@@ -735,13 +831,11 @@ export function SettingsView({
 									onPickDir={pickDir}
 									onRemoveReadDir={(dir) => {
 										const next = readDirs.filter((d) => d !== dir);
-										if (config.configured) void saveFolders(next, writeDirs);
-										else setReadDirs(next);
+										void saveFolders(next, writeDirs);
 									}}
 									onRemoveWriteDir={(dir) => {
 										const next = writeDirs.filter((d) => d !== dir);
-										if (config.configured) void saveFolders(readDirs, next);
-										else setWriteDirs(next);
+										void saveFolders(readDirs, next);
 									}}
 								/>
 							)}

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	buildMemoryViewMessage,
 	checkMemoryActionIntent,
-	hasDirectUserEvidence,
+	extractVerbatimUserSlice,
 	hasSubstantiveEvidenceOverlap,
 	MEMORY_VIEW_HEADER,
 	MemoryStore,
@@ -367,11 +367,11 @@ describe("M6 MemoryStore, tokenizer, view, and evidence helpers", () => {
 
 	it("validates direct user evidence quotes across whitespace, case, and quote wrappers", () => {
 		const texts = ["请记住，今后比较报价时先给「含税总价」，谢谢！"];
-		expect(hasDirectUserEvidence("含税总价", texts)).toBe(true);
-		expect(hasDirectUserEvidence("“先给「含税总价」”", texts)).toBe(true);
-		expect(hasDirectUserEvidence("今后比较报价时   先给", texts)).toBe(true);
-		expect(hasDirectUserEvidence("只列未税金额", texts)).toBe(false);
-		expect(hasDirectUserEvidence("含", texts)).toBe(false); // too short CJK
-		expect(hasDirectUserEvidence("ab", ["abc def ghi"])).toBe(false); // too short ASCII
+		expect(extractVerbatimUserSlice("含税总价", texts)).toBeDefined();
+		expect(extractVerbatimUserSlice("“先给「含税总价」”", texts)).toBeDefined();
+		expect(extractVerbatimUserSlice("今后比较报价时   先给", texts)).toBeDefined();
+		expect(extractVerbatimUserSlice("只列未税金额", texts)).toBeUndefined();
+		expect(extractVerbatimUserSlice("含", texts)).toBeUndefined(); // too short CJK
+		expect(extractVerbatimUserSlice("ab", ["abc def ghi"])).toBeUndefined(); // too short ASCII
 	});
 });

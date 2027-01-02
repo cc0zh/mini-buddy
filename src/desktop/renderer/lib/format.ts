@@ -1,3 +1,4 @@
+import { getBuiltinToolLabels } from "../../../tools/registry.ts";
 import type { ScheduleItemView, WorkerBadgeStatus } from "../../shared/contracts.ts";
 
 export const WORKER_STATUS_LABEL: Record<WorkerBadgeStatus, string> = {
@@ -13,16 +14,7 @@ export const WORKER_STATUS_LABEL: Record<WorkerBadgeStatus, string> = {
 };
 
 export const TOOL_LABEL: Record<string, string> = {
-	file_read: "读取文件",
-	file_list: "查看目录",
-	file_write: "新建文件",
-	file_patch: "修改文件",
-	calculate: "算术核对",
-	shell: "执行本机命令",
-	run_code: "隔离脚本聚合",
-	web_search: "检索网页资料",
-	web_fetch: "读取网页内容",
-	skill_read: "读取参考方法",
+	...getBuiltinToolLabels(),
 	mcp__time_tools__convert_time: "时区换算",
 	mcp__time_tools__compare_timezones: "工作时段重叠计算",
 	mcp__time_tools__resolve_relative_date: "相对日期推算",

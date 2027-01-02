@@ -155,10 +155,10 @@ describe("Phase 1: Secretary Core Optimizations", () => {
 		const res1 = insertEventTimeViews([systemMsg, turn1User], p1.prefixViews, p1.timeViews, undefined, {
 			trailingViews: p1.trailingViews,
 		});
-		// System prompt stays at index 0, trailing view sits right before turn1User
+		// System prompt and user turn stay intact; trailing view is appended at the tail
 		expect(res1.messages[0]).toBe(systemMsg);
-		expect(res1.messages[1]).toBe(ptrView1);
-		expect(res1.messages[2]).toBe(turn1User);
+		expect(res1.messages[1]).toBe(turn1User);
+		expect(res1.messages[2]).toBe(ptrView1);
 
 		const p2 = partitionEphemeralViews([ptrView2]);
 		const res2 = insertEventTimeViews(
@@ -168,10 +168,9 @@ describe("Phase 1: Secretary Core Optimizations", () => {
 			undefined,
 			{ trailingViews: p2.trailingViews },
 		);
-		// Prefix [systemMsg, turn1User, turn1Asst] is completely untouched!
-		expect(res2.messages.slice(0, 3)).toEqual([systemMsg, turn1User, turn1Asst]);
-		expect(res2.messages[3]).toBe(ptrView2);
-		expect(res2.messages[4]).toBe(turn2User);
+		// Prefix [systemMsg, turn1User, turn1Asst, turn2User] is completely untouched!
+		expect(res2.messages.slice(0, 4)).toEqual([systemMsg, turn1User, turn1Asst, turn2User]);
+		expect(res2.messages[4]).toBe(ptrView2);
 	});
 
 	it("coalesces sibling Worker completions within siblingCoalesceWindowMs into a single aggregated batch notice", async () => {

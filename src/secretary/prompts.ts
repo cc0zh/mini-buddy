@@ -5,6 +5,8 @@ export interface RoleCapabilities {
 	hasFileRead: boolean;
 	hasFileWrite?: boolean;
 	hasFilePatch?: boolean;
+	hasGit?: boolean;
+	hasCheckpointRestore?: boolean;
 	hasCalculate: boolean;
 	hasShell?: boolean;
 	shellDialectLabel?: string;
@@ -60,6 +62,16 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	if (cap.hasFilePatch) {
 		tools.push(
 			"file_patch（已有普通 UTF-8 文本局部 Update，Codex *** Begin Patch / *** Update File: / *** End Patch；须携带最新 file_read 返回的 expectedVersion；执行前须经用户批准）",
+		);
+	}
+	if (cap.hasGit) {
+		tools.push(
+			"git_status / git_diff / git_log（授权工作区只读 Git 仓库状态、变更差异与提交历史检查，自动脱敏并过滤敏感路径）",
+		);
+	}
+	if (cap.hasCheckpointRestore) {
+		tools.push(
+			"file_checkpoint_restore（按 checkpointId 回滚本次会话内 file_write / file_patch 产生的文件修改，支持冲突检测）",
 		);
 	}
 	if (cap.hasCalculate) {

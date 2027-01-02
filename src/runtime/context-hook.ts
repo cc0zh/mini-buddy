@@ -68,6 +68,9 @@ export interface ContextHookDeps {
 	chargeBudgetTurn: () => void;
 	emit: (type: RuntimeEventType, payload: Record<string, unknown>) => void;
 	maxCompactionCallsPerRun?: number;
+	/** Optional lightweight model & streamFn used specifically for compaction summarization calls. */
+	summarizerModel?: Model<any>;
+	summarizerStreamFn?: StreamFn;
 }
 
 function serializedSize(msgs: readonly AgentMessage[]) {
@@ -219,11 +222,23 @@ export function insertEventTimeViews(
 	prefixViews: readonly AgentMessage[],
 	timeViews: readonly AgentMessage[],
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
-	options?: { keepOnlyLatest?: boolean; trailingViews?: readonly AgentMessage[] },
-): { messages: AgentMessage[]; injectedViews: AgentMessage[] } {
+	options?: {
+		keepOnlyLatest?: boolean;
+		trailingViews?: readonly AgentMessage[];
+		appendSingleBoundaryTrailingAtEnd?: boolean;
+	},
+): { messages: AgentMessage[]; injectedViews: AgentMessage[]; prefixInjectedViews: AgentMessage[] } {
 	const trailingViews = options?.trailingViews ?? [];
+	const firstNonSystemIdx = messages[0]?.role === "system" ? 1 : 0;
+	const appendTrailingAtEnd =
+		options?.appendSingleBoundaryTrailingAtEnd !== false &&
+		trailingViews.length > 0 &&
+		messages.length > firstNonSystemIdx;
 	const applyTrailing = (baseMsgs: AgentMessage[]): AgentMessage[] => {
 		if (trailingViews.length === 0) return baseMsgs;
+		if (appendTrailingAtEnd) {
+			return [...baseMsgs, ...trailingViews];
+		}
 		const boundaryIdx = findLastTrustedBoundaryIndex(baseMsgs, resolveMessageSource);
 		if (boundaryIdx >= 0) {
 			const next = baseMsgs.slice();
@@ -238,6 +253,7 @@ export function insertEventTimeViews(
 		return {
 			messages: applyTrailing(withPrefix),
 			injectedViews: [...prefixViews, ...trailingViews],
+			prefixInjectedViews: [...prefixViews],
 		};
 	}
 
@@ -248,6 +264,7 @@ export function insertEventTimeViews(
 		return {
 			messages: prefixViews.length > 0 ? insertAfterSystem(withTime, prefixViews) : withTime,
 			injectedViews: [...prefixViews, ...timeViews, ...trailingViews],
+			prefixInjectedViews: [...prefixViews],
 		};
 	}
 
@@ -259,7 +276,7 @@ export function insertEventTimeViews(
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i]!;
 		if (isTrustedBoundaryMessage(msg, resolveMessageSource) && (!keepOnlyLatest || i === lastBoundaryIdx)) {
-			if (i === lastBoundaryIdx && trailingViews.length > 0) {
+			if (i === lastBoundaryIdx && trailingViews.length > 0 && !appendTrailingAtEnd) {
 				out.push(...trailingViews);
 			}
 			const info = resolveMessageSource?.(msg);
@@ -283,6 +300,9 @@ export function insertEventTimeViews(
 		}
 		out.push(msg);
 	}
+	if (appendTrailingAtEnd) {
+		out.push(...trailingViews);
+	}
 
 	const policyNote: AgentMessage[] =
 		eventViews.length > 0
@@ -299,6 +319,7 @@ export function insertEventTimeViews(
 	return {
 		messages: leadingViews.length > 0 ? insertAfterSystem(out, leadingViews) : out,
 		injectedViews: [...leadingViews, ...eventViews, ...trailingViews],
+		prefixInjectedViews: leadingViews,
 	};
 }
 
@@ -389,6 +410,7 @@ export function attachViewOnlyContextHook(
 		sourceInfo?: MessageSourceInfo,
 	) => AgentMessage,
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
+	role?: string,
 ): void {
 	const viewSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 	agent.transformContext = async (messages, signal) => {
@@ -408,6 +430,7 @@ export function attachViewOnlyContextHook(
 		const sourceFn = (m: AgentMessage) => viewSourceMap.get(m) ?? safeResolveSource(m);
 		const { messages: withViews, injectedViews } = insertEventTimeViews(base, prefixViews, timeViews, sourceFn, {
 			trailingViews,
+			appendSingleBoundaryTrailingAtEnd: role === "worker",
 		});
 		for (const vm of injectedViews) viewSourceMap.set(vm, { sourceKind: "ephemeral_view" });
 		return withViews;
@@ -459,6 +482,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 	let lastRawMessages: AgentMessage[] = [];
 	let lastSentMessages: AgentMessage[] = [];
 	let lastAnchorFp: AnchorFingerprint | undefined;
+	let lastTrailingViewsChars = 0;
 	const priorFoldedIds = deps.priorFoldedIds ?? new Set<string>();
 	const ephemeralSourceMap = new WeakMap<AgentMessage, MessageSourceInfo>();
 
@@ -533,13 +557,21 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
 		const { prefixViews, timeViews, trailingViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		const { messages: withView, injectedViews } =
-			prefixViews.length > 0 || timeViews.length > 0 || trailingViews.length > 0
-				? insertEventTimeViews(projected, prefixViews, timeViews, finalSourceFn, {
-						keepOnlyLatest: pressureOverride === "tight",
-						trailingViews,
-					})
-				: { messages: projected, injectedViews: [] as AgentMessage[] };
+		const {
+			messages: withView,
+			injectedViews,
+			prefixInjectedViews,
+		} = prefixViews.length > 0 || timeViews.length > 0 || trailingViews.length > 0
+			? insertEventTimeViews(projected, prefixViews, timeViews, finalSourceFn, {
+					keepOnlyLatest: pressureOverride === "tight",
+					trailingViews,
+					appendSingleBoundaryTrailingAtEnd: deps.role === "worker",
+				})
+			: {
+					messages: projected,
+					injectedViews: [] as AgentMessage[],
+					prefixInjectedViews: [] as AgentMessage[],
+				};
 		for (const vm of injectedViews) {
 			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
 		}
@@ -553,7 +585,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			messagesHaveSystemLead,
 			messagesHaveToolsInSystem,
 		});
-		const viewHash = injectedViews.length > 0 ? computeContentHash(JSON.stringify(injectedViews)) : "empty";
+		const viewHash =
+			prefixInjectedViews.length > 0 ? computeContentHash(JSON.stringify(prefixInjectedViews)) : "empty";
 		const toolsHash =
 			agent.state.tools && agent.state.tools.length > 0
 				? computeContentHash(
@@ -568,6 +601,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			projectedChanged,
 		};
 		const prefixInvalidationReason = computeInvalidationReason(currentFp);
+		const trailingViewsChars = trailingViews.reduce((sum, m) => sum + JSON.stringify(m).length, 0);
+		const trailingViewsCharDelta = lastAnchorFp ? Math.max(0, trailingViewsChars - lastTrailingViewsChars) : 0;
 		const result = contextStrategy.transform({
 			sessionId: deps.sessionId,
 			role: deps.role,
@@ -577,6 +612,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			priorFoldedIds,
 			canRecall,
 			overhead,
+			trailingViewsCharDelta,
 			prefixInvalidationReason,
 			resolveMessageSource: finalSourceFn,
 			resolveToolResultRef: finalRefFn,
@@ -600,7 +636,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 				estimatedInputTokens: result.budget?.estimatedInputTokens,
 			});
 		}
-		return { result, currentFp };
+		return { result, currentFp, trailingViewsChars };
 	};
 
 	const tryCompact = async (
@@ -619,14 +655,24 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		if (!canChargeBudgetTurn()) {
 			return { compacted: false, reason: "turn_budget_exhausted" };
 		}
+		const sumModel = deps.summarizerModel ?? model;
+		const sumStreamFn = deps.summarizerStreamFn ?? baseStreamFn;
 		const prev = getSummary();
+		const sumMaxTokens =
+			typeof sumModel.maxTokens === "number" && sumModel.maxTokens > 0
+				? sumModel.maxTokens
+				: modelBudgetInfo.maxTokens;
+		const sumContextWindow =
+			typeof sumModel.contextWindow === "number" && sumModel.contextWindow > 0
+				? sumModel.contextWindow
+				: modelBudgetInfo.contextWindow;
 		const outputReserve =
-			typeof modelBudgetInfo.maxTokens === "number" && modelBudgetInfo.maxTokens > 0
-				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, modelBudgetInfo.maxTokens)
+			typeof sumMaxTokens === "number" && sumMaxTokens > 0
+				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, sumMaxTokens)
 				: DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS;
 		const maxChunkInputChars =
-			typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
-				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
+			typeof sumContextWindow === "number" && sumContextWindow > 0
+				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(sumContextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
 		const {
@@ -664,7 +710,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		let summaryContext = normalizeContext({
 			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
 		});
-		let effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
+		let effectiveOutputTokens = clampMaxTokensToContext(sumModel, summaryContext, outputReserve);
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
 			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
 			const shrunkPlan = planIncrementalCompaction({
@@ -682,7 +728,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 						{ role: "user", content: [{ type: "text", text: shrunkPlan.summaryPrompt }], timestamp: now() },
 					],
 				});
-				const shrunkOutputTokens = clampMaxTokensToContext(model, shrunkContext, outputReserve);
+				const shrunkOutputTokens = clampMaxTokensToContext(sumModel, shrunkContext, outputReserve);
 				if (shrunkOutputTokens >= MIN_COMPACTION_OUTPUT_TOKENS) {
 					plan = shrunkPlan;
 					summaryContext = shrunkContext;
@@ -705,7 +751,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		compactionCallsUsed++;
 		let resultMsg: AssistantMessage;
 		try {
-			const stream = await baseStreamFn(model, summaryContext, {
+			const stream = await sumStreamFn(sumModel, summaryContext, {
 				maxTokens: outputReserve,
 				signal,
 			});
@@ -815,6 +861,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		}
 		lastSentMessages = rendered.result.messages;
 		lastAnchorFp = rendered.result.stats.foldedCount === 0 ? rendered.currentFp : undefined;
+		lastTrailingViewsChars = rendered.trailingViewsChars;
 		return rendered.result.messages;
 	};
 
@@ -866,6 +913,15 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 
 						if (savedChars < minSaving || savedChars <= 0) {
 							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow", prevSize);
+							if (options?.signal?.aborted || isCancelled()) {
+								const abortedMsg: AssistantMessage = {
+									...makeSafeOverflowAssistant(rawErr, "Aborted", now()),
+									stopReason: "aborted",
+								};
+								out.push({ type: "error", reason: "aborted", error: abortedMsg });
+								out.end(abortedMsg);
+								return;
+							}
 							if (comp.compacted) {
 								rendered = renderView(lastRawMessages, "tight");
 								candidate = rendered.result;

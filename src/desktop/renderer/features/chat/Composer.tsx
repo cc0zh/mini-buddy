@@ -13,9 +13,11 @@ import { Button } from "@/components/ui/button.tsx";
 import { Kbd } from "@/components/ui/kbd.tsx";
 import { Separator } from "@/components/ui/separator.tsx";
 import { cn } from "@/lib/utils.ts";
-import type { ReferenceFileItem, SessionContextUsageView } from "../../../shared/contracts.ts";
+import type { ApprovalMode, SessionContextUsageView, WorkerSummaryView } from "../../../shared/contracts.ts";
+import { useDraftSlot } from "../../app/draftStore.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { useRegisterBlockingModal } from "../../ui/useOverlayFocus.tsx";
 import { ContextMeter } from "./ContextMeter.tsx";
 import {
 	AI_GHOST_DEBOUNCE_MS,
@@ -23,6 +25,27 @@ import {
 	matchLocalGhostSuggestion,
 	shouldTriggerAiGhostText,
 } from "./ghostAutocomplete.ts";
+import {
+	type AtFileMatchResult,
+	GIT_QUICK_PROMPT,
+	matchAtFileCandidates,
+	matchSlashCommands,
+	SLASH_COMMANDS,
+	type SlashCommandId,
+	type SlashCommandItem,
+	stepPromptHistory,
+} from "./slashCommands.ts";
+
+export {
+	type AtFileMatchResult,
+	GIT_QUICK_PROMPT,
+	matchAtFileCandidates,
+	matchSlashCommands,
+	SLASH_COMMANDS,
+	type SlashCommandId,
+	type SlashCommandItem,
+	stepPromptHistory,
+};
 
 // Shared box-model and typographic metrics to guarantee pixel-exact alignment
 // between the pointer-events-none ghost-text mirror layer and the <textarea>.
@@ -32,8 +55,17 @@ const COMPOSER_TEXT_METRICS =
 interface ComposerProps {
 	configured: boolean;
 	modelId: string;
+	approvalMode?: ApprovalMode;
+	onSetApprovalMode?: (mode: ApprovalMode) => Promise<unknown>;
+	onRevertCheckpoint?: (
+		checkpointId?: string,
+		force?: boolean,
+	) => Promise<{ ok: boolean; error?: string; text?: string }>;
 	authorizedDirCount: number;
+	activeWorkers?: readonly WorkerSummaryView[];
 	activeWorkerCount: number;
+	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
+	onPopupOpenChange?: (open: boolean) => void;
 	pendingCount: number;
 	contextUsage?: SessionContextUsageView;
 	onCompactSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string; coveredMessageCount?: number }>;
@@ -42,14 +74,15 @@ interface ComposerProps {
 	recentFilePaths?: readonly string[];
 	recentUserPrompts?: readonly string[];
 	recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
-	draft: string;
+	slotKey: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
 	onSetQuote: (q: ComposerQuote | null) => void;
-	attachments: ReferenceFileItem[];
 	onAttachClick: () => void;
 	onRemoveAttachment: (fullPath: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
+	onNewConversation?: () => void;
+	onOpenBrowser?: () => void;
 	sending: boolean;
 	isSecRunning: boolean;
 	activeSecRunId?: string;
@@ -64,8 +97,14 @@ const EMPTY_LIST: readonly string[] = [];
 export function Composer({
 	configured,
 	modelId,
+	approvalMode = "ask",
+	onSetApprovalMode,
+	onRevertCheckpoint,
 	authorizedDirCount,
+	activeWorkers,
 	activeWorkerCount,
+	onStopWorker,
+	onPopupOpenChange,
 	pendingCount,
 	contextUsage,
 	onCompactSession,
@@ -74,14 +113,15 @@ export function Composer({
 	recentFilePaths = EMPTY_LIST,
 	recentUserPrompts = EMPTY_LIST,
 	recentTurns,
-	draft,
+	slotKey,
 	onDraftChange,
 	quote,
 	onSetQuote,
-	attachments,
 	onAttachClick,
 	onRemoveAttachment,
 	onOpenSettings,
+	onNewConversation,
+	onOpenBrowser,
 	sending,
 	isSecRunning,
 	activeSecRunId,
@@ -90,7 +130,11 @@ export function Composer({
 	onStopSecretary,
 	composerRef,
 }: ComposerProps) {
+	const slot = useDraftSlot(slotKey);
+	const draft = slot.text;
+	const attachments = slot.attachments;
 	const ghostLayerRef = useRef<HTMLDivElement | null>(null);
+	const menuListRef = useRef<HTMLDivElement | null>(null);
 	const isComposingRef = useRef(false);
 	const aiReqSeqRef = useRef(0);
 	const inFlightReqIdRef = useRef<string | null>(null);
@@ -105,7 +149,34 @@ export function Composer({
 		end: draft.length,
 	});
 	const [dismissedForDraft, setDismissedForDraft] = useState<string | null>(null);
+	const [dismissedMenuDraft, setDismissedMenuDraft] = useState<string | null>(null);
+	const [menuIndex, setMenuIndex] = useState(0);
+	const [historyState, setHistoryState] = useState<{ index: number; savedDraft: string }>({
+		index: -1,
+		savedDraft: "",
+	});
 	const [aiSuggestion, setAiSuggestion] = useState<{ draft: string; suffix: string } | null>(null);
+	const [statusFeedback, setStatusFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+	const feedbackTimerRef = useRef<number | null>(null);
+
+	const showStatusFeedback = useCallback((ok: boolean, text: string) => {
+		if (feedbackTimerRef.current !== null) {
+			window.clearTimeout(feedbackTimerRef.current);
+		}
+		setStatusFeedback({ ok, text });
+		feedbackTimerRef.current = window.setTimeout(() => {
+			feedbackTimerRef.current = null;
+			setStatusFeedback(null);
+		}, 5000);
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			if (feedbackTimerRef.current !== null) {
+				window.clearTimeout(feedbackTimerRef.current);
+			}
+		};
+	}, []);
 
 	const cancelPendingAiGhost = useCallback(() => {
 		if (debounceTimerRef.current !== null) {
@@ -126,6 +197,8 @@ export function Composer({
 		cancelPendingAiGhost();
 		setAiSuggestion(null);
 		setDismissedForDraft(null);
+		setDismissedMenuDraft(null);
+		setHistoryState({ index: -1, savedDraft: "" });
 		return () => {
 			aiReqSeqRef.current++;
 			cancelPendingAiGhost();
@@ -143,7 +216,10 @@ export function Composer({
 		if (dismissedForDraft !== null && dismissedForDraft !== draft) {
 			setDismissedForDraft(null);
 		}
-	}, [draft, composerRef, dismissedForDraft]);
+		if (dismissedMenuDraft !== null && dismissedMenuDraft !== draft) {
+			setDismissedMenuDraft(null);
+		}
+	}, [draft, composerRef, dismissedForDraft, dismissedMenuDraft]);
 
 	const syncSelectionFromEl = useCallback(() => {
 		const el = composerRef.current;
@@ -268,7 +344,7 @@ export function Composer({
 		if (!el) return;
 		el.style.height = "auto";
 		const ghostH = activeGhostSuffix ? (ghostLayerRef.current?.scrollHeight ?? 0) : 0;
-		el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostH), 160)}px`;
+		el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostH), 280)}px`;
 		syncGhostLayerGeometry();
 	}, [draft, activeGhostSuffix, composerRef, syncGhostLayerGeometry]);
 
@@ -300,6 +376,144 @@ export function Composer({
 		setDismissedForDraft(draft);
 	}, [draft, cancelPendingAiGhost]);
 
+	const isSlashQuery = !isComposing && dismissedMenuDraft !== draft && draft.startsWith("/") && !/\s/.test(draft);
+	const slashMatches = useMemo(() => {
+		if (!isSlashQuery) return [];
+		return matchSlashCommands(draft);
+	}, [draft, isSlashQuery]);
+
+	const atFileMatch = useMemo(() => {
+		if (isComposing || dismissedMenuDraft === draft || isSlashQuery) return null;
+		if (selection.start !== selection.end) return null;
+		return matchAtFileCandidates(draft, selection.end, recentFilePaths, workspacePaths);
+	}, [
+		draft,
+		selection.start,
+		selection.end,
+		isComposing,
+		dismissedMenuDraft,
+		isSlashQuery,
+		recentFilePaths,
+		workspacePaths,
+	]);
+
+	const activeMenuKind: "slash" | "at" | null = isSlashQuery ? "slash" : atFileMatch ? "at" : null;
+	const activeMenuLength =
+		activeMenuKind === "slash" ? slashMatches.length : activeMenuKind === "at" ? (atFileMatch?.items.length ?? 0) : 0;
+
+	useRegisterBlockingModal(activeMenuKind !== null);
+
+	useEffect(() => {
+		onPopupOpenChange?.(activeMenuKind !== null);
+		return () => {
+			onPopupOpenChange?.(false);
+		};
+	}, [activeMenuKind, onPopupOpenChange]);
+
+	useEffect(() => {
+		void activeMenuKind;
+		void draft;
+		void activeMenuLength;
+		setMenuIndex(0);
+	}, [activeMenuKind, draft, activeMenuLength]);
+
+	useEffect(() => {
+		if (!activeMenuKind || activeMenuLength === 0) return;
+		const activeEl = menuListRef.current?.querySelector<HTMLElement>(`#composer-menu-opt-${menuIndex}`);
+		activeEl?.scrollIntoView?.({ block: "nearest" });
+	}, [activeMenuKind, activeMenuLength, menuIndex]);
+
+	const executeSlashCommand = useCallback(
+		(cmd: SlashCommandItem) => {
+			setDismissedMenuDraft(null);
+			setHistoryState({ index: -1, savedDraft: "" });
+			if (cmd.id === "git") {
+				onDraftChange(GIT_QUICK_PROMPT, GIT_QUICK_PROMPT.length, GIT_QUICK_PROMPT.length);
+				window.requestAnimationFrame(() => composerRef.current?.focus());
+				return;
+			}
+			onDraftChange("", 0, 0);
+			if (cmd.id === "new") {
+				onNewConversation?.();
+			} else if (cmd.id === "compact") {
+				void onCompactSession?.(activeSessionId);
+			} else if (cmd.id === "mode") {
+				void onSetApprovalMode?.(approvalMode === "ask" ? "auto-edit" : "ask");
+			} else if (cmd.id === "stop") {
+				if (isSecRunning && activeSecRunId) {
+					void onStopSecretary(activeSessionId, activeSecRunId);
+				} else if (activeWorkers && onStopWorker) {
+					for (const w of activeWorkers) {
+						if (w.status === "running" && w.latestRunId) {
+							void onStopWorker(w.sessionId, w.latestRunId);
+						}
+					}
+				}
+			} else if (cmd.id === "undo") {
+				if (onRevertCheckpoint) {
+					void onRevertCheckpoint().then((res) => {
+						if (res.ok) {
+							showStatusFeedback(true, res.text || "已撤销最近一次文件检查点修改。");
+						} else {
+							showStatusFeedback(false, res.error || "撤销失败：没有可恢复的检查点或文件已发生外部变更。");
+						}
+					});
+				}
+			} else if (cmd.id === "settings") {
+				onOpenSettings();
+			} else if (cmd.id === "browser") {
+				onOpenBrowser?.();
+			}
+			window.requestAnimationFrame(() => composerRef.current?.focus());
+		},
+		[
+			onDraftChange,
+			onNewConversation,
+			onCompactSession,
+			onSetApprovalMode,
+			approvalMode,
+			isSecRunning,
+			activeSecRunId,
+			onStopSecretary,
+			activeWorkers,
+			onStopWorker,
+			onRevertCheckpoint,
+			showStatusFeedback,
+			activeSessionId,
+			onOpenSettings,
+			onOpenBrowser,
+			composerRef,
+		],
+	);
+
+	const applyAtFileCandidate = useCallback(
+		(filePath: string) => {
+			if (!atFileMatch) return;
+			const before = draft.slice(0, atFileMatch.tokenStart);
+			const after = draft.slice(selection.end);
+			const inserted = `@${filePath}`;
+			const next = `${before}${inserted}${after}`;
+			const caret = before.length + inserted.length;
+			aiReqSeqRef.current++;
+			cancelPendingAiGhost();
+			setAiSuggestion(null);
+			setDismissedMenuDraft(null);
+			onDraftChange(next, caret, caret);
+			setSelection({ start: caret, end: caret });
+			window.requestAnimationFrame(() => {
+				const el = composerRef.current;
+				if (!el) return;
+				el.focus();
+				try {
+					el.setSelectionRange(caret, caret);
+				} catch {
+					// ignore
+				}
+			});
+		},
+		[atFileMatch, draft, selection.end, cancelPendingAiGhost, onDraftChange, composerRef],
+	);
+
 	const canSubmit = Boolean(draft.trim() || attachments.length > 0);
 	const runStateText = isSecRunning
 		? "回复中"
@@ -312,7 +526,119 @@ export function Composer({
 					: "";
 
 	return (
-		<div className="k-composer-card flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[var(--shadow-composer-focus)]">
+		<div className="k-composer-card relative flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/40 focus-within:shadow-[var(--shadow-composer-focus)]">
+			{statusFeedback && (
+				<output
+					data-testid="composer-status-feedback"
+					className={cn(
+						"flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-[11.5px]",
+						statusFeedback.ok
+							? "border-success/30 bg-success-soft text-success"
+							: "border-destructive/30 bg-danger-soft text-destructive",
+					)}
+				>
+					<span className="min-w-0 flex-1 break-words">{statusFeedback.text}</span>
+					<button
+						type="button"
+						className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] opacity-80 hover:opacity-100"
+						aria-label="关闭状态提示"
+						onClick={() => setStatusFeedback(null)}
+					>
+						<AppIcon icon={Cancel01Icon} size={11.5} />
+					</button>
+				</output>
+			)}
+			{activeMenuKind === "slash" && (
+				<div
+					ref={menuListRef}
+					id="composer-slash-listbox"
+					className="k-scroll-visible absolute right-0 bottom-full left-0 z-30 mb-1.5 flex max-h-[min(220px,36vh)] flex-col gap-0.5 overflow-y-auto rounded-[var(--radius-md)] border border-border-strong bg-popover p-1 shadow-[var(--shadow-popover)]"
+					role="listbox"
+					aria-label="快捷指令"
+					data-testid="composer-slash-menu"
+				>
+					{slashMatches.length === 0 ? (
+						<div
+							className="px-2.5 py-1.5 text-[calc(var(--ui-px)-1px)] text-muted-foreground"
+							data-testid="composer-menu-empty"
+						>
+							未匹配到指令，输入 / 查看全部快捷指令
+						</div>
+					) : (
+						slashMatches.map((cmd, idx) => {
+							const highlighted = idx === menuIndex;
+							return (
+								<button
+									key={cmd.id}
+									id={`composer-menu-opt-${idx}`}
+									type="button"
+									role="option"
+									aria-selected={highlighted}
+									data-testid={`slash-cmd-${cmd.id}`}
+									className={cn(
+										"flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[calc(var(--ui-px)-0.5px)] transition-colors hover:bg-accent",
+										highlighted && "bg-accent text-[var(--text-strong)]",
+									)}
+									onMouseDown={(e) => e.preventDefault()}
+									onMouseEnter={() => setMenuIndex(idx)}
+									onClick={() => executeSlashCommand(cmd)}
+								>
+									<span className="inline-flex items-center gap-2">
+										<code className="font-mono font-semibold text-control">{cmd.command}</code>
+										<span className="font-medium text-[var(--text-strong)]">{cmd.label}</span>
+									</span>
+									<span className="truncate text-[11px] text-muted-foreground">{cmd.description}</span>
+								</button>
+							);
+						})
+					)}
+				</div>
+			)}
+
+			{activeMenuKind === "at" && atFileMatch && (
+				<div
+					ref={menuListRef}
+					id="composer-at-listbox"
+					className="k-scroll-visible absolute right-0 bottom-full left-0 z-30 mb-1.5 flex max-h-[min(220px,36vh)] flex-col gap-0.5 overflow-y-auto rounded-[var(--radius-md)] border border-border-strong bg-popover p-1 shadow-[var(--shadow-popover)]"
+					role="listbox"
+					aria-label="引用文件建议"
+					data-testid="composer-at-menu"
+				>
+					{atFileMatch.items.length === 0 ? (
+						<div
+							className="px-2.5 py-1.5 text-[calc(var(--ui-px)-1px)] text-muted-foreground"
+							data-testid="composer-menu-empty"
+						>
+							{authorizedDirCount === 0 || atFileMatch.emptyReason === "no_dirs"
+								? "尚未授权工作目录，请先在设置中添加目录"
+								: `未找到匹配「${atFileMatch.query}」的文件`}
+						</div>
+					) : (
+						atFileMatch.items.map((filePath, idx) => {
+							const highlighted = idx === menuIndex;
+							return (
+								<button
+									key={filePath}
+									id={`composer-menu-opt-${idx}`}
+									type="button"
+									role="option"
+									aria-selected={highlighted}
+									className={cn(
+										"flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left font-mono text-[calc(var(--ui-px)-1px)] transition-colors hover:bg-accent",
+										highlighted && "bg-accent text-[var(--text-strong)]",
+									)}
+									onMouseDown={(e) => e.preventDefault()}
+									onMouseEnter={() => setMenuIndex(idx)}
+									onClick={() => applyAtFileCandidate(filePath)}
+								>
+									<AppIcon icon={File02Icon} size={13} className="shrink-0 text-muted-foreground" />
+									<span className="min-w-0 flex-1 truncate">{filePath}</span>
+								</button>
+							);
+						})
+					)}
+				</div>
+			)}
 			{(quote || attachments.length > 0) && (
 				<div className="flex flex-wrap gap-1.5">
 					{quote && (
@@ -367,7 +693,7 @@ export function Composer({
 					{activeGhostSuffix ? (
 						<>
 							<span className="text-transparent">{draft}</span>
-							<span className="text-muted-foreground opacity-[0.72]" data-testid="composer-ghost-suffix">
+							<span className="text-muted-foreground opacity-85" data-testid="composer-ghost-suffix">
 								{activeGhostSuffix}
 							</span>
 						</>
@@ -377,11 +703,21 @@ export function Composer({
 				<textarea
 					ref={composerRef}
 					className={cn(
-						"relative z-[1] block min-h-[24px] max-h-[160px] w-full resize-none border-0 bg-transparent text-[var(--text-strong)] outline-none placeholder:text-muted-foreground",
+						"relative z-[1] block min-h-[24px] max-h-[280px] w-full resize-none border-0 bg-transparent text-[var(--text-strong)] outline-none placeholder:text-muted-foreground",
 						COMPOSER_TEXT_METRICS,
 					)}
 					rows={1}
 					data-testid="composer-input"
+					aria-controls={
+						activeMenuKind === "slash"
+							? "composer-slash-listbox"
+							: activeMenuKind === "at"
+								? "composer-at-listbox"
+								: undefined
+					}
+					aria-activedescendant={
+						activeMenuKind && activeMenuLength > 0 ? `composer-menu-opt-${menuIndex}` : undefined
+					}
 					placeholder={
 						quote?.kind === "artifact"
 							? `说明对 ${quote.label} 的修改要求…`
@@ -424,10 +760,66 @@ export function Composer({
 						const start = e.target.selectionStart ?? e.target.value.length;
 						const end = e.target.selectionEnd ?? e.target.value.length;
 						setSelection({ start, end });
+						if (historyState.index !== -1) {
+							setHistoryState({ index: -1, savedDraft: "" });
+						}
 						onDraftChange(e.target.value, start, end);
 					}}
 					onKeyDown={(e) => {
 						const composing = isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
+						// Priority 1: Explicit `/` or `@file` menu selection on Tab / Enter / Arrow keys.
+						if (activeMenuKind && activeMenuLength > 0 && !composing) {
+							if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+								e.preventDefault();
+								e.stopPropagation();
+								if (activeMenuKind === "slash") {
+									const cmd = slashMatches[menuIndex] ?? slashMatches[0];
+									if (cmd) executeSlashCommand(cmd);
+								} else if (activeMenuKind === "at" && atFileMatch) {
+									const file = atFileMatch.items[menuIndex] ?? atFileMatch.items[0];
+									if (file) applyAtFileCandidate(file);
+								}
+								return;
+							}
+							if (e.key === "ArrowDown") {
+								e.preventDefault();
+								setMenuIndex((prev) => (prev + 1) % activeMenuLength);
+								return;
+							}
+							if (e.key === "ArrowUp") {
+								e.preventDefault();
+								setMenuIndex((prev) => (prev - 1 + activeMenuLength) % activeMenuLength);
+								return;
+							}
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault();
+								if (activeMenuKind === "slash") {
+									const cmd = slashMatches[menuIndex] ?? slashMatches[0];
+									if (cmd) executeSlashCommand(cmd);
+								} else if (activeMenuKind === "at" && atFileMatch) {
+									const file = atFileMatch.items[menuIndex] ?? atFileMatch.items[0];
+									if (file) applyAtFileCandidate(file);
+								}
+								return;
+							}
+						}
+						// Priority 1.5: Shift+Tab cycles approval mode when no popup is open.
+						if (
+							e.key === "Tab" &&
+							e.shiftKey &&
+							!e.ctrlKey &&
+							!e.altKey &&
+							!e.metaKey &&
+							!composing &&
+							!activeMenuKind &&
+							onSetApprovalMode
+						) {
+							e.preventDefault();
+							e.stopPropagation();
+							void onSetApprovalMode(approvalMode === "ask" ? "auto-edit" : "ask");
+							return;
+						}
+						// Priority 2: Inline ghost-text acceptance on Tab when no explicit menu has a selection.
 						if (
 							e.key === "Tab" &&
 							!e.shiftKey &&
@@ -450,6 +842,13 @@ export function Composer({
 							e.preventDefault();
 							e.stopPropagation();
 							dismissGhostSuggestion();
+							if (activeMenuKind) setDismissedMenuDraft(draft);
+							return;
+						}
+						if (e.key === "Escape" && activeMenuKind) {
+							e.preventDefault();
+							e.stopPropagation();
+							setDismissedMenuDraft(draft);
 							return;
 						}
 						if (e.key === "Escape" && quote) {
@@ -458,11 +857,64 @@ export function Composer({
 							onSetQuote(null);
 							return;
 						}
+						if (e.key === "Escape" && isSecRunning && activeSecRunId) {
+							e.preventDefault();
+							e.stopPropagation();
+							void onStopSecretary(activeSessionId, activeSecRunId);
+							return;
+						}
+						if (
+							e.key === "Escape" &&
+							!isSecRunning &&
+							activeWorkers &&
+							activeWorkers.length > 0 &&
+							onStopWorker
+						) {
+							const runningWorker = activeWorkers.find((w) => w.status === "running" && w.latestRunId);
+							if (runningWorker?.latestRunId) {
+								e.preventDefault();
+								e.stopPropagation();
+								void onStopWorker(runningWorker.sessionId, runningWorker.latestRunId);
+								return;
+							}
+						}
+						if (
+							(e.key === "ArrowUp" || e.key === "ArrowDown") &&
+							!e.altKey &&
+							!e.ctrlKey &&
+							!e.metaKey &&
+							!e.shiftKey &&
+							!composing
+						) {
+							const el = e.currentTarget;
+							const selStart = el.selectionStart ?? 0;
+							const selEnd = el.selectionEnd ?? 0;
+							const onFirstLine = selStart === selEnd && !draft.slice(0, selStart).includes("\n");
+							const onLastLine = selStart === selEnd && !draft.slice(selEnd).includes("\n");
+							if (e.key === "ArrowUp" && onFirstLine && (draft.length === 0 || historyState.index >= 0)) {
+								const stepped = stepPromptHistory(historyState, "up", recentUserPrompts, draft);
+								if (stepped) {
+									e.preventDefault();
+									setHistoryState({ index: stepped.nextIndex, savedDraft: stepped.nextSavedDraft });
+									onDraftChange(stepped.nextDraft, stepped.nextDraft.length, stepped.nextDraft.length);
+									return;
+								}
+							} else if (e.key === "ArrowDown" && onLastLine && historyState.index >= 0) {
+								const stepped = stepPromptHistory(historyState, "down", recentUserPrompts, draft);
+								if (stepped) {
+									e.preventDefault();
+									setHistoryState({ index: stepped.nextIndex, savedDraft: stepped.nextSavedDraft });
+									onDraftChange(stepped.nextDraft, stepped.nextDraft.length, stepped.nextDraft.length);
+									return;
+								}
+							}
+						}
 						if (e.key === "Enter" && !e.shiftKey && !composing) {
 							e.preventDefault();
 							aiReqSeqRef.current++;
 							cancelPendingAiGhost();
 							setAiSuggestion(null);
+							setHistoryState({ index: -1, savedDraft: "" });
 							void onSend();
 						}
 					}}
@@ -507,6 +959,34 @@ export function Composer({
 						</span>
 					</button>
 					<ContextMeter usage={contextUsage} activeSessionId={activeSessionId} onCompact={onCompactSession} />
+					{onSetApprovalMode && (
+						<button
+							type="button"
+							data-testid="btn-approval-mode"
+							data-approval-mode={approvalMode}
+							className={cn(
+								"inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[5px] border px-1.5 text-[11px] font-medium transition-colors",
+								approvalMode === "auto-edit"
+									? "border-warning/40 bg-warning-soft text-[var(--text-strong)] hover:bg-warning-soft/80"
+									: "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
+							)}
+							title={
+								approvalMode === "auto-edit"
+									? "当前：Auto-Edit（文件写入/修改与只读/测试类安全 Shell 命令自动放行；修改性或任意 Shell 命令仍需确认）。点击切回 Ask"
+									: "当前：Ask（所有文件写入与 Shell 命令均需确认）。点击切换为 Auto-Edit"
+							}
+							onClick={() => void onSetApprovalMode(approvalMode === "ask" ? "auto-edit" : "ask")}
+						>
+							<span
+								className={cn(
+									"inline-block size-1.5 rounded-full",
+									approvalMode === "auto-edit" ? "bg-warning" : "bg-muted-foreground",
+								)}
+								aria-hidden="true"
+							/>
+							<span>{approvalMode === "auto-edit" ? "Auto-Edit" : "Ask"}</span>
+						</button>
+					)}
 					{runStateText && (
 						<span className="inline-flex h-[22px] shrink-0 items-center gap-[5px] px-1.5 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-secondary)]">
 							<span
@@ -528,7 +1008,7 @@ export function Composer({
 				<div className="inline-flex shrink-0 items-center gap-1.5">
 					{activeGhostSuffix && (
 						<Kbd
-							className="h-5 min-w-0 rounded-[5px] border border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground"
+							className="h-5 min-w-0 rounded-[5px] border border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground max-[760px]:hidden"
 							data-testid="composer-ghost-hint"
 							aria-hidden="true"
 						>

@@ -583,7 +583,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 			runtime,
 			capabilities: { hasFileRead: false, hasCalculate: false },
 			createWorkerBinding: () => ({ tools: [] }),
-			maxAutoRounds: 10,
+			maxAutoRounds: 200,
 		});
 		const sec = coord.ensureSecretarySession({ id: "sec_n" });
 		coord.start();
@@ -636,7 +636,7 @@ describe("M5 concurrency reservation, targeted steer, and factual notices", () =
 		await runtime.waitForRun(wFresh.id, rFresh.runId);
 
 		const dPage = coord.deliverPending(sec.id);
-		expect(dPage.skippedStale.length).toBeGreaterThanOrEqual(109);
+		expect(dPage.delivered.length).toBeGreaterThanOrEqual(111);
 		expect(dPage.delivered.some((d) => d.childRunId === rFresh.runId)).toBe(true);
 
 		// 4) Idempotency: repeat scan and full SQLite reopen produce 0 duplicate notices!

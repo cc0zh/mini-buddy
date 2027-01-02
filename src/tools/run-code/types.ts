@@ -1,3 +1,5 @@
+import { getRunCodeAllowedToolNames } from "../registry.ts";
+
 export const RUN_CODE_TOOL_NAME = "run_code";
 
 /**
@@ -5,16 +7,7 @@ export const RUN_CODE_TOOL_NAME = "run_code";
  * the tool is actually granted in the current Worker's binding, has `replay: "safe"`,
  * and does NOT require human approval.
  */
-export const RUN_CODE_ALLOWED_READONLY_TOOLS: ReadonlySet<string> = new Set([
-	"file_list",
-	"glob",
-	"grep",
-	"file_read",
-	"calculate",
-	"web_search",
-	"web_fetch",
-	"skill_read",
-]);
+export const RUN_CODE_ALLOWED_READONLY_TOOLS: ReadonlySet<string> = getRunCodeAllowedToolNames();
 
 /**
  * Explicitly forbidden inside `run_code` regardless of any future allowlist change.

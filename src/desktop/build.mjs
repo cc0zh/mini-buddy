@@ -13,11 +13,12 @@ const outDir = path.join(rootDir, "dist/desktop");
 const requireFromBuild = createRequire(import.meta.url);
 
 async function run() {
-	// Main process (self-contained ESM JS bundling pure-JS runtime deps so packaged app.asar needs zero pnpm symlinks).
+	// Main process (minified ESM JS; heavy optional parsers externalized to node_modules).
 	await esbuild({
 		entryPoints: [path.join(__dirname, "main/index.ts")],
 		outfile: path.join(outDir, "main.mjs"),
 		bundle: true,
+		minify: true,
 		platform: "node",
 		format: "esm",
 		target: "node22",
@@ -25,7 +26,7 @@ async function run() {
 		banner: {
 			js: 'import { createRequire as __mbCreateRequire } from "node:module"; const require = __mbCreateRequire(import.meta.url);',
 		},
-		external: ["electron", "node:*", "playwright-core"],
+		external: ["electron", "node:*", "playwright-core", "unpdf", "linkedom", "@mixmark-io/domino"],
 	});
 
 	// Preload (CJS — required by Electron sandboxed preload).
@@ -33,6 +34,7 @@ async function run() {
 		entryPoints: [path.join(__dirname, "preload/index.ts")],
 		outfile: path.join(outDir, "preload.cjs"),
 		bundle: true,
+		minify: true,
 		platform: "node",
 		format: "cjs",
 		target: "node22",

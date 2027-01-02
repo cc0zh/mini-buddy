@@ -155,15 +155,29 @@ function extractWorkerArtifacts(
 	runtime: Runtime,
 	workerSessionId: string,
 	displayRootByPath?: ReadonlyMap<string, string>,
+	cacheHint?: { latestRunId?: string; isTerminal?: boolean; rootKey?: string },
 ): ArtifactRef[] {
-	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath).latest;
+	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath, cacheHint).latest;
 }
+
+const MAX_WORKER_ARTIFACT_CACHE = 256;
+const workerArtifactCache = new Map<string, { latest: ArtifactRef[]; byRunId: Map<string, ArtifactRef[]> }>();
 
 function extractWorkerArtifactsByRun(
 	runtime: Runtime,
 	workerSessionId: string,
 	displayRootByPath?: ReadonlyMap<string, string>,
+	cacheHint?: { latestRunId?: string; isTerminal?: boolean; rootKey?: string },
 ): { latest: ArtifactRef[]; byRunId: Map<string, ArtifactRef[]> } {
+	let cacheKey: string | undefined;
+	if (cacheHint?.isTerminal && cacheHint.latestRunId) {
+		const msgCount = runtime.countMessages(workerSessionId);
+		cacheKey = `${workerSessionId}::${cacheHint.latestRunId}::${msgCount}::${cacheHint.rootKey ?? ""}`;
+		const cached = workerArtifactCache.get(cacheKey);
+		if (cached) {
+			return cached;
+		}
+	}
 	const history = runtime.getHistory(workerSessionId);
 	const byPath = new Map<string, ArtifactRef>();
 	const byRunPath = new Map<string, Map<string, ArtifactRef>>();
@@ -242,7 +256,15 @@ function extractWorkerArtifactsByRun(
 	for (const [rid, map] of byRunPath) {
 		byRunId.set(rid, [...map.values()]);
 	}
-	return { latest: [...byPath.values()], byRunId };
+	const result = { latest: [...byPath.values()], byRunId };
+	if (cacheKey) {
+		if (workerArtifactCache.size >= MAX_WORKER_ARTIFACT_CACHE) {
+			const oldest = workerArtifactCache.keys().next().value;
+			if (oldest !== undefined) workerArtifactCache.delete(oldest);
+		}
+		workerArtifactCache.set(cacheKey, result);
+	}
+	return result;
 }
 
 function normalizeFsKey(p: string): string {
@@ -286,6 +308,7 @@ function computeWorkerBadgeStatus(
 	runtime?: Runtime,
 	workerSessionId?: string,
 	allowedRoots?: readonly string[],
+	toolExecsByRunId?: ReadonlyMap<string, ReturnType<Runtime["getToolExecutions"]>>,
 ): WorkerBadgeStatus {
 	if (pending.some((p) => p.kind === "approval" && p.status === "pending")) return "awaiting_approval";
 	if (pending.some((p) => p.kind === "question" && p.status === "pending")) return "awaiting_input";
@@ -310,7 +333,7 @@ function computeWorkerBadgeStatus(
 		}
 		const hasUnresolvedFail = latestReqs.some((req) => {
 			if (req.status !== "approved" || !runtime || !workerSessionId) return false;
-			const execs = runtime.getToolExecutions(workerSessionId, req.runId);
+			const execs = toolExecsByRunId?.get(req.runId) ?? runtime.getToolExecutions(workerSessionId, req.runId);
 			const linked =
 				execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
 			if (!linked || linked.status === "completed") return Boolean(linked?.isError);
@@ -373,11 +396,12 @@ function buildSettledItem(
 	req: PendingRequestRecord,
 	ownerKind: "secretary" | "worker",
 	workerTitle?: string,
+	toolExecsByRunId?: ReadonlyMap<string, ReturnType<Runtime["getToolExecutions"]>>,
 ): SettledDecisionChatItem {
 	const targetPath = extractTargetPath(req);
 	let outcome: SettledDecisionChatItem["outcome"];
 	if (req.kind === "approval" && req.status === "approved") {
-		const execs = runtime.getToolExecutions(req.sessionId, req.runId);
+		const execs = toolExecsByRunId?.get(req.runId) ?? runtime.getToolExecutions(req.sessionId, req.runId);
 		const linked = execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
 		if (!linked || linked.status === "intent") {
 			outcome = "pending_exec";
@@ -434,20 +458,39 @@ export function countUnknownBlockingTools(runtime: Runtime, sessionId: string, r
 		.length;
 }
 
-export function listSecretaryConversations(runtime: Runtime): ConversationSummaryView[] {
-	const secretaries = runtime.listSessions({ role: "secretary" });
+const DEFAULT_SECRETARY_TITLES = new Set(["personal-secretary", "新对话", "主对话", "Desktop"]);
+
+export function listSecretaryConversations(
+	runtime: Runtime,
+	streamingSessionIds?: ReadonlySet<string>,
+): ConversationSummaryView[] {
+	// Fetch all sessions in one query, then batch runs & pending requests across all sessions (eliminating N+1).
+	const allSessions = runtime.listSessions({});
+	const allSessionIds = allSessions.map((s) => s.id);
+	const runsBySessionId = runtime.listRunsBySessionIds(allSessionIds);
+	const pendingBySessionId = runtime.getPendingRequestsBySessionIds(allSessionIds, false);
+	const secretaries = allSessions.filter((s) => s.role === "secretary" && s.parentSessionId === undefined);
+	const workersByParent = new Map<string, typeof allSessions>();
+	for (const s of allSessions) {
+		if (s.role === "worker" && s.parentSessionId) {
+			const bucket = workersByParent.get(s.parentSessionId);
+			if (bucket) bucket.push(s);
+			else workersByParent.set(s.parentSessionId, [s]);
+		}
+	}
 	const out: ConversationSummaryView[] = [];
 	for (const sec of secretaries) {
-		if (sec.parentSessionId !== undefined) continue;
-		const runs = runtime.listRuns(sec.id);
-		const firstUserRun = runs.find(
-			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
-		);
-		const rawTitle = firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
+		const runs = runsBySessionId.get(sec.id) ?? [];
+		const trimmedTitle = sec.title?.trim();
+		const customTitle = trimmedTitle && !DEFAULT_SECRETARY_TITLES.has(trimmedTitle) ? trimmedTitle : undefined;
+		const firstUserRun = customTitle
+			? undefined
+			: runs.find((r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim());
+		const rawTitle = customTitle || firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
 		const title = redactTitle(runtime, rawTitle, 32);
 
-		const secPending = runtime.getPendingRequests(sec.id, false);
-		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
+		const secPending = pendingBySessionId.get(sec.id) ?? [];
+		const workers = workersByParent.get(sec.id) ?? [];
 		const headBlocking = findHeadBlockingRun(runs);
 		let pendingCount = secPending.length;
 		let waitingApproval = secPending.some((p) => p.kind === "approval");
@@ -457,28 +500,33 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 		let latestAt = Math.max(sec.updatedAt, runs[runs.length - 1]?.updatedAt ?? 0);
 
 		for (const w of workers) {
-			const wp = runtime.getPendingRequests(w.id, false);
+			const wp = pendingBySessionId.get(w.id) ?? [];
 			pendingCount += wp.length;
 			if (wp.some((p) => p.kind === "approval")) waitingApproval = true;
 			if (wp.some((p) => p.kind === "question")) waitingInput = true;
-			const wr = runtime.listRuns(w.id);
-			if (wr.some((r) => r.status === "running" || r.status === "ready")) running = true;
-			latestAt = Math.max(latestAt, w.updatedAt, wr[wr.length - 1]?.updatedAt ?? 0);
+			const workerRuns = runsBySessionId.get(w.id) ?? [];
+			const latestWorkerRun = workerRuns[workerRuns.length - 1];
+			if (latestWorkerRun && (latestWorkerRun.status === "running" || latestWorkerRun.status === "ready")) {
+				running = true;
+			}
+			latestAt = Math.max(latestAt, w.updatedAt, latestWorkerRun?.updatedAt ?? 0);
 		}
 
+		const isStreaming = Boolean(streamingSessionIds?.has(sec.id));
 		const status = waitingApproval
 			? "waiting_approval"
 			: waitingInput
 				? "waiting_input"
 				: hasInterrupted
 					? "interrupted"
-					: running
+					: running || isStreaming
 						? "running"
 						: "idle";
 		out.push({
 			sessionId: sec.id,
 			title,
 			status,
+			...(isStreaming ? { streaming: true } : {}),
 			pendingCount,
 			updatedAt: latestAt,
 		});
@@ -498,15 +546,15 @@ function buildExpectedDispatchedTokenList(
 	runtime: Runtime,
 	secretarySessionId: string,
 	runId: string,
+	toolResultByRunAndCallId?: ReadonlyMap<string, StoredMessageRecord>,
 ): string[] | null {
 	const execs = runtime.getToolExecutions(secretarySessionId, runId);
 	if (execs.length === 0) return null;
-	const history = runtime.getHistory(secretarySessionId);
 	const dispatched: string[] = [];
 	for (const ex of execs) {
 		if (ex.toolName !== "session_create" && ex.toolName !== "session_send") return null;
 		if (ex.status !== "completed" || ex.isError) return null;
-		const trRow = history.find((r) => r.role === "toolResult" && r.toolCallId === ex.toolCallId && r.runId === runId);
+		const trRow = toolResultByRunAndCallId?.get(`${runId}::${ex.toolCallId}`);
 		if (!trRow) return null;
 		const tr = trRow.message as ToolResultMessage;
 		const det = tr.details && typeof tr.details === "object" ? (tr.details as Record<string, unknown>) : undefined;
@@ -530,10 +578,11 @@ function matchKernelAutoAcceptanceReceipt(
 	secretarySessionId: string,
 	row: StoredMessageRecord,
 	text: string,
+	toolResultByRunAndCallId?: ReadonlyMap<string, StoredMessageRecord>,
 ): { dispatchedSessionIds: string[]; humanFallback: string } | null {
 	if (row.role !== "assistant" || !row.runId) return null;
 	if (!isZeroUsageSynthesizedAssistant(row.message)) return null;
-	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId);
+	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId, toolResultByRunAndCallId);
 	if (!tokens || tokens.length === 0) return null;
 	const exact = `已受理并交办后台执行（${tokens.join("、")}），完成后汇报；当前尚未交付。`;
 	if (text.trim() !== exact) return null;
@@ -664,13 +713,23 @@ export function buildDesktopSnapshot(opts: {
 	config: DesktopConfigView;
 	notifications: readonly NotificationChatItem[];
 	streaming?: { runId: string; text: string };
+	streamingSessionIds?: ReadonlySet<string>;
 	chatLimit?: number;
 	contextWindow?: number;
 }): DesktopSnapshot {
-	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit, contextWindow } = opts;
+	const {
+		runtime,
+		secretarySessionId,
+		config,
+		notifications,
+		streaming,
+		streamingSessionIds,
+		chatLimit,
+		contextWindow,
+	} = opts;
 	const allRoots = [...config.writeDirs, ...config.readDirs];
 	const displayRootByPath = disambiguateRootLabels(allRoots);
-	const conversations = listSecretaryConversations(runtime);
+	const conversations = listSecretaryConversations(runtime, streamingSessionIds);
 	const secRuns = runtime.listRuns(secretarySessionId);
 	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
 	const secHistory = runtime.getHistory(secretarySessionId);
@@ -697,6 +756,7 @@ export function buildDesktopSnapshot(opts: {
 		pendingByRunId: Map<string, PendingRequestRecord[]>;
 		reqsByRunId: Map<string, PendingRequestRecord[]>;
 		toolExecs: ReturnType<Runtime["getToolExecutions"]>;
+		toolExecsByRunId: Map<string, ReturnType<Runtime["getToolExecutions"]>>;
 		toolCountByRunId: Map<string, number>;
 		artifactsByRunId: Map<string, ArtifactRef[]>;
 		status: WorkerBadgeStatus;
@@ -714,10 +774,18 @@ export function buildDesktopSnapshot(opts: {
 		secSettledDecisions.push(buildSettledItem(runtime, p, "secretary"));
 	}
 
+	const workerIds = workersRaw.map((w) => w.id);
+	const workerRunsById = runtime.listRunsBySessionIds(workerIds);
+	const workerReqsById = runtime.getPendingRequestsBySessionIds(workerIds, true);
+	const rootCacheKey = [...displayRootByPath.entries()]
+		.map(([k, v]) => `${k}=${v}`)
+		.sort()
+		.join("|");
+
 	for (const w of workersRaw) {
-		const runs = runtime.listRuns(w.id);
+		const runs = workerRunsById.get(w.id) ?? [];
 		const latest = runs[runs.length - 1];
-		const allReqs = runtime.getPendingRequests(w.id, true);
+		const allReqs = workerReqsById.get(w.id) ?? [];
 		const pending = allReqs.filter((p) => p.status === "pending");
 		const resolved = allReqs.filter((p) => p.status !== "pending");
 		const isScheduledOnly =
@@ -726,17 +794,37 @@ export function buildDesktopSnapshot(opts: {
 		if (isScheduledOnly && !hasFailure) continue;
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
+		const isLatestTerminal =
+			latest !== undefined &&
+			(latest.status === "completed" ||
+				latest.status === "failed" ||
+				latest.status === "cancelled" ||
+				latest.status === "interrupted");
 		const { latest: artifacts, byRunId: artifactsByRunId } = extractWorkerArtifactsByRun(
 			runtime,
 			w.id,
 			displayRootByPath,
+			{ latestRunId: latest?.id, isTerminal: isLatestTerminal, rootKey: rootCacheKey },
 		);
-		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allRoots);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const toolCountByRunId = new Map<string, number>();
+		const toolExecsByRunId = new Map<string, typeof toolExecs>();
 		for (const tx of toolExecs) {
 			toolCountByRunId.set(tx.runId, (toolCountByRunId.get(tx.runId) ?? 0) + 1);
+			const bucket = toolExecsByRunId.get(tx.runId);
+			if (bucket) bucket.push(tx);
+			else toolExecsByRunId.set(tx.runId, [tx]);
 		}
+		const status = computeWorkerBadgeStatus(
+			runs,
+			pending,
+			allReqs,
+			artifacts,
+			runtime,
+			w.id,
+			allRoots,
+			toolExecsByRunId,
+		);
 		const pendingByRunId = new Map<string, PendingRequestRecord[]>();
 		for (const p of pending) {
 			const list = pendingByRunId.get(p.runId) ?? [];
@@ -767,6 +855,7 @@ export function buildDesktopSnapshot(opts: {
 			pendingByRunId,
 			reqsByRunId,
 			toolExecs,
+			toolExecsByRunId,
 			toolCountByRunId,
 			artifactsByRunId,
 			status,
@@ -798,7 +887,7 @@ export function buildDesktopSnapshot(opts: {
 			workerSettledEntries.push({
 				workerSessionId: w.id,
 				runId: p.runId,
-				item: buildSettledItem(runtime, p, "worker", safeTitle),
+				item: buildSettledItem(runtime, p, "worker", safeTitle, toolExecsByRunId),
 			});
 		}
 	}
@@ -831,6 +920,7 @@ export function buildDesktopSnapshot(opts: {
 			runtime,
 			wid,
 			allRoots,
+			meta.toolExecsByRunId,
 		);
 	};
 
@@ -849,6 +939,14 @@ export function buildDesktopSnapshot(opts: {
 	}
 	const stagedAssistants: StagedAssistantEntry[] = [];
 	const deliveredRunKeys = new Set<string>();
+	const toolResultByRunAndCallId = new Map<string, StoredMessageRecord>();
+	for (const row of secHistory) {
+		if (row.role === "toolResult" && row.runId && row.toolCallId) {
+			toolResultByRunAndCallId.set(`${row.runId}::${row.toolCallId}`, row);
+		}
+	}
+	const timelineUserRunIds = new Set<string>();
+	const timelineAssistantRunIds = new Set<string>();
 
 	// Strictly project ONLY user-facing Secretary conversation (no system, no notice, no quiet scheduled runs, no toolResult/thinking).
 	for (const row of secHistory) {
@@ -865,6 +963,7 @@ export function buildDesktopSnapshot(opts: {
 				run && (run.status === "queued" || run.status === "interrupted" || run.status === "cancelled")
 					? run.status
 					: undefined;
+			if (row.runId) timelineUserRunIds.add(row.runId);
 			timeline.push({
 				sortAt: row.createdAt,
 				seq: row.id,
@@ -878,7 +977,13 @@ export function buildDesktopSnapshot(opts: {
 				},
 			});
 		} else if (row.role === "assistant") {
-			const autoReceipt = matchKernelAutoAcceptanceReceipt(runtime, secretarySessionId, row, text);
+			const autoReceipt = matchKernelAutoAcceptanceReceipt(
+				runtime,
+				secretarySessionId,
+				row,
+				text,
+				toolResultByRunAndCallId,
+			);
 			if (autoReceipt) {
 				const supersededByWorkerCard = autoReceipt.dispatchedSessionIds.every((id) => visibleWorkerIds.has(id));
 				if (supersededByWorkerCard) continue;
@@ -1055,6 +1160,7 @@ export function buildDesktopSnapshot(opts: {
 			}
 			if (deliveries.length === 0) deliveries = undefined;
 		}
+		if (sa.runId) timelineAssistantRunIds.add(sa.runId);
 		timeline.push({
 			sortAt: sa.sortAt,
 			seq: sa.seq,
@@ -1074,8 +1180,8 @@ export function buildDesktopSnapshot(opts: {
 		if (run.triggerChainId !== undefined) continue;
 		if (run.inputKind !== "user") continue;
 		if (run.status !== "queued" && run.status !== "interrupted" && run.status !== "cancelled") continue;
-		const alreadyShown = timeline.some((t) => t.item.kind === "user" && t.item.runId === run.id);
-		if (!alreadyShown && run.promptText.trim()) {
+		if (!timelineUserRunIds.has(run.id) && run.promptText.trim()) {
+			timelineUserRunIds.add(run.id);
 			timeline.push({
 				sortAt: run.createdAt,
 				seq: 900_000_000 + run.createdAt,
@@ -1094,8 +1200,8 @@ export function buildDesktopSnapshot(opts: {
 	for (const run of secRuns) {
 		if (run.triggerChainId !== undefined) continue;
 		if (run.status !== "failed") continue;
-		const hasAssistant = timeline.some((t) => t.item.kind === "assistant" && t.item.runId === run.id);
-		if (!hasAssistant && run.errorSummary) {
+		if (!timelineAssistantRunIds.has(run.id) && run.errorSummary) {
+			timelineAssistantRunIds.add(run.id);
 			timeline.push({
 				sortAt: run.finishedAt ?? run.updatedAt,
 				seq: 1_000_000_000 + (run.finishedAt ?? run.updatedAt),
@@ -1266,9 +1372,20 @@ export function buildWorkerDetail(
 	const resolved = allReqs.filter((p) => p.status !== "pending").slice(-20);
 	const tools = runtime.getToolExecutions(w.id);
 	const displayRootByPath = allowedRoots && allowedRoots.length > 0 ? disambiguateRootLabels(allowedRoots) : undefined;
-	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
-	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allowedRoots);
 	const latestRun = runs[runs.length - 1];
+	const isLatestTerminal =
+		latestRun !== undefined &&
+		(latestRun.status === "completed" ||
+			latestRun.status === "failed" ||
+			latestRun.status === "cancelled" ||
+			latestRun.status === "interrupted");
+	const rootCacheKey = allowedRoots && allowedRoots.length > 0 ? allowedRoots.join("|") : "";
+	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath, {
+		latestRunId: latestRun?.id,
+		isTerminal: isLatestTerminal,
+		rootKey: rootCacheKey,
+	});
+	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allowedRoots);
 	const activeRun = [...runs]
 		.reverse()
 		.find(
@@ -1279,12 +1396,62 @@ export function buildWorkerDetail(
 				r.status === "ready",
 		);
 
+	const resultMessageIds: number[] = [];
+	for (const t of tools) {
+		if (typeof t.resultMessageId === "number") {
+			resultMessageIds.push(t.resultMessageId);
+		}
+	}
+	const resultMessagesById = resultMessageIds.length > 0 ? runtime.getMessagesByIds(resultMessageIds) : new Map();
+
 	const toolViews: WorkerToolStepView[] = tools.map((t) => {
 		const argsObj =
 			typeof t.argsSummary === "object" && t.argsSummary !== null
 				? (t.argsSummary as Record<string, unknown>)
 				: undefined;
 		const targetPath = typeof argsObj?.path === "string" ? argsObj.path : undefined;
+		let inputSummary: string | undefined;
+		if (t.argsSummary !== undefined && t.argsSummary !== null) {
+			try {
+				const rawArgs = typeof t.argsSummary === "string" ? t.argsSummary : JSON.stringify(t.argsSummary, null, 2);
+				if (rawArgs && rawArgs !== "{}") {
+					inputSummary = redact(runtime, rawArgs, 600);
+				}
+			} catch {
+				// ignore unserializable args
+			}
+		}
+		let outputSnippet: string | undefined;
+		let exitCode: number | undefined;
+		let checkpointId: string | undefined;
+		let stdoutSpillPath: string | undefined;
+		let stderrSpillPath: string | undefined;
+		if (typeof t.resultMessageId === "number") {
+			const resultRow = resultMessagesById.get(t.resultMessageId);
+			if (resultRow && resultRow.role === "toolResult") {
+				const tr = resultRow.message as ToolResultMessage;
+				const details =
+					typeof tr.details === "object" && tr.details !== null
+						? (tr.details as Record<string, unknown>)
+						: undefined;
+				if (typeof details?.exitCode === "number" && Number.isFinite(details.exitCode)) {
+					exitCode = details.exitCode;
+				}
+				if (typeof details?.checkpointId === "string" && details.checkpointId.trim()) {
+					checkpointId = details.checkpointId.trim();
+				}
+				if (typeof details?.stdoutSpillPath === "string" && details.stdoutSpillPath.trim()) {
+					stdoutSpillPath = details.stdoutSpillPath.trim();
+				}
+				if (typeof details?.stderrSpillPath === "string" && details.stderrSpillPath.trim()) {
+					stderrSpillPath = details.stderrSpillPath.trim();
+				}
+				const visible = extractVisibleText(resultRow.message).trim();
+				if (visible) {
+					outputSnippet = redact(runtime, visible, 2_400);
+				}
+			}
+		}
 		return {
 			toolCallId: t.toolCallId,
 			runId: t.runId,
@@ -1294,6 +1461,12 @@ export function buildWorkerDetail(
 			...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
 			...(t.errorSummary ? { errorSummary: redact(runtime, t.errorSummary, 300) } : {}),
 			...(targetPath ? { targetPath } : {}),
+			...(inputSummary ? { inputSummary } : {}),
+			...(outputSnippet ? { outputSnippet } : {}),
+			...(exitCode !== undefined ? { exitCode } : {}),
+			...(checkpointId ? { checkpointId } : {}),
+			...(stdoutSpillPath ? { stdoutSpillPath } : {}),
+			...(stderrSpillPath ? { stderrSpillPath } : {}),
 		};
 	});
 
@@ -1361,7 +1534,17 @@ export function collectAllLibraryArtifacts(
 		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
 		for (const w of workers) {
 			const workerTitle = redactTitle(runtime, w.title || "后台任务", 60);
-			const artifacts = extractWorkerArtifacts(runtime, w.id);
+			const latestRun = runtime.getLatestRun(w.id);
+			const isTerminal =
+				latestRun !== undefined &&
+				(latestRun.status === "completed" ||
+					latestRun.status === "failed" ||
+					latestRun.status === "cancelled" ||
+					latestRun.status === "interrupted");
+			const artifacts = extractWorkerArtifacts(runtime, w.id, undefined, {
+				latestRunId: latestRun?.id,
+				isTerminal,
+			});
 			for (const art of artifacts) {
 				const normPath = process.platform === "win32" ? art.path.toLowerCase() : art.path;
 				const normRoot = art.rootPath

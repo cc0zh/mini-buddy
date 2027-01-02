@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Bm25fIndex, type Bm25fOptions } from "./bm25f.ts";
@@ -26,6 +27,7 @@ const MAX_ABSTRACT_CHARS = 240;
 const MAX_BODY_CHARS = 8_000;
 const MAX_KEYWORDS = 24;
 const MAX_ALIASES = 16;
+const SYNC_TTL_MS = 250;
 
 export interface StructuredMemoryVaultOptions {
 	memoryDir: string;
@@ -33,6 +35,8 @@ export interface StructuredMemoryVaultOptions {
 	now?: () => number;
 	redactText?: (text: string, maxChars?: number) => string;
 	bm25f?: Bm25fOptions;
+	/** Minimum interval in ms between disk sync checks (default: 250). */
+	syncCheckTtlMs?: number;
 }
 
 export type StructuredUpsertResult =
@@ -63,12 +67,20 @@ export class StructuredMemoryVault {
 	private readonly index: Bm25fIndex;
 	private readonly entriesByPath = new Map<string, StructuredMemoryEntry>();
 	private readonly pathByKey = new Map<string, string>();
+	private readonly fileMtimes = new Map<string, number>();
+	private readonly dirMtimes = new Map<MemoryCategory, number>();
+	private readonly syncCheckTtlMs: number;
+	private lastSyncCheckAt = 0;
 
 	constructor(options: StructuredMemoryVaultOptions) {
 		this.memoryDir = path.resolve(options.memoryDir);
 		this.readOnly = options.readOnly === true;
 		this.now = options.now ?? Date.now;
 		this.redactText = options.redactText ?? defaultRedactText;
+		this.syncCheckTtlMs =
+			typeof options.syncCheckTtlMs === "number" && Number.isFinite(options.syncCheckTtlMs)
+				? Math.max(0, options.syncCheckTtlMs)
+				: SYNC_TTL_MS;
 		this.index = new Bm25fIndex(options.bm25f);
 		if (!this.readOnly) {
 			this.ensureCategoryDirs();
@@ -93,10 +105,13 @@ export class StructuredMemoryVault {
 	reloadFromDisk(): void {
 		this.entriesByPath.clear();
 		this.pathByKey.clear();
+		this.fileMtimes.clear();
+		this.dirMtimes.clear();
 		for (const category of MEMORY_CATEGORIES) {
 			const catDir = path.join(this.memoryDir, category);
 			let files: string[];
 			try {
+				this.dirMtimes.set(category, fs.statSync(catDir).mtimeMs);
 				files = fs.readdirSync(catDir).filter((f) => f.endsWith(".md"));
 			} catch {
 				continue;
@@ -107,13 +122,17 @@ export class StructuredMemoryVault {
 				const full = this.resolveDiskPath(rel);
 				if (!full) continue;
 				let raw: string;
+				let mtimeMs = 0;
 				try {
+					const stat = fs.statSync(full);
+					mtimeMs = stat.mtimeMs;
 					raw = fs.readFileSync(full, "utf8");
 				} catch {
 					continue;
 				}
 				const parsed = parseStructuredMemoryMarkdown(raw, rel);
 				if (!parsed) continue;
+				this.fileMtimes.set(parsed.relativePath, mtimeMs);
 				this.entriesByPath.set(parsed.relativePath, parsed);
 				if (parsed.frontmatter.key) {
 					this.pathByKey.set(parsed.frontmatter.key, parsed.relativePath);
@@ -121,6 +140,76 @@ export class StructuredMemoryVault {
 			}
 		}
 		this.index.rebuild(Array.from(this.entriesByPath.values()));
+		this.lastSyncCheckAt = this.now();
+	}
+
+	private syncIfChangedOnDisk(force = false): void {
+		const nowMs = this.now();
+		if (!force && this.syncCheckTtlMs > 0 && nowMs - this.lastSyncCheckAt < this.syncCheckTtlMs) {
+			return;
+		}
+		this.lastSyncCheckAt = nowMs;
+		const seenRelPaths = new Set<string>();
+		for (const category of MEMORY_CATEGORIES) {
+			const catDir = path.join(this.memoryDir, category);
+			let files: string[];
+			try {
+				this.dirMtimes.set(category, fs.statSync(catDir).mtimeMs);
+				files = fs.readdirSync(catDir).filter((f) => f.endsWith(".md"));
+			} catch {
+				this.dirMtimes.delete(category);
+				continue;
+			}
+			for (const file of files) {
+				const rel = `${category}/${file}`;
+				const full = this.resolveDiskPath(rel);
+				if (!full) continue;
+				let mtimeMs: number;
+				try {
+					mtimeMs = fs.statSync(full).mtimeMs;
+				} catch {
+					continue;
+				}
+				seenRelPaths.add(rel);
+				const prevMtime = this.fileMtimes.get(rel);
+				if (prevMtime !== undefined && prevMtime === mtimeMs) {
+					continue;
+				}
+				let raw: string;
+				try {
+					raw = fs.readFileSync(full, "utf8");
+				} catch {
+					continue;
+				}
+				const prevEntry = this.entriesByPath.get(rel);
+				if (prevEntry?.frontmatter.key && this.pathByKey.get(prevEntry.frontmatter.key) === rel) {
+					this.pathByKey.delete(prevEntry.frontmatter.key);
+				}
+				const parsed = parseStructuredMemoryMarkdown(raw, rel);
+				if (!parsed) {
+					this.entriesByPath.delete(rel);
+					this.fileMtimes.delete(rel);
+					this.index.remove(rel);
+					continue;
+				}
+				this.fileMtimes.set(parsed.relativePath, mtimeMs);
+				this.entriesByPath.set(parsed.relativePath, parsed);
+				if (parsed.frontmatter.key) {
+					this.pathByKey.set(parsed.frontmatter.key, parsed.relativePath);
+				}
+				this.index.upsert(parsed);
+			}
+		}
+		for (const rel of Array.from(this.fileMtimes.keys())) {
+			if (seenRelPaths.has(rel)) continue;
+			const prevEntry = this.entriesByPath.get(rel);
+			if (prevEntry?.frontmatter.key && this.pathByKey.get(prevEntry.frontmatter.key) === rel) {
+				this.pathByKey.delete(prevEntry.frontmatter.key);
+			}
+			this.entriesByPath.delete(rel);
+			this.fileMtimes.delete(rel);
+			this.index.remove(rel);
+		}
 	}
 
 	private writeEntryToDisk(entry: StructuredMemoryEntry): void {
@@ -129,13 +218,29 @@ export class StructuredMemoryVault {
 		const full = this.resolveDiskPath(entry.relativePath);
 		if (!full) throw new Error(`Invalid memory path: ${entry.relativePath}`);
 		const markdown = serializeStructuredMemory(entry.frontmatter, entry.body);
-		const tmp = `${full}.${process.pid}.tmp`;
-		fs.writeFileSync(tmp, markdown, "utf8");
-		fs.renameSync(tmp, full);
+		const tmp = `${full}.${process.pid}.${randomUUID()}.tmp`;
+		try {
+			fs.writeFileSync(tmp, markdown, "utf8");
+			fs.renameSync(tmp, full);
+		} catch (err) {
+			try {
+				fs.unlinkSync(tmp);
+			} catch {
+				// Best-effort cleanup of temp file.
+			}
+			throw err;
+		}
+		try {
+			this.fileMtimes.set(entry.relativePath, fs.statSync(full).mtimeMs);
+			this.dirMtimes.set(entry.category, fs.statSync(path.join(this.memoryDir, entry.category)).mtimeMs);
+		} catch {
+			// Best-effort mtime tracking.
+		}
 	}
 
 	upsertEntry(input: StructuredMemoryWriteInput): StructuredUpsertResult {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.syncIfChangedOnDisk(true);
 		if (!isMemoryCategory(input.category)) {
 			return { ok: false, code: "INVALID_INPUT", error: `Unsupported memory category: ${String(input.category)}` };
 		}
@@ -195,8 +300,25 @@ export class StructuredMemoryVault {
 		).slice(0, MAX_ALIASES);
 
 		const existingPathByKey = input.key ? this.pathByKey.get(input.key) : undefined;
-		const slug = slugifyMemoryName(input.slug ?? input.key?.split("/").pop() ?? titleCheck.value);
-		const targetRelativePath = existingPathByKey ?? `${input.category}/${slug}.md`;
+		const baseSlug = slugifyMemoryName(input.slug ?? input.key?.split("/").pop() ?? titleCheck.value);
+		let targetRelativePath = existingPathByKey ?? `${input.category}/${baseSlug}.md`;
+		if (!existingPathByKey && !input.slug) {
+			const isCollision = (candidatePath: string): boolean => {
+				const occ = this.entriesByPath.get(candidatePath);
+				if (!occ) return false;
+				if (input.key) {
+					return occ.frontmatter.key !== input.key;
+				}
+				return occ.frontmatter.title.trim().toLowerCase() !== titleCheck.value.trim().toLowerCase();
+			};
+			if (isCollision(targetRelativePath)) {
+				let suffix = 2;
+				while (isCollision(`${input.category}/${baseSlug}-${suffix}.md`)) {
+					suffix++;
+				}
+				targetRelativePath = `${input.category}/${baseSlug}-${suffix}.md`;
+			}
+		}
 		const normalizedPath = normalizeMemoryRelativePath(targetRelativePath);
 		if (!normalizedPath) {
 			return { ok: false, code: "INVALID_INPUT", error: `Invalid target memory path: ${targetRelativePath}` };
@@ -250,6 +372,7 @@ export class StructuredMemoryVault {
 
 	deprecateEntry(relativePathOrKey: string, supersededBy?: string): StructuredMemoryEntry | undefined {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.syncIfChangedOnDisk(true);
 		const target = this.readByPathOrKey(relativePathOrKey);
 		if (!target) return undefined;
 		const nowIso = new Date(this.now()).toISOString();
@@ -268,11 +391,14 @@ export class StructuredMemoryVault {
 		return updated;
 	}
 
-	deleteByKey(key: string): boolean {
+	deleteByPath(relativePath: string): boolean {
 		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
-		const rel = this.pathByKey.get(key);
-		if (!rel) return false;
-		const full = this.resolveDiskPath(rel);
+		this.syncIfChangedOnDisk(true);
+		const norm = normalizeMemoryRelativePath(relativePath);
+		if (!norm) return false;
+		const existing = this.entriesByPath.get(norm);
+		if (!existing) return false;
+		const full = this.resolveDiskPath(norm);
 		if (full) {
 			try {
 				fs.unlinkSync(full);
@@ -280,19 +406,32 @@ export class StructuredMemoryVault {
 				// already gone
 			}
 		}
-		this.entriesByPath.delete(rel);
-		this.pathByKey.delete(key);
-		this.index.remove(rel);
+		this.entriesByPath.delete(norm);
+		if (existing.frontmatter.key && this.pathByKey.get(existing.frontmatter.key) === norm) {
+			this.pathByKey.delete(existing.frontmatter.key);
+		}
+		this.fileMtimes.delete(norm);
+		this.index.remove(norm);
 		return true;
 	}
 
+	deleteByKey(key: string): boolean {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.syncIfChangedOnDisk(true);
+		const rel = this.pathByKey.get(key);
+		if (!rel) return false;
+		return this.deleteByPath(rel);
+	}
+
 	readByPath(relativePath: string): StructuredMemoryEntry | undefined {
+		this.syncIfChangedOnDisk();
 		const norm = normalizeMemoryRelativePath(relativePath);
 		if (!norm) return undefined;
 		return this.entriesByPath.get(norm);
 	}
 
 	readByKey(key: string): StructuredMemoryEntry | undefined {
+		this.syncIfChangedOnDisk();
 		const rel = this.pathByKey.get(key);
 		return rel ? this.entriesByPath.get(rel) : undefined;
 	}
@@ -306,6 +445,7 @@ export class StructuredMemoryVault {
 		includeDeprecated?: boolean;
 		limit?: number;
 	}): StructuredMemoryEntry[] {
+		this.syncIfChangedOnDisk();
 		const includeDeprecated = options?.includeDeprecated === true;
 		const out = Array.from(this.entriesByPath.values()).filter((e) => {
 			if (!includeDeprecated && e.frontmatter.status !== "active") return false;
@@ -320,6 +460,7 @@ export class StructuredMemoryVault {
 		query: string,
 		options?: { category?: MemoryCategory; limit?: number; minScore?: number; skipFillers?: boolean },
 	): Bm25fSearchHit[] {
+		this.syncIfChangedOnDisk();
 		return this.index.search(query, options);
 	}
 
@@ -327,6 +468,7 @@ export class StructuredMemoryVault {
 		query: string,
 		options?: { category?: MemoryCategory; limit?: number; skipFillers?: boolean },
 	): StructuredMemoryPointer[] {
+		this.syncIfChangedOnDisk();
 		const hits = this.index.search(query, {
 			category: options?.category,
 			limit: options?.limit ?? 6,

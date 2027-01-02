@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type {
+	ApprovalMode,
 	ComposerGhostCompleteRequest,
-	DesktopConfig,
 	EmbeddedBrowserBounds,
+	ModelConnectionTestInput,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ThemeMode,
 } from "../shared/contracts.ts";
@@ -180,9 +182,10 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:getSnapshot", () => ctrl.getSnapshot());
 	ipcMain.handle("mb:loadOlderChat", () => ctrl.loadOlderChat());
 	ipcMain.handle("mb:getHostRestartImpact", () => ctrl.getHostRestartImpact());
-	ipcMain.handle("mb:saveConfig", (_e, input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+	ipcMain.handle("mb:saveConfig", (_e, input: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken) =>
 		ctrl.saveConfig(input ?? {}, restartConfirm),
 	);
+	ipcMain.handle("mb:testModelConnection", (_e, input: ModelConnectionTestInput) => ctrl.testModelConnection(input));
 	ipcMain.handle("mb:pickDirectory", async (_e, kind: "read" | "write") => {
 		const target = mainWindow;
 		if (!target) return { ok: false, paths: [] };
@@ -211,13 +214,16 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:answerQuestion", (_e, sessionId: string, askId: string, text: string) =>
 		ctrl.answerQuestion(String(sessionId ?? ""), String(askId ?? ""), String(text ?? "")),
 	);
-	ipcMain.handle("mb:decideApproval", (_e, sessionId: string, askId: string, approved: boolean, note?: string) =>
-		ctrl.decideApproval(
-			String(sessionId ?? ""),
-			String(askId ?? ""),
-			Boolean(approved),
-			typeof note === "string" ? note : undefined,
-		),
+	ipcMain.handle(
+		"mb:decideApproval",
+		(_e, sessionId: string, askId: string, approved: boolean, note?: string, allowForSession?: boolean) =>
+			ctrl.decideApproval(
+				String(sessionId ?? ""),
+				String(askId ?? ""),
+				Boolean(approved),
+				typeof note === "string" ? note : undefined,
+				Boolean(allowForSession),
+			),
 	);
 	ipcMain.handle(
 		"mb:sendWorkerFollowUp",
@@ -310,6 +316,14 @@ function registerIpc(ctrl: DesktopController): void {
 		),
 	);
 	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:renameConversation", (_e, sessionId: string, title: string) =>
+		ctrl.renameConversation(String(sessionId ?? ""), String(title ?? "")),
+	);
+	ipcMain.handle("mb:deleteConversation", (_e, sessionId: string) => ctrl.deleteConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:revertCheckpoint", (_e, checkpointId?: string, force?: boolean) =>
+		ctrl.revertCheckpoint(typeof checkpointId === "string" ? checkpointId : undefined, Boolean(force)),
+	);
+	ipcMain.handle("mb:setApprovalMode", (_e, mode: ApprovalMode) => ctrl.setApprovalMode(mode));
 	ipcMain.handle("mb:compactSession", (_e, sessionId?: string) =>
 		ctrl.compactSession(typeof sessionId === "string" ? sessionId : undefined),
 	);
@@ -380,6 +394,25 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:browserOpenExternal", () =>
 		embeddedBrowser ? embeddedBrowser.openExternal() : { ok: false, error: "内置浏览器不可用。" },
 	);
+	ipcMain.handle("mb:openExternalUrl", async (_e, rawUrl: string) => {
+		const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+		if (!trimmed) return { ok: false, error: "无效链接。" };
+		let parsed: URL;
+		try {
+			parsed = new URL(trimmed);
+		} catch {
+			return { ok: false, error: "链接格式无效。" };
+		}
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+			return { ok: false, error: `不支持打开 ${parsed.protocol} 协议链接。` };
+		}
+		try {
+			await shell.openExternal(parsed.toString());
+			return { ok: true };
+		} catch (error) {
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+	});
 	ipcMain.handle("mb:browserSetBounds", (_e, bounds: EmbeddedBrowserBounds) => {
 		if (embeddedBrowser && bounds && typeof bounds === "object") {
 			embeddedBrowser.setBounds(bounds);
@@ -455,7 +488,10 @@ async function main(): Promise<void> {
 			closeWindow: () => {
 				if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 			},
-			quitApp: () => requestFullQuit(),
+			quitApp: () => {
+				setTimeout(() => requestFullQuit(), 0);
+				return true;
+			},
 			getActiveSessionId: () => controller?.getActiveSessionId() ?? "",
 			getEmbeddedBrowserDebug: () => embeddedBrowser?.getDebugInfo() ?? null,
 			ensureEmbeddedBrowserWorkerTarget: async () => {
@@ -487,6 +523,7 @@ async function main(): Promise<void> {
 	const testTelegramApiBase = captureOnly ? process.env.MINI_BUDDY_TELEGRAM_API_BASE?.trim() : undefined;
 	controller = new DesktopController({
 		userDataDir,
+		secretStorage: safeStorage,
 		browserEmbeddedCdpProvider: embeddedBrowser.createWorkerCdpProvider(),
 		...(testTelegramApiBase ? { telegramApiBaseUrl: testTelegramApiBase } : {}),
 		onPush: (event) => {
@@ -532,7 +569,10 @@ app.on("before-quit", (event) => {
 		app.exit(0);
 		return;
 	}
+	const forceExit = setTimeout(() => app.exit(0), 10_000);
+	forceExit.unref?.();
 	void ctrl.dispose().finally(() => {
+		clearTimeout(forceExit);
 		app.exit(0);
 	});
 });

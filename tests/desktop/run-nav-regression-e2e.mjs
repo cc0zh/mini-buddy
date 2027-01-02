@@ -13,10 +13,11 @@ import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = process.env.NAV_SHOT_DIR || "C:\\tmp\\mini-buddy-m8-nav-shots-9fc185b1";
+const SHOT_DIR = process.env.NAV_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-m8-nav-shots-9fc185b1");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {
@@ -523,8 +524,7 @@ async function run() {
 		assert.equal(await win.locator('[data-testid^="question-card-"]').isVisible(), true);
 		console.log("NARROW_720_MULTIPENDING_JUMP_OK");
 
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
+		await quitAppCleanly(app);
 		app = undefined;
 		console.log("NAV_REGRESSION_E2E_PASSED");
 	} finally {

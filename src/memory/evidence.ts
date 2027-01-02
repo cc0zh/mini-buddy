@@ -17,10 +17,6 @@ export function isValidEvidenceQuoteLength(normalized: string): boolean {
 	return hasCjk ? Array.from(normalized).length >= 2 : normalized.length >= 4;
 }
 
-export function hasDirectUserEvidence(userQuote: string, genuineUserTexts: readonly string[]): boolean {
-	return extractVerbatimUserSlice(userQuote, genuineUserTexts) !== undefined;
-}
-
 function buildNormalizedIndexMap(src: string): { norm: string; origStarts: number[]; origEnds: number[] } {
 	let norm = "";
 	const origStarts: number[] = [];

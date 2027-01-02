@@ -171,8 +171,16 @@ export async function executeQuickJsInWorker(input: ExecuteQuickJsRequest): Prom
 			input.signal?.removeEventListener("abort", onExternalAbort);
 			drainWaitQueue();
 			workerController.abort();
-			void worker.terminate().catch(() => {});
-			resolve(outcome);
+			const termPromise = worker.terminate().catch(() => {});
+			let termTimer: NodeJS.Timeout | undefined;
+			const fallback = new Promise<void>((r) => {
+				termTimer = setTimeout(r, TERMINATE_GRACE_MS);
+				termTimer.unref?.();
+			});
+			void Promise.race([termPromise, fallback]).finally(() => {
+				if (termTimer) clearTimeout(termTimer);
+				resolve(outcome);
+			});
 		};
 
 		const initiateStop = (code: string, message: string) => {

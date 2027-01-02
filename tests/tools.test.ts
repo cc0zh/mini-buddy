@@ -60,7 +60,7 @@ describe("file_read tool", () => {
 			totalLinesKnown: 4,
 			truncated: false,
 		});
-		expect(textOf(fullRes)).toContain("第一行\n第二行 🚀\nthird\nfourth");
+		expect(textOf(fullRes)).toContain("1| 第一行\n2| 第二行 🚀\n3| third\n4| fourth");
 
 		const rangeRes = await tool.execute("t-range", { path: "lines.txt", startLine: 2, endLine: 3 });
 		expect(rangeRes.isError).toBeFalsy();
@@ -73,14 +73,14 @@ describe("file_read tool", () => {
 			nextStartLine: 4,
 		});
 		expect(textOf(rangeRes)).toContain("hasMore=true nextStartLine=4");
-		expect(textOf(rangeRes)).toContain("第二行 🚀\nthird");
+		expect(textOf(rangeRes)).toContain("2| 第二行 🚀\n3| third");
 		expect(textOf(rangeRes)).not.toContain("第一行");
 		expect(textOf(rangeRes)).not.toContain("fourth");
 
 		const noNlRes = await tool.execute("t-nonl", { path: "no-eof-nl.txt", startLine: 2, endLine: 2 });
 		expect(noNlRes.isError).toBeFalsy();
 		expect(noNlRes.details).toMatchObject({ ok: true, linesReturned: 1, totalLinesKnown: 2, truncated: false });
-		expect(textOf(noNlRes)).toContain("\nbeta");
+		expect(textOf(noNlRes)).toContain("\n2| beta");
 
 		const oobRes = await tool.execute("t-oob", { path: "no-eof-nl.txt", startLine: 5 });
 		expect(oobRes.isError).toBe(true);
@@ -210,7 +210,7 @@ describe("file_read tool", () => {
 		expect(rSingleNl.details).toMatchObject({ ok: true, linesReturned: 1, totalLinesKnown: 1, truncated: false });
 		const rMid = await tool50.execute("mid-1", { path: "empty_mid.txt" });
 		expect(rMid.details).toMatchObject({ ok: true, linesReturned: 3, totalLinesKnown: 3, truncated: false });
-		expect(textOf(rMid)).toContain("第一行\n\n第三行");
+		expect(textOf(rMid)).toContain("1| 第一行\n2| \n3| 第三行");
 
 		// Direct non-string path must return structured INVALID_PATH instead of throwing TypeError
 		for (const badPath of [123, null, undefined, { nested: "a.txt" }, ["a.txt"]]) {
@@ -220,41 +220,46 @@ describe("file_read tool", () => {
 		}
 	});
 
-	it("regression: rejects hard links pointing outside allowed root or to sensitive files while allowing normal files", async () => {
+	it("regression: allows hard links inside allowed root (e.g. pnpm store) while still blocking outside symlinks and sensitive files", async () => {
 		const base = makeTempDir("mini-buddy-tools-");
 		const root = path.join(base, "allowed");
 		const outside = path.join(base, "outside");
 		fs.mkdirSync(root);
 		fs.mkdirSync(outside);
 
-		const extSecret = "EXTERNAL_HARDLINK_SECRET_9911";
-		const envSecret = "ENV_HARDLINK_SECRET_8822";
+		const pnpmContent = "pnpm-hardlinked-module-ok";
+		const extSecret = "EXTERNAL_SYMLINK_SECRET_9911";
+		const envSecret = "ENV_SECRET_8822";
+		const pnpmOrig = path.join(root, "orig.txt");
 		const extFile = path.join(outside, "ext.txt");
 		const envFile = path.join(root, ".env");
 		const normalFile = path.join(root, "normal.txt");
 
+		fs.writeFileSync(pnpmOrig, pnpmContent, "utf8");
 		fs.writeFileSync(extFile, extSecret, "utf8");
 		fs.writeFileSync(envFile, envSecret, "utf8");
 		fs.writeFileSync(normalFile, "standalone-normal-ok", "utf8");
 
-		const hlOutside = path.join(root, "hl-outside.txt");
-		const hlEnv = path.join(root, "hl-env.txt");
-		fs.linkSync(extFile, hlOutside);
-		fs.linkSync(envFile, hlEnv);
+		const hlLocal = path.join(root, "hl-local.txt");
+		const symOutside = path.join(root, "sym-outside.txt");
+		fs.linkSync(pnpmOrig, hlLocal);
+		fs.symlinkSync(extFile, symOutside);
 
 		const tool = createFileReadTool({ allowedRoots: [root] });
 
-		const rExt = await tool.execute("hl-1", { path: "hl-outside.txt" });
-		expect(rExt.isError).toBe(true);
-		expect(rExt.details.code).toBe("HARD_LINK_NOT_ALLOWED");
-		expect(textOf(rExt)).not.toContain(extSecret);
+		const rHl = await tool.execute("hl-1", { path: "hl-local.txt" });
+		expect(rHl.isError).toBeFalsy();
+		expect(textOf(rHl)).toContain(pnpmContent);
 
-		const rEnv = await tool.execute("hl-2", { path: "hl-env.txt" });
+		const rSym = await tool.execute("sym-1", { path: "sym-outside.txt" });
+		expect(rSym.isError).toBe(true);
+		expect(textOf(rSym)).not.toContain(extSecret);
+
+		const rEnv = await tool.execute("env-1", { path: ".env" });
 		expect(rEnv.isError).toBe(true);
-		expect(rEnv.details.code).toBe("HARD_LINK_NOT_ALLOWED");
+		expect(rEnv.details.code).toBe("SENSITIVE_FILE");
 		expect(textOf(rEnv)).not.toContain(envSecret);
 
-		// Normal standalone file (nlink === 1) continues to succeed
 		const rNormal = await tool.execute("hl-ok", { path: "normal.txt" });
 		expect(rNormal.isError).toBeFalsy();
 		expect(textOf(rNormal)).toContain("standalone-normal-ok");

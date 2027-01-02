@@ -25,18 +25,23 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 	const [result, setResult] = useState<ArtifactPreviewResult | null>(null);
 	const { copied, copy } = useCopyFeedback();
 
+	const artifactTarget = artifact.fullPath ?? artifact.path;
+	const artifactDiffText = artifact.diffText;
+	const artifactRootLabel = artifact.rootLabel;
+	const artifactRootPath = artifact.rootPath;
+
 	useEffect(() => {
-		setTab(artifact.diffText ? "diff" : "content");
-	}, [artifact]);
+		void artifactTarget;
+		setTab(artifactDiffText ? "diff" : "content");
+	}, [artifactTarget, artifactDiffText]);
 
 	useEffect(() => {
 		let cancelled = false;
 		setLoading(true);
-		const target = artifact.fullPath ?? artifact.path;
-		const diffArg = tab === "diff" ? artifact.diffText : undefined;
-		const hint = { rootLabel: artifact.rootLabel, rootPath: artifact.rootPath };
+		const diffArg = tab === "diff" ? artifactDiffText : undefined;
+		const hint = { rootLabel: artifactRootLabel, rootPath: artifactRootPath };
 		void window.miniBuddy
-			.previewArtifact(target, diffArg, hint)
+			.previewArtifact(artifactTarget, diffArg, hint)
 			.then((res) => {
 				if (!cancelled) setResult(res);
 			})
@@ -46,7 +51,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 		return () => {
 			cancelled = true;
 		};
-	}, [artifact, tab]);
+	}, [artifactTarget, artifactDiffText, artifactRootLabel, artifactRootPath, tab]);
 
 	const displayPath = artifact.fullPath ?? artifact.path;
 	const rootText = artifact.displayRoot || (result?.ok ? result.rootLabel : artifact.rootLabel);
@@ -124,7 +129,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 						{result?.error ?? "无法预览此文件。"}
 					</div>
 				) : result.contentKind === "diff" && result.diffLines ? (
-					<DiffView lines={result.diffLines} defaultExpanded />
+					<DiffView lines={result.diffLines} filePath={displayPath} defaultExpanded fillHeight />
 				) : result.contentKind === "pdf" ? (
 					<PdfPreview
 						pages={result.pdfPages ?? []}
@@ -139,7 +144,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 				) : result.contentKind === "markdown" ? (
 					<SafeMarkdown text={result.content} />
 				) : (
-					<CodeTextPreview content={result.content} />
+					<CodeTextPreview content={result.content} filePath={displayPath} />
 				)}
 				{result?.ok && result.truncated && result.contentKind !== "pdf" && (
 					<div className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">

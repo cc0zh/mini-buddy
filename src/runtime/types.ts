@@ -282,6 +282,7 @@ export interface SubagentRunHandle {
 	isParentActive: () => boolean;
 	getParentSteerCount: () => number;
 	isClosing: () => boolean;
+	signal?: AbortSignal;
 	incrementCounter: (field: "turns_used" | "tool_calls_used" | "provider_requests_used") => void;
 	appendMessage: (message: AgentMessage) => void;
 	recordToolAudit: (entry: {
@@ -484,7 +485,9 @@ export interface RuntimeToolSpec {
 	tool: AgentTool<any>;
 	/** Defaults to `tool.replay === "safe" ? "safe" : "never"`. */
 	replay?: ReplayPolicy;
-	requiresApproval?: boolean;
+	requiresApproval?:
+		| boolean
+		| ((ctx: { sessionId: string; runId: string; toolName: string; args?: unknown }) => boolean);
 	describeApproval?: (args: unknown) => string | Promise<string>;
 	approvalTtlMs?: number;
 	/** Optional resource version snapshot captured at approval creation and re-checked right before execution. */
@@ -678,6 +681,12 @@ export interface RuntimeOptions {
 	models?: Models;
 	defaultModel: Model<Api>;
 	defaultAuthSource?: string;
+	/** Optional lightweight model/registry for context compaction summarization (`summarizer` role). */
+	summarizerModel?: Model<Api>;
+	summarizerModels?: Models;
+	/** Optional lightweight model/registry for scheduled check trigger runs (`scheduled_check` role). */
+	scheduledCheckModel?: Model<Api>;
+	scheduledCheckModels?: Models;
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
 	defaultLimits?: RuntimeExecutionLimits;

@@ -1,11 +1,13 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+	ApprovalMode,
 	ComposerGhostCompleteRequest,
-	DesktopConfig,
 	DesktopPushEvent,
 	EmbeddedBrowserBounds,
 	MiniBuddyDesktopApi,
+	ModelConnectionTestInput,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleFormInput,
 	ThemeMode,
 } from "../shared/contracts.ts";
@@ -14,8 +16,9 @@ const api: MiniBuddyDesktopApi = {
 	getSnapshot: () => ipcRenderer.invoke("mb:getSnapshot"),
 	loadOlderChat: () => ipcRenderer.invoke("mb:loadOlderChat"),
 	getHostRestartImpact: () => ipcRenderer.invoke("mb:getHostRestartImpact"),
-	saveConfig: (input: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) =>
+	saveConfig: (input: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken) =>
 		ipcRenderer.invoke("mb:saveConfig", input, restartConfirm),
+	testModelConnection: (input: ModelConnectionTestInput) => ipcRenderer.invoke("mb:testModelConnection", input),
 	pickDirectory: (kind: "read" | "write") => ipcRenderer.invoke("mb:pickDirectory", kind),
 	sendMessage: (text: string, targetSessionId?: string) => ipcRenderer.invoke("mb:sendMessage", text, targetSessionId),
 	stopRun: (sessionId: string, runId: string) => ipcRenderer.invoke("mb:stopRun", sessionId, runId),
@@ -25,8 +28,8 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:skipInterruptedRun", sessionId, runId),
 	answerQuestion: (sessionId: string, askId: string, text: string) =>
 		ipcRenderer.invoke("mb:answerQuestion", sessionId, askId, text),
-	decideApproval: (sessionId: string, askId: string, approved: boolean, note?: string) =>
-		ipcRenderer.invoke("mb:decideApproval", sessionId, askId, approved, note),
+	decideApproval: (sessionId: string, askId: string, approved: boolean, note?: string, allowForSession?: boolean) =>
+		ipcRenderer.invoke("mb:decideApproval", sessionId, askId, approved, note, allowForSession),
 	sendWorkerFollowUp: (workerSessionId: string, text: string, mode?: "next_run" | "steer", runId?: string) =>
 		ipcRenderer.invoke("mb:sendWorkerFollowUp", workerSessionId, text, mode, runId),
 	getWorkerDetail: (workerSessionId: string) => ipcRenderer.invoke("mb:getWorkerDetail", workerSessionId),
@@ -47,6 +50,12 @@ const api: MiniBuddyDesktopApi = {
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
 	createConversation: (excludeSessionIds?: string[]) => ipcRenderer.invoke("mb:createConversation", excludeSessionIds),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
+	renameConversation: (sessionId: string, title: string) =>
+		ipcRenderer.invoke("mb:renameConversation", sessionId, title),
+	deleteConversation: (sessionId: string) => ipcRenderer.invoke("mb:deleteConversation", sessionId),
+	revertCheckpoint: (checkpointId?: string, force?: boolean) =>
+		ipcRenderer.invoke("mb:revertCheckpoint", checkpointId, force),
+	setApprovalMode: (mode: ApprovalMode) => ipcRenderer.invoke("mb:setApprovalMode", mode),
 	compactSession: (sessionId?: string) => ipcRenderer.invoke("mb:compactSession", sessionId),
 	listSchedules: () => ipcRenderer.invoke("mb:listSchedules"),
 	createSchedule: (form: ScheduleFormInput, ownerSessionId?: string) =>
@@ -75,6 +84,7 @@ const api: MiniBuddyDesktopApi = {
 	browserGoForward: () => ipcRenderer.invoke("mb:browserGoForward"),
 	browserReload: () => ipcRenderer.invoke("mb:browserReload"),
 	browserOpenExternal: () => ipcRenderer.invoke("mb:browserOpenExternal"),
+	openExternalUrl: (url: string) => ipcRenderer.invoke("mb:openExternalUrl", url),
 	browserSetBounds: (bounds: EmbeddedBrowserBounds) => ipcRenderer.invoke("mb:browserSetBounds", bounds),
 	browserClose: () => ipcRenderer.invoke("mb:browserClose"),
 	setFileWatcherEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setFileWatcherEnabled", enabled),

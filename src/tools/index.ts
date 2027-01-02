@@ -43,6 +43,8 @@ export {
 	evaluateArithmetic,
 } from "./calculate.ts";
 export {
+	type CheckpointFileEntry,
+	createFileCheckpointRestoreTool,
 	createFileListTool,
 	createFilePatchApprovalDescriber,
 	createFilePatchTool,
@@ -50,14 +52,20 @@ export {
 	createFileWriteTool,
 	DEFAULT_LIST_MAX_ENTRIES,
 	describeFileWriteApproval,
+	type FileCheckpoint,
+	type FileCheckpointRestoreDetails,
+	type FileCheckpointRestoreToolOptions,
+	FileCheckpointStore,
 	type FileListDetails,
 	type FileListEntry,
 	type FileListToolOptions,
 	type FilePatchDetails,
+	type FilePatchOpSummary,
 	type FilePatchToolOptions,
 	type FileWriteDetails,
 	type FileWriteToolOptions,
 	MAX_LIST_ENTRIES,
+	restoreFileCheckpoint,
 } from "./file-ops.ts";
 export {
 	createFileReadTool,
@@ -120,16 +128,45 @@ export {
 	type GrepFileMatch,
 	type GrepToolOptions,
 	type GrepTruncationReason,
+	isRipgrepAvailable,
 	MAX_GLOB_RESULTS,
 	MAX_GREP_MATCHES,
 	MAX_GREP_MATCHES_PER_FILE,
 	validateSafeRegex,
 } from "./file-search.ts";
 export {
+	createGitDiffTool,
+	createGitLogTool,
+	createGitStatusTool,
+	DEFAULT_GIT_DIFF_CONTEXT_LINES,
+	DEFAULT_GIT_LOG_LIMIT,
+	DEFAULT_GIT_MAX_OUTPUT_BYTES,
+	DEFAULT_GIT_TIMEOUT_MS,
+	GIT_DIFF_TOOL_NAME,
+	GIT_LOG_TOOL_NAME,
+	GIT_STATUS_TOOL_NAME,
+	type GitDiffDetails,
+	type GitLogCommit,
+	type GitLogDetails,
+	type GitStatusDetails,
+	type GitToolOptions,
+	MAX_GIT_DIFF_CONTEXT_LINES,
+	MAX_GIT_LOG_LIMIT,
+} from "./git.ts";
+export {
 	DEFAULT_MAX_FILE_BYTES,
 	fitCodePointsToUtf8Bytes,
 	sha256BufferHex,
 } from "./path-security.ts";
+export {
+	BUILTIN_TOOL_REGISTRY,
+	type BuiltinToolMeta,
+	getBuiltinToolLabels,
+	getFoldEligibleToolNames,
+	getReservedBuiltinToolNames,
+	getRunCodeAllowedToolNames,
+	getSubagentAllowedToolNames,
+} from "./registry.ts";
 export {
 	countRawToolEnvelopes,
 	createRunCodeTool,
@@ -158,11 +195,14 @@ export {
 } from "./run-code/index.ts";
 export {
 	buildMinimalShellEnv,
+	cleanupShellSpillFiles,
 	createShellApprovalDescriber,
 	createShellTool,
 	createShellToolSpec,
+	DEFAULT_EXIT_CLOSE_GRACE_MS,
 	DEFAULT_MAX_SHELL_OUTPUT_BYTES,
 	DEFAULT_SHELL_TIMEOUT_MS,
+	isDeniedShellEnvVar,
 	killProcessTree,
 	MAX_SHELL_COMMAND_LENGTH,
 	MAX_SHELL_TIMEOUT_MS,
@@ -170,9 +210,12 @@ export {
 	type ResolvedShellExecutable,
 	resolveAndAuthorizeShellCwd,
 	resolveShellExecutable,
+	SHELL_SPILL_DIR,
 	SHELL_TOOL_NAME,
 	type ShellToolDetails,
 	type ShellToolOptions,
+	trimIncompleteUtf8Head,
+	trimIncompleteUtf8Tail,
 } from "./shell.ts";
 export {
 	createSkillReadTool,

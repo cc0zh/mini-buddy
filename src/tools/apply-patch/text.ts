@@ -305,13 +305,27 @@ export function applyUpdateChunks(
 	for (let index = sourceIndex; index < source.lines.length; index += 1) {
 		result.push(source.lines[index]);
 	}
-	// Preserve original trailing-newline semantics: all non-last lines get preferredEnding,
-	// while the last line keeps a trailing newline iff the original file ended with one.
+
+	// Determine whether an explicit EOF chunk changed the trailing newline state.
+	// When no EOF chunk explicitly adds/removes a trailing newline, preserve original semantics.
+	let wantTrailingNewline = source.hadTrailingNewline;
+	const lastChunk = chunks.at(-1);
+	if (lastChunk?.endOfFile) {
+		const oldEndedEmpty = lastChunk.oldLines.at(-1) === "";
+		const newEndedEmpty = lastChunk.newLines.at(-1) === "";
+		if (!source.hadTrailingNewline && !oldEndedEmpty && newEndedEmpty && result.at(-1)?.text === "") {
+			result.pop();
+			wantTrailingNewline = true;
+		} else if (source.hadTrailingNewline && oldEndedEmpty && !newEndedEmpty) {
+			wantTrailingNewline = false;
+		}
+	}
+
 	for (let i = 0; i < result.length; i += 1) {
 		if (i < result.length - 1) {
 			result[i].ending ??= source.preferredEnding;
 		} else {
-			result[i].ending = source.hadTrailingNewline ? (result[i].ending ?? source.preferredEnding) : undefined;
+			result[i].ending = wantTrailingNewline ? (result[i].ending ?? source.preferredEnding) : undefined;
 		}
 	}
 	const hasTrailingNewline = result.length > 0 && result.at(-1)?.ending !== undefined;

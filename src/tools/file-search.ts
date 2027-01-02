@@ -1,6 +1,8 @@
+import { spawn, spawnSync } from "node:child_process";
 import { type Dirent, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
 import {
@@ -35,8 +37,37 @@ const MAX_GREP_PATTERN_LENGTH = 200;
 const MAX_BRACE_EXPANSIONS = 16;
 const MAX_GLOB_PATTERN_LENGTH = 240;
 const BINARY_SNIFF_BYTES = 8_192;
+const GREP_SCAN_CONCURRENCY = 16;
 
-const SKIPPED_DEFAULT_DIRS = new Set([".git", "node_modules"]);
+const SKIPPED_DEFAULT_DIRS = new Set([
+	".git",
+	"node_modules",
+	"dist",
+	"build",
+	".next",
+	"target",
+	".venv",
+	"__pycache__",
+	"coverage",
+	".turbo",
+]);
+
+let cachedRgAvailable: boolean | undefined;
+
+export function isRipgrepAvailable(): boolean {
+	if (cachedRgAvailable !== undefined) return cachedRgAvailable;
+	try {
+		const res = spawnSync("rg", ["--version"], {
+			stdio: "ignore",
+			timeout: 2_000,
+			windowsHide: true,
+		});
+		cachedRgAvailable = res.status === 0;
+	} catch {
+		cachedRgAvailable = false;
+	}
+	return cachedRgAvailable;
+}
 
 export type GlobTruncationReason = "max_results" | "max_visited" | "max_depth" | "max_output_bytes" | "timeout";
 
@@ -74,6 +105,8 @@ export interface GlobToolOptions {
 	maxDepth?: number;
 	maxOutputBytes?: number;
 	timeoutMs?: number;
+	/** Prefer ripgrep (`rg --files`) when available on PATH (default true). Set false to force pure-JS fallback. */
+	useRipgrep?: boolean;
 }
 
 export type GrepTruncationReason =
@@ -141,6 +174,8 @@ export interface GrepToolOptions {
 	maxRegexLineChars?: number;
 	maxOutputBytes?: number;
 	timeoutMs?: number;
+	/** Prefer ripgrep (`rg --json`) when available on PATH (default true). Set false to force pure-JS fallback. */
+	useRipgrep?: boolean;
 }
 
 function errorResult<T extends { ok: boolean; code?: string }>(message: string, code: string): AgentToolResult<T> {
@@ -620,10 +655,88 @@ interface WalkStats {
 	stopReason?: "max_visited" | "timeout";
 }
 
+interface GitIgnoreRule {
+	baseRelDir: string;
+	negate: boolean;
+	dirOnly: boolean;
+	anchored: boolean;
+	segs: (SegmentToken[] | "**")[];
+}
+
+function parseGitIgnoreRules(content: string, baseRelDir: string): GitIgnoreRule[] {
+	const rules: GitIgnoreRule[] = [];
+	const ignoreCase = process.platform === "win32";
+	for (const rawLine of content.split(/\r?\n/)) {
+		const trimmed = rawLine.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		let line = trimmed;
+		let negate = false;
+		if (line.startsWith("!")) {
+			negate = true;
+			line = line.slice(1);
+		} else if (line.startsWith("\\#") || line.startsWith("\\!")) {
+			line = line.slice(1);
+		}
+		if (!line) continue;
+		const dirOnly = line.endsWith("/");
+		if (dirOnly) line = line.replace(/\/+$/, "");
+		if (!line) continue;
+		const anchored = line.startsWith("/") || line.includes("/");
+		if (line.startsWith("/")) line = line.slice(1);
+		const rawSegs = line.split("/").filter(Boolean);
+		if (rawSegs.length === 0) continue;
+		const segs: (SegmentToken[] | "**")[] = [];
+		for (const s of rawSegs) {
+			if (s === "**") {
+				if (segs[segs.length - 1] !== "**") segs.push("**");
+			} else {
+				segs.push(tokenizeGlobSegment(s, ignoreCase));
+			}
+		}
+		rules.push({ baseRelDir, negate, dirOnly, anchored, segs });
+	}
+	return rules;
+}
+
+function isIgnoredByGitIgnore(relFromSearchRoot: string, isDir: boolean, rules: readonly GitIgnoreRule[]): boolean {
+	if (rules.length === 0) return false;
+	const ignoreCase = process.platform === "win32";
+	let ignored = false;
+	for (const rule of rules) {
+		if (rule.dirOnly && !isDir) continue;
+		let rel = relFromSearchRoot;
+		if (rule.baseRelDir.length > 0) {
+			const prefix = `${rule.baseRelDir}/`;
+			if (!rel.startsWith(prefix)) continue;
+			rel = rel.slice(prefix.length);
+		}
+		const pathSegs = rel.split("/").filter(Boolean);
+		if (pathSegs.length === 0) continue;
+		const matched = rule.anchored
+			? matchGlobSegments(rule.segs, pathSegs, ignoreCase)
+			: matchGlobSegments(rule.segs, [pathSegs[pathSegs.length - 1]], ignoreCase);
+		if (matched) {
+			ignored = !rule.negate;
+		}
+	}
+	return ignored;
+}
+
+async function readGitIgnoreFile(filePath: string): Promise<string | undefined> {
+	try {
+		const st = await fs.stat(filePath);
+		if (!st.isFile() || st.size > 256 * 1024) return undefined;
+		return await fs.readFile(filePath, "utf8");
+	} catch {
+		return undefined;
+	}
+}
+
 /**
- * Shared bounded BFS directory walker used by BOTH `glob` and `grep`.
- * Enforces realpath containment, sensitive path filtering, symlink-loop dedupe,
- * depth/visit caps, wall-clock deadline, and AbortSignal uniformly.
+ * Shared bounded BFS directory walker used by pure-JS `glob` and `grep`.
+ * Enforces realpath containment, sensitive path filtering, `.gitignore` rules,
+ * symlink-loop dedupe, depth/visit caps, wall-clock deadline, and AbortSignal uniformly.
+ * Skips redundant `realpath`/`stat` syscalls on non-symlink dirents.
  */
 async function walkAuthorizedEntries(
 	targets: readonly SearchTargetRoot[],
@@ -633,6 +746,7 @@ async function walkAuthorizedEntries(
 		maxDepth: number;
 		deadline: number;
 		signal?: AbortSignal;
+		needFileSize?: boolean;
 		onEntry: (entry: WalkedEntry) => boolean; // return false to stop early
 	},
 ): Promise<WalkStats> {
@@ -643,12 +757,14 @@ async function walkAuthorizedEntries(
 		skippedDepthLimit: 0,
 		aborted: false,
 	};
+	const needFileSize = opts.needFileSize !== false;
 	const seenRealDirs = new Set<string>();
 	const seenRealEntries = new Set<string>();
-	const queue: Array<{ dir: string; root: string; depth: number }> = targets.map((t) => ({
+	const queue: Array<{ dir: string; root: string; depth: number; rules: GitIgnoreRule[] }> = targets.map((t) => ({
 		dir: t.dir,
 		root: t.baseRoot,
 		depth: 0,
+		rules: [],
 	}));
 
 	let qIdx = 0;
@@ -661,7 +777,7 @@ async function walkAuthorizedEntries(
 			stats.stopReason = "timeout";
 			return stats;
 		}
-		const { dir, root, depth } = queue[qIdx++];
+		const { dir, root, depth, rules: parentRules } = queue[qIdx++];
 		const realDirKey = compareKey(dir);
 		if (seenRealDirs.has(realDirKey)) continue;
 		seenRealDirs.add(realDirKey);
@@ -674,6 +790,24 @@ async function walkAuthorizedEntries(
 			continue;
 		}
 		dirents.sort((a, b) => a.name.localeCompare(b.name));
+
+		// Load `.gitignore` (and `.git/info/exclude` at root) if present.
+		let activeRules = parentRules;
+		const dirRelToRoot = toDisplayRelativePath(dir, root);
+		if (depth === 0) {
+			const excludeText = await readGitIgnoreFile(path.join(dir, ".git", "info", "exclude"));
+			if (excludeText) {
+				activeRules = [...activeRules, ...parseGitIgnoreRules(excludeText, "")];
+			}
+		}
+		if (dirents.some((d) => d.name === ".gitignore" && !d.isDirectory())) {
+			const giText = await readGitIgnoreFile(path.join(dir, ".gitignore"));
+			if (giText) {
+				activeRules = [...activeRules, ...parseGitIgnoreRules(giText, dirRelToRoot)];
+			}
+		}
+
+		const dirRoot = findMostSpecificRoot(dir, allRoots, true);
 
 		for (const d of dirents) {
 			if (opts.signal?.aborted) {
@@ -690,6 +824,7 @@ async function walkAuthorizedEntries(
 				return stats;
 			}
 
+			const isSymlink = d.isSymbolicLink();
 			const isDirHint = d.isDirectory();
 			if (isDirHint && SKIPPED_DEFAULT_DIRS.has(d.name.toLowerCase())) continue;
 			if (isSensitiveSegmentName(d.name, isDirHint)) {
@@ -699,32 +834,78 @@ async function walkAuthorizedEntries(
 
 			const fullPath = path.join(dir, d.name);
 			let realEntry: string;
-			try {
-				realEntry = await fs.realpath(fullPath);
-			} catch {
-				stats.skippedUnreadable++;
-				continue;
-			}
-			const entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
-			if (!entryRoot) {
-				stats.skippedUnsafe++;
-				continue;
-			}
-			const relToAuthRoot = path.relative(entryRoot, realEntry);
-			if (isSensitiveRelativePath(relToAuthRoot)) {
-				stats.skippedUnsafe++;
-				continue;
-			}
+			let entryRoot: string | undefined;
+			let kind: "file" | "dir" | undefined;
+			let sizeBytes = 0;
 
-			let st: Awaited<ReturnType<typeof fs.stat>>;
-			try {
-				st = await fs.stat(realEntry);
-			} catch {
-				stats.skippedUnreadable++;
+			if (!isSymlink) {
+				// Parent `dir` is already a verified realpath inside `allRoots`, so `fullPath` is real.
+				realEntry = fullPath;
+				entryRoot = dirRoot ?? findMostSpecificRoot(realEntry, allRoots, false);
+				if (!entryRoot) {
+					stats.skippedUnsafe++;
+					continue;
+				}
+				const relToAuthRoot = path.relative(entryRoot, realEntry);
+				if (isSensitiveRelativePath(relToAuthRoot)) {
+					stats.skippedUnsafe++;
+					continue;
+				}
+				if (isDirHint) {
+					kind = "dir";
+				} else if (d.isFile()) {
+					kind = "file";
+					if (needFileSize) {
+						try {
+							const st = await fs.stat(realEntry);
+							sizeBytes = st.size;
+						} catch {
+							stats.skippedUnreadable++;
+							continue;
+						}
+					}
+				} else {
+					try {
+						const st = await fs.stat(realEntry);
+						kind = st.isDirectory() ? "dir" : st.isFile() ? "file" : undefined;
+						sizeBytes = st.size;
+					} catch {
+						stats.skippedUnreadable++;
+						continue;
+					}
+				}
+			} else {
+				try {
+					realEntry = await fs.realpath(fullPath);
+				} catch {
+					stats.skippedUnreadable++;
+					continue;
+				}
+				entryRoot = findMostSpecificRoot(realEntry, allRoots, false);
+				if (!entryRoot) {
+					stats.skippedUnsafe++;
+					continue;
+				}
+				const relToAuthRoot = path.relative(entryRoot, realEntry);
+				if (isSensitiveRelativePath(relToAuthRoot)) {
+					stats.skippedUnsafe++;
+					continue;
+				}
+				try {
+					const st = await fs.stat(realEntry);
+					kind = st.isDirectory() ? "dir" : st.isFile() ? "file" : undefined;
+					sizeBytes = st.size;
+				} catch {
+					stats.skippedUnreadable++;
+					continue;
+				}
+			}
+			if (!kind) continue;
+
+			const relToSearchRoot = toDisplayRelativePath(realEntry, root);
+			if (isIgnoredByGitIgnore(relToSearchRoot, kind === "dir", activeRules)) {
 				continue;
 			}
-			const kind: "file" | "dir" | undefined = st.isDirectory() ? "dir" : st.isFile() ? "file" : undefined;
-			if (!kind) continue;
 
 			const realKey = compareKey(realEntry);
 			if (seenRealEntries.has(realKey)) continue;
@@ -735,9 +916,9 @@ async function walkAuthorizedEntries(
 				entryRoot,
 				searchRoot: root,
 				displayPath: toDisplayRelativePath(realEntry, entryRoot),
-				relToSearchRoot: toDisplayRelativePath(realEntry, root),
+				relToSearchRoot,
 				kind,
-				sizeBytes: st.size,
+				sizeBytes,
 			};
 			if (opts.onEntry(entry) === false) {
 				return stats;
@@ -747,13 +928,662 @@ async function walkAuthorizedEntries(
 				if (depth + 1 > opts.maxDepth) {
 					stats.skippedDepthLimit++;
 				} else {
-					queue.push({ dir: realEntry, root, depth: depth + 1 });
+					queue.push({ dir: realEntry, root, depth: depth + 1, rules: activeRules });
 				}
 			}
 		}
 	}
 
 	return stats;
+}
+
+const RG_DEFAULT_IGNORE_GLOBS: readonly string[] = Array.from(SKIPPED_DEFAULT_DIRS).map((d) => `!${d}/**`);
+
+function normalizeRgRelPath(raw: string): string {
+	return raw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+}
+
+function pathSegmentDepth(relPosix: string): number {
+	const parts = relPosix.split("/").filter(Boolean);
+	return Math.max(0, parts.length - 1);
+}
+
+async function runRgGlob(
+	targets: readonly SearchTargetRoot[],
+	allRoots: readonly string[],
+	writeResolved: readonly string[],
+	compiled: CompiledGlobMatcher,
+	opts: {
+		cap: number;
+		maxVisited: number;
+		maxDepth: number;
+		deadline: number;
+		signal?: AbortSignal;
+	},
+): Promise<{
+	aborted: boolean;
+	failed: boolean;
+	internal: Array<GlobEntry & { actualPath: string }>;
+	totalVisited: number;
+	skippedUnsafe: number;
+	skippedDepthLimit: number;
+	truncated: boolean;
+	truncationReason?: GlobTruncationReason;
+}> {
+	const internal: Array<GlobEntry & { actualPath: string }> = [];
+	const seenReal = new Set<string>();
+	let totalVisited = 0;
+	let skippedUnsafe = 0;
+	let skippedDepthLimit = 0;
+	let truncated = false;
+	let truncationReason: GlobTruncationReason | undefined;
+	let aborted = false;
+	let failed = false;
+
+	const RG_SENSITIVE_GLOBS = [
+		"!.env",
+		"!.env.*",
+		"!**/.env",
+		"!**/.env.*",
+		"!**/.git/**",
+		"!**/.ssh/**",
+		"!**/.aws/**",
+		"!**/.gnupg/**",
+		"!**/*.pem",
+		"!**/*.key",
+		"!**/*.p12",
+		"!**/*.pfx",
+	];
+
+	for (const target of targets) {
+		if (opts.signal?.aborted) {
+			aborted = true;
+			break;
+		}
+		const remainingMs = opts.deadline - Date.now();
+		if (remainingMs <= 0) {
+			truncated = true;
+			truncationReason = truncationReason ?? "timeout";
+			break;
+		}
+
+		const args = ["--files", "--no-messages", "--color=never", "--no-require-git", "--hidden"];
+		for (const g of RG_DEFAULT_IGNORE_GLOBS) {
+			args.push("--glob", g);
+		}
+		for (const g of RG_SENSITIVE_GLOBS) {
+			args.push("--glob", g);
+		}
+		for (const p of compiled.patterns) {
+			if (!p.startsWith("!")) {
+				args.push("--glob", p);
+			}
+		}
+		args.push(".");
+
+		const relPaths: string[] = [];
+		let timedOut = false;
+		let killedEarly = false;
+		let spawnErrored = false;
+		let exitCode: number | null = 0;
+		await new Promise<void>((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				opts.signal?.removeEventListener("abort", onAbort);
+				resolve();
+			};
+			const child = spawn("rg", args, {
+				cwd: target.dir,
+				shell: false,
+				stdio: ["ignore", "pipe", "ignore"],
+				windowsHide: true,
+			});
+			const onAbort = () => {
+				aborted = true;
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// ignore
+				}
+				done();
+			};
+			opts.signal?.addEventListener("abort", onAbort, { once: true });
+			const timer = setTimeout(
+				() => {
+					timedOut = true;
+					try {
+						child.kill("SIGKILL");
+					} catch {
+						// ignore
+					}
+					done();
+				},
+				Math.max(50, remainingMs),
+			);
+			timer.unref?.();
+
+			const decoder = new StringDecoder("utf8");
+			let leftover = "";
+			child.stdout?.on("data", (chunk: Buffer) => {
+				const text = leftover + decoder.write(chunk);
+				let start = 0;
+				let nl = text.indexOf("\n", start);
+				while (nl !== -1) {
+					let end = nl;
+					if (end > start && text.charCodeAt(end - 1) === 13) end--;
+					if (end > start) {
+						relPaths.push(normalizeRgRelPath(text.slice(start, end)));
+						if (relPaths.length > opts.maxVisited + 64) {
+							killedEarly = true;
+							try {
+								child.kill("SIGKILL");
+							} catch {
+								// ignore
+							}
+							leftover = "";
+							return;
+						}
+					}
+					start = nl + 1;
+					nl = text.indexOf("\n", start);
+				}
+				leftover = start < text.length ? text.slice(start) : "";
+			});
+			child.once("error", () => {
+				spawnErrored = true;
+				done();
+			});
+			child.once("close", (code) => {
+				exitCode = code;
+				const tail = (leftover + decoder.end()).replace(/\r$/, "").trim();
+				if (tail.length > 0) relPaths.push(normalizeRgRelPath(tail));
+				done();
+			});
+		});
+
+		if (aborted) break;
+		if (spawnErrored || (!timedOut && !killedEarly && exitCode !== null && exitCode >= 2)) {
+			failed = true;
+			break;
+		}
+		if (timedOut) {
+			truncated = true;
+			truncationReason = truncationReason ?? "timeout";
+		}
+
+		relPaths.sort((a, b) => a.localeCompare(b));
+		const matchedCandidates: Array<{ absPath: string; displayPath: string; entryRoot: string }> = [];
+		for (const rel of relPaths) {
+			totalVisited++;
+			if (totalVisited > opts.maxVisited) {
+				truncated = true;
+				truncationReason = truncationReason ?? "max_visited";
+				break;
+			}
+			const absPath = path.resolve(target.dir, rel);
+			const entryRoot = findMostSpecificRoot(absPath, allRoots, false);
+			if (!entryRoot) {
+				skippedUnsafe++;
+				continue;
+			}
+			const relToAuthRoot = path.relative(entryRoot, absPath);
+			if (isSensitiveRelativePath(relToAuthRoot)) {
+				skippedUnsafe++;
+				continue;
+			}
+			const depth = pathSegmentDepth(rel);
+			if (depth > opts.maxDepth) {
+				skippedDepthLimit++;
+				continue;
+			}
+			const realKey = compareKey(absPath);
+			if (seenReal.has(realKey)) continue;
+			seenReal.add(realKey);
+
+			const displayPath = toDisplayRelativePath(absPath, entryRoot);
+			if (!compiled.match(rel) && !compiled.match(displayPath)) continue;
+
+			if (internal.length + matchedCandidates.length >= opts.cap) {
+				truncated = true;
+				truncationReason = "max_results";
+				break;
+			}
+			matchedCandidates.push({ absPath, displayPath, entryRoot });
+		}
+
+		// Stat matched candidates in bounded concurrent batches of 16.
+		for (let i = 0; i < matchedCandidates.length; i += GREP_SCAN_CONCURRENCY) {
+			const batch = matchedCandidates.slice(i, i + GREP_SCAN_CONCURRENCY);
+			const stats = await Promise.all(batch.map((c) => fs.stat(c.absPath).catch(() => undefined)));
+			for (let j = 0; j < batch.length; j++) {
+				const st = stats[j];
+				if (!st?.isFile()) continue;
+				const c = batch[j]!;
+				const isWritable = findMostSpecificRoot(c.absPath, writeResolved, false) !== undefined;
+				internal.push({
+					path: c.displayPath,
+					rootLabel: path.basename(c.entryRoot),
+					access: isWritable ? "read-write" : "read-only",
+					kind: "file",
+					sizeBytes: st.size,
+					actualPath: c.absPath,
+				});
+			}
+		}
+		if (
+			truncated &&
+			(truncationReason === "max_results" || truncationReason === "max_visited" || truncationReason === "timeout")
+		) {
+			break;
+		}
+	}
+
+	if (skippedDepthLimit > 0) {
+		truncated = true;
+		truncationReason = truncationReason ?? "max_depth";
+	}
+	return { aborted, failed, internal, totalVisited, skippedUnsafe, skippedDepthLimit, truncated, truncationReason };
+}
+
+interface RgMatchedFile {
+	realPath: string;
+	entryRoot: string;
+	displayPath: string;
+	matchLines: Array<{ line: number; text: string }>;
+	contextLines: Array<{ line: number; text: string; isMatch: boolean }>;
+	fileMatchesTruncated: boolean;
+}
+
+async function runRgGrep(
+	targets: readonly SearchTargetRoot[],
+	singleFile: { realPath: string; root: string; displayPath: string } | undefined,
+	allRoots: readonly string[],
+	opts: {
+		pattern: string;
+		isRegex: boolean;
+		ignoreCase: boolean;
+		multiline: boolean;
+		contextLines: number;
+		globMatcher?: CompiledGlobMatcher;
+		maxMatches: number;
+		maxPerFile: number;
+		maxFileBytes: number;
+		maxFilesScanned: number;
+		maxDepth: number;
+		maxRegexLineChars: number;
+		deadline: number;
+		signal?: AbortSignal;
+	},
+): Promise<{
+	aborted: boolean;
+	failed: boolean;
+	filesSearched: number;
+	matchedFiles: RgMatchedFile[];
+	skippedUnsafe: number;
+	skippedDepthLimit: number;
+	skippedLongLines: number;
+	truncated: boolean;
+	truncationReason?: GrepTruncationReason;
+}> {
+	const matchedFiles: RgMatchedFile[] = [];
+	const seenReal = new Set<string>();
+	let filesSearched = 0;
+	let totalMatches = 0;
+	let skippedUnsafe = 0;
+	let skippedDepthLimit = 0;
+	let skippedLongLines = 0;
+	let truncated = false;
+	let truncationReason: GrepTruncationReason | undefined;
+	let aborted = false;
+	let failed = false;
+
+	const RG_SENSITIVE_GLOBS = [
+		"!.env",
+		"!.env.*",
+		"!**/.env",
+		"!**/.env.*",
+		"!**/.git/**",
+		"!**/.ssh/**",
+		"!**/.aws/**",
+		"!**/.gnupg/**",
+		"!**/*.pem",
+		"!**/*.key",
+		"!**/*.p12",
+		"!**/*.pfx",
+	];
+
+	const runOne = async (cwd: string, targetArg: string, isSingle: boolean) => {
+		if (opts.signal?.aborted) {
+			aborted = true;
+			return;
+		}
+		const remainingMs = opts.deadline - Date.now();
+		if (remainingMs <= 0) {
+			truncated = true;
+			truncationReason = truncationReason ?? "timeout";
+			return;
+		}
+
+		const args = [
+			"--json",
+			"--no-messages",
+			"--color=never",
+			"--no-require-git",
+			"--hidden",
+			"--max-filesize",
+			String(opts.maxFileBytes),
+			"--max-count",
+			String(opts.maxPerFile + 1),
+		];
+		if (!opts.isRegex) args.push("-F");
+		if (opts.ignoreCase) args.push("-i");
+		if (opts.multiline) args.push("-U");
+		if (opts.contextLines > 0) args.push("-C", String(opts.contextLines));
+		if (!isSingle) {
+			for (const g of RG_DEFAULT_IGNORE_GLOBS) {
+				args.push("--glob", g);
+			}
+			for (const g of RG_SENSITIVE_GLOBS) {
+				args.push("--glob", g);
+			}
+			if (opts.globMatcher) {
+				for (const p of opts.globMatcher.patterns) {
+					if (!p.startsWith("!")) {
+						args.push("--glob", p);
+					}
+				}
+			}
+		}
+		args.push("--", opts.pattern, targetArg);
+
+		type FileAcc = {
+			realPath: string;
+			entryRoot: string;
+			displayPath: string;
+			skip: boolean;
+			matches: Array<{ line: number; text: string }>;
+			context: Array<{ line: number; text: string; isMatch: boolean }>;
+			fileMatchesTruncated: boolean;
+		};
+		const byPath = new Map<string, FileAcc>();
+		let timedOut = false;
+		let killedEarly = false;
+		let spawnErrored = false;
+		let exitCode: number | null = 0;
+
+		await new Promise<void>((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				opts.signal?.removeEventListener("abort", onAbort);
+				resolve();
+			};
+			const child = spawn("rg", args, {
+				cwd,
+				shell: false,
+				stdio: ["ignore", "pipe", "ignore"],
+				windowsHide: true,
+			});
+			const killChild = () => {
+				killedEarly = true;
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// ignore
+				}
+			};
+			const onAbort = () => {
+				aborted = true;
+				killChild();
+				done();
+			};
+			opts.signal?.addEventListener("abort", onAbort, { once: true });
+			const timer = setTimeout(
+				() => {
+					timedOut = true;
+					killChild();
+					done();
+				},
+				Math.max(50, remainingMs),
+			);
+			timer.unref?.();
+
+			const processJsonLine = (rawLine: string) => {
+				if (!rawLine.trim()) return;
+				let evt: any;
+				try {
+					evt = JSON.parse(rawLine);
+				} catch {
+					return;
+				}
+				if (evt.type === "summary") {
+					const searched = evt.data?.stats?.searches;
+					if (typeof searched === "number" && Number.isFinite(searched)) {
+						filesSearched += searched;
+					}
+					return;
+				}
+				const pathText: string | undefined = evt.data?.path?.text;
+				if (!pathText) return;
+				const absPath = isSingle ? targetArg : path.resolve(cwd, normalizeRgRelPath(pathText));
+				const key = compareKey(absPath);
+
+				if (evt.type === "begin") {
+					const entryRoot = findMostSpecificRoot(absPath, allRoots, false);
+					if (!entryRoot) {
+						skippedUnsafe++;
+						byPath.set(key, {
+							realPath: absPath,
+							entryRoot: "",
+							displayPath: "",
+							skip: true,
+							matches: [],
+							context: [],
+							fileMatchesTruncated: false,
+						});
+						return;
+					}
+					const relToAuthRoot = path.relative(entryRoot, absPath);
+					if (isSensitiveRelativePath(relToAuthRoot)) {
+						skippedUnsafe++;
+						byPath.set(key, {
+							realPath: absPath,
+							entryRoot,
+							displayPath: "",
+							skip: true,
+							matches: [],
+							context: [],
+							fileMatchesTruncated: false,
+						});
+						return;
+					}
+					const relToSearch = normalizeRgRelPath(pathText);
+					if (!isSingle && pathSegmentDepth(relToSearch) > opts.maxDepth) {
+						skippedDepthLimit++;
+						byPath.set(key, {
+							realPath: absPath,
+							entryRoot,
+							displayPath: "",
+							skip: true,
+							matches: [],
+							context: [],
+							fileMatchesTruncated: false,
+						});
+						return;
+					}
+					const displayPath = toDisplayRelativePath(absPath, entryRoot);
+					if (
+						opts.globMatcher &&
+						!opts.globMatcher.match(relToSearch) &&
+						!opts.globMatcher.match(displayPath) &&
+						!opts.globMatcher.match(path.basename(absPath))
+					) {
+						byPath.set(key, {
+							realPath: absPath,
+							entryRoot,
+							displayPath,
+							skip: true,
+							matches: [],
+							context: [],
+							fileMatchesTruncated: false,
+						});
+						return;
+					}
+					if (seenReal.has(key)) {
+						byPath.set(key, {
+							realPath: absPath,
+							entryRoot,
+							displayPath,
+							skip: true,
+							matches: [],
+							context: [],
+							fileMatchesTruncated: false,
+						});
+						return;
+					}
+					if (seenReal.size >= opts.maxFilesScanned) {
+						truncated = true;
+						truncationReason = truncationReason ?? "max_files_scanned";
+						killChild();
+						return;
+					}
+					seenReal.add(key);
+					byPath.set(key, {
+						realPath: absPath,
+						entryRoot,
+						displayPath,
+						skip: false,
+						matches: [],
+						context: [],
+						fileMatchesTruncated: false,
+					});
+					return;
+				}
+
+				const acc = byPath.get(key);
+				if (!acc || acc.skip) return;
+
+				if (evt.type === "match") {
+					const lineNo = typeof evt.data?.line_number === "number" ? evt.data.line_number : 1;
+					const lineText = String(evt.data?.lines?.text ?? "").replace(/\r?\n$/, "");
+					if (opts.isRegex && lineText.length > opts.maxRegexLineChars) {
+						const submatches: Array<{ start?: number }> = Array.isArray(evt.data?.submatches)
+							? evt.data.submatches
+							: [];
+						const withinLimit = submatches.some(
+							(sm) => typeof sm.start === "number" && sm.start < opts.maxRegexLineChars,
+						);
+						if (!withinLimit) {
+							skippedLongLines++;
+							truncated = true;
+							truncationReason = truncationReason ?? "max_line_length";
+							return;
+						}
+					}
+					if (acc.matches.length >= opts.maxPerFile) {
+						acc.fileMatchesTruncated = true;
+						truncated = true;
+						truncationReason = truncationReason ?? "max_matches_per_file";
+						return;
+					}
+					if (totalMatches >= opts.maxMatches) {
+						truncated = true;
+						truncationReason = truncationReason ?? "max_matches";
+						killChild();
+						return;
+					}
+					acc.matches.push({ line: lineNo, text: lineText });
+					if (opts.contextLines > 0) {
+						acc.context.push({ line: lineNo, text: lineText, isMatch: true });
+					}
+					totalMatches++;
+				} else if (evt.type === "context" && opts.contextLines > 0) {
+					const lineNo = typeof evt.data?.line_number === "number" ? evt.data.line_number : 1;
+					const lineText = String(evt.data?.lines?.text ?? "").replace(/\r?\n$/, "");
+					acc.context.push({ line: lineNo, text: lineText, isMatch: false });
+				}
+			};
+
+			const decoder = new StringDecoder("utf8");
+			let leftover = "";
+			child.stdout?.on("data", (chunk: Buffer) => {
+				const text = leftover + decoder.write(chunk);
+				let start = 0;
+				let nl = text.indexOf("\n", start);
+				while (nl !== -1) {
+					processJsonLine(text.slice(start, nl));
+					start = nl + 1;
+					nl = text.indexOf("\n", start);
+				}
+				leftover = start < text.length ? text.slice(start) : "";
+			});
+			child.once("error", () => {
+				spawnErrored = true;
+				done();
+			});
+			child.once("close", (code) => {
+				exitCode = code;
+				const tail = leftover + decoder.end();
+				if (tail.trim().length > 0) processJsonLine(tail);
+				done();
+			});
+		});
+
+		if (spawnErrored || (!aborted && !timedOut && !killedEarly && exitCode !== null && exitCode >= 2)) {
+			failed = true;
+			return;
+		}
+		if (timedOut) {
+			truncated = true;
+			truncationReason = truncationReason ?? "timeout";
+		}
+
+		const collected = Array.from(byPath.values())
+			.filter((a) => !a.skip && a.matches.length > 0)
+			.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
+		for (const acc of collected) {
+			matchedFiles.push({
+				realPath: acc.realPath,
+				entryRoot: acc.entryRoot,
+				displayPath: acc.displayPath,
+				matchLines: acc.matches,
+				contextLines: acc.context,
+				fileMatchesTruncated: acc.fileMatchesTruncated,
+			});
+		}
+	};
+
+	if (singleFile) {
+		await runOne(path.dirname(singleFile.realPath), singleFile.realPath, true);
+	} else {
+		for (const t of targets) {
+			await runOne(t.dir, ".", false);
+			if (aborted || (truncated && (truncationReason === "max_matches" || truncationReason === "timeout"))) {
+				break;
+			}
+		}
+	}
+
+	if (skippedDepthLimit > 0) {
+		truncated = true;
+		truncationReason = truncationReason ?? "max_depth";
+	}
+	return {
+		aborted,
+		failed,
+		filesSearched,
+		matchedFiles,
+		skippedUnsafe,
+		skippedDepthLimit,
+		skippedLongLines,
+		truncated,
+		truncationReason,
+	};
 }
 
 async function resolveSearchScope(
@@ -813,6 +1643,7 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 	const maxDepth = normalizePosLimit(options.maxDepth, DEFAULT_GLOB_MAX_DEPTH, 50);
 	const maxOutputBytes = normalizePosLimit(options.maxOutputBytes, DEFAULT_GLOB_MAX_OUTPUT_BYTES, 128 * 1024);
 	const timeoutMs = normalizePosLimit(options.timeoutMs, DEFAULT_GLOB_TIMEOUT_MS, 30_000);
+	const useRipgrep = options.useRipgrep !== false;
 
 	const parameters = obj({
 		pattern: str({
@@ -861,6 +1692,8 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 			let truncationReason: GlobTruncationReason | undefined;
 			const internal: Array<GlobEntry & { actualPath: string }> = [];
 
+			const patternMatchesOnlyFiles = compiled.matcher.patterns.every((p) => /\.[A-Za-z0-9_-]+$/.test(p.trim()));
+			let usedRgGlob = false;
 			if (scope.isSingleFile) {
 				const f = scope.isSingleFile;
 				if (compiled.matcher.match(f.displayPath) || compiled.matcher.match(path.basename(f.realPath))) {
@@ -877,7 +1710,28 @@ export function createGlobTool(options: GlobToolOptions): AgentTool<any, GlobDet
 						});
 					}
 				}
-			} else {
+			} else if (useRipgrep && patternMatchesOnlyFiles && isRipgrepAvailable()) {
+				const rgRes = await runRgGlob(scope.targets, allRoots, writeResolved, compiled.matcher, {
+					cap,
+					maxVisited,
+					maxDepth,
+					deadline,
+					signal,
+				});
+				if (rgRes.aborted) return errorResult("Operation aborted.", "ABORTED");
+				if (!rgRes.failed) {
+					usedRgGlob = true;
+					internal.push(...rgRes.internal);
+					totalVisited = rgRes.totalVisited;
+					skippedUnsafe = rgRes.skippedUnsafe;
+					skippedDepthLimit = rgRes.skippedDepthLimit;
+					if (rgRes.truncated) {
+						truncated = true;
+						truncationReason = rgRes.truncationReason;
+					}
+				}
+			}
+			if (!scope.isSingleFile && !usedRgGlob) {
 				const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
 					maxVisited,
 					maxDepth,
@@ -1020,6 +1874,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 	);
 	const maxOutputBytes = normalizePosLimit(options.maxOutputBytes, DEFAULT_GREP_MAX_OUTPUT_BYTES, 128 * 1024);
 	const timeoutMs = normalizePosLimit(options.timeoutMs, DEFAULT_GREP_TIMEOUT_MS, 30_000);
+	const useRipgrep = options.useRipgrep !== false;
 
 	const parameters = obj({
 		pattern: str({
@@ -1039,6 +1894,7 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 		),
 		regex: opt(bool({ description: "Interpret pattern as a restricted safe regular expression (default false)." })),
 		ignoreCase: opt(bool({ description: "Case-insensitive matching (default false)." })),
+		multiline: opt(bool({ description: "Allow pattern to match across multiple lines (default false)." })),
 		contextLines: opt(
 			int({
 				minimum: 0,
@@ -1066,13 +1922,14 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 		name: "grep",
 		label: "Grep Content",
 		description:
-			"Search UTF-8 text files inside explicitly granted directories (read-only, no shell). Literal substring match scans full lines losslessly; optional regex mode rejects ReDoS-prone constructs and bounds extreme line lengths truthfully. Returns locatable file:line matches with optional context lines, skips binary/oversized/sensitive/hard-linked files and symlink escapes, and keeps visible output, details, and scan completeness consistent.",
+			"Search UTF-8 text files inside explicitly granted directories (read-only). Uses ripgrep (`rg --json`) when available with `.gitignore`-aware pure-JS fallback. Literal substring match scans full lines losslessly; optional regex/multiline modes reject ReDoS-prone constructs and bound extreme line lengths truthfully. Returns locatable file:line matches with optional context lines, skips binary/oversized/sensitive files and symlink escapes, and keeps visible output, details, and scan completeness consistent.",
 		parameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {
 			if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
 			const isRegex = params.regex === true;
 			const ignoreCase = params.ignoreCase === true;
+			const multiline = params.multiline === true;
 			const contextLines = Math.max(
 				0,
 				Math.min(DEFAULT_GREP_MAX_CONTEXT_LINES, Math.floor(params.contextLines ?? 0)),
@@ -1136,212 +1993,52 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				displayPath: string;
 			}
 
-			const filesToSearch: CandidateFile[] = [];
-			if (scope.isSingleFile) {
-				const f = scope.isSingleFile;
-				if (!globMatcher || globMatcher.match(f.displayPath) || globMatcher.match(path.basename(f.realPath))) {
-					filesToSearch.push({ realPath: f.realPath, entryRoot: f.root, displayPath: f.displayPath });
-				}
-			} else {
-				const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
-					maxVisited,
-					maxDepth,
-					deadline,
-					signal,
-					onEntry(entry) {
-						if (entry.kind !== "file") return true;
-						if (
-							globMatcher &&
-							!globMatcher.match(entry.relToSearchRoot) &&
-							!globMatcher.match(entry.displayPath)
-						) {
-							return true;
-						}
-						filesToSearch.push({
-							realPath: entry.realPath,
-							entryRoot: entry.entryRoot,
-							displayPath: entry.displayPath,
-						});
-						return true;
-					},
-				});
-				if (walkStats.aborted) return errorResult("Operation aborted.", "ABORTED");
-				skippedUnreadable += walkStats.skippedUnreadable;
-				skippedUnsafe += walkStats.skippedUnsafe;
-				skippedDepthLimit += walkStats.skippedDepthLimit;
-				if (walkStats.stopReason) {
-					truncated = true;
-					truncationReason = truncationReason ?? walkStats.stopReason;
-				}
-				if (skippedDepthLimit > 0) {
-					truncated = true;
-					truncationReason = truncationReason ?? "max_depth";
-				}
-			}
-
-			const pathCounts = new Map<string, number>();
-			for (const f of filesToSearch) {
-				const k = compareKey(f.displayPath);
-				pathCounts.set(k, (pathCounts.get(k) ?? 0) + 1);
-			}
-
 			const results: GrepFileMatch[] = [];
 			const renderedBlocks: string[] = [];
 			let outputBytes = 0;
 			let firstOmittedHint: string | undefined;
 
-			for (const file of filesToSearch) {
-				if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-				if (Date.now() > deadline) {
-					truncated = true;
-					truncationReason = "timeout";
-					break;
-				}
-				if (filesSearched >= maxFilesScanned) {
-					truncated = true;
-					truncationReason = "max_files_scanned";
-					break;
-				}
-				if (totalMatchesReturned + omittedMatches >= maxMatches) {
-					truncated = true;
-					truncationReason = truncationReason ?? "max_matches";
-					break;
-				}
-
-				const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-				let handle: fs.FileHandle | undefined;
-				let raw: Buffer;
-				try {
-					handle = await fs.open(file.realPath, flags);
-					const st = await handle.stat();
-					if (!st.isFile() || st.nlink > 1) {
-						skippedUnsafe++;
-						continue;
-					}
-					if (st.size > maxFileBytes) {
-						skippedTooLarge++;
-						continue;
-					}
-					if (st.size === 0) {
-						filesSearched++;
-						continue;
-					}
-					const sniffSize = Math.min(st.size, BINARY_SNIFF_BYTES);
-					const sniffBuf = Buffer.allocUnsafe(sniffSize);
-					const sniffRead = await handle.read(sniffBuf, 0, sniffSize, 0);
-					if (sniffBuf.subarray(0, sniffRead.bytesRead).includes(0)) {
-						skippedBinary++;
-						continue;
-					}
-					raw = await handle.readFile();
-					if (raw.length > maxFileBytes) {
-						skippedTooLarge++;
-						continue;
-					}
-					if (raw.includes(0)) {
-						skippedBinary++;
-						continue;
-					}
-				} catch {
-					skippedUnreadable++;
-					continue;
-				} finally {
-					await handle?.close().catch(() => {});
-				}
-
-				let text: string;
-				try {
-					text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
-				} catch {
-					skippedInvalidUtf8++;
-					continue;
-				}
-
-				filesSearched++;
-				const lines = text.split("\n");
-				const fileMatchIndices: number[] = [];
-				let fileMatchesTruncated = false;
-				const remainingGlobal = maxMatches - (totalMatchesReturned + omittedMatches);
-				const fileCap = Math.min(maxPerFile, remainingGlobal);
-
-				for (let idx = 0; idx < lines.length; idx++) {
-					if ((idx & 255) === 0) {
-						if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
-						if (Date.now() > deadline) {
-							truncated = true;
-							truncationReason = "timeout";
-							break;
-						}
-					}
-					const cleanLine = lines[idx].replace(/\r$/, "");
-					let candidate = cleanLine;
-					if (isRegex && cleanLine.length > maxRegexLineChars) {
-						candidate = cleanLine.slice(0, maxRegexLineChars);
-						skippedLongLines++;
-						truncated = true;
-						truncationReason = truncationReason ?? "max_line_length";
-					}
-					if (lineMatcher(candidate)) {
-						if (fileMatchIndices.length >= fileCap) {
-							fileMatchesTruncated = true;
-							truncated = true;
-							truncationReason =
-								truncationReason ??
-								(fileCap === remainingGlobal && remainingGlobal <= maxPerFile
-									? "max_matches"
-									: "max_matches_per_file");
-							break;
-						}
-						fileMatchIndices.push(idx);
-					}
-				}
-
-				if (fileMatchIndices.length === 0) {
-					if (truncated && truncationReason === "timeout") break;
-					continue;
-				}
-
-				const isWritable = findMostSpecificRoot(file.realPath, writeResolved, false) !== undefined;
-				const needsDisambig = (pathCounts.get(compareKey(file.displayPath)) ?? 0) > 1;
-				const matchItems = fileMatchIndices.map((idx) => {
-					const cut = truncateLineChars(lines[idx]);
+			const appendMatchedFile = (mf: RgMatchedFile, pathCounts: Map<string, number>): boolean => {
+				const isWritable = findMostSpecificRoot(mf.realPath, writeResolved, false) !== undefined;
+				const needsDisambig = (pathCounts.get(compareKey(mf.displayPath)) ?? 0) > 1;
+				const matchItems = mf.matchLines.map((m) => {
+					const cut = truncateLineChars(m.text);
 					return {
-						line: idx + 1,
+						line: m.line,
 						text: cut.text,
 						...(cut.truncated ? { truncatedLine: true } : {}),
 					};
 				});
-
 				const contextItems: GrepContextLine[] = [];
 				const blockLines: string[] = [];
-				const rootLabel = path.basename(file.entryRoot);
-				const labelPrefix = needsDisambig ? `${file.realPath}` : `${file.displayPath}`;
+				const rootLabel = path.basename(mf.entryRoot);
+				const labelPrefix = needsDisambig ? `${mf.realPath}` : `${mf.displayPath}`;
 				blockLines.push(
-					`## [${isWritable ? "read-write" : "read-only"}|${rootLabel}] ${labelPrefix}${fileMatchesTruncated ? " (file match limit hit)" : ""}`,
+					`## [${isWritable ? "read-write" : "read-only"}|${rootLabel}] ${labelPrefix}${mf.fileMatchesTruncated ? " (file match limit hit)" : ""}`,
 				);
-
-				if (contextLines > 0) {
-					const included = new Set<number>();
-					const matchSet = new Set<number>(fileMatchIndices);
-					for (const mi of fileMatchIndices) {
-						const start = Math.max(0, mi - contextLines);
-						const end = Math.min(lines.length - 1, mi + contextLines);
-						for (let j = start; j <= end; j++) included.add(j);
+				if (contextLines > 0 && mf.contextLines.length > 0) {
+					const sortedCtx = [...mf.contextLines].sort((a, b) => a.line - b.line);
+					const dedupCtx: typeof sortedCtx = [];
+					for (const item of sortedCtx) {
+						const prev = dedupCtx.at(-1);
+						if (prev && prev.line === item.line) {
+							if (item.isMatch) prev.isMatch = true;
+							continue;
+						}
+						dedupCtx.push({ ...item });
 					}
-					const sorted = Array.from(included).sort((a, b) => a - b);
-					let prev = -2;
-					for (const idx of sorted) {
-						if (prev >= 0 && idx > prev + 1) blockLines.push("--");
-						const isMatch = matchSet.has(idx);
-						const cut = truncateLineChars(lines[idx]);
+					let prevLine = -2;
+					for (const item of dedupCtx) {
+						if (prevLine >= 0 && item.line > prevLine + 1) blockLines.push("--");
+						const cut = truncateLineChars(item.text);
 						contextItems.push({
-							line: idx + 1,
+							line: item.line,
 							text: cut.text,
-							isMatch,
+							isMatch: item.isMatch,
 							...(cut.truncated ? { truncatedLine: true } : {}),
 						});
-						blockLines.push(`${idx + 1}${isMatch ? ":" : "-"} ${cut.text}`);
-						prev = idx;
+						blockLines.push(`${item.line}${item.isMatch ? ":" : "-"} ${cut.text}`);
+						prevLine = item.line;
 					}
 				} else {
 					for (const m of matchItems) {
@@ -1352,29 +2049,371 @@ export function createGrepTool(options: GrepToolOptions): AgentTool<any, GrepDet
 				const blockText = blockLines.join("\n");
 				const blockBytes = Buffer.byteLength(blockText, "utf8") + (renderedBlocks.length > 0 ? 1 : 0);
 				if (outputBytes + blockBytes > maxOutputBytes) {
-					// Never emit a half-sliced block whose visible matches contradict `matchesReturned`/`filesMatched`.
-					omittedMatches += fileMatchIndices.length;
-					const hintPath = needsDisambig ? file.realPath : file.displayPath;
-					firstOmittedHint = firstOmittedHint ?? `${hintPath}:${fileMatchIndices[0] + 1}`;
+					omittedMatches += matchItems.length;
+					const hintPath = needsDisambig ? mf.realPath : mf.displayPath;
+					firstOmittedHint = firstOmittedHint ?? `${hintPath}:${matchItems[0]?.line ?? 1}`;
 					truncated = true;
 					truncationReason = "max_output_bytes";
-					break;
+					return false;
 				}
-
 				renderedBlocks.push(blockText);
 				outputBytes += blockBytes;
-				totalMatchesReturned += fileMatchIndices.length;
+				totalMatchesReturned += matchItems.length;
 				results.push({
-					path: file.displayPath,
+					path: mf.displayPath,
 					rootLabel,
 					access: isWritable ? "read-write" : "read-only",
-					...(needsDisambig ? { disambiguatePath: file.realPath } : {}),
-					readPath: needsDisambig ? file.realPath : file.displayPath,
+					...(needsDisambig ? { disambiguatePath: mf.realPath } : {}),
+					readPath: needsDisambig ? mf.realPath : mf.displayPath,
 					matches: matchItems,
 					...(contextLines > 0 ? { context: contextItems } : {}),
-					...(fileMatchesTruncated ? { fileMatchesTruncated: true } : {}),
+					...(mf.fileMatchesTruncated ? { fileMatchesTruncated: true } : {}),
 				});
-				if (truncated && truncationReason === "timeout") break;
+				return true;
+			};
+
+			let usedRgGrep = false;
+			if (useRipgrep && isRipgrepAvailable()) {
+				const rgRes = await runRgGrep(scope.targets, scope.isSingleFile, allRoots, {
+					pattern: params.pattern,
+					isRegex,
+					ignoreCase,
+					multiline,
+					contextLines,
+					globMatcher,
+					maxMatches,
+					maxPerFile,
+					maxFileBytes,
+					maxFilesScanned,
+					maxDepth,
+					maxRegexLineChars,
+					deadline,
+					signal,
+				});
+				if (rgRes.aborted) return errorResult("Operation aborted.", "ABORTED");
+				if (!rgRes.failed) {
+					usedRgGrep = true;
+					filesSearched = rgRes.filesSearched;
+					skippedUnsafe += rgRes.skippedUnsafe;
+					skippedDepthLimit += rgRes.skippedDepthLimit;
+					skippedLongLines += rgRes.skippedLongLines;
+					if (rgRes.truncated) {
+						truncated = true;
+						truncationReason = rgRes.truncationReason;
+					}
+					const pathCounts = new Map<string, number>();
+					for (const mf of rgRes.matchedFiles) {
+						const k = compareKey(mf.displayPath);
+						pathCounts.set(k, (pathCounts.get(k) ?? 0) + 1);
+					}
+					for (const mf of rgRes.matchedFiles) {
+						if (!appendMatchedFile(mf, pathCounts)) break;
+					}
+				}
+			}
+			if (!usedRgGrep) {
+				const filesToSearch: CandidateFile[] = [];
+				if (scope.isSingleFile) {
+					const f = scope.isSingleFile;
+					if (!globMatcher || globMatcher.match(f.displayPath) || globMatcher.match(path.basename(f.realPath))) {
+						filesToSearch.push({ realPath: f.realPath, entryRoot: f.root, displayPath: f.displayPath });
+					}
+				} else {
+					const walkStats = await walkAuthorizedEntries(scope.targets, allRoots, {
+						maxVisited,
+						maxDepth,
+						deadline,
+						signal,
+						needFileSize: false,
+						onEntry(entry) {
+							if (entry.kind !== "file") return true;
+							if (
+								globMatcher &&
+								!globMatcher.match(entry.relToSearchRoot) &&
+								!globMatcher.match(entry.displayPath)
+							) {
+								return true;
+							}
+							filesToSearch.push({
+								realPath: entry.realPath,
+								entryRoot: entry.entryRoot,
+								displayPath: entry.displayPath,
+							});
+							return true;
+						},
+					});
+					if (walkStats.aborted) return errorResult("Operation aborted.", "ABORTED");
+					skippedUnreadable += walkStats.skippedUnreadable;
+					skippedUnsafe += walkStats.skippedUnsafe;
+					skippedDepthLimit += walkStats.skippedDepthLimit;
+					if (walkStats.stopReason) {
+						truncated = true;
+						truncationReason = truncationReason ?? walkStats.stopReason;
+					}
+					if (skippedDepthLimit > 0) {
+						truncated = true;
+						truncationReason = truncationReason ?? "max_depth";
+					}
+				}
+
+				const pathCounts = new Map<string, number>();
+				for (const f of filesToSearch) {
+					const k = compareKey(f.displayPath);
+					pathCounts.set(k, (pathCounts.get(k) ?? 0) + 1);
+				}
+
+				type FileScanOutcome =
+					| { status: "skip"; reason: "unsafe" | "too_large" | "binary" | "unreadable" | "invalid_utf8" | "empty" }
+					| {
+							status: "scanned";
+							file: CandidateFile;
+							lines: string[];
+							matchIndices: number[];
+							fileMatchesTruncated: boolean;
+							longLinesCount: number;
+							timedOut: boolean;
+					  };
+
+				const scanOneFile = async (file: CandidateFile): Promise<FileScanOutcome> => {
+					const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+					let handle: fs.FileHandle | undefined;
+					let raw: Buffer;
+					try {
+						handle = await fs.open(file.realPath, flags);
+						const st = await handle.stat();
+						if (!st.isFile()) return { status: "skip", reason: "unsafe" };
+						if (st.size > maxFileBytes) return { status: "skip", reason: "too_large" };
+						if (st.size === 0) return { status: "skip", reason: "empty" };
+						const sniffSize = Math.min(st.size, BINARY_SNIFF_BYTES);
+						const sniffBuf = Buffer.allocUnsafe(sniffSize);
+						const sniffRead = await handle.read(sniffBuf, 0, sniffSize, 0);
+						const sniffSlice = sniffBuf.subarray(0, sniffRead.bytesRead);
+						if (sniffSlice.includes(0)) {
+							return { status: "skip", reason: "binary" };
+						}
+						if (st.size <= BINARY_SNIFF_BYTES || sniffRead.bytesRead < sniffSize) {
+							raw = sniffSlice;
+						} else {
+							const restLen = st.size - sniffRead.bytesRead;
+							const fullBuf = Buffer.allocUnsafe(st.size);
+							sniffSlice.copy(fullBuf, 0);
+							let offset = sniffRead.bytesRead;
+							let remaining = restLen;
+							while (remaining > 0) {
+								const r = await handle.read(fullBuf, offset, remaining, offset);
+								if (r.bytesRead === 0) break;
+								offset += r.bytesRead;
+								remaining -= r.bytesRead;
+							}
+							raw = offset === st.size ? fullBuf : fullBuf.subarray(0, offset);
+							if (raw.length > maxFileBytes) return { status: "skip", reason: "too_large" };
+							if (raw.subarray(sniffRead.bytesRead).includes(0)) {
+								return { status: "skip", reason: "binary" };
+							}
+						}
+					} catch {
+						return { status: "skip", reason: "unreadable" };
+					} finally {
+						await handle?.close().catch(() => {});
+					}
+
+					let text: string;
+					try {
+						text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+					} catch {
+						return { status: "skip", reason: "invalid_utf8" };
+					}
+
+					const lines = text.split("\n");
+					const matchIndices: number[] = [];
+					let fileMatchesTruncated = false;
+					let longLinesCount = 0;
+					let timedOut = false;
+
+					if (multiline) {
+						const re = isRegex
+							? validateSafeRegex(params.pattern, ignoreCase)
+							: {
+									ok: true as const,
+									regex: new RegExp(
+										params.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+										ignoreCase ? "ig" : "g",
+									),
+								};
+						if (re.ok) {
+							const lineStarts: number[] = [0];
+							for (let pos = text.indexOf("\n"); pos !== -1; pos = text.indexOf("\n", pos + 1)) {
+								lineStarts.push(pos + 1);
+							}
+							const findLineIdx = (offset: number): number => {
+								let lo = 0;
+								let hi = lineStarts.length - 1;
+								while (lo < hi) {
+									const mid = (lo + hi + 1) >> 1;
+									if (lineStarts[mid]! <= offset) lo = mid;
+									else hi = mid - 1;
+								}
+								return lo;
+							};
+							const globalRe = new RegExp(re.regex.source, `${re.regex.flags.includes("i") ? "i" : ""}gm`);
+							let m = globalRe.exec(text);
+							while (m !== null) {
+								if (m[0].length === 0) {
+									globalRe.lastIndex++;
+									m = globalRe.exec(text);
+									continue;
+								}
+								const lineIdx = findLineIdx(m.index);
+								if (matchIndices.at(-1) !== lineIdx) {
+									if (matchIndices.length >= maxPerFile) {
+										fileMatchesTruncated = true;
+										break;
+									}
+									matchIndices.push(lineIdx);
+								}
+								m = globalRe.exec(text);
+							}
+						}
+					} else {
+						for (let idx = 0; idx < lines.length; idx++) {
+							if ((idx & 255) === 0 && Date.now() > deadline) {
+								timedOut = true;
+								break;
+							}
+							const cleanLine = lines[idx].replace(/\r$/, "");
+							let candidate = cleanLine;
+							if (isRegex && cleanLine.length > maxRegexLineChars) {
+								candidate = cleanLine.slice(0, maxRegexLineChars);
+								longLinesCount++;
+							}
+							if (lineMatcher(candidate)) {
+								if (matchIndices.length >= maxPerFile) {
+									fileMatchesTruncated = true;
+									break;
+								}
+								matchIndices.push(idx);
+							}
+						}
+					}
+					return { status: "scanned", file, lines, matchIndices, fileMatchesTruncated, longLinesCount, timedOut };
+				};
+
+				// Process candidate files in bounded concurrent batches of GREP_SCAN_CONCURRENCY (16),
+				// committing results in deterministic original order.
+				let stopped = false;
+				for (
+					let batchStart = 0;
+					batchStart < filesToSearch.length && !stopped;
+					batchStart += GREP_SCAN_CONCURRENCY
+				) {
+					if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+					if (Date.now() > deadline) {
+						truncated = true;
+						truncationReason = "timeout";
+						break;
+					}
+					const remainingBudget = maxFilesScanned - filesSearched;
+					if (remainingBudget <= 0) {
+						truncated = true;
+						truncationReason = "max_files_scanned";
+						break;
+					}
+					const batchSize = Math.min(GREP_SCAN_CONCURRENCY, filesToSearch.length - batchStart);
+					const batch = filesToSearch.slice(batchStart, batchStart + batchSize);
+					const outcomes = await Promise.all(batch.map((f) => scanOneFile(f)));
+
+					for (const outcome of outcomes) {
+						if (signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+						if (filesSearched >= maxFilesScanned) {
+							truncated = true;
+							truncationReason = "max_files_scanned";
+							stopped = true;
+							break;
+						}
+						if (totalMatchesReturned + omittedMatches >= maxMatches) {
+							truncated = true;
+							truncationReason = truncationReason ?? "max_matches";
+							stopped = true;
+							break;
+						}
+						if (outcome.status === "skip") {
+							if (outcome.reason === "unsafe") skippedUnsafe++;
+							else if (outcome.reason === "too_large") skippedTooLarge++;
+							else if (outcome.reason === "binary") skippedBinary++;
+							else if (outcome.reason === "unreadable") skippedUnreadable++;
+							else if (outcome.reason === "invalid_utf8") skippedInvalidUtf8++;
+							else if (outcome.reason === "empty") filesSearched++;
+							continue;
+						}
+
+						filesSearched++;
+						if (outcome.longLinesCount > 0) {
+							skippedLongLines += outcome.longLinesCount;
+							truncated = true;
+							truncationReason = truncationReason ?? "max_line_length";
+						}
+						if (outcome.timedOut) {
+							truncated = true;
+							truncationReason = "timeout";
+						}
+
+						const remainingGlobal = maxMatches - (totalMatchesReturned + omittedMatches);
+						let fileMatchIndices = outcome.matchIndices;
+						let fileMatchesTruncated = outcome.fileMatchesTruncated;
+						if (fileMatchIndices.length > remainingGlobal) {
+							fileMatchIndices = fileMatchIndices.slice(0, remainingGlobal);
+							fileMatchesTruncated = true;
+							truncated = true;
+							truncationReason = truncationReason ?? "max_matches";
+						} else if (fileMatchesTruncated) {
+							truncated = true;
+							truncationReason =
+								truncationReason ?? (remainingGlobal <= maxPerFile ? "max_matches" : "max_matches_per_file");
+						}
+
+						if (fileMatchIndices.length === 0) {
+							if (outcome.timedOut) {
+								stopped = true;
+								break;
+							}
+							continue;
+						}
+
+						const ctxItems: Array<{ line: number; text: string; isMatch: boolean }> = [];
+						if (contextLines > 0) {
+							const included = new Set<number>();
+							const matchSet = new Set<number>(fileMatchIndices);
+							for (const mi of fileMatchIndices) {
+								const start = Math.max(0, mi - contextLines);
+								const end = Math.min(outcome.lines.length - 1, mi + contextLines);
+								for (let j = start; j <= end; j++) included.add(j);
+							}
+							for (const idx of Array.from(included).sort((a, b) => a - b)) {
+								ctxItems.push({
+									line: idx + 1,
+									text: outcome.lines[idx],
+									isMatch: matchSet.has(idx),
+								});
+							}
+						}
+						const mf: RgMatchedFile = {
+							realPath: outcome.file.realPath,
+							entryRoot: outcome.file.entryRoot,
+							displayPath: outcome.file.displayPath,
+							matchLines: fileMatchIndices.map((idx) => ({ line: idx + 1, text: outcome.lines[idx] })),
+							contextLines: ctxItems,
+							fileMatchesTruncated,
+						};
+						if (!appendMatchedFile(mf, pathCounts)) {
+							stopped = true;
+							break;
+						}
+						if (outcome.timedOut) {
+							stopped = true;
+							break;
+						}
+					}
+				}
 			}
 
 			// Binary files are expected non-text skips; incomplete scan reflects missed/unreadable/capped text scope.

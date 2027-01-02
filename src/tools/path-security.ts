@@ -3,7 +3,7 @@ import { constants as fsConstants, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
@@ -239,9 +239,10 @@ export async function resolveAndAuthorizePath(
 	rawPath: unknown,
 	allowedRoots: readonly string[],
 	signal?: AbortSignal,
-	options: { allowRootSelf?: boolean } = {},
+	options: { allowRootSelf?: boolean; allowMissingLeaf?: boolean } = {},
 ): Promise<{ ok: true; target: ResolvedAuthorizedTarget } | { ok: false; code: PathAuthErrorCode; message: string }> {
 	const allowRootSelf = options.allowRootSelf === true;
+	const allowMissingLeaf = options.allowMissingLeaf === true;
 	if (signal?.aborted) {
 		return { ok: false, code: "ABORTED", message: "Operation aborted." };
 	}
@@ -314,18 +315,49 @@ export async function resolveAndAuthorizePath(
 			realPath = await fs.realpath(candidate);
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException)?.code;
-			if (code === "ENOENT" || code === "ENOTDIR") {
+			if (code === "ENOENT" && allowMissingLeaf) {
+				let cur = path.dirname(candidate);
+				let ancestorReal: string | undefined;
+				let ancestorPath: string | undefined;
+				while (true) {
+					try {
+						ancestorReal = await fs.realpath(cur);
+						ancestorPath = cur;
+						break;
+					} catch (ancErr) {
+						const ancCode = (ancErr as NodeJS.ErrnoException)?.code;
+						if (ancCode !== "ENOENT") {
+							if (ancCode === "EACCES" || ancCode === "EPERM") {
+								sawOutsideRealpath = true;
+							}
+							break;
+						}
+						const parent = path.dirname(cur);
+						if (parent === cur) break;
+						cur = parent;
+					}
+				}
+				if (!ancestorReal || !ancestorPath) {
+					continue;
+				}
+				const ancRoot = findMatchingRoot(ancestorReal, allowedRoots, true);
+				if (!ancRoot) {
+					sawOutsideRealpath = true;
+					continue;
+				}
+				realPath = path.join(ancestorReal, path.relative(ancestorPath, candidate));
+			} else if (code === "ENOENT" || code === "ENOTDIR") {
 				continue;
-			}
-			if (code === "EACCES" || code === "EPERM") {
+			} else if (code === "EACCES" || code === "EPERM") {
 				sawOutsideRealpath = true;
 				continue;
+			} else {
+				return {
+					ok: false,
+					code: "READ_ERROR",
+					message: "Unable to access the requested path within the allowed directory.",
+				};
 			}
-			return {
-				ok: false,
-				code: "READ_ERROR",
-				message: "Unable to access the requested path within the allowed directory.",
-			};
 		}
 
 		const realRoot = findMatchingRoot(realPath, allowedRoots, allowRootSelf);
@@ -495,7 +527,7 @@ export async function resolveAndAuthorizeNewPath(
 export async function readRegularFileForHashOrPatch(
 	realPath: string,
 	maxBytes: number,
-): Promise<{ ok: true; raw: Buffer; version: string } | { ok: false; code: string; message: string }> {
+): Promise<{ ok: true; raw: Buffer; version: string; mode: number } | { ok: false; code: string; message: string }> {
 	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 	let handle: fs.FileHandle | undefined;
 	try {
@@ -503,13 +535,6 @@ export async function readRegularFileForHashOrPatch(
 		const st = await handle.stat();
 		if (!st.isFile()) {
 			return { ok: false, code: "NOT_REGULAR_FILE", message: "Requested path is not a regular file." };
-		}
-		if (st.nlink > 1) {
-			return {
-				ok: false,
-				code: "HARD_LINK_NOT_ALLOWED",
-				message: "Access denied: multi-hard-link files are blocked.",
-			};
 		}
 		if (st.size > maxBytes) {
 			return {
@@ -535,7 +560,7 @@ export async function readRegularFileForHashOrPatch(
 			chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
 		}
 		const raw = Buffer.concat(chunks, total);
-		return { ok: true, raw, version: sha256BufferHex(raw) };
+		return { ok: true, raw, version: sha256BufferHex(raw), mode: st.mode & 0o777 };
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "ENOTDIR") {

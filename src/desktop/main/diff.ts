@@ -86,10 +86,23 @@ export function extractApprovalPreview(
 				warning = "目标文件或权限校验未通过，无法直接执行。请拒绝后让助手重新核对。";
 				blocked = true;
 			}
+		} else {
+			const multiMatch = /^Approve file_patch \((\d+) op\(s\): (.+)\):?$/.exec(headerLine);
+			if (multiMatch) {
+				const meta = multiMatch[2];
+				if (meta.includes(", VERSION MISMATCH")) {
+					warning = "文件在你确认前已被外部修改，本次改动无法安全覆盖。请先拒绝，让助手重新读取最新内容。";
+					blocked = true;
+				} else if (meta.includes(", BLOCKED:")) {
+					warning = "目标文件或权限校验未通过，无法直接执行。请拒绝后让助手重新核对。";
+					blocked = true;
+				}
+				if (!targetPath) targetPath = `${multiMatch[1]} 个文件变更`;
+			}
 		}
 		// Detect host truncation suffix at end of diff only (not arbitrary text inside a file line).
 		isTruncated = /\n…\[diff truncated\]\s*$/.test(bodyAfterHeader);
-		if (bodyAfterHeader.startsWith("--- a/")) {
+		if (bodyAfterHeader.startsWith("--- a/") || bodyAfterHeader.startsWith("--- /dev/null")) {
 			const cleanBody = bodyAfterHeader.replace(/\n…\[diff truncated\]\s*$/, "");
 			return {
 				targetPath,

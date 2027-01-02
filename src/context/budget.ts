@@ -221,6 +221,7 @@ export function estimateRequestBudget(
 		disableUsageAnchor?: boolean;
 		prefixInvalidationReason?: UsageAnchorInvalidationReason;
 		overhead?: ContextBudgetOverhead;
+		trailingViewsCharDelta?: number;
 		irreducibleRecallGap?: boolean;
 	},
 ): ContextBudgetReport {
@@ -309,7 +310,11 @@ export function estimateRequestBudget(
 		}
 		estimateSource = "usage_anchored";
 		anchoredUsageTokens = anchoredInputTokens;
-		estimatedInputTokens = anchoredInputTokens + trailingTokens;
+		const trailingDeltaTokens =
+			typeof options.trailingViewsCharDelta === "number" && options.trailingViewsCharDelta > 0
+				? Math.ceil(options.trailingViewsCharDelta / 2.5)
+				: 0;
+		estimatedInputTokens = anchoredInputTokens + trailingTokens + trailingDeltaTokens;
 	}
 
 	const overBudget = estimatedInputTokens > maxInputTokens;

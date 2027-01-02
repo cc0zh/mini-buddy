@@ -416,6 +416,7 @@ export async function reconcileInterruptedTools(
 		authSource: string;
 		assistantMessage: AssistantMessage | undefined;
 		toolSpecsByName: ReadonlyMap<string, RuntimeToolSpec>;
+		signal?: AbortSignal;
 		isClosing?: () => boolean;
 		checkAndChargeBudget: () => { ok: true } | { ok: false; reason: string; code: string };
 	},
@@ -442,7 +443,7 @@ export async function reconcileInterruptedTools(
 
 	const unfinished: ToolExecutionRecord[] = store.listUnfinishedToolExecutions(sessionId, runId);
 	for (const exec of unfinished) {
-		if (ctx.isClosing?.()) {
+		if (ctx.isClosing?.() || ctx.signal?.aborted) {
 			break;
 		}
 		if (exec.status === "unknown") {
@@ -627,6 +628,7 @@ export async function reconcileInterruptedTools(
 			args: tc.arguments,
 			assistantMessage,
 			approval,
+			signal: ctx.signal,
 			isClosing: ctx.isClosing,
 			checkAndChargeBudget: ctx.checkAndChargeBudget,
 		});

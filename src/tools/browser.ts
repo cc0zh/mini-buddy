@@ -25,7 +25,20 @@ export type BrowserAction =
 	| "screenshot"
 	| "back"
 	| "reload"
+	| "diagnostics"
+	| "inspect"
 	| "close";
+
+export interface BrowserDiagnosticEntry {
+	type: "console" | "pageerror" | "http_error";
+	level?: string;
+	status?: number;
+	url?: string;
+	message: string;
+	timestamp: number;
+}
+
+const MAX_BROWSER_DIAGNOSTICS = 50;
 
 export type BrowserExtractMode = "text" | "links" | "structure";
 export type BrowserWaitUntil = "load" | "domcontentloaded" | "networkidle";
@@ -69,6 +82,7 @@ export interface BrowserLikePage {
 	screenshot(opts?: { type?: "png"; fullPage?: boolean; timeout?: number }): Promise<Buffer>;
 	goBack(opts?: { waitUntil?: BrowserWaitUntil; timeout?: number }): Promise<{ status(): number } | null>;
 	reload(opts?: { waitUntil?: BrowserWaitUntil; timeout?: number }): Promise<{ status(): number } | null>;
+	on?(event: string, listener: (...args: any[]) => void): void;
 	isClosed(): boolean;
 	close(): Promise<void>;
 }
@@ -421,6 +435,9 @@ export class BrowserSessionManager {
 	private launching?: Promise<BrowserLikePage>;
 	private closed = false;
 	private launchCount = 0;
+	private opChain: Promise<unknown> = Promise.resolve();
+	private readonly diagnostics: BrowserDiagnosticEntry[] = [];
+	private readonly attachedDiagnosticPages = new WeakSet<BrowserLikePage>();
 
 	constructor(opts: BrowserSessionManagerOptions = {}) {
 		this.allowedDomains = opts.allowedDomains ?? [];
@@ -458,6 +475,75 @@ export class BrowserSessionManager {
 
 	getLaunchCount(): number {
 		return this.launchCount;
+	}
+
+	async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+		const prev = this.opChain;
+		let release!: () => void;
+		this.opChain = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await prev;
+		try {
+			return await fn();
+		} finally {
+			release();
+		}
+	}
+
+	private pushDiagnostic(entry: BrowserDiagnosticEntry): void {
+		this.diagnostics.push(entry);
+		if (this.diagnostics.length > MAX_BROWSER_DIAGNOSTICS) {
+			this.diagnostics.splice(0, this.diagnostics.length - MAX_BROWSER_DIAGNOSTICS);
+		}
+	}
+
+	private attachPageDiagnostics(page: BrowserLikePage): void {
+		if (typeof page.on !== "function" || this.attachedDiagnosticPages.has(page)) return;
+		this.attachedDiagnosticPages.add(page);
+		try {
+			page.on("console", (msg: { type?: () => string; text?: () => string }) => {
+				const level = typeof msg?.type === "function" ? msg.type() : "";
+				if (level !== "error" && level !== "warning") return;
+				const text = typeof msg?.text === "function" ? msg.text() : String(msg);
+				this.pushDiagnostic({
+					type: "console",
+					level,
+					message: this.redactText(text, 400),
+					timestamp: Date.now(),
+				});
+			});
+			page.on("pageerror", (err: unknown) => {
+				const text = err instanceof Error ? err.message : String(err);
+				this.pushDiagnostic({
+					type: "pageerror",
+					message: this.redactText(text, 400),
+					timestamp: Date.now(),
+				});
+			});
+			page.on("response", (res: { status?: () => number; url?: () => string }) => {
+				const status = typeof res?.status === "function" ? res.status() : 0;
+				if (status < 400) return;
+				const url = typeof res?.url === "function" ? this.redactText(res.url(), 300) : "";
+				this.pushDiagnostic({
+					type: "http_error",
+					status,
+					url,
+					message: `HTTP ${status}${url ? ` ${url}` : ""}`,
+					timestamp: Date.now(),
+				});
+			});
+		} catch {
+			// Best-effort diagnostics listener attachment.
+		}
+	}
+
+	getDiagnostics(): readonly BrowserDiagnosticEntry[] {
+		return this.diagnostics.slice();
+	}
+
+	clearDiagnostics(): void {
+		this.diagnostics.length = 0;
 	}
 
 	async validateUrl(rawUrl: string) {
@@ -498,6 +584,7 @@ export class BrowserSessionManager {
 			return { ok: false, code: "MANAGER_CLOSED", message: "Browser manager has been shut down." };
 		}
 		if (this.isRunning() && this.page) {
+			this.attachPageDiagnostics(this.page);
 			if (this.attachedEmbedded) {
 				this.embeddedCdpProvider?.onWorkerActivity?.();
 			}
@@ -507,6 +594,7 @@ export class BrowserSessionManager {
 		if (this.launching) {
 			try {
 				const page = await this.launching;
+				this.attachPageDiagnostics(page);
 				this.resetIdleTimer();
 				return { ok: true, page };
 			} catch (err) {
@@ -522,6 +610,7 @@ export class BrowserSessionManager {
 		this.launching = launchPromise;
 		try {
 			const page = await launchPromise;
+			this.attachPageDiagnostics(page);
 			this.resetIdleTimer();
 			return { ok: true, page };
 		} catch (err) {
@@ -741,6 +830,9 @@ export class BrowserSessionManager {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		if (this.launching) {
+			await this.launching.catch(() => {});
+		}
 		await this.closeActiveSession();
 	}
 }
@@ -748,7 +840,7 @@ export class BrowserSessionManager {
 const BrowserToolParams = obj({
 	action: str({
 		description:
-			"Browser action to perform: 'navigate', 'extract', 'click', 'fill', 'press', 'screenshot', 'back', 'reload', or 'close'.",
+			"Browser action to perform: 'navigate', 'extract', 'click', 'fill', 'press', 'screenshot', 'back', 'reload', 'diagnostics', 'inspect', or 'close'.",
 	}),
 	url: opt(str({ description: "Target http:// or https:// URL (required for 'navigate')." })),
 	selector: opt(
@@ -838,189 +930,262 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 				return browserError(action || "unknown", "ABORTED", "Browser action aborted.", redact);
 			}
 
-			if (action === "close") {
-				await opts.manager.closeActiveSession();
-				return {
-					content: [{ type: "text", text: "Browser session closed." }],
-					details: { ok: true, action: "close", contentTrust: "untrusted_external_web" },
-				};
-			}
-
-			const timeoutMs = clampTimeout(params.timeoutMs);
-			const waitUntil: BrowserWaitUntil =
-				params.waitUntil === "load" || params.waitUntil === "networkidle" || params.waitUntil === "domcontentloaded"
-					? params.waitUntil
-					: "domcontentloaded";
-
-			if (action === "navigate") {
-				const rawUrl = params.url?.trim() ?? "";
-				const check = await opts.manager.validateUrl(rawUrl);
-				if (!check.ok) {
-					return browserError("navigate", check.code, check.message, redact);
+			return opts.manager.runExclusive(async () => {
+				if (signal?.aborted) {
+					return browserError(action || "unknown", "ABORTED", "Browser action aborted.", redact);
 				}
-				const acquired = await opts.manager.getPage();
-				if (!acquired.ok) {
-					return browserError("navigate", acquired.code, acquired.message, redact);
-				}
-				opts.manager.beginActivity();
-				try {
-					const response = await acquired.page.goto(check.url.toString(), {
-						waitUntil,
-						timeout: timeoutMs,
-					});
-					const finalUrl = acquired.page.url();
-					const finalCheck = await opts.manager.validateUrl(finalUrl);
-					if (!finalCheck.ok) {
-						await opts.manager.closeActiveSession();
-						return browserError(
-							"navigate",
-							finalCheck.code,
-							`Navigation redirected to a disallowed target: ${finalCheck.message}`,
-							redact,
-						);
-					}
-					const title = await acquired.page.title().catch(() => "");
-					const maxChars = clampMaxChars(params.maxChars ?? 6_000);
-					const rawText = await acquired.page
-						.evaluate(() => {
-							const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
-							return (doc?.body?.innerText ?? "").replace(/\s+\n/g, "\n").trim();
-						})
-						.catch(() => "");
-					const truncated = rawText.length > maxChars;
-					const safeUrl = redact(finalUrl, 1_000);
-					const safeTitle = redact(title, 300);
-					const safeBody = redact(rawText.slice(0, maxChars), maxChars);
-					const status = response?.status();
-					const text = [
-						`URL: ${safeUrl}`,
-						...(status !== undefined ? [`Status: ${status}`] : []),
-						...(safeTitle ? [`Title: ${safeTitle}`] : []),
-						"",
-						safeBody || "(empty page text)",
-						...(truncated ? ["\n[truncated]"] : []),
-					].join("\n");
+
+				if (action === "close") {
+					opts.manager.clearDiagnostics();
+					await opts.manager.closeActiveSession();
 					return {
-						content: [{ type: "text", text }],
+						content: [{ type: "text", text: "Browser session closed." }],
+						details: { ok: true, action: "close", contentTrust: "untrusted_external_web" },
+					};
+				}
+
+				if (action === "diagnostics" || action === "inspect") {
+					const items = opts.manager.getDiagnostics();
+					const currentUrl = opts.manager.isRunning()
+						? await opts.manager.getPage().then((r) => (r.ok ? redact(r.page.url(), 1_000) : undefined))
+						: undefined;
+					const lines =
+						items.length > 0
+							? items.map(
+									(d) =>
+										`- [${d.type}${d.level ? `:${d.level}` : ""}${d.status ? `:${d.status}` : ""}] ${d.message}`,
+								)
+							: ["(no console errors, page errors, or HTTP >=400 responses recorded)"];
+					return {
+						content: [
+							{
+								type: "text",
+								text: [
+									...(currentUrl ? [`URL: ${currentUrl}`] : []),
+									`Diagnostics (${items.length}):`,
+									...lines,
+								].join("\n"),
+							},
+						],
 						details: {
 							ok: true,
-							action: "navigate",
-							url: safeUrl,
-							title: safeTitle,
-							...(status !== undefined ? { status } : {}),
-							truncated,
+							action,
+							...(currentUrl ? { url: currentUrl } : {}),
 							contentTrust: "untrusted_external_web",
 						},
 					};
-				} catch (err) {
-					return browserError(
-						"navigate",
-						"NAVIGATION_FAILED",
-						err instanceof Error ? err.message : String(err),
-						redact,
-					);
-				} finally {
-					opts.manager.endActivity();
 				}
-			}
 
-			if (!opts.manager.isRunning() && !opts.manager.hasEmbeddedProvider()) {
-				return browserError(
-					action || "unknown",
-					"NO_ACTIVE_PAGE",
-					"No active browser page. Call browser(action='navigate', url='https://...') first.",
-					redact,
-				);
-			}
+				const timeoutMs = clampTimeout(params.timeoutMs);
+				const waitUntil: BrowserWaitUntil =
+					params.waitUntil === "load" ||
+					params.waitUntil === "networkidle" ||
+					params.waitUntil === "domcontentloaded"
+						? params.waitUntil
+						: "domcontentloaded";
 
-			const acquired = await opts.manager.getPage();
-			if (!acquired.ok) {
-				return browserError(action || "unknown", acquired.code, acquired.message, redact);
-			}
-			const page = acquired.page;
-
-			opts.manager.beginActivity();
-			try {
-				if (action === "extract") {
-					const mode: BrowserExtractMode =
-						params.mode === "links" || params.mode === "structure" ? params.mode : "text";
-					const maxChars = clampMaxChars(params.maxChars);
-					const currentUrl = redact(page.url(), 1_000);
-					const title = redact(await page.title().catch(() => ""), 300);
-
-					if (mode === "links") {
-						const links = await page.evaluate(
-							({ sel, limit }: { sel?: string; limit: number }) => {
+				if (action === "navigate") {
+					const rawUrl = params.url?.trim() ?? "";
+					const check = await opts.manager.validateUrl(rawUrl);
+					if (!check.ok) {
+						return browserError("navigate", check.code, check.message, redact);
+					}
+					opts.manager.beginActivity();
+					try {
+						const acquired = await opts.manager.getPage();
+						if (!acquired.ok) {
+							return browserError("navigate", acquired.code, acquired.message, redact);
+						}
+						const response = await acquired.page.goto(check.url.toString(), {
+							waitUntil,
+							timeout: timeoutMs,
+						});
+						const finalUrl = acquired.page.url();
+						const finalCheck = await opts.manager.validateUrl(finalUrl);
+						if (!finalCheck.ok) {
+							await opts.manager.closeActiveSession();
+							return browserError(
+								"navigate",
+								finalCheck.code,
+								`Navigation redirected to a disallowed target: ${finalCheck.message}`,
+								redact,
+							);
+						}
+						const title = await acquired.page.title().catch(() => "");
+						const maxChars = clampMaxChars(params.maxChars ?? 6_000);
+						const rawText = await acquired.page
+							.evaluate(() => {
 								const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
-								if (!doc) return [] as Array<{ text: string; href: string }>;
-								const root = sel ? doc.querySelector(sel) : doc;
-								if (!root) return [] as Array<{ text: string; href: string }>;
-								const anchors = Array.from(root.querySelectorAll("a[href]"));
-								const out: Array<{ text: string; href: string }> = [];
-								for (const a of anchors) {
-									if (out.length >= limit) break;
-									const href = a.href || a.getAttribute("href") || "";
-									if (!href || (!href.startsWith("http://") && !href.startsWith("https://"))) continue;
-									const text = (a.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
-									out.push({ text: text || href, href });
-								}
-								return out;
-							},
-							{ sel: params.selector?.trim() || undefined, limit: BROWSER_MAX_LINKS },
-						);
-						const body = links
-							.map((l, i) => `${i + 1}. [${redact(l.text, 120)}](${redact(l.href, 400)})`)
-							.join("\n");
+								return (doc?.body?.innerText ?? "").replace(/\s+\n/g, "\n").trim();
+							})
+							.catch(() => "");
+						const truncated = rawText.length > maxChars;
+						const safeUrl = redact(finalUrl, 1_000);
+						const safeTitle = redact(title, 300);
+						const safeBody = redact(rawText.slice(0, maxChars), maxChars);
+						const status = response?.status();
+						const text = [
+							`URL: ${safeUrl}`,
+							...(status !== undefined ? [`Status: ${status}`] : []),
+							...(safeTitle ? [`Title: ${safeTitle}`] : []),
+							"",
+							safeBody || "(empty page text)",
+							...(truncated ? ["\n[truncated]"] : []),
+						].join("\n");
 						return {
-							content: [
-								{
-									type: "text",
-									text: [`URL: ${currentUrl}`, `Title: ${title}`, "", body || "(no links found)"].join("\n"),
-								},
-							],
+							content: [{ type: "text", text }],
 							details: {
 								ok: true,
-								action: "extract",
-								url: currentUrl,
-								title,
-								truncated: links.length >= BROWSER_MAX_LINKS,
+								action: "navigate",
+								url: safeUrl,
+								title: safeTitle,
+								...(status !== undefined ? { status } : {}),
+								truncated,
 								contentTrust: "untrusted_external_web",
 							},
 						};
-					}
-
-					if (mode === "structure") {
-						const items = await page.evaluate(
-							({ sel, limit }: { sel?: string; limit: number }) => {
-								const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
-								const root = sel ? doc?.querySelector(sel) : doc?.body;
-								if (!root) return [] as string[];
-								const nodes = Array.from(
-									root.querySelectorAll("h1,h2,h3,h4,button,a[href],input,textarea,select,[role='button']"),
-								);
-								const out: string[] = [];
-								for (const el of nodes) {
-									if (out.length >= limit) break;
-									const tag = el.tagName.toLowerCase();
-									const id = el.id ? `#${el.id}` : "";
-									const nameAttr = el.getAttribute("name") ? `[name="${el.getAttribute("name")}"]` : "";
-									const typeAttr = el.getAttribute("type") ? `[type="${el.getAttribute("type")}"]` : "";
-									const label = (
-										el.getAttribute("aria-label") ||
-										el.getAttribute("placeholder") ||
-										el.textContent ||
-										""
-									)
-										.replace(/\s+/g, " ")
-										.trim()
-										.slice(0, 100);
-									out.push(`<${tag}${id}${nameAttr}${typeAttr}> ${label}`.trim());
-								}
-								return out;
-							},
-							{ sel: params.selector?.trim() || undefined, limit: BROWSER_MAX_STRUCTURE_ITEMS },
+					} catch (err) {
+						return browserError(
+							"navigate",
+							"NAVIGATION_FAILED",
+							err instanceof Error ? err.message : String(err),
+							redact,
 						);
-						const body = redact(items.join("\n"), maxChars);
+					} finally {
+						opts.manager.endActivity();
+					}
+				}
+
+				if (!opts.manager.isRunning() && !opts.manager.hasEmbeddedProvider()) {
+					return browserError(
+						action || "unknown",
+						"NO_ACTIVE_PAGE",
+						"No active browser page. Call browser(action='navigate', url='https://...') first.",
+						redact,
+					);
+				}
+
+				opts.manager.beginActivity();
+				try {
+					const acquired = await opts.manager.getPage();
+					if (!acquired.ok) {
+						return browserError(action || "unknown", acquired.code, acquired.message, redact);
+					}
+					const page = acquired.page;
+
+					if (action === "extract") {
+						const mode: BrowserExtractMode =
+							params.mode === "links" || params.mode === "structure" ? params.mode : "text";
+						const maxChars = clampMaxChars(params.maxChars);
+						const currentUrl = redact(page.url(), 1_000);
+						const title = redact(await page.title().catch(() => ""), 300);
+
+						if (mode === "links") {
+							const links = await page.evaluate(
+								({ sel, limit }: { sel?: string; limit: number }) => {
+									const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
+									if (!doc) return [] as Array<{ text: string; href: string }>;
+									const root = sel ? doc.querySelector(sel) : doc;
+									if (!root) return [] as Array<{ text: string; href: string }>;
+									const anchors = Array.from(root.querySelectorAll("a[href]"));
+									const out: Array<{ text: string; href: string }> = [];
+									for (const a of anchors) {
+										if (out.length >= limit) break;
+										const href = a.href || a.getAttribute("href") || "";
+										if (!href || (!href.startsWith("http://") && !href.startsWith("https://"))) continue;
+										const text = (a.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+										out.push({ text: text || href, href });
+									}
+									return out;
+								},
+								{ sel: params.selector?.trim() || undefined, limit: BROWSER_MAX_LINKS },
+							);
+							const body = links
+								.map((l, i) => `${i + 1}. [${redact(l.text, 120)}](${redact(l.href, 400)})`)
+								.join("\n");
+							return {
+								content: [
+									{
+										type: "text",
+										text: [`URL: ${currentUrl}`, `Title: ${title}`, "", body || "(no links found)"].join(
+											"\n",
+										),
+									},
+								],
+								details: {
+									ok: true,
+									action: "extract",
+									url: currentUrl,
+									title,
+									truncated: links.length >= BROWSER_MAX_LINKS,
+									contentTrust: "untrusted_external_web",
+								},
+							};
+						}
+
+						if (mode === "structure") {
+							const items = await page.evaluate(
+								({ sel, limit }: { sel?: string; limit: number }) => {
+									const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
+									const root = sel ? doc?.querySelector(sel) : doc?.body;
+									if (!root) return [] as string[];
+									const nodes = Array.from(
+										root.querySelectorAll("h1,h2,h3,h4,button,a[href],input,textarea,select,[role='button']"),
+									);
+									const out: string[] = [];
+									for (const el of nodes) {
+										if (out.length >= limit) break;
+										const tag = el.tagName.toLowerCase();
+										const id = el.id ? `#${el.id}` : "";
+										const nameAttr = el.getAttribute("name") ? `[name="${el.getAttribute("name")}"]` : "";
+										const typeAttr = el.getAttribute("type") ? `[type="${el.getAttribute("type")}"]` : "";
+										const label = (
+											el.getAttribute("aria-label") ||
+											el.getAttribute("placeholder") ||
+											el.textContent ||
+											""
+										)
+											.replace(/\s+/g, " ")
+											.trim()
+											.slice(0, 100);
+										out.push(`<${tag}${id}${nameAttr}${typeAttr}> ${label}`.trim());
+									}
+									return out;
+								},
+								{ sel: params.selector?.trim() || undefined, limit: BROWSER_MAX_STRUCTURE_ITEMS },
+							);
+							const body = redact(items.join("\n"), maxChars);
+							return {
+								content: [
+									{
+										type: "text",
+										text: [
+											`URL: ${currentUrl}`,
+											`Title: ${title}`,
+											"",
+											body || "(no structural elements found)",
+										].join("\n"),
+									},
+								],
+								details: {
+									ok: true,
+									action: "extract",
+									url: currentUrl,
+									title,
+									truncated: items.length >= BROWSER_MAX_STRUCTURE_ITEMS,
+									contentTrust: "untrusted_external_web",
+								},
+							};
+						}
+
+						const rawText = params.selector?.trim()
+							? await page.locator(params.selector.trim()).first().innerText({ timeout: timeoutMs })
+							: await page.evaluate(() => {
+									const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
+									return (doc?.body?.innerText ?? "").replace(/\s+\n/g, "\n").trim();
+								});
+						const truncated = rawText.length > maxChars;
+						const safeBody = redact(rawText.slice(0, maxChars), maxChars);
 						return {
 							content: [
 								{
@@ -1029,7 +1194,8 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 										`URL: ${currentUrl}`,
 										`Title: ${title}`,
 										"",
-										body || "(no structural elements found)",
+										safeBody || "(empty text)",
+										...(truncated ? ["\n[truncated]"] : []),
 									].join("\n"),
 								},
 							],
@@ -1038,138 +1204,155 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 								action: "extract",
 								url: currentUrl,
 								title,
-								truncated: items.length >= BROWSER_MAX_STRUCTURE_ITEMS,
+								truncated,
 								contentTrust: "untrusted_external_web",
 							},
 						};
 					}
 
-					const rawText = params.selector?.trim()
-						? await page.locator(params.selector.trim()).first().innerText({ timeout: timeoutMs })
-						: await page.evaluate(() => {
-								const doc = (globalThis as unknown as { document?: DomLikeDocument }).document;
-								return (doc?.body?.innerText ?? "").replace(/\s+\n/g, "\n").trim();
-							});
-					const truncated = rawText.length > maxChars;
-					const safeBody = redact(rawText.slice(0, maxChars), maxChars);
-					return {
-						content: [
-							{
-								type: "text",
-								text: [
-									`URL: ${currentUrl}`,
-									`Title: ${title}`,
-									"",
-									safeBody || "(empty text)",
-									...(truncated ? ["\n[truncated]"] : []),
-								].join("\n"),
-							},
-						],
-						details: {
-							ok: true,
-							action: "extract",
-							url: currentUrl,
-							title,
-							truncated,
-							contentTrust: "untrusted_external_web",
-						},
-					};
-				}
-
-				if (action === "click") {
-					const selector = params.selector?.trim();
-					if (!selector)
-						return browserError("click", "INVALID_PARAMS", "Parameter 'selector' is required for click.", redact);
-					await page.locator(selector).first().click({ timeout: timeoutMs });
-					const currentUrl = redact(page.url(), 1_000);
-					const title = redact(await page.title().catch(() => ""), 300);
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Clicked selector: ${redact(selector, 200)}\nURL: ${currentUrl}\nTitle: ${title}`,
-							},
-						],
-						details: {
-							ok: true,
-							action: "click",
-							url: currentUrl,
-							title,
-							contentTrust: "untrusted_external_web",
-						},
-					};
-				}
-
-				if (action === "fill") {
-					const selector = params.selector?.trim();
-					if (!selector)
-						return browserError("fill", "INVALID_PARAMS", "Parameter 'selector' is required for fill.", redact);
-					if (typeof params.value !== "string") {
-						return browserError("fill", "INVALID_PARAMS", "Parameter 'value' is required for fill.", redact);
-					}
-					await page.locator(selector).first().fill(params.value, { timeout: timeoutMs });
-					const currentUrl = redact(page.url(), 1_000);
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Filled selector ${redact(selector, 200)} (${params.value.length} chars) on ${currentUrl}.`,
-							},
-						],
-						details: { ok: true, action: "fill", url: currentUrl, contentTrust: "untrusted_external_web" },
-					};
-				}
-
-				if (action === "press") {
-					const key = params.key?.trim();
-					if (!key)
-						return browserError("press", "INVALID_PARAMS", "Parameter 'key' is required for press.", redact);
-					const selector = params.selector?.trim();
-					if (selector) {
-						await page.locator(selector).first().press(key, { timeout: timeoutMs });
-					} else {
-						await page.keyboard.press(key);
-					}
-					const currentUrl = redact(page.url(), 1_000);
-					const title = redact(await page.title().catch(() => ""), 300);
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Pressed key ${redact(key, 60)}${selector ? ` on ${redact(selector, 200)}` : ""}.\nURL: ${currentUrl}\nTitle: ${title}`,
-							},
-						],
-						details: {
-							ok: true,
-							action: "press",
-							url: currentUrl,
-							title,
-							contentTrust: "untrusted_external_web",
-						},
-					};
-				}
-
-				if (action === "screenshot") {
-					const selector = params.selector?.trim();
-					const buf = selector
-						? await page.locator(selector).first().screenshot({ type: "png", timeout: timeoutMs })
-						: await page.screenshot({ type: "png", fullPage: params.fullPage === true, timeout: timeoutMs });
-					const currentUrl = redact(page.url(), 1_000);
-					const title = redact(await page.title().catch(() => ""), 300);
-					if (buf.length > BROWSER_MAX_SCREENSHOT_BYTES) {
-						return browserError(
-							"screenshot",
-							"SCREENSHOT_TOO_LARGE",
-							`Screenshot size (${buf.length} bytes) exceeds limit (${BROWSER_MAX_SCREENSHOT_BYTES} bytes). Try fullPage=false or a narrower selector.`,
-							redact,
-						);
-					}
-					const metaText = `Captured PNG screenshot (${buf.length} bytes) of ${currentUrl}${title ? ` (${title})` : ""}.`;
-					if (supportsImage()) {
+					if (action === "click") {
+						const selector = params.selector?.trim();
+						if (!selector)
+							return browserError(
+								"click",
+								"INVALID_PARAMS",
+								"Parameter 'selector' is required for click.",
+								redact,
+							);
+						await page.locator(selector).first().click({ timeout: timeoutMs });
+						const postUrl = page.url();
+						const postCheck = await opts.manager.validateUrl(postUrl);
+						if (!postCheck.ok) {
+							await opts.manager.closeActiveSession();
+							return browserError(
+								"click",
+								postCheck.code,
+								`Click navigated to a disallowed target: ${postCheck.message}`,
+								redact,
+							);
+						}
+						const currentUrl = redact(postUrl, 1_000);
+						const title = redact(await page.title().catch(() => ""), 300);
 						return {
 							content: [
-								{ type: "text", text: metaText },
-								{ type: "image", data: buf.toString("base64"), mimeType: "image/png" },
+								{
+									type: "text",
+									text: `Clicked selector: ${redact(selector, 200)}\nURL: ${currentUrl}\nTitle: ${title}`,
+								},
+							],
+							details: {
+								ok: true,
+								action: "click",
+								url: currentUrl,
+								title,
+								contentTrust: "untrusted_external_web",
+							},
+						};
+					}
+
+					if (action === "fill") {
+						const selector = params.selector?.trim();
+						if (!selector)
+							return browserError(
+								"fill",
+								"INVALID_PARAMS",
+								"Parameter 'selector' is required for fill.",
+								redact,
+							);
+						if (typeof params.value !== "string") {
+							return browserError("fill", "INVALID_PARAMS", "Parameter 'value' is required for fill.", redact);
+						}
+						await page.locator(selector).first().fill(params.value, { timeout: timeoutMs });
+						const currentUrl = redact(page.url(), 1_000);
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Filled selector ${redact(selector, 200)} (${params.value.length} chars) on ${currentUrl}.`,
+								},
+							],
+							details: { ok: true, action: "fill", url: currentUrl, contentTrust: "untrusted_external_web" },
+						};
+					}
+
+					if (action === "press") {
+						const key = params.key?.trim();
+						if (!key)
+							return browserError("press", "INVALID_PARAMS", "Parameter 'key' is required for press.", redact);
+						const selector = params.selector?.trim();
+						if (selector) {
+							await page.locator(selector).first().press(key, { timeout: timeoutMs });
+						} else {
+							await page.keyboard.press(key);
+						}
+						const postUrl = page.url();
+						const postCheck = await opts.manager.validateUrl(postUrl);
+						if (!postCheck.ok) {
+							await opts.manager.closeActiveSession();
+							return browserError(
+								"press",
+								postCheck.code,
+								`Key press navigated to a disallowed target: ${postCheck.message}`,
+								redact,
+							);
+						}
+						const currentUrl = redact(postUrl, 1_000);
+						const title = redact(await page.title().catch(() => ""), 300);
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Pressed key ${redact(key, 60)}${selector ? ` on ${redact(selector, 200)}` : ""}.\nURL: ${currentUrl}\nTitle: ${title}`,
+								},
+							],
+							details: {
+								ok: true,
+								action: "press",
+								url: currentUrl,
+								title,
+								contentTrust: "untrusted_external_web",
+							},
+						};
+					}
+
+					if (action === "screenshot") {
+						const selector = params.selector?.trim();
+						const buf = selector
+							? await page.locator(selector).first().screenshot({ type: "png", timeout: timeoutMs })
+							: await page.screenshot({ type: "png", fullPage: params.fullPage === true, timeout: timeoutMs });
+						const currentUrl = redact(page.url(), 1_000);
+						const title = redact(await page.title().catch(() => ""), 300);
+						if (buf.length > BROWSER_MAX_SCREENSHOT_BYTES) {
+							return browserError(
+								"screenshot",
+								"SCREENSHOT_TOO_LARGE",
+								`Screenshot size (${buf.length} bytes) exceeds limit (${BROWSER_MAX_SCREENSHOT_BYTES} bytes). Try fullPage=false or a narrower selector.`,
+								redact,
+							);
+						}
+						const metaText = `Captured PNG screenshot (${buf.length} bytes) of ${currentUrl}${title ? ` (${title})` : ""}.`;
+						if (supportsImage()) {
+							return {
+								content: [
+									{ type: "text", text: metaText },
+									{ type: "image", data: buf.toString("base64"), mimeType: "image/png" },
+								],
+								details: {
+									ok: true,
+									action: "screenshot",
+									url: currentUrl,
+									title,
+									screenshotBytes: buf.length,
+									contentTrust: "untrusted_external_web",
+								},
+							};
+						}
+						return {
+							content: [
+								{
+									type: "text",
+									text: `${metaText}\nNote: Current model does not have vision input enabled, so raw image bytes were omitted. Use action='extract' to read page text/structure.`,
+								},
 							],
 							details: {
 								ok: true,
@@ -1181,66 +1364,61 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 							},
 						};
 					}
-					return {
-						content: [
-							{
-								type: "text",
-								text: `${metaText}\nNote: Current model does not have vision input enabled, so raw image bytes were omitted. Use action='extract' to read page text/structure.`,
-							},
-						],
-						details: {
-							ok: true,
-							action: "screenshot",
-							url: currentUrl,
-							title,
-							screenshotBytes: buf.length,
-							contentTrust: "untrusted_external_web",
-						},
-					};
-				}
 
-				if (action === "back" || action === "reload") {
-					const resp =
-						action === "back"
-							? await page.goBack({ waitUntil, timeout: timeoutMs })
-							: await page.reload({ waitUntil, timeout: timeoutMs });
-					const currentUrl = redact(page.url(), 1_000);
-					const title = redact(await page.title().catch(() => ""), 300);
-					const status = resp?.status();
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Action: ${action}\nURL: ${currentUrl}\nTitle: ${title}${status !== undefined ? `\nStatus: ${status}` : ""}`,
+					if (action === "back" || action === "reload") {
+						const resp =
+							action === "back"
+								? await page.goBack({ waitUntil, timeout: timeoutMs })
+								: await page.reload({ waitUntil, timeout: timeoutMs });
+						const postUrl = page.url();
+						const postCheck = await opts.manager.validateUrl(postUrl);
+						if (!postCheck.ok) {
+							await opts.manager.closeActiveSession();
+							return browserError(
+								action,
+								postCheck.code,
+								`Action "${action}" navigated to a disallowed target: ${postCheck.message}`,
+								redact,
+							);
+						}
+						const currentUrl = redact(postUrl, 1_000);
+						const title = redact(await page.title().catch(() => ""), 300);
+						const status = resp?.status();
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Action: ${action}\nURL: ${currentUrl}\nTitle: ${title}${status !== undefined ? `\nStatus: ${status}` : ""}`,
+								},
+							],
+							details: {
+								ok: true,
+								action,
+								url: currentUrl,
+								title,
+								...(status !== undefined ? { status } : {}),
+								contentTrust: "untrusted_external_web",
 							},
-						],
-						details: {
-							ok: true,
-							action,
-							url: currentUrl,
-							title,
-							...(status !== undefined ? { status } : {}),
-							contentTrust: "untrusted_external_web",
-						},
-					};
-				}
+						};
+					}
 
-				return browserError(
-					action || "unknown",
-					"INVALID_ACTION",
-					`Unsupported browser action "${action}". Allowed actions: navigate, extract, click, fill, press, screenshot, back, reload, close.`,
-					redact,
-				);
-			} catch (err) {
-				return browserError(
-					action || "unknown",
-					"ACTION_FAILED",
-					err instanceof Error ? err.message : String(err),
-					redact,
-				);
-			} finally {
-				opts.manager.endActivity();
-			}
+					return browserError(
+						action || "unknown",
+						"INVALID_ACTION",
+						`Unsupported browser action "${action}". Allowed actions: navigate, extract, click, fill, press, screenshot, back, reload, diagnostics, inspect, close.`,
+						redact,
+					);
+				} catch (err) {
+					return browserError(
+						action || "unknown",
+						"ACTION_FAILED",
+						err instanceof Error ? err.message : String(err),
+						redact,
+					);
+				} finally {
+					opts.manager.endActivity();
+				}
+			});
 		},
 	};
 }

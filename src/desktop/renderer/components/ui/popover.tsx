@@ -1,6 +1,12 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import type * as React from "react";
 import { cn } from "@/lib/utils.ts";
+import { useRegisterBlockingModal } from "../../ui/useOverlayFocus.tsx";
+
+function PopoverBlockingGuard() {
+	useRegisterBlockingModal(true);
+	return null;
+}
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
 	return <PopoverPrimitive.Root data-slot="popover" {...props} />;
@@ -35,6 +41,7 @@ function PopoverContent({
 	alignOffset = 0,
 	side = "bottom",
 	sideOffset = 6,
+	children,
 	...props
 }: PopoverContentProps) {
 	return (
@@ -54,7 +61,10 @@ function PopoverContent({
 						className,
 					)}
 					{...props}
-				/>
+				>
+					<PopoverBlockingGuard />
+					{children}
+				</PopoverPrimitive.Popup>
 			</PopoverPrimitive.Positioner>
 		</PopoverPortal>
 	);

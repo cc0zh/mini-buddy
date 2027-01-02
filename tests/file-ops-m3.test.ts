@@ -188,26 +188,30 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 		expect(ambig.details.code).toBe("AMBIGUOUS_MATCH");
 		expect(fs.readFileSync(dupPath, "utf8")).toBe("item\nfoo\nitem\nfoo\n");
 
-		// 4. Unsupported operations rejected (Add, Delete, Move, multi-op, read-only dir)
+		// 4. Add, Move, and Delete operations now succeed in file_patch, while single-file path mismatch is still rejected
 		const addPatch = ["*** Begin Patch", "*** Add File: new.md", "+hello", "*** End Patch"].join("\n");
-		expect(
-			(await patchTool.execute("p4", { path: "dup.md", expectedVersion: dupVer, patch: addPatch })).details.code,
-		).toBe("UNSUPPORTED_PATCH");
-		const delPatch = ["*** Begin Patch", "*** Delete File: dup.md", "*** End Patch"].join("\n");
-		expect(
-			(await patchTool.execute("p5", { path: "dup.md", expectedVersion: dupVer, patch: delPatch })).details.code,
-		).toBe("UNSUPPORTED_PATCH");
+		const addRes = await patchTool.execute("p4", { patch: addPatch });
+		expect(addRes.isError).toBeFalsy();
+		expect(fs.readFileSync(path.join(rw, "new.md"), "utf8")).toBe("hello\n");
+
 		const movePatch = [
 			"*** Begin Patch",
-			"*** Update File: dup.md",
+			"*** Update File: new.md",
 			"*** Move to: moved.md",
-			"-item",
-			"+x",
+			"-hello",
+			"+moved-hello",
 			"*** End Patch",
 		].join("\n");
-		expect(
-			(await patchTool.execute("p6", { path: "dup.md", expectedVersion: dupVer, patch: movePatch })).details.code,
-		).toBe("UNSUPPORTED_PATCH");
+		const moveRes = await patchTool.execute("p6", { patch: movePatch });
+		expect(moveRes.isError).toBeFalsy();
+		expect(fs.existsSync(path.join(rw, "new.md"))).toBe(false);
+		expect(fs.readFileSync(path.join(rw, "moved.md"), "utf8")).toBe("moved-hello\n");
+
+		const delPatch = ["*** Begin Patch", "*** Delete File: moved.md", "*** End Patch"].join("\n");
+		const delRes = await patchTool.execute("p5", { patch: delPatch });
+		expect(delRes.isError).toBeFalsy();
+		expect(fs.existsSync(path.join(rw, "moved.md"))).toBe(false);
+
 		const mismatchPatch = ["*** Begin Patch", "*** Update File: other.md", "-item", "+x", "*** End Patch"].join("\n");
 		expect(
 			(await patchTool.execute("p7", { path: "dup.md", expectedVersion: dupVer, patch: mismatchPatch })).details
@@ -262,7 +266,7 @@ describe("M3-2 file_list, create-only file_write, MIT file_patch", () => {
 						const cid = `w_pt_${seq}`;
 						workerCalls.set(cid, "patch_report");
 						const lines = rOut.output.split("\n").slice(1);
-						const lastLine = lines.at(-1) ?? "";
+						const lastLine = (lines.at(-1) ?? "").replace(/^\d+\| /, "");
 						const patch = [
 							"*** Begin Patch",
 							"*** Update File: report.md",

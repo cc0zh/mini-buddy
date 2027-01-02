@@ -13,12 +13,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = process.env.RECOVERY_SHOT_DIR || "C:\\tmp\\mini-buddy-m8-recovery-shots-9fc185b1";
+const SHOT_DIR = process.env.RECOVERY_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-m8-recovery-shots-9fc185b1");
 const PREFIX_STUCK_DB = process.env.RECOVERY_PREFIX_DB || "";
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
@@ -213,11 +214,7 @@ async function launchApp(userDataDir, mainEntry) {
 }
 
 async function quitRealApp(app) {
-	await app.evaluate(() => globalThis.__mbE2E.quitApp());
-	await Promise.race([
-		new Promise((r) => app.process().once("exit", r)),
-		new Promise((r) => setTimeout(r, 8_000)),
-	]);
+	await quitAppCleanly(app, 8_000);
 }
 
 async function run() {

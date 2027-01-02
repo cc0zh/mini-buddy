@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
@@ -18,7 +19,6 @@ import {
 import {
 	DEFAULT_MAX_FILE_BYTES,
 	type ResolvedAuthorizedTarget,
-	readRegularFileForHashOrPatch,
 	resolveAllowedRoots,
 	resolveAndAuthorizePath,
 	sha256BufferHex,
@@ -34,8 +34,8 @@ export {
 	DEFAULT_MAX_PDF_OUTPUT_BYTES,
 };
 
-export const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
-export const DEFAULT_MAX_LINES = 200;
+export const DEFAULT_MAX_OUTPUT_BYTES = 48_000;
+export const DEFAULT_MAX_LINES = 600;
 export const DEFAULT_MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const READ_CHUNK_BYTES = 16_384;
 
@@ -85,6 +85,8 @@ export interface FileReadDetails {
 	linesReturned?: number;
 	/** Exact UTF-16 code-unit offset where file body starts in `content[0].text` (avoids header regex parsing). */
 	bodyStartOffset?: number;
+	/** True when text lines in `content[0].text` are prefixed with `<lineNo>| `. */
+	lineNumbered?: boolean;
 	totalLinesKnown?: number;
 	bytesReturned?: number;
 	truncated?: boolean;
@@ -222,14 +224,6 @@ async function readBoundedTextFile(
 		if (!st.isFile()) {
 			return errorResult("Requested path is not a regular text file.", "NOT_REGULAR_FILE");
 		}
-		// Conservative hard-link defense: realpath() cannot detect alternate hard-link names
-		// pointing outside allowed roots or at sensitive files on the same volume.
-		if (st.nlink > 1) {
-			return errorResult(
-				"Access denied: files with multiple hard links are rejected because all link paths cannot be verified inside the allowed directory.",
-				"HARD_LINK_NOT_ALLOWED",
-			);
-		}
 
 		if (st.size === 0) {
 			const emptyVersion = sha256BufferHex(Buffer.alloc(0));
@@ -258,6 +252,11 @@ async function readBoundedTextFile(
 
 		const decoder = new TextDecoder("utf-8", { fatal: true });
 		const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limits.maxScanBytes));
+		const shouldHash = st.size <= DEFAULT_MAX_FILE_BYTES;
+		const hasher = shouldHash ? createHash("sha256") : undefined;
+		let hashedBytes = 0;
+		let reachedPhysicalEof = false;
+		let hashOverflowed = false;
 		let position = 0;
 		let bytesScanned = 0;
 		let currentLineNo = 1;
@@ -312,6 +311,7 @@ async function readBoundedTextFile(
 			const toRead = Math.min(buffer.length, remainingScan);
 			const { bytesRead } = await handle.read(buffer, 0, toRead, position);
 			if (bytesRead === 0) {
+				reachedPhysicalEof = true;
 				let tail: string;
 				try {
 					tail = decoder.decode();
@@ -332,6 +332,14 @@ async function readBoundedTextFile(
 			}
 
 			const chunk = buffer.subarray(0, bytesRead);
+			if (hasher && !hashOverflowed) {
+				hashedBytes += bytesRead;
+				if (hashedBytes > DEFAULT_MAX_FILE_BYTES) {
+					hashOverflowed = true;
+				} else {
+					hasher.update(chunk);
+				}
+			}
 			if (chunk.includes(0)) {
 				return errorResult("Binary content detected; file_read only supports plain UTF-8 text.", "BINARY_FILE");
 			}
@@ -411,10 +419,27 @@ async function readBoundedTextFile(
 
 		const lineSpan = lastReturnedLine > 0 ? `${startLine}-${lastReturnedLine}` : "none";
 		let version: string | undefined;
-		if (st.size <= DEFAULT_MAX_FILE_BYTES) {
-			const full = await readRegularFileForHashOrPatch(target.realPath, DEFAULT_MAX_FILE_BYTES);
-			if (full.ok) {
-				version = full.version;
+		if (hasher && !hashOverflowed) {
+			if (!reachedPhysicalEof) {
+				const tailBuf = Buffer.allocUnsafe(64 * 1024);
+				let tailPos = position;
+				while (true) {
+					const { bytesRead } = await handle.read(tailBuf, 0, tailBuf.length, tailPos);
+					if (bytesRead === 0) {
+						reachedPhysicalEof = true;
+						break;
+					}
+					tailPos += bytesRead;
+					hashedBytes += bytesRead;
+					if (hashedBytes > DEFAULT_MAX_FILE_BYTES) {
+						hashOverflowed = true;
+						break;
+					}
+					hasher.update(tailBuf.subarray(0, bytesRead));
+				}
+			}
+			if (reachedPhysicalEof && !hashOverflowed) {
+				version = hasher.digest("hex");
 			}
 		}
 		const headerParts = [
@@ -431,7 +456,7 @@ async function readBoundedTextFile(
 		];
 
 		const header = headerParts.join(" ");
-		const body = lines.join("\n");
+		const body = lines.map((line, idx) => `${startLine + idx}| ${line}`).join("\n");
 		const text = body.length > 0 ? `${header}\n${body}` : header;
 		const bodyStartOffset = body.length > 0 ? header.length + 1 : text.length;
 
@@ -444,6 +469,7 @@ async function readBoundedTextFile(
 				endLine: lastReturnedLine,
 				linesReturned: lines.length,
 				bodyStartOffset,
+				...(lines.length > 0 ? { lineNumbered: true } : {}),
 				...(totalLinesKnown !== undefined ? { totalLinesKnown } : {}),
 				bytesReturned: outputBytes,
 				truncated,
@@ -525,7 +551,7 @@ export function createFileReadTool(
 		name: "file_read",
 		label: "File Read",
 		description:
-			"Read a UTF-8 text file, PDF (.pdf, paginated text extraction via optional 'pages' like '1-5'), or common image (.png/.jpg/.jpeg/.gif/.webp) inside an explicitly allowed directory. Images are passed natively to vision-capable models and safely degrade to metadata on text-only models. Text reads preserve exact version hashes for file_patch. Rejects out-of-scope paths, symlink escapes, multi-hard-link files, and sensitive credential files.",
+			"Read a UTF-8 text file (formatted with `<lineNo>| ` line numbers), PDF (.pdf, paginated text extraction via optional 'pages' like '1-5'), or common image (.png/.jpg/.jpeg/.gif/.webp) inside an explicitly allowed directory. Images are passed natively to vision-capable models and safely degrade to metadata on text-only models. Text reads preserve exact version hashes for file_patch. Rejects out-of-scope paths, symlink escapes, and sensitive credential files.",
 		parameters: fileReadParameters,
 		replay: "safe",
 		async execute(_toolCallId, params, signal) {

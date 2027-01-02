@@ -448,6 +448,16 @@ export class RuntimeStore {
 	private readonly readOnly: boolean;
 	private closed = false;
 	private txDepth = 0;
+	private readonly stmtCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+
+	private prepareCached(sql: string): ReturnType<DatabaseSync["prepare"]> {
+		let stmt = this.stmtCache.get(sql);
+		if (!stmt) {
+			stmt = this.db.prepare(sql);
+			this.stmtCache.set(sql, stmt);
+		}
+		return stmt;
+	}
 
 	constructor(dbPath: string, redactor: Redactor, now: () => number = Date.now, readOnly = false) {
 		this.redactor = redactor;
@@ -463,17 +473,11 @@ export class RuntimeStore {
 		}
 		this.db = new DatabaseSync(dbPath);
 		this.db.exec("PRAGMA journal_mode = WAL;");
-		this.db.exec("PRAGMA synchronous = FULL;");
+		this.db.exec("PRAGMA synchronous = NORMAL;");
+		this.db.exec("PRAGMA journal_size_limit = 67108864;");
 		this.db.exec("PRAGMA foreign_keys = ON;");
 		this.db.exec("PRAGMA busy_timeout = 5000;");
 		this.migrate();
-	}
-
-	private ensureColumn(table: string, column: string, definition: string): void {
-		const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-		if (!cols.some((c) => c.name === column)) {
-			this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-		}
 	}
 
 	private migrate(): void {
@@ -490,68 +494,7 @@ export class RuntimeStore {
 				return;
 			}
 			const version = Number(row.value);
-			if (version === 3) {
-				// Safe in-place upgrade from M2 (v3) -> v6: existing sessions keep role/parent_session_id = NULL.
-				this.ensureColumn("sessions", "role", "TEXT");
-				this.ensureColumn("sessions", "parent_session_id", "TEXT REFERENCES sessions(id) ON DELETE SET NULL");
-				this.ensureColumn("sessions", "origin_message_id", "INTEGER");
-				this.ensureColumn("sessions", "origin_run_id", "TEXT");
-				this.ensureColumn("runs", "source_event_id", "INTEGER");
-				this.ensureColumn("runs", "origin_message_id", "INTEGER");
-				this.ensureColumn("runs", "origin_run_id", "TEXT");
-				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
-				this.ensureColumn("runs", "expected_output", "TEXT");
-				this.ensureColumn("runs", "sources_json", "TEXT");
-				this.ensureColumn("runs", "outcome", "TEXT");
-				this.ensureColumn("runs", "facts_json", "TEXT");
-				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
-				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
-				this.ensureColumn(
-					"runs",
-					"input_kind",
-					"TEXT NOT NULL DEFAULT 'user' CHECK (input_kind IN ('user', 'notice'))",
-				);
-				this.ensureColumn("messages", "source_kind", "TEXT");
-				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
-				this.db.exec(POST_MIGRATE_INDEX_SQL);
-				this.db
-					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
-					.run(String(SCHEMA_VERSION));
-				return;
-			}
-			if (version === 4 || version === 5 || version === 6) {
-				// Safe in-place additive upgrade to v7: preserves all user data, combines execution + context + lineage columns.
-				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
-				this.ensureColumn("runs", "expected_output", "TEXT");
-				this.ensureColumn("runs", "sources_json", "TEXT");
-				this.ensureColumn("runs", "outcome", "TEXT");
-				this.ensureColumn("runs", "facts_json", "TEXT");
-				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
-				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
-				this.ensureColumn("messages", "source_kind", "TEXT");
-				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
-				this.db.exec(POST_MIGRATE_INDEX_SQL);
-				this.db
-					.prepare("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'")
-					.run(String(SCHEMA_VERSION));
-				return;
-			}
 			if (version === SCHEMA_VERSION) {
-				this.ensureColumn("runs", "trigger_chain_id", "TEXT");
-				this.ensureColumn("runs", "expected_output", "TEXT");
-				this.ensureColumn("runs", "sources_json", "TEXT");
-				this.ensureColumn("runs", "outcome", "TEXT");
-				this.ensureColumn("runs", "facts_json", "TEXT");
-				this.ensureColumn("runs", "provider_requests_used", "INTEGER NOT NULL DEFAULT 0");
-				this.ensureColumn("runs", "max_nested_tool_calls", "INTEGER");
-				this.ensureColumn("messages", "source_kind", "TEXT");
-				this.ensureColumn("session_summaries", "input_anchors_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "evidence_refs_json", "TEXT NOT NULL DEFAULT '[]'");
-				this.ensureColumn("session_summaries", "summary_meta_json", "TEXT NOT NULL DEFAULT '{}'");
 				this.db.exec(POST_MIGRATE_INDEX_SQL);
 				return;
 			}
@@ -566,28 +509,44 @@ export class RuntimeStore {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		this.stmtCache.clear();
+		if (!this.readOnly) {
+			try {
+				this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+			} catch {
+				// Best-effort WAL truncation on shutdown.
+			}
+		}
 		this.db.close();
 	}
 
 	transaction<T>(fn: () => T): T {
 		if (this.txDepth > 0) {
 			const sp = `sp_${this.txDepth}`;
-			this.txDepth++;
 			this.db.exec(`SAVEPOINT ${sp};`);
+			this.txDepth++;
 			try {
 				const result = fn();
 				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
 				return result;
 			} catch (error) {
-				this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
-				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				try {
+					this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
+				} catch {
+					// Ignore rollback failure so the original SQLite error is never masked.
+				}
+				try {
+					this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				} catch {
+					// Ignore release failure so the original SQLite error is never masked.
+				}
 				throw error;
 			} finally {
 				this.txDepth--;
 			}
 		}
-		this.txDepth++;
 		this.db.exec("BEGIN IMMEDIATE;");
+		this.txDepth++;
 		try {
 			const result = fn();
 			this.db.exec("COMMIT;");
@@ -710,6 +669,28 @@ export class RuntimeStore {
 			.prepare(`SELECT * FROM sessions ${where} ORDER BY updated_at DESC, id ASC`)
 			.all(...params) as Record<string, any>[];
 		return rows.map(mapSession);
+	}
+
+	updateSessionTitle(sessionId: string, title: string | null): boolean {
+		const sanitized = title !== null && title.trim().length > 0 ? this.redactor.text(title.trim(), 200) : null;
+		const res = this.db
+			.prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
+			.run(sanitized, this.now(), sessionId);
+		return res.changes > 0;
+	}
+
+	deleteSession(sessionId: string): boolean {
+		return this.transaction(() => {
+			// Delete child worker sessions first so cascading deletes clean up all child runs/messages/events.
+			const children = this.db
+				.prepare("SELECT id FROM sessions WHERE parent_session_id = ?")
+				.all(sessionId) as Array<{ id: string }>;
+			for (const child of children) {
+				this.db.prepare("DELETE FROM sessions WHERE id = ?").run(child.id);
+			}
+			const res = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+			return res.changes > 0;
+		});
 	}
 
 	createRun(input: {
@@ -858,7 +839,7 @@ export class RuntimeStore {
 
 	getLatestRunForSession(sessionId: string): RunRecord | undefined {
 		const row = this.db
-			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1")
+			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY epoch DESC, id DESC LIMIT 1")
 			.get(sessionId) as Record<string, any> | undefined;
 		return row ? mapRun(row) : undefined;
 	}
@@ -950,10 +931,86 @@ export class RuntimeStore {
 	}
 
 	listRuns(sessionId: string): RunRecord[] {
-		const rows = this.db
-			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY epoch ASC, id ASC")
-			.all(sessionId) as Record<string, any>[];
+		const rows = this.prepareCached("SELECT * FROM runs WHERE session_id = ? ORDER BY epoch ASC, id ASC").all(
+			sessionId,
+		) as Record<string, any>[];
 		return rows.map(mapRun);
+	}
+
+	listRunsBySessionIds(sessionIds: readonly string[]): Map<string, RunRecord[]> {
+		const out = new Map<string, RunRecord[]>();
+		if (sessionIds.length === 0) return out;
+		const unique = [...new Set(sessionIds)];
+		const CHUNK = 400;
+		for (let i = 0; i < unique.length; i += CHUNK) {
+			const chunk = unique.slice(i, i + CHUNK);
+			const placeholders = chunk.map(() => "?").join(", ");
+			const rows = this.db
+				.prepare(`SELECT * FROM runs WHERE session_id IN (${placeholders}) ORDER BY epoch ASC, id ASC`)
+				.all(...chunk) as Record<string, any>[];
+			for (const row of rows) {
+				const rec = mapRun(row);
+				const list = out.get(rec.sessionId);
+				if (list) list.push(rec);
+				else out.set(rec.sessionId, [rec]);
+			}
+		}
+		return out;
+	}
+
+	getActiveWorkloadSummary(): {
+		runningCount: number;
+		queuedCount: number;
+		pendingCount: number;
+		interruptedCount: number;
+		affectedSessionIds: string[];
+		sigParts: string[];
+	} {
+		const runRows = this.prepareCached(
+			`SELECT r.id, r.session_id, r.status, COALESCE(s.parent_session_id, s.id) AS owner_session_id
+			 FROM runs r
+			 JOIN sessions s ON s.id = r.session_id
+			 WHERE r.status IN ('running', 'ready', 'queued', 'interrupted')`,
+		).all() as Array<{ id: string; session_id: string; status: string; owner_session_id: string }>;
+		const pendingRows = this.prepareCached(
+			`SELECT p.id, p.session_id, p.kind, COALESCE(s.parent_session_id, s.id) AS owner_session_id
+			 FROM pending_requests p
+			 JOIN sessions s ON s.id = p.session_id
+			 WHERE p.status = 'pending'`,
+		).all() as Array<{ id: string; session_id: string; kind: string; owner_session_id: string }>;
+
+		let runningCount = 0;
+		let queuedCount = 0;
+		let interruptedCount = 0;
+		const affectedIds = new Set<string>();
+		const sigParts: string[] = [];
+
+		for (const r of runRows) {
+			affectedIds.add(r.owner_session_id);
+			if (r.status === "running" || r.status === "ready") {
+				runningCount++;
+				sigParts.push(`r:${r.session_id}:${r.id}:${r.status}`);
+			} else if (r.status === "queued") {
+				queuedCount++;
+				sigParts.push(`q:${r.session_id}:${r.id}`);
+			} else if (r.status === "interrupted") {
+				interruptedCount++;
+				sigParts.push(`i:${r.session_id}:${r.id}`);
+			}
+		}
+		for (const p of pendingRows) {
+			affectedIds.add(p.owner_session_id);
+			sigParts.push(`p:${p.session_id}:${p.id}:${p.kind}`);
+		}
+		sigParts.sort();
+		return {
+			runningCount,
+			queuedCount,
+			pendingCount: pendingRows.length,
+			interruptedCount,
+			affectedSessionIds: [...affectedIds],
+			sigParts,
+		};
 	}
 
 	listRunsByStatus(status: RunStatus): RunRecord[] {
@@ -1227,10 +1284,47 @@ export class RuntimeStore {
 	}
 
 	listMessages(sessionId: string): StoredMessageRecord[] {
-		const rows = this.db
-			.prepare("SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC, id ASC")
-			.all(sessionId) as Record<string, any>[];
+		const rows = this.prepareCached("SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC, id ASC").all(
+			sessionId,
+		) as Record<string, any>[];
 		return rows.map(mapMessage);
+	}
+
+	listRecentMessages(sessionId: string, limit: number): StoredMessageRecord[] {
+		const safeLimit = Math.max(1, Math.trunc(limit));
+		const rows = this.prepareCached(
+			`SELECT * FROM (
+				SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC, id DESC LIMIT ?
+			) ORDER BY seq ASC, id ASC`,
+		).all(sessionId, safeLimit) as Record<string, any>[];
+		return rows.map(mapMessage);
+	}
+
+	countMessages(sessionId: string): number {
+		const row = this.prepareCached("SELECT COUNT(*) AS cnt FROM messages WHERE session_id = ?").get(sessionId) as
+			| { cnt: number }
+			| undefined;
+		return row?.cnt ?? 0;
+	}
+
+	getMessagesByIds(ids: readonly number[]): Map<number, StoredMessageRecord> {
+		const out = new Map<number, StoredMessageRecord>();
+		if (ids.length === 0) return out;
+		const unique = [...new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))];
+		const CHUNK = 400;
+		for (let i = 0; i < unique.length; i += CHUNK) {
+			const chunk = unique.slice(i, i + CHUNK);
+			const placeholders = chunk.map(() => "?").join(", ");
+			const rows = this.db.prepare(`SELECT * FROM messages WHERE id IN (${placeholders})`).all(...chunk) as Record<
+				string,
+				any
+			>[];
+			for (const row of rows) {
+				const rec = mapMessage(row);
+				out.set(rec.id, rec);
+			}
+		}
+		return out;
 	}
 
 	hasToolResultForRun(runId: string, toolCallId: string): boolean {
@@ -1399,10 +1493,37 @@ export class RuntimeStore {
 			clauses.push("status = 'pending'");
 		}
 		const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-		const rows = this.db
-			.prepare(`SELECT * FROM pending_requests ${where} ORDER BY created_at ASC, id ASC`)
-			.all(...params) as Record<string, any>[];
+		const rows = this.prepareCached(`SELECT * FROM pending_requests ${where} ORDER BY created_at ASC, id ASC`).all(
+			...params,
+		) as Record<string, any>[];
 		return rows.map(mapPending);
+	}
+
+	listPendingRequestsBySessionIds(
+		sessionIds: readonly string[],
+		includeResolved = false,
+	): Map<string, PendingRequestRecord[]> {
+		const out = new Map<string, PendingRequestRecord[]>();
+		if (sessionIds.length === 0) return out;
+		const unique = [...new Set(sessionIds)];
+		const CHUNK = 400;
+		const statusClause = includeResolved ? "" : " AND status = 'pending'";
+		for (let i = 0; i < unique.length; i += CHUNK) {
+			const chunk = unique.slice(i, i + CHUNK);
+			const placeholders = chunk.map(() => "?").join(", ");
+			const rows = this.db
+				.prepare(
+					`SELECT * FROM pending_requests WHERE session_id IN (${placeholders})${statusClause} ORDER BY created_at ASC, id ASC`,
+				)
+				.all(...chunk) as Record<string, any>[];
+			for (const row of rows) {
+				const rec = mapPending(row);
+				const list = out.get(rec.sessionId);
+				if (list) list.push(rec);
+				else out.set(rec.sessionId, [rec]);
+			}
+		}
+		return out;
 	}
 
 	listUnconsumedApprovedForRun(sessionId: string, runId: string): PendingRequestRecord[] {

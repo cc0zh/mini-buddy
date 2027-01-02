@@ -10,6 +10,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.tsx";
 import { cn } from "@/lib/utils.ts";
 import { AppIcon } from "./Icon.tsx";
+import { inferLangFromPath, renderHighlightedLine } from "./syntaxHighlight.tsx";
 
 interface MatchSpan {
 	lineIndex: number;
@@ -20,14 +21,17 @@ interface MatchSpan {
 
 interface CodeTextPreviewProps {
 	content: string;
+	filePath?: string;
+	language?: string;
 }
 
-export function CodeTextPreview({ content }: CodeTextPreviewProps) {
+export function CodeTextPreview({ content, filePath, language }: CodeTextPreviewProps) {
 	const [showLineNumbers, setShowLineNumbers] = useState(true);
 	const [wordWrap, setWordWrap] = useState(false);
 	const [query, setQuery] = useState("");
 	const [activeMatch, setActiveMatch] = useState(0);
 	const bodyRef = useRef<HTMLDivElement>(null);
+	const lang = useMemo(() => language || inferLangFromPath(filePath), [language, filePath]);
 
 	const lines = useMemo(() => content.split("\n"), [content]);
 
@@ -79,12 +83,14 @@ export function CodeTextPreview({ content }: CodeTextPreviewProps) {
 
 	const renderLineContent = (line: string, lineIdx: number): ReactNode => {
 		const spans = matchesByLine.get(lineIdx);
-		if (!spans || spans.length === 0) return line || " ";
+		if (!spans || spans.length === 0) return renderHighlightedLine(line, lang);
 		const parts: ReactNode[] = [];
 		let cursor = 0;
 		for (const span of spans) {
 			if (span.start > cursor) {
-				parts.push(line.slice(cursor, span.start));
+				parts.push(
+					<span key={`pre-${span.matchIdx}`}>{renderHighlightedLine(line.slice(cursor, span.start), lang)}</span>,
+				);
 			}
 			const isActive = span.matchIdx === safeActiveIdx;
 			parts.push(
@@ -102,7 +108,7 @@ export function CodeTextPreview({ content }: CodeTextPreviewProps) {
 			cursor = span.end;
 		}
 		if (cursor < line.length) {
-			parts.push(line.slice(cursor));
+			parts.push(<span key="tail">{renderHighlightedLine(line.slice(cursor), lang)}</span>);
 		}
 		return parts;
 	};
@@ -216,7 +222,7 @@ export function CodeTextPreview({ content }: CodeTextPreviewProps) {
 
 			<div
 				ref={bodyRef}
-				className="overflow-x-auto rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-[var(--code-bg)] py-1.5 font-mono text-[calc(var(--ui-px)-1.5px)] leading-[1.6]"
+				className="k-scroll-visible overflow-x-auto rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-[var(--code-bg)] py-1.5 font-mono text-[calc(var(--ui-px)-1.5px)] leading-[1.6]"
 				data-testid="preview-code-surface"
 				data-wrap={wordWrap ? "true" : "false"}
 				data-linenumbers={showLineNumbers ? "true" : "false"}

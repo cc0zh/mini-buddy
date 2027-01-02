@@ -194,6 +194,66 @@ export function projectMemorySearchToolResult(
 				details: nextPayload,
 			};
 		}
+		if (parsed.ok === true) {
+			const relativePath = typeof parsed.relativePath === "string" ? parsed.relativePath : undefined;
+			const fm =
+				typeof parsed.frontmatter === "object" && parsed.frontmatter !== null
+					? (parsed.frontmatter as Record<string, unknown>)
+					: undefined;
+			const key = typeof parsed.key === "string" ? parsed.key : typeof fm?.key === "string" ? fm.key : undefined;
+			const version =
+				typeof parsed.version === "number"
+					? parsed.version
+					: typeof fm?.version === "number"
+						? fm.version
+						: undefined;
+
+			let staleReason: string | undefined;
+			let extra: Record<string, unknown> = {};
+			if (key) {
+				const current = store.getKeyState(key);
+				if (current?.status === "deleted") {
+					staleReason = "deleted";
+				} else if (current && version !== undefined && current.version > version) {
+					staleReason = "superseded";
+					extra = { currentVersion: current.version };
+				}
+			}
+			if (!staleReason && relativePath && store.hasStructuredVault()) {
+				const live = store.readStructuredMemory(relativePath);
+				if (!live) {
+					staleReason = "deleted";
+				} else if (live.frontmatter.status === "deprecated") {
+					staleReason = "deprecated";
+					if (live.frontmatter.supersededBy) {
+						extra = { supersededBy: live.frontmatter.supersededBy };
+					}
+				} else if (
+					version !== undefined &&
+					typeof live.frontmatter.version === "number" &&
+					live.frontmatter.version > version
+				) {
+					staleReason = "superseded";
+					extra = { currentVersion: live.frontmatter.version };
+				}
+			}
+			if (staleReason) {
+				const nextPayload = {
+					ok: false,
+					stale: true,
+					reason: staleReason,
+					...(relativePath ? { relativePath } : {}),
+					...(key ? { key } : {}),
+					...(version !== undefined ? { version } : {}),
+					...extra,
+				};
+				return {
+					...message,
+					content: message.content.map((b) => (b === textBlock ? { ...b, text: JSON.stringify(nextPayload) } : b)),
+					details: nextPayload,
+				};
+			}
+		}
 		return message;
 	}
 	if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.hits)) {
@@ -204,11 +264,65 @@ export function projectMemorySearchToolResult(
 		if (!rawHit || typeof rawHit !== "object") return rawHit;
 		const hit = rawHit as Record<string, unknown>;
 		const key = typeof hit.key === "string" ? hit.key : undefined;
+		const relativePath = typeof hit.relativePath === "string" ? hit.relativePath : undefined;
 		const version = typeof hit.version === "number" ? hit.version : undefined;
 		if (!key || version === undefined) return rawHit;
 		if (mode === "disabled") {
 			changed = true;
-			return { key, version, withheld: true, reason: "memory_disabled" };
+			return {
+				key,
+				...(relativePath ? { relativePath } : {}),
+				version,
+				withheld: true,
+				reason: "memory_disabled",
+			};
+		}
+		if (hit.source === "vault" && store.hasStructuredVault()) {
+			const live = store.readStructuredMemory(relativePath ?? key);
+			if (!live) {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "deleted",
+				};
+			}
+			if (live.frontmatter.status === "deprecated") {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "deprecated",
+					...(live.frontmatter.supersededBy ? { supersededBy: live.frontmatter.supersededBy } : {}),
+				};
+			}
+			if (typeof live.frontmatter.version === "number" && live.frontmatter.version > version) {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "superseded",
+					currentVersion: live.frontmatter.version,
+				};
+			}
+			if (mode === "compaction") {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					...(typeof hit.kind === "string" ? { kind: hit.kind } : {}),
+					ephemeral: true,
+					note: "历史记忆检索（可变正文未写入摘要；如需现行值请查 memory_search）",
+				};
+			}
+			return rawHit;
 		}
 		const current = store.getKeyState(key);
 		if (!current || current.status === "deleted") {

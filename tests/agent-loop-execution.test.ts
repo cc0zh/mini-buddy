@@ -264,11 +264,15 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(run?.executionFacts?.planRemainingSteps).toBe(1);
 		expect(run?.executionFacts?.openGaps.some((g) => g.includes("footnote B"))).toBe(true);
 
-		// Turn after steer carried the ephemeral plan view right after system (not persisted in DB!)
+		// Turn after steer carried the ephemeral plan view as a trailing view (not prefix, not persisted in DB!)
 		const steerTurnReq = stream.requests.find((r) => r.serialized.includes("EXECUTION_PLAN_VIEW"));
 		expect(steerTurnReq).toBeDefined();
-		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("EXECUTION_PLAN_VIEW");
-		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("source A confirmed");
+		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).not.toContain("EXECUTION_PLAN_VIEW");
+		const planViewMsg = steerTurnReq?.messages.find((m: any) =>
+			String(m?.content?.[0]?.text ?? "").includes("EXECUTION_PLAN_VIEW"),
+		);
+		expect(planViewMsg?.content?.[0]?.text).toContain("EXECUTION_PLAN_VIEW");
+		expect(planViewMsg?.content?.[0]?.text).toContain("source A confirmed");
 		expect(runtime.getHistory(s.id).some((m) => JSON.stringify(m.message).includes("EXECUTION_PLAN_VIEW"))).toBe(
 			false,
 		);
@@ -1399,31 +1403,17 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(r?.executionFacts?.planRevision).toBe(1);
 	});
 
-	it("upgrades a schema v5 database cleanly in place to v6", async () => {
+	it("rejects legacy schema v5 databases cleanly (v7-only schema)", async () => {
 		const dir = makeTempDir("mb-al-mig-");
 		const dbPath = path.join(dir, "v5.db");
 		const db = new DatabaseSync(dbPath);
 		db.exec(`
 			CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 			INSERT INTO schema_meta VALUES ('schema_version', '5');
-			CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT, role TEXT, parent_session_id TEXT, origin_message_id INTEGER, origin_run_id TEXT, model_provider TEXT NOT NULL, model_id TEXT NOT NULL, model_api TEXT NOT NULL, model_base_url TEXT, active_run_id TEXT, next_seq INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-			CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL, prompt_text TEXT NOT NULL, result_text TEXT, error_summary TEXT, turns_used INTEGER NOT NULL DEFAULT 0, tool_calls_used INTEGER NOT NULL DEFAULT 0, max_turns INTEGER NOT NULL, max_tool_calls INTEGER NOT NULL, limit_kind TEXT, limit_used INTEGER, limit_max INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, source_event_id INTEGER, origin_message_id INTEGER, origin_run_id TEXT, trigger_chain_id TEXT, input_kind TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL, started_at INTEGER, updated_at INTEGER NOT NULL, finished_at INTEGER);
-			CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT, seq INTEGER NOT NULL, role TEXT NOT NULL, tool_call_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
-			CREATE TABLE run_inputs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, consumed_at INTEGER, sent_at INTEGER, discarded_at INTEGER);
-			CREATE TABLE pending_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, prompt TEXT NOT NULL, options_json TEXT, tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL, args_hash TEXT, args_summary_json TEXT, resource_version TEXT, response_text TEXT, decision_note TEXT, result_message_id INTEGER, expires_at INTEGER, created_at INTEGER NOT NULL, resolved_at INTEGER, consumed_at INTEGER);
-			CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
-			CREATE TABLE tool_executions (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL, args_hash TEXT NOT NULL, args_summary_json TEXT, replay_policy TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, is_error INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER, approval_id TEXT, result_message_id INTEGER, error_summary TEXT, recovery_note TEXT, retry_allowed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(run_id, tool_call_id));
-			CREATE TABLE session_summaries (session_id TEXT PRIMARY KEY, summary_text TEXT NOT NULL, covered_up_to_message_id INTEGER NOT NULL, source_model TEXT NOT NULL, covered_refs_json TEXT NOT NULL DEFAULT '[]', revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL);
-			INSERT INTO sessions (id, model_provider, model_id, model_api, next_seq, created_at, updated_at) VALUES ('old_s', 'fake', 'm', 'openai-completions', 2, 1, 1);
-			INSERT INTO runs (id, session_id, epoch, status, prompt_text, result_text, max_turns, max_tool_calls, input_kind, created_at, updated_at) VALUES ('old_r', 'old_s', 1, 'completed', 'hi', 'hello', 8, 16, 'user', 1, 1);
 		`);
 		db.close();
 
-		const { runtime } = openRuntime({ dbPath, defaultModel: fakeModel() });
-		onTestFinished(() => runtime.close());
-		expect(runtime.getRun("old_s", "old_r")?.resultText).toBe("hello");
-		expect(runtime.getRunPlan("old_s", "old_r")).toBeUndefined();
-		expect(fs.existsSync(dbPath)).toBe(true);
+		expect(() => openRuntime({ dbPath, defaultModel: fakeModel() })).toThrow(/Unsupported schema version 5/);
 	});
 
 	it("detects alternating A->B->A->B unchanged cycles (warn-only) and includes anti-persistence reminder note", async () => {

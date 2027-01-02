@@ -4,6 +4,71 @@ import type { ActionResult, EmbeddedBrowserBounds, EmbeddedBrowserStateView } fr
 
 export const EMBEDDED_BROWSER_PARTITION = "persist:mini-buddy-browser";
 
+function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
+	const parts = hostname.split(".");
+	if (parts.length !== 4) return null;
+	const octets: number[] = [];
+	for (const part of parts) {
+		if (!/^\d{1,3}$/.test(part)) return null;
+		const n = Number(part);
+		if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+		octets.push(n);
+	}
+	return octets as [number, number, number, number];
+}
+
+function isLoopbackOrPrivateIpv4(hostname: string): boolean {
+	const octets = parseIpv4Octets(hostname);
+	if (!octets) return false;
+	const [a, b] = octets;
+	// 127.0.0.0/8 (loopback)
+	if (a === 127) return true;
+	// 10.0.0.0/8 (RFC1918)
+	if (a === 10) return true;
+	// 172.16.0.0/12 (RFC1918)
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	// 192.168.0.0/16 (RFC1918)
+	if (a === 192 && b === 168) return true;
+	return false;
+}
+
+/**
+ * Determine whether a hostname is a local loopback or LAN address where self-signed
+ * HTTPS certificates should be tolerated for personal local tool ergonomics.
+ * All public HTTPS origins MUST use normal Chromium TLS verification (`-3`).
+ */
+export function shouldAllowSelfSignedCert(rawHostname: string): boolean {
+	let host = rawHostname.trim().toLowerCase();
+	if (!host) return false;
+	if (host.startsWith("[") && host.endsWith("]")) {
+		host = host.slice(1, -1);
+	}
+	if (host.endsWith(".")) {
+		host = host.slice(0, -1);
+	}
+	if (!host) return false;
+	if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+		return true;
+	}
+	if (host === "::1" || host === "0:0:0:0:0:0:0:1") {
+		return true;
+	}
+	if (host.startsWith("::ffff:")) {
+		const mapped = host.slice("::ffff:".length);
+		if (isLoopbackOrPrivateIpv4(mapped)) return true;
+	}
+	return isLoopbackOrPrivateIpv4(host);
+}
+
+/**
+ * Electron `session.setCertificateVerifyProc` return code:
+ * - `0`: accept certificate (only for loopback / LAN / `.local`)
+ * - `-3`: defer to Chromium's default certificate verification (all public HTTPS origins)
+ */
+export function resolveCertificateVerifyResult(hostname: string): 0 | -3 {
+	return shouldAllowSelfSignedCert(hostname) ? 0 : -3;
+}
+
 export interface EmbeddedBrowserDebugInfo {
 	hasView: boolean;
 	visible: boolean;
@@ -116,9 +181,10 @@ export class EmbeddedBrowserManager {
 		if (this.partitionConfigured) return;
 		this.partitionConfigured = true;
 		const ses = session.fromPartition(EMBEDDED_BROWSER_PARTITION);
-		// Accept self-signed certificates for local/LAN HTTPS servers inside the dedicated browser partition only.
-		ses.setCertificateVerifyProc((_request, callback) => {
-			callback(0);
+		// Accept self-signed certificates only for loopback / LAN / .local hosts;
+		// defer all public HTTPS origins to normal Chromium TLS verification (-3).
+		ses.setCertificateVerifyProc((request, callback) => {
+			callback(resolveCertificateVerifyResult(request.hostname));
 		});
 	}
 

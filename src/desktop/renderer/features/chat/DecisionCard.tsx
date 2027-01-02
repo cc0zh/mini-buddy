@@ -6,11 +6,12 @@ import {
 	Clock01Icon,
 	CodeIcon,
 	CommandLineIcon,
+	Folder01Icon,
 	HelpCircleIcon,
 	LinkSquare02Icon,
 	Tick01Icon,
 } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -31,9 +32,11 @@ interface DecisionCardProps {
 		askId: string,
 		approved: boolean,
 		note?: string,
+		allowForSession?: boolean,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker?: (workerSessionId: string) => void;
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
+	onRevealPath?: (targetPath: string) => void;
 }
 
 export function DecisionCard({
@@ -44,11 +47,31 @@ export function DecisionCard({
 	onDecide,
 	onOpenWorker,
 	onOpenDiff,
+	onRevealPath,
 }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>();
+	const [previewOverflows, setPreviewOverflows] = useState(false);
+	const previewScrollRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const el = previewScrollRef.current;
+		if (!el || (!card.previewText && !showRaw)) {
+			setPreviewOverflows(false);
+			return;
+		}
+		const measure = () => {
+			setPreviewOverflows(el.scrollHeight > el.clientHeight + 2);
+		};
+		measure();
+		if (typeof ResizeObserver !== "undefined") {
+			const ro = new ResizeObserver(measure);
+			ro.observe(el);
+			return () => ro.disconnect();
+		}
+	}, [card.previewText, showRaw]);
 
 	if (card.decisionKind === "question") {
 		const submitAnswer = async (value: string) => {
@@ -142,20 +165,38 @@ export function DecisionCard({
 		Boolean(card.previewText) &&
 		(!card.diffLines || card.diffLines.length === 0) &&
 		/\.(md|markdown)$/i.test(targetName);
-	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 仅本次" : "仅本次写入";
+	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 可按前缀放行" : "仅本次写入";
 
-	const handleDecision = async (approved: boolean) => {
+	const handleDecision = async (approved: boolean, allowForSession = false) => {
 		if (busy) return;
 		if (approved && card.blocked) return;
 		setBusy(true);
 		setActionError(undefined);
 		try {
-			const res = await onDecide(card.sessionId, card.askId, approved, noteValue.trim() || undefined);
+			const res = await onDecide(
+				card.sessionId,
+				card.askId,
+				approved,
+				noteValue.trim() || undefined,
+				allowForSession || undefined,
+			);
 			if (!res.ok) {
 				setActionError(res.error ?? "审批提交失败，请重试。");
 			}
 		} finally {
 			setBusy(false);
+		}
+	};
+
+	const handleCardKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+		if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) {
+			return;
+		}
+		e.preventDefault();
+		if (e.shiftKey) {
+			void handleDecision(false);
+		} else if (!card.blocked) {
+			void handleDecision(true);
 		}
 	};
 
@@ -170,6 +211,7 @@ export function DecisionCard({
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
+			onKeyDown={handleCardKeyDown}
 		>
 			<div className="flex min-w-0 flex-col gap-2.5 px-3.5 py-3 max-[760px]:gap-2 max-[760px]:px-3 max-[760px]:py-2.5 [@media(max-height:580px)]:gap-2 [@media(max-height:580px)]:px-3 [@media(max-height:580px)]:py-2.5">
 				<div className="flex min-w-0 items-start justify-between gap-2.5">
@@ -216,6 +258,18 @@ export function DecisionCard({
 						)}
 					</div>
 					<div className="inline-flex shrink-0 items-center gap-1.5">
+						{!isShell && card.targetPath && onRevealPath && (
+							<Button
+								variant="outline"
+								size="xs"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
+								title="在文件夹中显示"
+								onClick={() => onRevealPath(card.targetPath!)}
+							>
+								<AppIcon icon={Folder01Icon} size={12} />
+								<span>定位</span>
+							</Button>
+						)}
 						{card.diffLines && card.diffLines.length > 0 && onOpenDiff && (
 							<Button
 								variant="outline"
@@ -259,17 +313,28 @@ export function DecisionCard({
 				)}
 
 				{card.diffLines && card.diffLines.length > 0 ? (
-					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
+					<DiffView lines={card.diffLines} filePath={card.targetPath} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className="max-h-[200px] overflow-auto rounded-[var(--radius-sm)] bg-secondary max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]">
-						{isMarkdownPreview && !showRaw ? (
-							<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
-								<SafeMarkdown text={card.previewText} />
-							</div>
-						) : (
-							<pre className="k-approval-preview m-0 px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.5] break-words whitespace-pre-wrap">
-								{card.previewText}
-							</pre>
+					<div className="relative overflow-hidden rounded-[var(--radius-sm)] bg-secondary">
+						<div
+							ref={previewScrollRef}
+							className="k-scroll-visible max-h-[200px] overflow-auto max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]"
+						>
+							{isMarkdownPreview && !showRaw ? (
+								<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
+									<SafeMarkdown text={card.previewText} />
+								</div>
+							) : (
+								<pre className="k-approval-preview m-0 px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.5] break-words whitespace-pre-wrap">
+									{card.previewText}
+								</pre>
+							)}
+						</div>
+						{previewOverflows && (
+							<div
+								className="pointer-events-none absolute right-0 bottom-0 left-0 h-5 bg-gradient-to-t from-secondary to-transparent"
+								aria-hidden="true"
+							/>
 						)}
 					</div>
 				) : (
@@ -313,17 +378,49 @@ export function DecisionCard({
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 							e.preventDefault();
+							if (e.metaKey || e.ctrlKey) {
+								e.stopPropagation();
+								if (e.shiftKey) {
+									void handleDecision(false);
+								} else if (!card.blocked) {
+									void handleDecision(true);
+								}
+							}
 						}
 					}}
 				/>
 				<div className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-					<Button variant="outline" size="sm" disabled={busy} onClick={() => void handleDecision(false)}>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						title="拒绝（Ctrl/Cmd+Shift+Enter）"
+						data-shortcut="⇧↵"
+						className="after:ml-1 after:font-mono after:text-[10px] after:opacity-65 after:content-[attr(data-shortcut)] max-[640px]:after:hidden"
+						onClick={() => void handleDecision(false)}
+					>
 						拒绝
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						data-testid={`btn-approve-session-${card.askId}`}
+						disabled={busy || Boolean(card.blocked)}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "本会话内同类操作自动放行"}
+						onClick={() => void handleDecision(true, true)}
+					>
+						允许本会话
 					</Button>
 					<Button
 						size="sm"
 						disabled={busy || Boolean(card.blocked)}
-						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效（Ctrl/Cmd+Enter）"}
+						data-shortcut={busy ? undefined : "⌘↵"}
+						className={
+							busy
+								? undefined
+								: "after:ml-1 after:font-mono after:text-[10px] after:opacity-75 after:content-[attr(data-shortcut)] max-[640px]:after:hidden"
+						}
 						onClick={() => void handleDecision(true)}
 					>
 						{busy ? "正在提交…" : "允许本次"}

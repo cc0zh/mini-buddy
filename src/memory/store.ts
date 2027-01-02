@@ -239,6 +239,11 @@ export class MemoryStore {
 		return this.vault?.deprecateEntry(pathOrKey, supersededBy);
 	}
 
+	deleteStructured(pathOrKey: string): boolean {
+		if (!this.vault) return false;
+		return this.vault.deleteByPath(pathOrKey) || this.vault.deleteByKey(pathOrKey);
+	}
+
 	private hasTable(): boolean {
 		const row = this.db
 			.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'memories' LIMIT 1")
@@ -250,28 +255,36 @@ export class MemoryStore {
 		if (this.readOnly) throw new Error("MemoryStore is read-only.");
 		if (this.txDepth > 0) {
 			const sp = `mem_sp_${this.txDepth}`;
-			this.txDepth++;
 			this.db.exec(`SAVEPOINT ${sp};`);
+			this.txDepth++;
 			try {
 				const out = fn();
 				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
 				return out;
 			} catch (err) {
-				this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
-				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				try {
+					this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
+					this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				} catch {
+					// Ignore secondary errors during savepoint rollback.
+				}
 				throw err;
 			} finally {
 				this.txDepth--;
 			}
 		}
-		this.txDepth++;
 		this.db.exec("BEGIN IMMEDIATE;");
+		this.txDepth++;
 		try {
 			const out = fn();
 			this.db.exec("COMMIT;");
 			return out;
 		} catch (err) {
-			this.db.exec("ROLLBACK;");
+			try {
+				this.db.exec("ROLLBACK;");
+			} catch {
+				// Ignore secondary errors during rollback.
+			}
 			throw err;
 		} finally {
 			this.txDepth--;
@@ -595,7 +608,7 @@ export class MemoryStore {
 		}
 
 		const ts = this.now();
-		return this.transaction(() => {
+		const res: MemoryDeleteResult = this.transaction(() => {
 			const existing = this.getRawRow(key);
 			if (input.expectedVersion !== undefined) {
 				const currentVersion = existing ? Number(existing.version) : 0;
@@ -661,6 +674,14 @@ export class MemoryStore {
 			this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
 			return { ok: true, status: "deleted", key, version: nextVersion };
 		});
+		if (res.ok && (res.status === "deleted" || res.status === "already_deleted")) {
+			try {
+				this.vault?.deleteByKey(key);
+			} catch {
+				// Best-effort vault cleanup.
+			}
+		}
+		return res;
 	}
 
 	/**

@@ -36,23 +36,20 @@
 
 ### 验证命令
 
-```powershell
-# 1. 类型检查、静态检查与桌面构建
-pnpm run typecheck
-pnpm run lint
+```bash
+# 1. 桌面构建、类型检查、静态检查与完整单元测试
 pnpm run desktop:build
+pnpm run check
 
-# 2. 子代理与复合集成测试
+# 2. 子代理与复合集成测试（单项）
 pnpm exec vitest run tests/subagent-and-integration.test.ts
 
-# 3. 完整单元测试
-pnpm run test
-
-# 4. 真实 Electron 窗口端到端验证（隔离临时 userData；可复用本机匹配的 electron@43.10.1）
-$env:MINI_BUDDY_ELECTRON_PATH = "D:\Code\mini-buddy\node_modules\.pnpm\electron@43.10.1\node_modules\electron\dist\electron.exe"
+# 3. 真实 Electron 窗口端到端验证（隔离临时 userData；Linux 无头环境加 xvfb-run -a）
+pnpm run test:desktop
+# 或单独运行能力 E2E：
 node tests/desktop/run-capabilities-e2e.mjs
 ```
 
 ### 已知限制
 
-- **开发环境 Electron 二进制**：本工作树自身 `node_modules` 未单独下载 `electron.exe`，上述 E2E 通过只读复用本机主仓完全匹配的 `electron@43.10.1` 二进制完成（独立临时 `userData`，未修改主检出）。
+- **自定义 Electron 二进制**：如需在隔离工作树中复用本地已安装的匹配版本 Electron，可通过环境变量 `MINI_BUDDY_ELECTRON_PATH` 显式指定二进制路径（默认使用 `node_modules` 中的 Electron，测试始终使用独立临时 `userData`）。

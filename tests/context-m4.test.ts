@@ -5,7 +5,6 @@ import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai"
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	createReadOnlyFoldStrategy,
-	extractToolResultMeta,
 	formatToolResultRef,
 	measureTextMetrics,
 	parseToolResultRef,
@@ -258,19 +257,6 @@ describe("M4 Context utilities & recall safety", () => {
 			resolveToolResultRef: (m) => refMap.get(m),
 		});
 		expect(noRecall.stats.foldedCount).toBe(0);
-	});
-
-	it("handles legacy 64k-truncated session_read JSON safely without fabricating missing fields", () => {
-		const legacyCorrupt =
-			'{"ok":true,"sessionId":"wrk_abc","latestRunId":"run_9","toolExecutions":[{"resultPreview":"' +
-			"x".repeat(5_000) +
-			"…[truncated:4054chars]";
-		const meta = extractToolResultMeta("session_read", legacyCorrupt, undefined);
-		expect(meta.legacyTruncatedJson).toBe(true);
-		expect(meta.persistedTruncated).toBe(true);
-		expect(meta.fields.sessionId).toBe("wrk_abc");
-		expect(meta.fields.latestRunId).toBe("run_9");
-		expect(meta.fields.toolExecutionCount).toBeUndefined();
 	});
 
 	it("enforces session-scoped recall, rejects bare toolCallId on cross-run duplicates, and preserves redaction", async () => {

@@ -184,14 +184,17 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 		runtime.setMemoryLimit(limits.maxHeapBytes);
 		runtime.setMaxStackSize(512 * 1024);
 
+		let interruptCtx: QuickJSContext | undefined;
+
 		// Compute-budget & heap-budget interrupt handler.
 		// Also checks `computeMemoryUsage()` periodically and at every slice boundary because
 		// QuickJS 0.31.0's `malloc_limit` alone can miss bulk Array/TypedArray/String allocations.
 		const isHeapExceeded = (): boolean => {
+			if (!interruptCtx) return false;
 			try {
 				const usageHandle = runtime.computeMemoryUsage();
-				const usedHandle = ctx.getProp(usageHandle, "memory_used_size");
-				const used = ctx.getNumber(usedHandle);
+				const usedHandle = interruptCtx.getProp(usageHandle, "memory_used_size");
+				const used = interruptCtx.getNumber(usedHandle);
 				safeDispose(usedHandle);
 				safeDispose(usageHandle);
 				if (used > limits.maxHeapBytes) {
@@ -221,6 +224,7 @@ async function executeProgram(startMsg: Extract<WorkerInboundMessage, { type: "s
 		});
 
 		const ctx = runtime.newContext();
+		interruptCtx = ctx;
 		let outerSettled:
 			| { ok: true; hasValue: boolean; valueJson?: string }
 			| { ok: false; code: string; message: string }

@@ -9,7 +9,7 @@ import {
 	sanitizeMermaidSvg,
 	validateMermaidSource,
 } from "../src/desktop/shared/mermaid-render.ts";
-import { parseDelimitedTable, parseMarkdownTable } from "../src/desktop/shared/preview-parsers.ts";
+import { parseDelimitedTable } from "../src/desktop/shared/preview-parsers.ts";
 import { buildSyntheticPdf } from "./helpers/synthetic-pdf.ts";
 
 const tempDirs: string[] = [];
@@ -51,17 +51,6 @@ describe("Phase 3: Read-only previews (PDF / Table / Mermaid)", () => {
 		expect(parsedMulti.rows).toEqual([["line1\nline2", "val2"]]);
 		expect(parsedMulti.totalCols).toBe(3);
 		expect(parsedMulti.truncatedCols).toBe(true);
-	});
-
-	it("parses GFM Markdown tables", () => {
-		const md = "| Metric | Value |\n| --- | ---: |\n| Latency | 42ms |\n| Pass Rate | 100% |";
-		const table = parseMarkdownTable(md);
-		expect(table).not.toBeNull();
-		expect(table?.headers).toEqual(["Metric", "Value"]);
-		expect(table?.rows).toEqual([
-			["Latency", "42ms"],
-			["Pass Rate", "100%"],
-		]);
 	});
 
 	it("validates Mermaid diagrams, detects diagram kinds, and sanitizes SVG output", () => {

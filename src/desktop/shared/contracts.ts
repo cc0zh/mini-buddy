@@ -3,7 +3,8 @@ import type { SupportedCustomApi } from "../../model/index.ts";
 import type { RunStatus } from "../../runtime/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
-export type AuthMode = "keyless" | "env";
+export type AuthMode = "keyless" | "env" | "stored";
+export type ApprovalMode = "ask" | "auto-edit";
 
 export interface ModelConnectionConfig {
 	baseUrl: string;
@@ -11,7 +12,31 @@ export interface ModelConnectionConfig {
 	api: SupportedCustomApi;
 	authMode: AuthMode;
 	apiKeyEnv: string;
+	/** Base64 ciphertext encrypted via Electron safeStorage; never plaintext on disk and stripped from ConfigView. */
+	encryptedApiKey?: string;
 }
+
+export interface ModelConnectionSecretPatch {
+	/** Transient plaintext API key sent over IPC to be encrypted via safeStorage in main process (never persisted plaintext). */
+	apiKey?: string;
+	/** Explicitly remove a previously stored encrypted API key. */
+	clearStoredApiKey?: boolean;
+}
+
+export interface ModelConnectionTestInput {
+	baseUrl: string;
+	modelId: string;
+	api: SupportedCustomApi;
+	authMode: AuthMode;
+	apiKeyEnv: string;
+	apiKey?: string;
+	target?: "main" | "fast";
+}
+
+export type SaveDesktopConfigInput = Omit<Partial<DesktopConfig>, "fastModel"> &
+	ModelConnectionSecretPatch & {
+		fastModel?: Partial<FastModelConfig> & ModelConnectionSecretPatch;
+	};
 
 export interface FastModelConfig extends ModelConnectionConfig {
 	enabled: boolean;
@@ -75,6 +100,8 @@ export interface DesktopConfig extends ModelConnectionConfig {
 	supportsVision?: boolean;
 	/** Enable debounced pure-text AI inline ghost-text autocomplete in Composer (default true). */
 	composerGhostTextEnabled?: boolean;
+	/** Tool approval policy mode: "ask" (default) or "auto-edit" (auto-approves file_write/file_patch in authorized write roots). */
+	approvalMode?: ApprovalMode;
 }
 
 export interface McpServerView {
@@ -261,6 +288,7 @@ export interface ConversationSummaryView {
 	sessionId: string;
 	title: string;
 	status: "idle" | "running" | "waiting_input" | "waiting_approval" | "interrupted";
+	streaming?: boolean;
 	pendingCount: number;
 	updatedAt: number;
 }
@@ -268,8 +296,11 @@ export interface ConversationSummaryView {
 export interface DesktopConfigView extends DesktopConfig {
 	configured: boolean;
 	envVarPresent: boolean;
+	hasStoredApiKey?: boolean;
+	safeStorageAvailable?: boolean;
 	fastModelConfigured?: boolean;
 	fastModelEnvVarPresent?: boolean;
+	fastModelHasStoredApiKey?: boolean;
 	fastModelIsLoopback?: boolean;
 	telegramTokenEnvPresent?: boolean;
 	dbPath: string;
@@ -479,6 +510,12 @@ export interface WorkerToolStepView {
 	durationMs?: number;
 	errorSummary?: string;
 	targetPath?: string;
+	inputSummary?: string;
+	outputSnippet?: string;
+	exitCode?: number;
+	checkpointId?: string;
+	stdoutSpillPath?: string;
+	stderrSpillPath?: string;
 }
 
 export interface ResolvedDecisionView {
@@ -601,6 +638,7 @@ export interface SessionContextUsageView {
 }
 
 export interface DesktopSnapshot {
+	snapshotSeq?: number;
 	ready: boolean;
 	configured: boolean;
 	config: DesktopConfigView;
@@ -657,16 +695,25 @@ export interface MiniBuddyDesktopApi {
 	loadOlderChat(): Promise<ActionResult>;
 	getHostRestartImpact(): Promise<HostRestartImpact>;
 	saveConfig(
-		input: Partial<DesktopConfig>,
+		input: SaveDesktopConfigInput,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }>;
+	testModelConnection(
+		input: ModelConnectionTestInput,
+	): Promise<ActionResult & { latencyMs?: number; httpStatus?: number }>;
 	pickDirectory(kind: "read" | "write"): Promise<{ ok: boolean; paths: string[] }>;
 	sendMessage(text: string, targetSessionId?: string): Promise<ActionResult>;
 	stopRun(sessionId: string, runId: string): Promise<ActionResult>;
 	resumeInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
 	skipInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
 	answerQuestion(sessionId: string, askId: string, text: string): Promise<ActionResult>;
-	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): Promise<ActionResult>;
+	decideApproval(
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+		allowForSession?: boolean,
+	): Promise<ActionResult>;
 	sendWorkerFollowUp(
 		workerSessionId: string,
 		text: string,
@@ -693,6 +740,21 @@ export interface MiniBuddyDesktopApi {
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
 	createConversation(excludeSessionIds?: string[]): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;
+	renameConversation(sessionId: string, title: string): Promise<ActionResult>;
+	deleteConversation(sessionId: string): Promise<ActionResult & { activeSessionId?: string }>;
+	revertCheckpoint(
+		checkpointId?: string,
+		force?: boolean,
+	): Promise<
+		ActionResult & {
+			code?: string;
+			checkpointId?: string;
+			restoredPaths?: string[];
+			deletedPaths?: string[];
+			conflictPaths?: string[];
+		}
+	>;
+	setApprovalMode(mode: ApprovalMode): Promise<ActionResult>;
 	compactSession(
 		sessionId?: string,
 	): Promise<ActionResult & { summaryRevision?: number; coveredMessageCount?: number }>;
@@ -717,6 +779,7 @@ export interface MiniBuddyDesktopApi {
 	browserGoForward(): Promise<ActionResult>;
 	browserReload(): Promise<ActionResult>;
 	browserOpenExternal(): Promise<ActionResult>;
+	openExternalUrl(url: string): Promise<ActionResult>;
 	browserSetBounds(bounds: EmbeddedBrowserBounds): Promise<void>;
 	browserClose(): Promise<ActionResult>;
 	setFileWatcherEnabled(enabled: boolean): Promise<ActionResult>;

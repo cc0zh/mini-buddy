@@ -1,5 +1,19 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopSnapshot, ReferenceFileItem } from "../../shared/contracts.ts";
+import {
+	addDraftSlotAttachments,
+	clearDraftSlotIfMatching,
+	type DraftSlot,
+	EMPTY_DRAFT_SLOT,
+	getDraftSlot,
+	getProtectedDraftSessionIds,
+	removeDraftSlotAttachment,
+	setDraftSlotSelection,
+	setDraftSlotText,
+} from "./draftStore.ts";
+
+export type { DraftSlot };
+export { EMPTY_DRAFT_SLOT };
 
 export interface ComposerQuote {
 	kind: "message" | "artifact";
@@ -12,20 +26,6 @@ export interface ComposerQuote {
 	rootPath?: string;
 	fullPath?: string;
 }
-
-export interface DraftSlot {
-	text: string;
-	selectionStart: number;
-	selectionEnd: number;
-	attachments: ReferenceFileItem[];
-}
-
-export const EMPTY_DRAFT_SLOT: DraftSlot = {
-	text: "",
-	selectionStart: 0,
-	selectionEnd: 0,
-	attachments: [],
-};
 
 export function makeDraftSlotKey(sessionId: string, quote: ComposerQuote | null): string {
 	if (!quote) return `${sessionId}|chat:secretary|none|default`;
@@ -40,7 +40,6 @@ export function makeDraftSlotKey(sessionId: string, quote: ComposerQuote | null)
 }
 
 export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: RefObject<HTMLTextAreaElement | null>) {
-	const [draftSlots, setDraftSlots] = useState<Record<string, DraftSlot>>({});
 	const [quotesBySession, setQuotesBySession] = useState<Record<string, ComposerQuote | null>>({});
 	const [drawerDrafts, setDrawerDrafts] = useState<Record<string, string>>({});
 	const [approvalNotesByKey, setApprovalNotesByKey] = useState<Record<string, string>>({});
@@ -49,7 +48,6 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 	const activeSessionId = snapshot?.activeSessionId ?? "";
 	const activeQuote = quotesBySession[activeSessionId] ?? null;
 	const activeSlotKey = makeDraftSlotKey(activeSessionId, activeQuote);
-	const activeSlot = draftSlots[activeSlotKey] ?? EMPTY_DRAFT_SLOT;
 
 	useEffect(() => {
 		void activeSlotKey;
@@ -101,19 +99,7 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 	const setDraft = useCallback(
 		(value: string, selStart?: number, selEnd?: number) => {
 			if (!activeSessionId) return;
-			const slotKey = activeSlotKey;
-			setDraftSlots((prev) => {
-				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
-				const nextStart = selStart ?? value.length;
-				const nextEnd = selEnd ?? value.length;
-				if (cur.text === value && cur.selectionStart === nextStart && cur.selectionEnd === nextEnd) {
-					return prev;
-				}
-				return {
-					...prev,
-					[slotKey]: { ...cur, text: value, selectionStart: nextStart, selectionEnd: nextEnd },
-				};
-			});
+			setDraftSlotText(activeSlotKey, value, selStart, selEnd);
 		},
 		[activeSessionId, activeSlotKey],
 	);
@@ -123,47 +109,29 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 			if (!activeSessionId) return;
 			const el = composerRef.current;
 			if (el) {
-				const prevKey = activeSlotKey;
 				const start = el.selectionStart ?? el.value.length;
 				const end = el.selectionEnd ?? el.value.length;
-				setDraftSlots((prev) => {
-					const cur = prev[prevKey] ?? EMPTY_DRAFT_SLOT;
-					if (cur.selectionStart === start && cur.selectionEnd === end) return prev;
-					return { ...prev, [prevKey]: { ...cur, selectionStart: start, selectionEnd: end } };
-				});
+				setDraftSlotSelection(activeSlotKey, start, end);
 			}
 			const nextKey = makeDraftSlotKey(activeSessionId, q);
-			const targetSlot = draftSlots[nextKey];
-			restoreSelectionRef.current = targetSlot
-				? { start: targetSlot.selectionStart, end: targetSlot.selectionEnd }
-				: { start: 0, end: 0 };
+			const targetSlot = getDraftSlot(nextKey);
+			restoreSelectionRef.current = { start: targetSlot.selectionStart, end: targetSlot.selectionEnd };
 			setQuotesBySession((prev) => ({ ...prev, [activeSessionId]: q }));
 		},
-		[activeSessionId, activeSlotKey, draftSlots, composerRef],
+		[activeSessionId, activeSlotKey, composerRef],
 	);
 
-	const setQuoteForSession = useCallback(
-		(targetSid: string, q: ComposerQuote | null) => {
-			const nextKey = makeDraftSlotKey(targetSid, q);
-			const targetSlot = draftSlots[nextKey];
-			restoreSelectionRef.current = targetSlot
-				? { start: targetSlot.selectionStart, end: targetSlot.selectionEnd }
-				: { start: 0, end: 0 };
-			setQuotesBySession((prev) => ({ ...prev, [targetSid]: q }));
-		},
-		[draftSlots],
-	);
+	const setQuoteForSession = useCallback((targetSid: string, q: ComposerQuote | null) => {
+		const nextKey = makeDraftSlotKey(targetSid, q);
+		const targetSlot = getDraftSlot(nextKey);
+		restoreSelectionRef.current = { start: targetSlot.selectionStart, end: targetSlot.selectionEnd };
+		setQuotesBySession((prev) => ({ ...prev, [targetSid]: q }));
+	}, []);
 
 	const handleAddAttachments = useCallback(
 		(files: ReferenceFileItem[]) => {
 			if (!activeSessionId) return;
-			const slotKey = activeSlotKey;
-			setDraftSlots((prev) => {
-				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
-				const byPath = new Map(cur.attachments.map((f) => [f.fullPath, f]));
-				for (const f of files) byPath.set(f.fullPath, f);
-				return { ...prev, [slotKey]: { ...cur, attachments: [...byPath.values()] } };
-			});
+			addDraftSlotAttachments(activeSlotKey, files);
 		},
 		[activeSessionId, activeSlotKey],
 	);
@@ -171,26 +139,13 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 	const handleRemoveAttachment = useCallback(
 		(fullPath: string) => {
 			if (!activeSessionId) return;
-			const slotKey = activeSlotKey;
-			setDraftSlots((prev) => {
-				const cur = prev[slotKey] ?? EMPTY_DRAFT_SLOT;
-				return {
-					...prev,
-					[slotKey]: { ...cur, attachments: cur.attachments.filter((f) => f.fullPath !== fullPath) },
-				};
-			});
+			removeDraftSlotAttachment(activeSlotKey, fullPath);
 		},
 		[activeSessionId, activeSlotKey],
 	);
 
 	const clearSentSlot = useCallback((targetSessionId: string, sendSlotKey: string, rawDraft: string) => {
-		setDraftSlots((prev) => {
-			const cur = prev[sendSlotKey];
-			if (!cur || cur.text !== rawDraft) return prev;
-			const next = { ...prev };
-			delete next[sendSlotKey];
-			return next;
-		});
+		clearDraftSlotIfMatching(sendSlotKey, rawDraft);
 		setQuotesBySession((prev) => {
 			const curKey = makeDraftSlotKey(targetSessionId, prev[targetSessionId] ?? null);
 			return curKey === sendSlotKey ? { ...prev, [targetSessionId]: null } : prev;
@@ -211,18 +166,10 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 	}, []);
 
 	const getProtectedSessionIds = useCallback(() => {
-		return Array.from(
-			new Set(
-				Object.entries(draftSlots)
-					.filter(([, v]) => v.text.trim().length > 0 || v.attachments.length > 0)
-					.map(([k]) => k.split("|", 1)[0])
-					.filter(Boolean),
-			),
-		);
-	}, [draftSlots]);
+		return getProtectedDraftSessionIds();
+	}, []);
 
 	return {
-		draftSlots,
 		quotesBySession,
 		drawerDrafts,
 		setDrawerDrafts,
@@ -232,7 +179,6 @@ export function useDraftSlots(snapshot: DesktopSnapshot | null, composerRef: Ref
 		activeSessionId,
 		activeQuote,
 		activeSlotKey,
-		activeSlot,
 		setDraft,
 		setQuote,
 		setQuoteForSession,

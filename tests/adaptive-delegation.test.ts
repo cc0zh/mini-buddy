@@ -151,56 +151,16 @@ describe("Adaptive delegation, context handoff, lineage invalidation, and bounde
 		expect(rt2.getHistory(w.id).find((m) => m.role === "user")?.sourceKind).toBe("user");
 		expect(loaded2.status).toBe("completed");
 
-		// Upgrade synthetic v5 DB in place without losing existing sessions/messages/runs.
+		// Legacy v5 DB is rejected cleanly (zero backward compatibility with pre-v7 schemas).
 		const v5Path = path.join(dir, "legacy-v5.db");
 		const raw = new DatabaseSync(v5Path);
 		raw.exec(`
 			CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 			INSERT INTO schema_meta VALUES ('schema_version', '5');
-			CREATE TABLE sessions (
-				id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT, role TEXT, parent_session_id TEXT,
-				origin_message_id INTEGER, origin_run_id TEXT, model_provider TEXT NOT NULL, model_id TEXT NOT NULL,
-				model_api TEXT NOT NULL, model_base_url TEXT, active_run_id TEXT, next_seq INTEGER NOT NULL DEFAULT 1,
-				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-			);
-			CREATE TABLE runs (
-				id TEXT PRIMARY KEY, session_id TEXT NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL,
-				prompt_text TEXT NOT NULL, result_text TEXT, error_summary TEXT, turns_used INTEGER NOT NULL DEFAULT 0,
-				tool_calls_used INTEGER NOT NULL DEFAULT 0, max_turns INTEGER NOT NULL, max_tool_calls INTEGER NOT NULL,
-				limit_kind TEXT, limit_used INTEGER, limit_max INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0,
-				source_event_id INTEGER, origin_message_id INTEGER, origin_run_id TEXT, trigger_chain_id TEXT,
-				input_kind TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL, started_at INTEGER,
-				updated_at INTEGER NOT NULL, finished_at INTEGER
-			);
-			CREATE TABLE messages (
-				id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT, seq INTEGER NOT NULL,
-				role TEXT NOT NULL, tool_call_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL
-			);
-			CREATE TABLE session_summaries (
-				session_id TEXT PRIMARY KEY, summary_text TEXT NOT NULL, covered_up_to_message_id INTEGER NOT NULL,
-				source_model TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
-			);
-			INSERT INTO sessions VALUES ('s_old', 'Old', NULL, 'secretary', NULL, NULL, NULL, 'p', 'm', 'a', NULL, NULL, 2, 1, 1);
-			INSERT INTO runs VALUES ('r_old', 's_old', 1, 'completed', 'hello old', 'reply old', NULL, 1, 0, 4, 8, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 'user', 1, 1, 2, 2);
-			INSERT INTO messages (session_id, run_id, seq, role, payload_json, created_at)
-			VALUES ('s_old', 'r_old', 1, 'user', '{"role":"user","content":"hello old","timestamp":1}', 1);
 		`);
 		raw.close();
 
-		const { runtime: upgraded } = openRuntime({ dbPath: v5Path, defaultModel: fakeModel() });
-		onTestFinished(() => upgraded.close());
-		expect(upgraded.getRun("s_old", "r_old")?.resultText).toBe("reply old");
-		expect(upgraded.getHistory("s_old")[0]?.sourceKind).toBe("unknown");
-		const ver = upgraded
-			.getDatabase()
-			.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
-			.get() as {
-			value: string;
-		};
-		expect(ver.value).toBe("7");
-		expect(
-			upgraded.getDatabase().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='run_edges'").get(),
-		).toBeDefined();
+		expect(() => openRuntime({ dbPath: v5Path, defaultModel: fakeModel() })).toThrow(/Unsupported schema version 5/);
 	});
 
 	it("separates ready_for_review from deliverable across add-constraint, cancel-B, and unrelated-chat cases", async () => {

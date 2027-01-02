@@ -2,6 +2,7 @@ import {
 	createMcpToolName,
 	isMcpInputSchemaDeclarable,
 	limitMcpContent,
+	MCP_OUTPUT_MAX_BYTES,
 	McpAbortError,
 	McpClient,
 	McpConnectionClosedError,
@@ -152,8 +153,15 @@ export class McpManager {
 	private readonly defs = new Map<string, TrustedMcpServerDefinition>();
 	private readonly enabled = new Map<string, boolean>();
 	private readonly active = new Map<string, ActiveConnection>();
+	private readonly cachedTools = new Map<string, McpToolBinding[]>();
 	private readonly errors = new Map<string, string>();
 	private readonly connecting = new Set<string>();
+	private readonly connectInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+	private readonly connectInFlightHandles = new Map<
+		string,
+		{ client?: McpClient; transport?: StdioTransport; markClosedByUs?: () => void }
+	>();
+	private readonly reconnectState = new Map<string, { attempts: number; nextRetryAt: number }>();
 	private readonly reservedNames: Set<string>;
 	private readonly redactText: (text: string, maxChars: number) => string;
 	private closed = false;
@@ -197,6 +205,8 @@ export class McpManager {
 		this.enabled.set(serverId, enable);
 		if (!enable) {
 			await this.disconnectServer(serverId);
+			this.cachedTools.delete(serverId);
+			this.reconnectState.delete(serverId);
 			this.errors.delete(serverId);
 			return { ok: true };
 		}
@@ -213,7 +223,22 @@ export class McpManager {
 		return this.connectServer(serverId);
 	}
 
-	private async disconnectServer(serverId: string): Promise<void> {
+	private async disconnectServer(serverId: string, awaitInFlight = true): Promise<void> {
+		if (awaitInFlight) {
+			const handle = this.connectInFlightHandles.get(serverId);
+			if (handle) {
+				this.connectInFlightHandles.delete(serverId);
+				handle.markClosedByUs?.();
+				await Promise.allSettled([
+					handle.client?.close().catch(() => {}),
+					handle.transport?.close().catch(() => {}),
+				]);
+			}
+			const inFlight = this.connectInFlight.get(serverId);
+			if (inFlight) {
+				await inFlight.catch(() => {});
+			}
+		}
 		const conn = this.active.get(serverId);
 		if (!conn) return;
 		this.active.delete(serverId);
@@ -223,10 +248,37 @@ export class McpManager {
 	}
 
 	private async connectServer(serverId: string): Promise<{ ok: boolean; error?: string }> {
+		const inFlight = this.connectInFlight.get(serverId);
+		if (inFlight) return inFlight;
+		const promise = this.connectServerInternal(serverId).finally(() => {
+			if (this.connectInFlight.get(serverId) === promise) {
+				this.connectInFlight.delete(serverId);
+			}
+		});
+		this.connectInFlight.set(serverId, promise);
+		return promise;
+	}
+
+	private async tryLazyReconnect(serverId: string): Promise<ActiveConnection | undefined> {
+		if (this.closed || !this.enabled.get(serverId)) return undefined;
+		const existing = this.active.get(serverId);
+		if (existing && !existing.closedByUs) return existing;
+		const state = this.reconnectState.get(serverId);
+		if (state && Date.now() < state.nextRetryAt) {
+			return undefined;
+		}
+		const res = await this.connectServer(serverId);
+		if (res.ok) {
+			return this.active.get(serverId);
+		}
+		return undefined;
+	}
+
+	private async connectServerInternal(serverId: string): Promise<{ ok: boolean; error?: string }> {
 		const def = this.defs.get(serverId);
 		if (!def) return { ok: false, error: "未注册的受信服务标识。" };
 		if (this.closed) return { ok: false, error: "管理器已关闭。" };
-		await this.disconnectServer(serverId);
+		await this.disconnectServer(serverId, false);
 
 		const validated = validateMcpServerConfig(def.id, {
 			command: def.command,
@@ -245,7 +297,12 @@ export class McpManager {
 		this.errors.delete(serverId);
 		let transport: StdioTransport | undefined;
 		let client: McpClient | undefined;
+		const inFlightHandle: { client?: McpClient; transport?: StdioTransport; markClosedByUs?: () => void } = {};
+		this.connectInFlightHandles.set(serverId, inFlightHandle);
 		try {
+			if (this.closed || !this.enabled.get(serverId)) {
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			// STRICT env isolation: never inherit host process.env into MCP child processes.
 			transport = new StdioTransport({
 				command: def.command,
@@ -256,12 +313,14 @@ export class McpManager {
 				stderr: "pipe",
 				closeTimeoutMs: 1_500,
 			});
+			inFlightHandle.transport = transport;
 			client = new McpClient({
 				name: "mini-buddy",
 				version: "0.1.0",
 				connectTimeoutMs: def.connectTimeoutMs ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS,
 				requestTimeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS,
 			});
+			inFlightHandle.client = client;
 
 			const conn: ActiveConnection = {
 				def,
@@ -271,6 +330,9 @@ export class McpManager {
 				skippedTools: [],
 				discoveredAll: [],
 				closedByUs: false,
+			};
+			inFlightHandle.markClosedByUs = () => {
+				conn.closedByUs = true;
 			};
 			client.onClose(() => {
 				if (!conn.closedByUs && this.active.get(serverId) === conn) {
@@ -285,11 +347,23 @@ export class McpManager {
 			});
 
 			const init = await client.connect(transport);
+			if (this.closed || !this.enabled.get(serverId)) {
+				conn.closedByUs = true;
+				await client.close().catch(() => {});
+				await transport.close().catch(() => {});
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			conn.serverInfo = init.serverInfo
 				? { name: init.serverInfo.name, version: init.serverInfo.version }
 				: undefined;
 
 			const listed = await client.listTools({ timeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS });
+			if (this.closed || !this.enabled.get(serverId)) {
+				conn.closedByUs = true;
+				await client.close().catch(() => {});
+				await transport.close().catch(() => {});
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			const allowSet = new Set(def.allowedTools);
 			const takenNames = new Set(this.reservedNames);
 			for (const other of this.active.values()) {
@@ -318,7 +392,8 @@ export class McpManager {
 					continue;
 				}
 				takenNames.add(toolName);
-				const agentTool = this.buildAgentTool(def, conn, rawTool.name, toolName, label, desc, normalizedSchema);
+				const replay: "safe" | "never" = rawTool.annotations?.readOnlyHint === true ? "safe" : "never";
+				const agentTool = this.buildAgentTool(def, rawTool.name, toolName, label, desc, normalizedSchema, replay);
 				conn.tools.push({
 					serverId: def.id,
 					rawName: rawTool.name,
@@ -335,34 +410,43 @@ export class McpManager {
 				await transport.close().catch(() => {});
 				return { ok: true };
 			}
+			this.reconnectState.delete(serverId);
 			this.active.set(serverId, conn);
+			this.cachedTools.set(serverId, [...conn.tools]);
 			return { ok: true };
 		} catch (err) {
 			const msg = this.redactText(summarizeError(err), 300);
 			this.errors.set(serverId, msg);
+			const prev = this.reconnectState.get(serverId) ?? { attempts: 0, nextRetryAt: 0 };
+			const nextAttempts = prev.attempts + 1;
+			const backoffMs = Math.min(30_000, 500 * 2 ** Math.min(nextAttempts - 1, 6));
+			this.reconnectState.set(serverId, { attempts: nextAttempts, nextRetryAt: Date.now() + backoffMs });
 			await client?.close().catch(() => {});
 			await transport?.close().catch(() => {});
 			return { ok: false, error: msg };
 		} finally {
 			this.connecting.delete(serverId);
+			if (this.connectInFlightHandles.get(serverId) === inFlightHandle) {
+				this.connectInFlightHandles.delete(serverId);
+			}
 		}
 	}
 
 	private buildAgentTool(
 		def: TrustedMcpServerDefinition,
-		conn: ActiveConnection,
 		rawName: string,
 		toolName: string,
 		label: string,
 		description: string,
 		inputSchema: Record<string, unknown>,
+		replay: "safe" | "never",
 	): AgentTool<any, McpToolResultDetails> {
 		return {
 			name: toolName,
 			label,
 			description: `[MCP:${def.label}] ${description}`,
 			parameters: inputSchema as any,
-			replay: "safe",
+			replay,
 			execute: async (_toolCallId, params, signal): Promise<AgentToolResult<McpToolResultDetails>> => {
 				if (signal?.aborted) {
 					return {
@@ -371,28 +455,67 @@ export class McpManager {
 						isError: true,
 					};
 				}
-				if (this.active.get(def.id) !== conn || conn.closedByUs || !this.enabled.get(def.id)) {
+				if (this.closed || !this.enabled.get(def.id)) {
 					return {
 						content: [{ type: "text", text: `Error (MCP_DISABLED): 服务 ${def.label} 当前未连接或已停用。` }],
 						details: { ok: false, serverId: def.id, rawToolName: rawName, code: "MCP_DISABLED" },
 						isError: true,
 					};
 				}
+				let activeConn = this.active.get(def.id);
+				if (!activeConn || activeConn.closedByUs) {
+					activeConn = await this.tryLazyReconnect(def.id);
+				}
+				if (!activeConn || activeConn.closedByUs) {
+					return {
+						content: [
+							{ type: "text", text: `Error (MCP_DISCONNECTED): 服务 ${def.label} 当前未连接或重连失败。` },
+						],
+						details: { ok: false, serverId: def.id, rawToolName: rawName, code: "MCP_DISCONNECTED" },
+						isError: true,
+					};
+				}
 				const startedAt = Date.now();
-				try {
-					const callRes = await conn.client.callTool(rawName, (params ?? {}) as Record<string, unknown>, {
+				const invokeCall = async (targetConn: ActiveConnection) =>
+					targetConn.client.callTool(rawName, (params ?? {}) as Record<string, unknown>, {
 						signal,
 						timeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS,
 					});
+				try {
+					let callRes: Awaited<ReturnType<typeof invokeCall>>;
+					try {
+						callRes = await invokeCall(activeConn);
+					} catch (firstErr) {
+						if (firstErr instanceof McpConnectionClosedError && replay === "safe" && !signal?.aborted) {
+							if (this.active.get(def.id) === activeConn) {
+								this.active.delete(def.id);
+							}
+							const reconnected = await this.tryLazyReconnect(def.id);
+							if (reconnected) {
+								callRes = await invokeCall(reconnected);
+							} else {
+								throw firstErr;
+							}
+						} else {
+							throw firstErr;
+						}
+					}
 					const durationMs = Date.now() - startedAt;
 					const modelContent = await toMcpModelContent(def.id, callRes);
+					const preLimitBytes = modelContent.reduce(
+						(acc, b) => acc + (b.type === "text" ? Buffer.byteLength(b.text, "utf8") : 0),
+						0,
+					);
 					const limited = await limitMcpContent(modelContent);
 					const rawText = limited.content
 						.flatMap((b) => (b.type === "text" ? [b.text] : []))
 						.join("\n")
 						.trim();
 					const safeText = this.redactText(rawText || "(无文本输出)", DEFAULT_MCP_MAX_RESULT_CHARS);
-					const truncated = rawText.length > DEFAULT_MCP_MAX_RESULT_CHARS || rawText.includes("truncated");
+					const truncated =
+						limited.fullOutputPath !== undefined ||
+						preLimitBytes > MCP_OUTPUT_MAX_BYTES ||
+						rawText.length > DEFAULT_MCP_MAX_RESULT_CHARS;
 
 					if (callRes.isError) {
 						return {
@@ -435,15 +558,24 @@ export class McpManager {
 
 	getToolBindings(): McpToolBinding[] {
 		const out: McpToolBinding[] = [];
-		for (const conn of this.active.values()) {
-			out.push(...conn.tools);
+		for (const id of this.defs.keys()) {
+			if (!this.enabled.get(id)) continue;
+			const conn = this.active.get(id);
+			if (conn) {
+				out.push(...conn.tools);
+			} else {
+				const cached = this.cachedTools.get(id);
+				if (cached) out.push(...cached);
+			}
 		}
 		return out;
 	}
 
 	getToolLabel(toolName: string): string | undefined {
-		for (const conn of this.active.values()) {
-			const hit = conn.tools.find((t) => t.toolName === toolName);
+		for (const id of this.defs.keys()) {
+			if (!this.enabled.get(id)) continue;
+			const tools = this.active.get(id)?.tools ?? this.cachedTools.get(id);
+			const hit = tools?.find((t) => t.toolName === toolName);
 			if (hit) return hit.label;
 		}
 		return undefined;
@@ -482,7 +614,22 @@ export class McpManager {
 
 	async closeAll(): Promise<void> {
 		this.closed = true;
+		this.cachedTools.clear();
+		this.reconnectState.clear();
+		if (this.connectInFlightHandles.size > 0) {
+			const handles = [...this.connectInFlightHandles.values()];
+			this.connectInFlightHandles.clear();
+			await Promise.allSettled(
+				handles.flatMap((h) => {
+					h.markClosedByUs?.();
+					return [h.client?.close().catch(() => {}), h.transport?.close().catch(() => {})];
+				}),
+			);
+		}
+		if (this.connectInFlight.size > 0) {
+			await Promise.allSettled(this.connectInFlight.values());
+		}
 		const ids = [...this.active.keys()];
-		await Promise.all(ids.map((id) => this.disconnectServer(id)));
+		await Promise.all(ids.map((id) => this.disconnectServer(id, false)));
 	}
 }

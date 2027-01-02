@@ -1,17 +1,99 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type {
 	ActionResult,
+	ApprovalMode,
 	ArtifactRef,
-	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
 	DiffLine,
 	EmbeddedBrowserStateView,
 	RestartConfirmToken,
+	SaveDesktopConfigInput,
 	ScheduleItemView,
 	ThemeMode,
 	WorkerDetailView,
 } from "../../shared/contracts.ts";
+import { clearStreamForRun, setStreamForSession, syncStreamFromSnapshot } from "./streamingStore.ts";
+
+export interface SidePanelState {
+	tabs: SidePanelTab[];
+	activeTabId: string | null;
+}
+
+export type SidePanelAction =
+	| { type: "open"; tab: SidePanelTab }
+	| { type: "select"; tabId: string | null }
+	| { type: "close"; tabId: string }
+	| { type: "close_all" }
+	| { type: "close_workers" }
+	| { type: "restore"; state: SidePanelState }
+	| { type: "update_browser_title"; title: string }
+	| { type: "update_schedule"; schedule: ScheduleItemView };
+
+export function sidePanelReducer(state: SidePanelState, action: SidePanelAction): SidePanelState {
+	switch (action.type) {
+		case "open": {
+			const idx = state.tabs.findIndex((t) => t.id === action.tab.id);
+			const nextTabs =
+				idx >= 0 ? state.tabs.map((t, i) => (i === idx ? action.tab : t)) : [...state.tabs, action.tab];
+			return { tabs: nextTabs, activeTabId: action.tab.id };
+		}
+		case "select": {
+			if (state.activeTabId === action.tabId) return state;
+			return { ...state, activeTabId: action.tabId };
+		}
+		case "close": {
+			const idx = state.tabs.findIndex((t) => t.id === action.tabId);
+			if (idx < 0) return state;
+			const nextTabs = state.tabs.filter((t) => t.id !== action.tabId);
+			const nextActive =
+				state.activeTabId !== action.tabId
+					? state.activeTabId
+					: nextTabs.length === 0
+						? null
+						: (nextTabs[Math.max(0, idx - 1)]?.id ?? null);
+			return { tabs: nextTabs, activeTabId: nextActive };
+		}
+		case "close_all": {
+			if (state.tabs.length === 0 && state.activeTabId === null) return state;
+			return { tabs: [], activeTabId: null };
+		}
+		case "close_workers": {
+			const nextTabs = state.tabs.filter((t) => t.kind !== "worker");
+			if (nextTabs.length === state.tabs.length) return state;
+			const nextActive =
+				state.activeTabId && nextTabs.some((t) => t.id === state.activeTabId)
+					? state.activeTabId
+					: (nextTabs[nextTabs.length - 1]?.id ?? null);
+			return { tabs: nextTabs, activeTabId: nextActive };
+		}
+		case "restore": {
+			return action.state;
+		}
+		case "update_browser_title": {
+			const hasBrowser = state.tabs.some((t) => t.id === "browser:inline" && t.title !== action.title);
+			if (!hasBrowser) return state;
+			return {
+				...state,
+				tabs: state.tabs.map((t) => (t.id === "browser:inline" ? { ...t, title: action.title } : t)),
+			};
+		}
+		case "update_schedule": {
+			const hasMatch = state.tabs.some((t) => t.kind === "schedule" && t.schedule.id === action.schedule.id);
+			if (!hasMatch) return state;
+			return {
+				...state,
+				tabs: state.tabs.map((t) =>
+					t.kind === "schedule" && t.schedule.id === action.schedule.id
+						? { ...t, title: action.schedule.name, schedule: action.schedule }
+						: t,
+				),
+			};
+		}
+		default:
+			return state;
+	}
+}
 
 export type AppRoute = "chat" | "schedules" | "library";
 export type SidebarMode = "classic" | "activity";
@@ -97,7 +179,8 @@ function useAppliedTheme(theme: ThemeMode): void {
 
 export function useWorkbenchState() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
-	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
+	const [initError, setInitError] = useState<string | null>(null);
+	const [initRetryNonce, setInitRetryNonce] = useState(0);
 	const [route, setRoute] = useState<AppRoute>("chat");
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [settingsPage, setSettingsPage] = useState<SettingsPageId>("appearance");
@@ -109,9 +192,10 @@ export function useWorkbenchState() {
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 	const [explorerOpen, setExplorerOpen] = useState(true);
 
-	// Unified SidePanelArea state
-	const [sideTabs, setSideTabs] = useState<SidePanelTab[]>([]);
-	const [activeSideTabId, setActiveSideTabId] = useState<string | null>(null);
+	// Unified SidePanelArea state (pure reducer avoids nested sibling setState inside functional updaters)
+	const [sidePanel, dispatchSidePanel] = useReducer(sidePanelReducer, { tabs: [], activeTabId: null });
+	const sideTabs = sidePanel.tabs;
+	const activeSideTabId = sidePanel.activeTabId;
 	const [sidePanelWidth, setSidePanelWidth] = useState<number>(readInitialSidePanelWidth);
 	const [workerDetailsById, setWorkerDetailsById] = useState<Record<string, WorkerDetailView>>({});
 	const [browserState, setBrowserState] = useState<EmbeddedBrowserStateView>(INITIAL_BROWSER_STATE);
@@ -132,9 +216,19 @@ export function useWorkbenchState() {
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const stickToBottomRef = useRef(true);
 	const scrollTargetRef = useRef<((sessionId: string, askId: string) => void) | null>(null);
-	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string } | null>(null);
+	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string; jumpPending?: boolean } | null>(null);
 	const workerDetailSeqRef = useRef<Record<string, number>>({});
+	const activeSessionIdRef = useRef<string | null>(null);
+	const lastSnapshotSeqRef = useRef<number>(0);
+	const sidePanelRef = useRef<SidePanelState>(sidePanel);
+	sidePanelRef.current = sidePanel;
+	const sidePanelBySessionRef = useRef<Record<string, SidePanelState>>({});
 	const [navNonce, setNavNonce] = useState(0);
+
+	const retryInit = useCallback(() => {
+		setInitError(null);
+		setInitRetryNonce((n) => n + 1);
+	}, []);
 
 	const theme = snapshot?.config.theme ?? "system";
 	useAppliedTheme(theme);
@@ -170,21 +264,25 @@ export function useWorkbenchState() {
 		const detail = await window.miniBuddy.getWorkerDetail(workerId);
 		if (workerDetailSeqRef.current[workerId] !== seq) return;
 		if (detail) {
-			setWorkerDetailsById((prev) => ({ ...prev, [workerId]: detail }));
+			setWorkerDetailsById((prev) => {
+				const next: Record<string, WorkerDetailView> = {};
+				const keys = Object.keys(prev).filter((k) => k !== workerId);
+				const keepKeys = keys.slice(Math.max(0, keys.length - 19));
+				for (const k of keepKeys) {
+					next[k] = prev[k]!;
+				}
+				next[workerId] = detail;
+				return next;
+			});
 		}
 	}, []);
 
+	const setActiveSideTabId = useCallback((tabId: string | null) => {
+		dispatchSidePanel({ type: "select", tabId });
+	}, []);
+
 	const openSideTab = useCallback((tab: SidePanelTab) => {
-		setSideTabs((prev) => {
-			const idx = prev.findIndex((t) => t.id === tab.id);
-			if (idx >= 0) {
-				const next = [...prev];
-				next[idx] = tab;
-				return next;
-			}
-			return [...prev, tab];
-		});
-		setActiveSideTabId(tab.id);
+		dispatchSidePanel({ type: "open", tab });
 	}, []);
 
 	const openWorkerTab = useCallback(
@@ -238,67 +336,67 @@ export function useWorkbenchState() {
 	);
 
 	const closeSideTab = useCallback((tabId: string) => {
-		setSideTabs((prev) => {
-			const idx = prev.findIndex((t) => t.id === tabId);
-			if (idx < 0) return prev;
-			const next = prev.filter((t) => t.id !== tabId);
-			setActiveSideTabId((cur) => {
-				if (cur !== tabId) return cur;
-				if (next.length === 0) return null;
-				return next[Math.max(0, idx - 1)]?.id ?? null;
-			});
-			return next;
-		});
+		dispatchSidePanel({ type: "close", tabId });
 	}, []);
 
 	const closeAllSideTabs = useCallback(() => {
-		setSideTabs([]);
-		setActiveSideTabId(null);
+		dispatchSidePanel({ type: "close_all" });
 	}, []);
 
 	const closeWorkerTabs = useCallback(() => {
-		setSideTabs((prev) => {
-			const next = prev.filter((t) => t.kind !== "worker");
-			setActiveSideTabId((cur) => {
-				if (!cur) return null;
-				if (next.some((t) => t.id === cur)) return cur;
-				return next[next.length - 1]?.id ?? null;
-			});
-			return next;
-		});
+		dispatchSidePanel({ type: "close_workers" });
 	}, []);
 
 	useEffect(() => {
+		void initRetryNonce;
 		let mounted = true;
-		void window.miniBuddy.getSnapshot().then((snap) => {
-			if (!mounted) return;
+		const acceptSnapshot = (snap: DesktopSnapshot): boolean => {
+			if (typeof snap.snapshotSeq === "number") {
+				if (snap.snapshotSeq < lastSnapshotSeqRef.current) return false;
+				lastSnapshotSeqRef.current = snap.snapshotSeq;
+			}
+			const prevSid = activeSessionIdRef.current;
+			activeSessionIdRef.current = snap.activeSessionId;
+			if (prevSid && prevSid !== snap.activeSessionId) {
+				sidePanelBySessionRef.current[prevSid] = sidePanelRef.current;
+				const restored = sidePanelBySessionRef.current[snap.activeSessionId] ?? { tabs: [], activeTabId: null };
+				dispatchSidePanel({ type: "restore", state: restored });
+			}
+			setInitError(null);
 			setSnapshot(snap);
-			setStreaming(snap.streaming ?? null);
-		});
-		void window.miniBuddy.windowControl("isMaximized").then((st) => {
-			if (mounted) setMaximized(Boolean(st?.maximized));
-		});
-		void window.miniBuddy.browserGetState?.().then((st) => {
-			if (mounted && st) setBrowserState(st);
-		});
+			syncStreamFromSnapshot(snap.activeSessionId, snap.streaming, snap.secretary.activeRunId);
+			return true;
+		};
+		void window.miniBuddy
+			.getSnapshot()
+			.then((snap) => {
+				if (!mounted) return;
+				acceptSnapshot(snap);
+			})
+			.catch((err: unknown) => {
+				if (!mounted) return;
+				setInitError(err instanceof Error ? err.message : String(err || "加载运行时状态失败"));
+			});
+		void window.miniBuddy
+			.windowControl("isMaximized")
+			.then((st) => {
+				if (mounted) setMaximized(Boolean(st?.maximized));
+			})
+			.catch(() => {});
+		void window.miniBuddy
+			.browserGetState?.()
+			.then((st) => {
+				if (mounted && st) setBrowserState(st);
+			})
+			.catch(() => {});
 		const unsub = window.miniBuddy.subscribe((ev: DesktopPushEvent) => {
 			if (ev.type === "snapshot") {
-				setSnapshot((prev) => {
-					if (prev && prev.activeSessionId !== ev.snapshot.activeSessionId) {
-						closeWorkerTabs();
-					}
-					return ev.snapshot;
-				});
-				if (!ev.snapshot.streaming) {
-					setStreaming((cur) => (cur && ev.snapshot.secretary.activeRunId === cur.runId ? cur : null));
-				} else {
-					setStreaming(ev.snapshot.streaming);
-				}
+				acceptSnapshot(ev.snapshot);
 			} else if (ev.type === "stream") {
 				if (ev.phase === "clear") {
-					setStreaming((cur) => (cur?.runId === ev.runId ? null : cur));
+					clearStreamForRun(ev.sessionId, ev.runId);
 				} else {
-					setStreaming({ runId: ev.runId, text: ev.text });
+					setStreamForSession(ev.sessionId, { runId: ev.runId, text: ev.text });
 				}
 			} else if (ev.type === "file_watch") {
 				setSnapshot((prev) =>
@@ -308,9 +406,9 @@ export function useWorkbenchState() {
 				setBrowserState(ev.state);
 				const tabTitle = ev.state.title?.trim() ? ev.state.title.trim().slice(0, 24) : "浏览器";
 				if (ev.focusTab) {
-					openSideTab({ id: "browser:inline", kind: "browser", title: tabTitle });
+					dispatchSidePanel({ type: "open", tab: { id: "browser:inline", kind: "browser", title: tabTitle } });
 				} else {
-					setSideTabs((prev) => prev.map((t) => (t.id === "browser:inline" ? { ...t, title: tabTitle } : t)));
+					dispatchSidePanel({ type: "update_browser_title", title: tabTitle });
 				}
 			} else if (ev.type === "navigate") {
 				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
@@ -325,7 +423,7 @@ export function useWorkbenchState() {
 			mounted = false;
 			unsub();
 		};
-	}, [closeWorkerTabs, openSideTab]);
+	}, [initRetryNonce]);
 
 	// Resolve cross-session or notification navigation cleanly after matching snapshot mounts.
 	useEffect(() => {
@@ -338,6 +436,14 @@ export function useWorkbenchState() {
 			return;
 		}
 		pendingNavRef.current = null;
+		if (target.jumpPending) {
+			const first = snapshot.chat.find((c) => c.kind === "decision");
+			if (first && first.kind === "decision") {
+				closeWorkerTabs();
+				scrollTargetRef.current?.(first.sessionId, first.askId);
+			}
+			return;
+		}
 		if (!target.workerSessionId) return;
 		const worker = snapshot.workers.find((w) => w.sessionId === target.workerSessionId);
 		if (!worker) return;
@@ -352,14 +458,25 @@ export function useWorkbenchState() {
 		}
 	}, [navNonce, snapshot, route, closeWorkerTabs, openWorkerTab]);
 
-	// Keep open worker tabs refreshed as snapshot updates.
-	const workerRefreshKey = snapshot?.workers.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`).join("|");
-	const openWorkerIdsKey = sideTabs
-		.filter((t): t is Extract<SidePanelTab, { kind: "worker" }> => t.kind === "worker")
-		.map((t) => t.workerSessionId)
-		.join("|");
+	// Keep only open worker tabs refreshed as snapshot updates (avoids IPC churn for closed workers).
+	const openWorkerIds = useMemo(
+		() =>
+			sideTabs
+				.filter((t): t is Extract<SidePanelTab, { kind: "worker" }> => t.kind === "worker")
+				.map((t) => t.workerSessionId),
+		[sideTabs],
+	);
+	const openWorkerIdsKey = openWorkerIds.join("|");
+	const workerRefreshKey = useMemo(() => {
+		if (openWorkerIds.length === 0 || !snapshot) return "";
+		const openSet = new Set(openWorkerIds);
+		return snapshot.workers
+			.filter((w) => openSet.has(w.sessionId))
+			.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`)
+			.join("|");
+	}, [openWorkerIds, snapshot]);
 	useEffect(() => {
-		if (!openWorkerIdsKey || workerRefreshKey === undefined) return;
+		if (!openWorkerIdsKey || !workerRefreshKey) return;
 		for (const wid of openWorkerIdsKey.split("|")) {
 			if (wid) void refreshWorkerDetail(wid);
 		}
@@ -386,14 +503,50 @@ export function useWorkbenchState() {
 			if (sessionId === snapshot?.activeSessionId) return;
 			const res = await window.miniBuddy.selectConversation(sessionId);
 			if (res.ok) {
-				closeWorkerTabs();
 				setBannerError(undefined);
 			} else if (res.error) {
 				setBannerError(res.error);
 			}
 		},
-		[snapshot?.activeSessionId, closeWorkerTabs],
+		[snapshot?.activeSessionId],
 	);
+
+	const handleRenameConversation = useCallback(async (sessionId: string, title: string) => {
+		const res = await window.miniBuddy.renameConversation?.(sessionId, title);
+		if (res && !res.ok && res.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持重命名对话。" };
+	}, []);
+
+	const handleDeleteConversation = useCallback(async (sessionId: string) => {
+		const res = await window.miniBuddy.deleteConversation?.(sessionId);
+		if (res?.ok) {
+			delete sidePanelBySessionRef.current[sessionId];
+			setBannerError(undefined);
+		} else if (res?.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持删除对话。" };
+	}, []);
+
+	const handleSetApprovalMode = useCallback(async (mode: ApprovalMode) => {
+		const res = await window.miniBuddy.setApprovalMode?.(mode);
+		if (res?.ok) {
+			setSnapshot((prev) => (prev ? { ...prev, config: { ...prev.config, approvalMode: mode } } : prev));
+		} else if (res?.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持切换审批模式。" };
+	}, []);
+
+	const handleRevertCheckpoint = useCallback(async (checkpointId?: string, force?: boolean) => {
+		const res = await window.miniBuddy.revertCheckpoint?.(checkpointId, force);
+		if (res && !res.ok && res.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持撤销修改。" };
+	}, []);
 
 	const handleRevealArtifact = useCallback(async (art: ArtifactRef) => {
 		const target = art.fullPath ?? art.path;
@@ -418,7 +571,7 @@ export function useWorkbenchState() {
 	);
 
 	const handleSaveConfig = useCallback(
-		async (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
+		async (patch: SaveDesktopConfigInput, restartConfirm?: RestartConfirmToken): Promise<ActionResult> => {
 			const res = await window.miniBuddy.saveConfig(patch, restartConfirm);
 			if (res.snapshot) setSnapshot(res.snapshot);
 			return {
@@ -445,6 +598,22 @@ export function useWorkbenchState() {
 			setRoute("chat");
 			closeWorkerTabs();
 			scrollTargetRef.current?.(first.sessionId, first.askId);
+			return;
+		}
+		const targetConv = snapshot.conversations.find(
+			(c) => c.pendingCount > 0 && c.sessionId !== snapshot.activeSessionId,
+		);
+		if (targetConv) {
+			pendingNavRef.current = { sessionId: targetConv.sessionId, jumpPending: true };
+			setRoute("chat");
+			void window.miniBuddy.selectConversation(targetConv.sessionId).then((res) => {
+				if (res.ok) {
+					setNavNonce((n) => n + 1);
+				} else if (res.error) {
+					pendingNavRef.current = null;
+					setBannerError(res.error);
+				}
+			});
 		}
 	}, [snapshot, closeWorkerTabs]);
 
@@ -457,18 +626,13 @@ export function useWorkbenchState() {
 	}, []);
 
 	const updateScheduleTabItem = useCallback((updated: ScheduleItemView) => {
-		setSideTabs((prev) =>
-			prev.map((t) =>
-				t.kind === "schedule" && t.schedule.id === updated.id
-					? { ...t, title: updated.name, schedule: updated }
-					: t,
-			),
-		);
+		dispatchSidePanel({ type: "update_schedule", schedule: updated });
 	}, []);
 
 	return {
 		snapshot,
-		streaming,
+		initError,
+		retryInit,
 		route,
 		setRoute,
 		settingsOpen,
@@ -513,6 +677,10 @@ export function useWorkbenchState() {
 		stickToBottomRef,
 		scrollTargetRef,
 		handleSelectConversation,
+		handleRenameConversation,
+		handleDeleteConversation,
+		handleSetApprovalMode,
+		handleRevertCheckpoint,
 		handleRevealArtifact,
 		handleLocateMessage,
 		handleSaveConfig,

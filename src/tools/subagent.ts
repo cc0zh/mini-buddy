@@ -3,6 +3,7 @@ import { type AgentEvent, type AgentTool, type AgentToolCall, runToolCall } from
 import { type AgentLimitReached, createConversationAgent, formatSafeProviderError } from "../model/index.ts";
 import { getToolExecutionContext } from "../runtime/tool-runner.ts";
 import type { RunExecutionFacts, RuntimeToolSpec, SubagentHostBridge } from "../runtime/types.ts";
+import { getSubagentAllowedToolNames } from "./registry.ts";
 
 export const SUBAGENT_TOOL_NAME = "subagent";
 
@@ -13,16 +14,7 @@ export type SubagentRole = "explore" | "verifier";
  * IF AND ONLY IF the tool is actually granted on the parent Worker, has `replay: "safe"`,
  * does NOT require human approval, and is NOT in `SUBAGENT_DENIED_TOOLS`.
  */
-export const SUBAGENT_ALLOWED_READONLY_TOOLS: ReadonlySet<string> = new Set([
-	"file_list",
-	"glob",
-	"grep",
-	"file_read",
-	"calculate",
-	"skill_read",
-	"web_search",
-	"web_fetch",
-]);
+export const SUBAGENT_ALLOWED_READONLY_TOOLS: ReadonlySet<string> = getSubagentAllowedToolNames();
 
 /**
  * Hard defense-in-depth denylist for internal subagents:
@@ -40,6 +32,7 @@ export const SUBAGENT_DENIED_TOOLS: ReadonlySet<string> = new Set([
 	"codemode",
 	"file_write",
 	"file_patch",
+	"file_checkpoint_restore",
 	"file_delete",
 	"file_edit",
 	"ask_user",
@@ -68,6 +61,8 @@ export interface SubagentLimits {
 	maxConcurrentSubagents: number;
 	maxSubagentsPerParentRun: number;
 	maxResultChars: number;
+	/** Per-tool-result character cap to prevent raw context overflow inside subagent loops. */
+	maxToolResultChars: number;
 }
 
 export const DEFAULT_SUBAGENT_LIMITS: Readonly<SubagentLimits> = Object.freeze({
@@ -77,6 +72,7 @@ export const DEFAULT_SUBAGENT_LIMITS: Readonly<SubagentLimits> = Object.freeze({
 	maxConcurrentSubagents: 2,
 	maxSubagentsPerParentRun: 4,
 	maxResultChars: 12_000,
+	maxToolResultChars: 16_000,
 });
 
 export const MAX_SUBAGENT_TURNS = 10;
@@ -98,6 +94,7 @@ export function mergeSubagentLimits(overrides?: Partial<SubagentLimits>): Subage
 	merged.maxConcurrentSubagents = Math.max(1, Math.min(4, Math.trunc(merged.maxConcurrentSubagents)));
 	merged.maxSubagentsPerParentRun = Math.max(1, Math.min(8, Math.trunc(merged.maxSubagentsPerParentRun)));
 	merged.maxResultChars = Math.max(512, Math.min(32_000, Math.trunc(merged.maxResultChars)));
+	merged.maxToolResultChars = Math.max(1_000, Math.min(64_000, Math.trunc(merged.maxToolResultChars)));
 	return merged;
 }
 
@@ -532,9 +529,10 @@ export function createSubagentTool(opts: SubagentToolOptions): AgentTool<typeof 
 					timedOut = true;
 					timeoutController.abort(new Error("SUBAGENT_TIMEOUT"));
 				}, limits.timeoutMs);
-				const combinedSignal = parentSignal
-					? AbortSignal.any([parentSignal, timeoutController.signal])
-					: timeoutController.signal;
+				const signals: AbortSignal[] = [timeoutController.signal];
+				if (parentSignal) signals.push(parentSignal);
+				if (handle.signal) signals.push(handle.signal);
+				const combinedSignal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
 
 				const wrappedTools: AgentTool<any>[] = selectedSpecs.map((spec) => {
 					const name = spec.tool.name;
@@ -691,7 +689,29 @@ export function createSubagentTool(opts: SubagentToolOptions): AgentTool<typeof 
 								durationMs: dur,
 								...(isErr ? { errorSummary: `Tool returned error (${errCode}).` } : {}),
 							});
-							return callOutcome.result;
+							let remainingChars = limits.maxToolResultChars;
+							let truncatedByCap = false;
+							const cappedContent = callOutcome.result.content.map((block) => {
+								if (block.type !== "text") return block;
+								if (remainingChars <= 0) {
+									truncatedByCap = true;
+									return { type: "text" as const, text: "" };
+								}
+								if (block.text.length <= remainingChars) {
+									remainingChars -= block.text.length;
+									return block;
+								}
+								truncatedByCap = true;
+								const suffix = "\n...[truncated by subagent tool-result cap]";
+								const keep = Math.max(0, remainingChars - suffix.length);
+								remainingChars = 0;
+								return { type: "text" as const, text: `${block.text.slice(0, keep)}${suffix}` };
+							});
+							if (!truncatedByCap) return callOutcome.result;
+							return {
+								...callOutcome.result,
+								content: cappedContent.filter((b) => b.type !== "text" || b.text.length > 0),
+							};
 						},
 					};
 				});
