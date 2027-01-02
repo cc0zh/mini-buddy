@@ -16,6 +16,7 @@ const SUITES = [
 	{ name: "nav-regression", file: "tests/desktop/run-nav-regression-e2e.mjs", timeoutMs: 120_000 },
 	{ name: "history-anchor", file: "tests/desktop/run-history-anchor-e2e.mjs", timeoutMs: 60_000 },
 	{ name: "antislop-redesign", file: "tests/desktop/run-antislop-e2e.mjs", timeoutMs: 90_000 },
+	{ name: "telegram-ui", file: "tests/desktop/run-telegram-e2e.mjs", timeoutMs: 60_000 },
 ];
 
 function runSuite(suite) {

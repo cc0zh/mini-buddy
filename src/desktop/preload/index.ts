@@ -65,6 +65,7 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:setMcpServerEnabled", serverId, enabled, restartConfirm),
 	restartMcpServer: (serverId: string) => ipcRenderer.invoke("mb:restartMcpServer", serverId),
 	getTrayStatus: () => ipcRenderer.invoke("mb:getTrayStatus"),
+	testTelegramConnection: (tokenEnv?: string) => ipcRenderer.invoke("mb:testTelegramConnection", tokenEnv),
 	quitApp: () => ipcRenderer.invoke("mb:quitApp"),
 	subscribe: (listener: (event: DesktopPushEvent) => void) => {
 		const wrapped = (_event: unknown, payload: DesktopPushEvent) => {

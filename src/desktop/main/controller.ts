@@ -34,16 +34,22 @@ import type {
 	RestartConfirmToken,
 	ScheduleFormInput,
 	ScheduleItemView,
+	TelegramBridgeStatusView,
 	ThemeMode,
 	WorkerDetailView,
 } from "../shared/contracts.ts";
 import {
+	DEFAULT_TELEGRAM_BOT_CONFIG,
 	isFastModelConfigured,
 	loadDesktopConfig,
 	normalizeDesktopConfig,
+	normalizeTelegramConfig,
+	resolveTelegramBotToken,
 	saveDesktopConfig,
 	toConfigView,
 	validateDesktopConfigForConnection,
+	validateTelegramConfig,
+	validateTelegramTokenEnvName,
 } from "./config.ts";
 import { parseUnifiedDiffLines } from "./diff.ts";
 import { deleteMemoryView, listActiveMemoriesView } from "./memory-service.ts";
@@ -62,6 +68,7 @@ import {
 	listAllSchedules,
 	updateScheduleFromForm,
 } from "./schedule-service.ts";
+import { TelegramApiClient, TelegramBotBridge } from "./telegram-bridge.ts";
 import type { DesktopNotificationInput } from "./tray-notify.ts";
 
 const DEFAULT_SECRETARY_SESSION_ID = "secretary-main";
@@ -79,6 +86,9 @@ export interface DesktopControllerOptions {
 	/** Optional internal test-only overrides for isolated web provider verification (never exposed over IPC). */
 	webFetchFn?: WebFetchFn;
 	webResolveHost?: HostResolver;
+	/** Optional internal test-only overrides for isolated Telegram Bot API verification (never exposed over IPC). */
+	telegramApiBaseUrl?: string;
+	telegramFetchFn?: typeof fetch;
 }
 
 export class DesktopController {
@@ -93,7 +103,11 @@ export class DesktopController {
 	private webEnabledLive = false;
 	private readonly webFetchFn?: WebFetchFn;
 	private readonly webResolveHost?: HostResolver;
+	private readonly telegramApiBaseUrl?: string;
+	private readonly telegramFetchFn?: typeof fetch;
 	private host?: SecretaryHostHandle;
+	private telegramBridge?: TelegramBotBridge;
+	private telegramStatus: TelegramBridgeStatusView = { state: "disabled" };
 	private unsubEvents?: () => void;
 	private unsubStream?: () => void;
 	private lastError?: string;
@@ -113,6 +127,8 @@ export class DesktopController {
 		this.webEnabledLive = this.config.webEnabled === true;
 		this.webFetchFn = opts.webFetchFn;
 		this.webResolveHost = opts.webResolveHost;
+		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
+		this.telegramFetchFn = opts.telegramFetchFn;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 	}
 
@@ -120,12 +136,111 @@ export class DesktopController {
 		const err = validateDesktopConfigForConnection(this.config);
 		if (err) {
 			this.lastError = undefined;
+			await this.syncTelegramBridge();
 			return;
 		}
 		await this.restartHost();
 	}
 
+	private getResolvedTelegramSecrets(): string[] {
+		const token = resolveTelegramBotToken(this.config.telegram);
+		return token ? [token] : [];
+	}
+
+	private async stopTelegramBridge(): Promise<void> {
+		const old = this.telegramBridge;
+		this.telegramBridge = undefined;
+		if (old) {
+			await old.stop();
+		}
+	}
+
+	private async syncTelegramBridge(): Promise<void> {
+		await this.stopTelegramBridge();
+		if (this.disposed) {
+			this.telegramStatus = { state: "disabled" };
+			return;
+		}
+		const tg = normalizeTelegramConfig(this.config.telegram);
+		if (!tg.enabled) {
+			this.telegramStatus = { state: "disabled" };
+			this.scheduleSnapshotPush();
+			return;
+		}
+		if (!this.host) {
+			this.telegramStatus = {
+				state: "disconnected",
+				error: "请先完成主模型连接设置，连接后将自动启动 Telegram 机器人。",
+			};
+			this.scheduleSnapshotPush();
+			return;
+		}
+		const validationErr = validateTelegramConfig(tg);
+		if (validationErr) {
+			this.telegramStatus = { state: "error", error: validationErr };
+			this.scheduleSnapshotPush();
+			return;
+		}
+		const token = resolveTelegramBotToken(tg);
+		if (!token) {
+			this.telegramStatus = {
+				state: "error",
+				error: `当前进程环境中未检测到 Telegram 环境变量 ${tg.tokenEnv}。`,
+			};
+			this.scheduleSnapshotPush();
+			return;
+		}
+		const bridge = new TelegramBotBridge({
+			host: this.host,
+			token,
+			allowedChatIds: tg.allowedChatIds,
+			apiBaseUrl: this.telegramApiBaseUrl,
+			fetchFn: this.telegramFetchFn,
+			onStatusChange: (status) => {
+				if (this.telegramBridge === bridge) {
+					this.telegramStatus = status;
+					this.scheduleSnapshotPush();
+				}
+			},
+			onActivity: () => {
+				this.scheduleSnapshotPush();
+			},
+		});
+		this.telegramBridge = bridge;
+		bridge.start();
+	}
+
+	async testTelegramConnection(tokenEnv?: string): Promise<ActionResult & { botUsername?: string; botId?: number }> {
+		const envName = tokenEnv?.trim() || this.config.telegram?.tokenEnv || DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv;
+		const envErr = validateTelegramTokenEnvName(envName);
+		if (envErr) {
+			return { ok: false, error: envErr };
+		}
+		const token = process.env[envName]?.trim();
+		if (!token) {
+			return { ok: false, error: `当前进程环境中未检测到 Telegram 环境变量 ${envName}。` };
+		}
+		this.host?.runtime.getRedactor().addSecrets([token]);
+		const client = new TelegramApiClient({
+			token,
+			apiBaseUrl: this.telegramApiBaseUrl,
+			fetchFn: this.telegramFetchFn,
+			...(this.host ? { redactText: (t, max) => this.host!.runtime.getRedactor().text(t, max) } : {}),
+		});
+		try {
+			const me = await client.getMe(AbortSignal.timeout(10_000));
+			return { ok: true, botUsername: me.username, botId: me.id };
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			const safeMsg = this.host
+				? this.host.runtime.getRedactor().text(msg, 300)
+				: msg.split(token).join("[REDACTED]");
+			return { ok: false, error: safeMsg };
+		}
+	}
+
 	private async teardownHost(): Promise<void> {
+		await this.stopTelegramBridge();
 		if (this.pushTimer) {
 			clearTimeout(this.pushTimer);
 			this.pushTimer = undefined;
@@ -200,6 +315,7 @@ export class DesktopController {
 				webResolveHost: this.webResolveHost,
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
+				redactSecrets: this.getResolvedTelegramSecrets(),
 				onNotify: (event) => {
 					const sev =
 						event.severity === "error"
@@ -226,6 +342,11 @@ export class DesktopController {
 						title: sev === "error" ? "定时任务异常" : sev === "report" ? "任务有新进展" : "定时提醒",
 						body: `${safeName}（${event.scheduledForLocal}）`,
 					});
+					this.telegramBridge?.forwardNotification(
+						event.ownerSessionId,
+						`${safeName} · ${event.scheduledForLocal}`,
+						safeMsg,
+					);
 					this.scheduleSnapshotPush();
 					return true;
 				},
@@ -292,6 +413,7 @@ export class DesktopController {
 					text: ev.text,
 				});
 			});
+			await this.syncTelegramBridge();
 			this.pushSnapshotNow();
 			return { ok: true };
 		} catch (error) {
@@ -650,6 +772,7 @@ export class DesktopController {
 					...(this.lastError ? { errorSummary: this.lastError } : {}),
 				},
 				pendingDecisionCount: 0,
+				telegramStatus: { ...this.telegramStatus },
 				chat: [...notes],
 				workers: [],
 			};
@@ -665,6 +788,7 @@ export class DesktopController {
 		return {
 			...snap,
 			restartImpact: this.getHostRestartImpact(),
+			telegramStatus: { ...this.telegramStatus },
 		};
 	}
 
@@ -736,9 +860,12 @@ export class DesktopController {
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
 		const next = normalizeDesktopConfig(input, this.config);
-		const validationError = validateDesktopConfigForConnection(next);
-		if (validationError) {
-			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
+		const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
+		if (telegramChanged) {
+			const tgErr = validateTelegramConfig(next.telegram);
+			if (tgErr) {
+				return { ok: false, error: tgErr, snapshot: this.getSnapshot() };
+			}
 		}
 		const hostConfigChanged =
 			next.baseUrl !== this.config.baseUrl ||
@@ -756,11 +883,18 @@ export class DesktopController {
 			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
 			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
 			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-		if (!hostConfigChanged && this.host) {
+		if (!hostConfigChanged && (this.host || telegramChanged)) {
 			this.config = next;
 			saveDesktopConfig(this.userDataDir, this.config);
+			if (telegramChanged) {
+				await this.syncTelegramBridge();
+			}
 			this.pushSnapshotNow();
 			return { ok: true, snapshot: this.getSnapshot() };
+		}
+		const validationError = validateDesktopConfigForConnection(next);
+		if (validationError) {
+			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
 		}
 		const guard = this.checkRestartGuard(restartConfirm);
 		if (guard) {

@@ -367,6 +367,8 @@ export interface OpenSecretaryHostOptions {
 	onDelivery?: (summary: {
 		suppressedLimit: Array<{ maxAutoRounds: number; childSessionId: string; childRunId: string }>;
 	}) => void;
+	/** Optional explicit secrets to register with the runtime redactor (e.g. resolved bot tokens). */
+	redactSecrets?: readonly string[];
 	/** Optional host-side direct approval consumer (return true to skip redundant Secretary wake-up). */
 	onDirectApproval?: (event: DirectApprovalEvent) => boolean;
 }
@@ -433,6 +435,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		defaultLimits: { maxTurns, maxToolCalls },
 		maxConcurrentRuns,
 		maxChildConcurrentRuns,
+		...(opts.redactSecrets && opts.redactSecrets.length > 0 ? { redactSecrets: opts.redactSecrets } : {}),
 		...(opts.now ? { now: opts.now } : {}),
 	});
 

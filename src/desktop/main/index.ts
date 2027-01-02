@@ -304,6 +304,9 @@ function registerIpc(ctrl: DesktopController): void {
 		trayAvailable: trayNotifier?.isTrayAvailable() ?? false,
 		hideHintShown: ctrl.isHideHintShown(),
 	}));
+	ipcMain.handle("mb:testTelegramConnection", (_e, tokenEnv?: string) =>
+		ctrl.testTelegramConnection(typeof tokenEnv === "string" ? tokenEnv : undefined),
+	);
 	ipcMain.handle("mb:quitApp", () => {
 		requestFullQuit();
 	});
@@ -363,8 +366,10 @@ async function main(): Promise<void> {
 	}
 
 	const userDataDir = app.getPath("userData");
+	const testTelegramApiBase = captureOnly ? process.env.MINI_BUDDY_TELEGRAM_API_BASE?.trim() : undefined;
 	controller = new DesktopController({
 		userDataDir,
+		...(testTelegramApiBase ? { telegramApiBaseUrl: testTelegramApiBase } : {}),
 		onPush: (event) => {
 			if (mainWindow && !mainWindow.isDestroyed()) {
 				mainWindow.webContents.send("mb:event", event);
