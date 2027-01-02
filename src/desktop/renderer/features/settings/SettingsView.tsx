@@ -9,6 +9,7 @@ import {
 	InformationCircleIcon,
 	PaintBoardIcon,
 	Search01Icon,
+	TelegramIcon,
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,12 +18,14 @@ import {
 	type AuthMode,
 	type CapabilitiesView,
 	DEFAULT_FAST_MODEL_CONFIG,
+	DEFAULT_TELEGRAM_BOT_CONFIG,
 	type DesktopConfig,
 	type DesktopConfigView,
 	type FastModelConfig,
 	type HostRestartImpact,
 	type MemoryListView,
 	type RestartConfirmToken,
+	type TelegramBridgeStatusView,
 	type ThemeMode,
 } from "../../../shared/contracts.ts";
 import type { SettingsPageId, UiScaleId } from "../../app/useWorkbenchState.ts";
@@ -37,11 +40,13 @@ import {
 	ModelSection,
 	WebSection,
 } from "./ModelAndPermissionsSections.tsx";
+import { TelegramSection } from "./TelegramSection.tsx";
 
 export type { SettingsPageId, UiScaleId };
 
 interface SettingsViewProps {
 	config: DesktopConfigView;
+	telegramStatus?: TelegramBridgeStatusView;
 	initialPage?: SettingsPageId;
 	uiScale: UiScaleId;
 	restartImpact?: HostRestartImpact;
@@ -89,6 +94,12 @@ const NAV_GROUPS: Array<{
 		label: "工具与技能",
 		pages: [
 			{ id: "tools", label: "技能与扩展", icon: Wrench01Icon, keywords: "mcp skills 扩展 服务" },
+			{
+				id: "telegram",
+				label: "Telegram 机器人",
+				icon: TelegramIcon,
+				keywords: "telegram bot 机器人 远程 聊天 token chat",
+			},
 			{ id: "about", label: "关于", icon: InformationCircleIcon, keywords: "版本 数据库 路径 about" },
 		],
 	},
@@ -135,6 +146,11 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 		title: "技能与扩展",
 		subtitle: "查看内置参考技能与受信本地扩展服务状态。",
 	},
+	telegram: {
+		group: "工具与技能",
+		title: "Telegram 机器人",
+		subtitle: "通过环境变量读取 Bot Token 并按 Chat ID 白名单限制访问，随时在 Telegram 与秘书对话。",
+	},
 	about: {
 		group: "工具与技能",
 		title: "关于 Mini Buddy",
@@ -144,6 +160,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 
 export function SettingsView({
 	config,
+	telegramStatus,
 	initialPage = "appearance",
 	uiScale,
 	restartImpact,
@@ -172,6 +189,15 @@ export function SettingsView({
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
 	const [domainsText, setDomainsText] = useState((config.webAllowedDomains ?? []).join("\n"));
+	const [telegramEnabled, setTelegramEnabled] = useState(config.telegram?.enabled === true);
+	const [telegramTokenEnv, setTelegramTokenEnv] = useState(
+		config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv,
+	);
+	const [telegramChatIdsText, setTelegramChatIdsText] = useState((config.telegram?.allowedChatIds ?? []).join("\n"));
+	const [telegramTesting, setTelegramTesting] = useState(false);
+	const [telegramTestFeedback, setTelegramTestFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(
+		null,
+	);
 
 	const [saving, setSaving] = useState(false);
 	const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -203,6 +229,9 @@ export function SettingsView({
 		setWriteDirs(config.writeDirs);
 		setWebEnabled(config.webEnabled === true);
 		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
+		setTelegramEnabled(config.telegram?.enabled === true);
+		setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
+		setTelegramChatIdsText((config.telegram?.allowedChatIds ?? []).join("\n"));
 	}, [config]);
 
 	const executeHostAction = useCallback(async (opts: ExecuteHostActionOpts) => {
@@ -273,6 +302,7 @@ export function SettingsView({
 
 	useEffect(() => {
 		setFeedback(null);
+		setTelegramTestFeedback(null);
 		if (page === "tools" || page === "execution" || page === "web") {
 			void loadCaps();
 		}
@@ -340,6 +370,49 @@ export function SettingsView({
 				setWebEnabled(config.webEnabled === true);
 				setDomainsText((config.webAllowedDomains ?? []).join("\n"));
 			},
+		});
+	};
+
+	const testTelegram = async () => {
+		setTelegramTesting(true);
+		setTelegramTestFeedback(null);
+		try {
+			const res = await window.miniBuddy.testTelegramConnection(telegramTokenEnv);
+			if (res.ok) {
+				const handle = res.botUsername ? `@${res.botUsername}` : `ID ${res.botId ?? ""}`;
+				setTelegramTestFeedback({ kind: "ok", text: `连接测试成功：已识别机器人 ${handle}。` });
+			} else {
+				setTelegramTestFeedback({ kind: "error", text: res.error ?? "Telegram 连接测试失败。" });
+			}
+		} catch (err) {
+			setTelegramTestFeedback({
+				kind: "error",
+				text: err instanceof Error ? err.message : "Telegram 连接测试失败。",
+			});
+		} finally {
+			setTelegramTesting(false);
+		}
+	};
+
+	const saveTelegram = async () => {
+		const allowedChatIds = telegramChatIdsText
+			.split(/[\n,;]+/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		await executeHostAction({
+			label: "保存 Telegram 机器人设置",
+			successText: telegramEnabled ? "已保存 Telegram 设置并热重载机器人桥接。" : "已保存并停用 Telegram 机器人。",
+			invoke: (confirm) =>
+				onSaveConfig(
+					{
+						telegram: {
+							enabled: telegramEnabled,
+							tokenEnv: telegramTokenEnv.trim() || DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv,
+							allowedChatIds,
+						},
+					},
+					confirm,
+				),
 		});
 	};
 
@@ -599,6 +672,24 @@ export function SettingsView({
 									onSetCapBusyId={setCapBusyId}
 									onReloadCaps={loadCaps}
 									onExecuteHostAction={executeHostAction}
+								/>
+							)}
+
+							{page === "telegram" && (
+								<TelegramSection
+									config={config}
+									telegramStatus={telegramStatus}
+									enabled={telegramEnabled}
+									tokenEnv={telegramTokenEnv}
+									allowedChatIdsText={telegramChatIdsText}
+									saving={saving}
+									testing={telegramTesting}
+									testFeedback={telegramTestFeedback}
+									onEnabledChange={setTelegramEnabled}
+									onTokenEnvChange={setTelegramTokenEnv}
+									onAllowedChatIdsTextChange={setTelegramChatIdsText}
+									onTestConnection={testTelegram}
+									onSave={saveTelegram}
 								/>
 							)}
 

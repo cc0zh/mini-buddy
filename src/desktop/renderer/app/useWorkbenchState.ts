@@ -24,6 +24,7 @@ export type SettingsPageId =
 	| "execution"
 	| "memory"
 	| "tools"
+	| "telegram"
 	| "about";
 
 export type SidePanelTab =

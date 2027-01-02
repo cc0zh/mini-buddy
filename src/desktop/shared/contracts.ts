@@ -26,9 +26,35 @@ export const DEFAULT_FAST_MODEL_CONFIG: FastModelConfig = {
 	apiKeyEnv: "OPENAI_API_KEY",
 };
 
+export interface TelegramBotConfig {
+	enabled: boolean;
+	/** Name of the environment variable holding the Telegram Bot API token (never the raw secret). */
+	tokenEnv: string;
+	/** Allowlisted Telegram chat IDs (numeric strings). Empty allowlist fails closed. */
+	allowedChatIds: string[];
+}
+
+export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
+	enabled: false,
+	tokenEnv: "TELEGRAM_BOT_TOKEN",
+	allowedChatIds: [],
+};
+
+export type TelegramBridgeState = "disabled" | "disconnected" | "connecting" | "connected" | "error";
+
+export interface TelegramBridgeStatusView {
+	state: TelegramBridgeState;
+	botUsername?: string;
+	botId?: number;
+	error?: string;
+	lastPollAt?: number;
+}
+
 export interface DesktopConfig extends ModelConnectionConfig {
 	/** Optional lightweight/fast model for triage, summaries, distillation, and quiet checks. */
 	fastModel?: FastModelConfig;
+	/** Optional Telegram Bot bridge configuration (env-var-only token, strict chat allowlist). */
+	telegram?: TelegramBotConfig;
 	readDirs: string[];
 	writeDirs: string[];
 	theme: ThemeMode;
@@ -187,6 +213,7 @@ export interface DesktopConfigView extends DesktopConfig {
 	fastModelConfigured?: boolean;
 	fastModelEnvVarPresent?: boolean;
 	fastModelIsLoopback?: boolean;
+	telegramTokenEnvPresent?: boolean;
 	dbPath: string;
 	isLoopback: boolean;
 	error?: string;
@@ -495,6 +522,7 @@ export interface DesktopSnapshot {
 	};
 	pendingDecisionCount: number;
 	restartImpact?: HostRestartImpact;
+	telegramStatus?: TelegramBridgeStatusView;
 	chat: ChatItem[];
 	hasOlderChat?: boolean;
 	olderChatCount?: number;
@@ -567,6 +595,7 @@ export interface MiniBuddyDesktopApi {
 	setMcpServerEnabled(serverId: string, enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult>;
 	restartMcpServer(serverId: string): Promise<ActionResult>;
 	getTrayStatus(): Promise<{ trayAvailable: boolean; hideHintShown: boolean }>;
+	testTelegramConnection(tokenEnv?: string): Promise<ActionResult & { botUsername?: string; botId?: number }>;
 	quitApp(): Promise<void>;
 	subscribe(listener: (event: DesktopPushEvent) => void): () => void;
 }

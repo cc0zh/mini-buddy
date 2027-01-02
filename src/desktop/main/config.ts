@@ -6,18 +6,101 @@ import { isBlockedWebHostname } from "../../tools/index.ts";
 import {
 	type AuthMode,
 	DEFAULT_FAST_MODEL_CONFIG,
+	DEFAULT_TELEGRAM_BOT_CONFIG,
 	type DesktopConfig,
 	type DesktopConfigView,
 	type FastModelConfig,
 	type ModelConnectionConfig,
+	type TelegramBotConfig,
 	type ThemeMode,
 } from "../shared/contracts.ts";
 
-export { DEFAULT_FAST_MODEL_CONFIG };
+export { DEFAULT_FAST_MODEL_CONFIG, DEFAULT_TELEGRAM_BOT_CONFIG };
 
 const CONFIG_FILENAME = "desktop-config.json";
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
 const SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const TELEGRAM_CHAT_ID_RE = /^-?\d{1,20}$/;
+
+export function sanitizeTelegramChatIds(input: unknown): string[] {
+	if (!Array.isArray(input)) return [];
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const item of input) {
+		if (typeof item !== "string" && typeof item !== "number") continue;
+		const cleaned = String(item).trim();
+		if (!cleaned || seen.has(cleaned)) continue;
+		seen.add(cleaned);
+		out.push(cleaned);
+	}
+	return out;
+}
+
+export function normalizeTelegramConfig(
+	raw: Partial<TelegramBotConfig> | undefined,
+	base?: TelegramBotConfig,
+): TelegramBotConfig {
+	const fallback = base ?? DEFAULT_TELEGRAM_BOT_CONFIG;
+	const enabled = typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled;
+	const tokenEnvRaw = typeof raw?.tokenEnv === "string" ? raw.tokenEnv.trim() : fallback.tokenEnv;
+	const tokenEnv = tokenEnvRaw || DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv;
+	const allowedChatIds =
+		raw?.allowedChatIds !== undefined
+			? sanitizeTelegramChatIds(raw.allowedChatIds)
+			: sanitizeTelegramChatIds(fallback.allowedChatIds);
+	return {
+		enabled,
+		tokenEnv,
+		allowedChatIds,
+	};
+}
+
+export function resolveTelegramBotToken(
+	config: Pick<TelegramBotConfig, "tokenEnv"> | undefined,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	const envName = config?.tokenEnv?.trim() || DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv;
+	if (!ENV_VAR_RE.test(envName)) return undefined;
+	const value = env[envName]?.trim();
+	return value ? value : undefined;
+}
+
+export function validateTelegramTokenEnvName(
+	tokenEnv: string,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	const trimmed = tokenEnv.trim();
+	if (!trimmed || !ENV_VAR_RE.test(trimmed)) {
+		return "Telegram 环境变量名格式无效（仅允许字母、数字和下划线，请勿直接填入 Bot Token 密钥）。";
+	}
+	if (!env[trimmed]?.trim()) {
+		return `当前进程环境中未检测到 Telegram 环境变量 ${trimmed}，请先在启动前设置后再连接。`;
+	}
+	return undefined;
+}
+
+export function validateTelegramConfig(
+	telegram: TelegramBotConfig | undefined,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	if (!telegram) return undefined;
+	const tokenEnvTrimmed = telegram.tokenEnv.trim();
+	if (tokenEnvTrimmed && !ENV_VAR_RE.test(tokenEnvTrimmed)) {
+		return "Telegram 环境变量名格式无效（仅允许字母、数字和下划线，请勿直接填入 Bot Token 密钥）。";
+	}
+	for (const id of telegram.allowedChatIds) {
+		if (!TELEGRAM_CHAT_ID_RE.test(id)) {
+			return `Telegram Chat ID 格式无效（必须为纯数字 ID，群组可带负号）：${id}`;
+		}
+	}
+	if (!telegram.enabled) return undefined;
+	const envErr = validateTelegramTokenEnvName(tokenEnvTrimmed || DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv, env);
+	if (envErr) return envErr;
+	if (telegram.allowedChatIds.length === 0) {
+		return "已启用 Telegram 机器人，请至少填写一个允许的 Chat ID，以免暴露本机运行时。";
+	}
+	return undefined;
+}
 
 export function sanitizeDomainList(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
@@ -77,6 +160,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	authMode: "keyless",
 	apiKeyEnv: "OPENAI_API_KEY",
 	fastModel: { ...DEFAULT_FAST_MODEL_CONFIG },
+	telegram: { ...DEFAULT_TELEGRAM_BOT_CONFIG, allowedChatIds: [] },
 	readDirs: [],
 	writeDirs: [],
 	theme: "system",
@@ -230,10 +314,15 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		raw?.fastModel !== undefined
 			? normalizeFastModelConfig(raw.fastModel, fallback.fastModel)
 			: normalizeFastModelConfig(undefined, fallback.fastModel);
+	const telegram =
+		raw?.telegram !== undefined
+			? normalizeTelegramConfig(raw.telegram, fallback.telegram)
+			: normalizeTelegramConfig(undefined, fallback.telegram);
 
 	return {
 		...modelConn,
 		fastModel,
+		telegram,
 		readDirs: raw?.readDirs !== undefined ? sanitizeDirList(raw.readDirs) : [...fallback.readDirs],
 		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
 		theme,
@@ -294,6 +383,14 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 	fs.mkdirSync(userDataDir, { recursive: true });
 	const filePath = getConfigPath(userDataDir);
 	// Never persist any API key value or legacy web provider fields.
+	const normalizedTelegram = normalizeTelegramConfig(config.telegram);
+	const safeTelegram: TelegramBotConfig = {
+		enabled: normalizedTelegram.enabled,
+		tokenEnv: ENV_VAR_RE.test(normalizedTelegram.tokenEnv)
+			? normalizedTelegram.tokenEnv
+			: DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv,
+		allowedChatIds: normalizedTelegram.allowedChatIds.filter((id) => TELEGRAM_CHAT_ID_RE.test(id)),
+	};
 	const payload: DesktopConfig = {
 		baseUrl: config.baseUrl,
 		modelId: config.modelId,
@@ -301,6 +398,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		authMode: config.authMode,
 		apiKeyEnv: config.apiKeyEnv,
 		fastModel: normalizeFastModelConfig(config.fastModel),
+		telegram: safeTelegram,
 		readDirs: config.readDirs,
 		writeDirs: config.writeDirs,
 		theme: config.theme,
@@ -325,14 +423,18 @@ export function toConfigView(config: DesktopConfig, dbPath: string, error?: stri
 	const fast = normalizeFastModelConfig(config.fastModel);
 	const fastModelConfigured = isFastModelConfigured(fast);
 	const fastConn = inspectModelConnection(fast);
+	const telegram = normalizeTelegramConfig(config.telegram);
+	const telegramTokenEnvPresent = Boolean(resolveTelegramBotToken(telegram));
 	return {
 		...config,
 		fastModel: fast,
+		telegram,
 		configured,
 		envVarPresent: mainConn.envVarPresent,
 		fastModelConfigured,
 		fastModelEnvVarPresent: fastConn.envVarPresent,
 		fastModelIsLoopback: fastConn.isLoopback,
+		telegramTokenEnvPresent,
 		dbPath,
 		isLoopback: mainConn.isLoopback,
 		...(error ? { error } : {}),

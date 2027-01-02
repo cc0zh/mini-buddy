@@ -12,6 +12,7 @@ const SECRET_TEXT_PATTERNS: readonly RegExp[] = [
 	/\b(gh[po]_[A-Za-z0-9]{16,})\b/g,
 	/\b(xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
 	/\b(AIza[A-Za-z0-9_-]{20,})\b/g,
+	/(bot|\b)(\d{6,}:[A-Za-z0-9_-]{20,})\b/g,
 	/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
 ];
 
@@ -20,17 +21,27 @@ export interface Redactor {
 	value(input: unknown, maxChars?: number, maxDepth?: number): unknown;
 	safeError(raw: unknown, authSource?: string): string;
 	sanitizeMessage(message: AgentMessage, authSource?: string): AgentMessage;
+	addSecrets(secrets: readonly string[]): void;
 }
 
 export function createRedactor(explicitSecrets: readonly string[] = []): Redactor {
-	const secrets = Array.from(
-		new Set(
-			explicitSecrets
-				.map((s) => s.trim())
-				.filter((s) => s.length >= 6)
-				.sort((a, b) => b.length - a.length),
-		),
-	);
+	const secretSet = new Set<string>();
+	let secrets: string[] = [];
+
+	const addSecrets = (nextSecrets: readonly string[]): void => {
+		let changed = false;
+		for (const raw of nextSecrets) {
+			const trimmed = raw.trim();
+			if (trimmed.length >= 6 && !secretSet.has(trimmed)) {
+				secretSet.add(trimmed);
+				changed = true;
+			}
+		}
+		if (changed) {
+			secrets = Array.from(secretSet).sort((a, b) => b.length - a.length);
+		}
+	};
+	addSecrets(explicitSecrets);
 
 	const scrubText = (input: string, maxChars?: number): string => {
 		let out = input;
@@ -46,6 +57,7 @@ export function createRedactor(explicitSecrets: readonly string[] = []): Redacto
 		out = out.replace(SECRET_TEXT_PATTERNS[4], REDACTED);
 		out = out.replace(SECRET_TEXT_PATTERNS[5], REDACTED);
 		out = out.replace(SECRET_TEXT_PATTERNS[6], `$1${REDACTED}`);
+		out = out.replace(SECRET_TEXT_PATTERNS[7], `$1${REDACTED}`);
 		if (maxChars !== undefined && out.length > maxChars) {
 			return `${out.slice(0, maxChars)}…[truncated:${out.length - maxChars}chars]`;
 		}
@@ -123,5 +135,5 @@ export function createRedactor(explicitSecrets: readonly string[] = []): Redacto
 		return scrubValue(message, 16_384, 12) as AgentMessage;
 	};
 
-	return { text: scrubText, value: scrubValue, safeError, sanitizeMessage };
+	return { text: scrubText, value: scrubValue, safeError, sanitizeMessage, addSecrets };
 }

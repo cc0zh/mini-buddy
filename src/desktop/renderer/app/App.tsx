@@ -411,6 +411,7 @@ export function App() {
 			{wb.settingsOpen && (
 				<SettingsView
 					config={snapshot.config}
+					telegramStatus={snapshot.telegramStatus}
 					initialPage={wb.settingsPage}
 					uiScale={wb.uiScale}
 					restartImpact={snapshot.restartImpact}
