@@ -127,9 +127,9 @@ export function ContextMeter({ usage, activeSessionId, onCompact }: ContextMeter
 					role="dialog"
 					aria-label="上下文与用量明细"
 					data-testid="context-meter-popover"
-					className="w-[300px] overflow-hidden rounded-[var(--radius-lg)] border-[0.5px] border-border-strong bg-popover p-0 shadow-[var(--shadow-popover)] transition-none data-starting-style:scale-100 data-starting-style:opacity-100 data-ending-style:scale-100 data-ending-style:opacity-100"
+					className="w-[300px] overflow-hidden rounded-[var(--radius-lg)] border border-border-strong bg-popover p-0 shadow-[var(--shadow-popover)] transition-none data-starting-style:scale-100 data-starting-style:opacity-100 data-ending-style:scale-100 data-ending-style:opacity-100"
 				>
-					<div className="flex items-center justify-between gap-2 border-b-[0.5px] border-border bg-secondary py-2 pr-2.5 pl-3">
+					<div className="flex items-center justify-between gap-2 border-b border-border bg-secondary py-2 pr-2.5 pl-3">
 						<div className="inline-flex items-center gap-1.5 text-[calc(var(--ui-px)-0.5px)] font-semibold text-[var(--text-strong)]">
 							<AppIcon icon={GaugeIcon} size={13.5} className="shrink-0 text-[var(--text-secondary)]" />
 							<span>上下文用量</span>
@@ -215,7 +215,7 @@ export function ContextMeter({ usage, activeSessionId, onCompact }: ContextMeter
 									</div>
 								</div>
 
-								<Separator className="h-[0.5px]" />
+								<Separator />
 
 								<div className="flex flex-col gap-1.5">
 									<div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
@@ -262,7 +262,7 @@ export function ContextMeter({ usage, activeSessionId, onCompact }: ContextMeter
 						)}
 
 						{usage?.summaryRevision !== undefined && (
-							<div className="inline-flex items-center gap-[5px] rounded-[var(--radius-sm)] border-[0.5px] border-border bg-secondary px-2 py-[5px] text-[11px] tabular-nums text-[var(--text-secondary)]">
+							<div className="inline-flex items-center gap-[5px] rounded-[var(--radius-sm)] border border-border bg-secondary px-2 py-[5px] text-[11px] tabular-nums text-[var(--text-secondary)]">
 								<AppIcon icon={Layers01Icon} size={12} className="shrink-0" />
 								<span>已压缩第 {usage.summaryRevision} 版摘要</span>
 								{usage.summaryUpdatedAt ? <span>· {formatShortTime(usage.summaryUpdatedAt)}</span> : null}
@@ -283,7 +283,7 @@ export function ContextMeter({ usage, activeSessionId, onCompact }: ContextMeter
 						)}
 					</div>
 
-					<div className="flex items-center justify-between gap-2 border-t-[0.5px] border-border bg-secondary py-2 pr-2.5 pl-3">
+					<div className="flex items-center justify-between gap-2 border-t border-border bg-secondary py-2 pr-2.5 pl-3">
 						<div className="min-w-0 flex-1 text-[11px] leading-[1.35] text-muted-foreground">
 							{!canCompact && compactReason ? compactReason : `共 ${usage?.messageCount ?? 0} 条上下文记录`}
 						</div>

@@ -27,7 +27,7 @@ import {
 // Shared box-model and typographic metrics to guarantee pixel-exact alignment
 // between the pointer-events-none ghost-text mirror layer and the <textarea>.
 const COMPOSER_TEXT_METRICS =
-	"box-border px-1 py-0.5 font-[inherit] text-[length:inherit] tracking-[inherit] leading-[1.5] whitespace-pre-wrap break-words [overflow-wrap:break-word]";
+	"box-border px-1 py-0.5 font-[inherit] font-normal text-[length:var(--prose-px)] tracking-[inherit] leading-[1.55] [font-kerning:normal] whitespace-pre-wrap break-words [overflow-wrap:break-word]";
 
 interface ComposerProps {
 	configured: boolean;
@@ -312,11 +312,11 @@ export function Composer({
 					: "";
 
 	return (
-		<div className="k-composer-card flex flex-col gap-1.5 rounded-[var(--composer-radius)] border-[0.5px] border-border bg-card px-[11px] pt-[9px] pb-[7px] shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[0_2px_8px_rgba(0,0,0,0.05)]">
+		<div className="k-composer-card flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[var(--shadow-composer-focus)]">
 			{(quote || attachments.length > 0) && (
 				<div className="flex flex-wrap gap-1.5">
 					{quote && (
-						<div className="k-chip is-quote inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border-[0.5px] border-control bg-control-soft px-[7px] text-[calc(var(--ui-px)-1px)] text-control">
+						<div className="k-chip is-quote inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border border-control bg-control-soft px-[7px] text-[calc(var(--ui-px)-1px)] text-control">
 							<AppIcon icon={quote.kind === "artifact" ? File02Icon : MailReply01Icon} size={12.5} />
 							<span className="max-w-[320px] truncate" title={quote.snippet}>
 								{quote.kind === "artifact" ? `续改 · ${quote.label}` : `引用 · ${quote.snippet}`}
@@ -334,7 +334,7 @@ export function Composer({
 					{attachments.map((file) => (
 						<div
 							key={file.fullPath}
-							className="inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border-[0.5px] border-border bg-secondary px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]"
+							className="inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border border-border bg-secondary px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]"
 						>
 							<AppIcon icon={Attachment01Icon} size={12} />
 							<span className="max-w-[320px] truncate" title={file.fullPath}>
@@ -469,8 +469,8 @@ export function Composer({
 				/>
 			</div>
 
-			<div className="flex items-center justify-between gap-2 pt-0.5">
-				<div className="flex min-w-0 flex-nowrap items-center gap-1 overflow-visible">
+			<div className="flex items-center justify-between gap-2 pt-1">
+				<div className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-visible">
 					<Button
 						variant="ghost"
 						size="icon-sm"
@@ -479,11 +479,11 @@ export function Composer({
 						aria-label="附加文件引用"
 						onClick={onAttachClick}
 					>
-						<AppIcon icon={Attachment01Icon} size={15} />
+						<AppIcon icon={Attachment01Icon} size={15} strokeWidth={1.55} />
 					</Button>
 					<Separator
 						orientation="vertical"
-						className="mx-0.5 h-[13px] w-[0.5px] self-center bg-border"
+						className="mx-0.5 h-[13px] w-px self-center bg-border"
 						aria-hidden="true"
 					/>
 					<button
@@ -528,7 +528,7 @@ export function Composer({
 				<div className="inline-flex shrink-0 items-center gap-1.5">
 					{activeGhostSuffix && (
 						<Kbd
-							className="h-5 min-w-0 rounded-[5px] border-[0.5px] border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground"
+							className="h-5 min-w-0 rounded-[5px] border border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground"
 							data-testid="composer-ghost-hint"
 							aria-hidden="true"
 						>

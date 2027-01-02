@@ -76,11 +76,13 @@ function SessionGroups({
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
+		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-2">
 			{groups.map((g) => (
 				<div key={g.key}>
-					<div className="px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{g.label}</div>
-					<div className="flex flex-col gap-px">
+					<div className="px-2 pt-0.5 pb-1 text-[11px] font-medium tracking-[0.01em] text-muted-foreground">
+						{g.label}
+					</div>
+					<div className="flex flex-col gap-0.5">
 						{g.items.map((c) => {
 							const active = c.sessionId === activeSessionId;
 							return (
@@ -88,7 +90,7 @@ function SessionGroups({
 									key={c.sessionId}
 									type="button"
 									className={cn(
-										"flex w-full items-center gap-[7px] rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-foreground transition-colors hover:bg-accent",
+										"flex w-full items-center gap-[7px] rounded-[var(--radius-sm)] px-2 py-[7px] text-left text-foreground transition-colors hover:bg-accent",
 										active && "bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)]",
 									)}
 									title={c.title}
@@ -133,7 +135,7 @@ const activityBtnClass = (active = false) =>
 
 const navItemClass = (active = false) =>
 	cn(
-		"flex h-[29px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[var(--ui-px)] font-medium transition-colors",
+		"flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[var(--ui-px)] font-medium transition-colors",
 		active
 			? "bg-[var(--bg-active)] text-[var(--text-strong)]"
 			: "text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]",
@@ -250,7 +252,7 @@ export function Sidebar({
 		<div className="flex h-full overflow-hidden bg-transparent" data-testid="sidebar" data-sidebar-mode="classic">
 			<div className="flex h-full w-[var(--sidebar-classic-w)] min-w-0 flex-col">
 				<nav
-					className="flex shrink-0 flex-col gap-px border-b-[length:var(--border-width)] border-border p-1.5"
+					className="flex shrink-0 flex-col gap-0.5 border-b-[length:var(--border-width)] border-border p-2"
 					aria-label="主导航"
 				>
 					{NAV_ITEMS.map((item) => {
@@ -264,7 +266,7 @@ export function Sidebar({
 								aria-current={active ? "page" : undefined}
 								onClick={() => onNavigate(item.id)}
 							>
-								<AppIcon icon={item.icon} size={15} />
+								<AppIcon icon={item.icon} size={15} strokeWidth={1.55} />
 								<span className="min-w-0 flex-1 truncate">{item.label}</span>
 							</button>
 						);
@@ -277,7 +279,7 @@ export function Sidebar({
 					onSelectConversation={onSelectConversation}
 				/>
 
-				<div className="flex shrink-0 items-center gap-1 border-t-[length:var(--border-width)] border-border p-1.5">
+				<div className="flex shrink-0 items-center gap-1 border-t-[length:var(--border-width)] border-border p-2">
 					<button
 						type="button"
 						data-testid="nav-settings"
@@ -285,19 +287,19 @@ export function Sidebar({
 						aria-haspopup="dialog"
 						onClick={onOpenSettings}
 					>
-						<AppIcon icon={Settings01Icon} size={15} />
+						<AppIcon icon={Settings01Icon} size={15} strokeWidth={1.55} />
 						<span className="min-w-0 flex-1 truncate">设置</span>
 					</button>
 					<Button
 						variant="ghost"
 						size="icon-sm"
-						className="size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
+						className="size-[26px] rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent hover:text-[var(--text-strong)]"
 						data-testid="btn-sidebar-mode"
 						title="切换为活动栏模式"
 						aria-label="切换为活动栏模式"
 						onClick={onToggleMode}
 					>
-						<AppIcon icon={LayoutLeftIcon} size={14.5} />
+						<AppIcon icon={LayoutLeftIcon} size={14.5} strokeWidth={1.55} />
 					</Button>
 				</div>
 			</div>

@@ -93,16 +93,16 @@ export function TopBar({
 
 	const topBarIconClass = (active = false) =>
 		cn(
-			"app-no-drag relative size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]",
+			"app-no-drag relative size-[27px] rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent hover:text-[var(--text-strong)]",
 			active && "bg-[var(--bg-active)] text-[var(--text-strong)]",
 		);
 
 	return (
 		<header
-			className="app-drag flex h-[var(--topbar-h)] min-h-[var(--topbar-h)] shrink-0 select-none items-center justify-between gap-2 bg-background pr-2.5 pl-3"
+			className="app-drag flex h-[var(--topbar-h)] min-h-[var(--topbar-h)] shrink-0 select-none items-center justify-between gap-2 bg-background pr-3 pl-3.5"
 			data-testid="topbar"
 		>
-			<div className="flex min-w-0 flex-1 items-center gap-1.5">
+			<div className="flex min-w-0 flex-1 items-center gap-2">
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -112,10 +112,10 @@ export function TopBar({
 					aria-label={sidebarOpen ? "收起侧边栏" : "展开侧边栏"}
 					onClick={onToggleSidebar}
 				>
-					<AppIcon icon={SidebarLeftIcon} size={15} />
+					<AppIcon icon={SidebarLeftIcon} size={15} strokeWidth={1.5} />
 				</Button>
 				<span
-					className="max-w-[150px] truncate text-[var(--ui-px)] font-semibold text-[var(--text-strong)] min-[761px]:max-w-[280px]"
+					className="max-w-[150px] truncate text-[var(--ui-px)] font-semibold tracking-[-0.01em] text-[var(--text-strong)] min-[761px]:max-w-[280px]"
 					title={title}
 				>
 					{title}
@@ -140,7 +140,7 @@ export function TopBar({
 				</button>
 			</div>
 
-			<div className="flex shrink-0 items-center justify-end gap-1">
+			<div className="flex shrink-0 items-center justify-end gap-1.5">
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -150,7 +150,7 @@ export function TopBar({
 					aria-label="新对话"
 					onClick={onNewChat}
 				>
-					<AppIcon icon={Add01Icon} size={15} />
+					<AppIcon icon={Add01Icon} size={15} strokeWidth={1.5} />
 				</Button>
 				<Button
 					variant="ghost"
@@ -161,7 +161,7 @@ export function TopBar({
 					aria-label="命令与搜索"
 					onClick={() => onOpenPalette("sessions")}
 				>
-					<AppIcon icon={Search01Icon} size={14.5} />
+					<AppIcon icon={Search01Icon} size={14.5} strokeWidth={1.5} />
 				</Button>
 				<Button
 					variant="ghost"
@@ -172,7 +172,7 @@ export function TopBar({
 					aria-label="内置浏览器"
 					onClick={onOpenBrowser}
 				>
-					<AppIcon icon={Globe02Icon} size={14.5} />
+					<AppIcon icon={Globe02Icon} size={14.5} strokeWidth={1.5} />
 				</Button>
 				<Button
 					variant="ghost"
@@ -187,7 +187,7 @@ export function TopBar({
 					aria-label="目录动态"
 					onClick={onOpenActivity}
 				>
-					<AppIcon icon={FolderSearchIcon} size={14.5} />
+					<AppIcon icon={FolderSearchIcon} size={14.5} strokeWidth={1.5} />
 					{(snapshot.recentFileChanges?.length ?? 0) > 0 && (
 						<span className="absolute top-1 right-1 size-1.5 rounded-full bg-control" aria-hidden="true" />
 					)}
@@ -202,36 +202,36 @@ export function TopBar({
 						aria-label={sidePanelOpen ? "收起右侧面板" : "展开右侧面板"}
 						onClick={onToggleSidePanel}
 					>
-						<AppIcon icon={PanelRightIcon} size={15} />
+						<AppIcon icon={PanelRightIcon} size={15} strokeWidth={1.5} />
 					</Button>
 				)}
 				<div
-					className="app-no-drag ml-1.5 inline-flex items-center gap-0.5 border-l-[length:var(--border-width)] border-border pl-1.5"
+					className="app-no-drag ml-1.5 inline-flex items-center gap-0.5 border-l-[length:var(--border-width)] border-border pl-2"
 					data-no-drag="true"
 				>
 					<button
 						type="button"
-						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 						aria-label="最小化"
 						onClick={() => void window.miniBuddy.windowControl("minimize")}
 					>
-						<AppIcon icon={MinusSignIcon} size={13} />
+						<AppIcon icon={MinusSignIcon} size={13} strokeWidth={1.5} />
 					</button>
 					<button
 						type="button"
-						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 						aria-label={maximized ? "还原窗口" : "最大化"}
 						onClick={() => void window.miniBuddy.windowControl("maximize")}
 					>
-						<AppIcon icon={maximized ? SquareIcon : MaximizeScreenIcon} size={12.5} />
+						<AppIcon icon={maximized ? SquareIcon : MaximizeScreenIcon} size={12.5} strokeWidth={1.5} />
 					</button>
 					<button
 						type="button"
-						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-destructive hover:text-white"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-destructive hover:text-white"
 						aria-label="关闭窗口"
 						onClick={() => void window.miniBuddy.windowControl("close")}
 					>
-						<AppIcon icon={Cancel01Icon} size={13.5} />
+						<AppIcon icon={Cancel01Icon} size={13.5} strokeWidth={1.5} />
 					</button>
 				</div>
 			</div>
