@@ -59,15 +59,19 @@ export function WorkbenchShell({
 	const showInlineSidebar = !isNarrow && !sidebarCollapsed;
 
 	return (
-		<div className="k-workbench" data-testid="workbench-shell">
+		<div className="flex h-full w-full flex-col overflow-hidden bg-background" data-testid="workbench-shell">
 			{topBar}
-			<div className="k-desk-body">
+			<div className="relative flex min-h-0 flex-1 gap-[var(--desk-gap)] overflow-hidden px-[var(--desk-gap)] pb-[var(--desk-gap)]">
 				{!isNarrow && sidebarCollapsed && (
 					<>
-						<div className="k-sidebar-hover-zone" aria-hidden="true" onMouseEnter={() => setPeekOpen(true)} />
+						<div
+							className="absolute top-0 bottom-0 left-0 z-25 w-2.5"
+							aria-hidden="true"
+							onMouseEnter={() => setPeekOpen(true)}
+						/>
 						{peekOpen && (
 							<aside
-								className="k-sidebar-peek"
+								className="absolute top-0 bottom-[var(--desk-gap)] left-[var(--desk-gap)] z-35 overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border-strong bg-background shadow-[var(--shadow-popover)]"
 								data-testid="sidebar-peek"
 								aria-label="侧边栏预览"
 								onMouseLeave={() => setPeekOpen(false)}
@@ -82,23 +86,28 @@ export function WorkbenchShell({
 					<>
 						<button
 							type="button"
-							className="k-drawer-scrim"
+							className="fixed inset-0 top-[var(--topbar-h)] z-30 bg-[var(--overlay-scrim)]"
 							aria-label="关闭侧边栏"
 							onClick={() => onSetSidebarCollapsed(true)}
 						/>
-						<aside className="k-sidebar-wrap is-overlay" aria-label="侧边栏">
+						<aside
+							className="fixed top-[var(--topbar-h)] bottom-[var(--desk-gap)] left-[var(--desk-gap)] z-35 flex overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border-strong bg-background shadow-[var(--shadow-popover)]"
+							aria-label="侧边栏"
+						>
 							{sidebar}
 						</aside>
 					</>
 				)}
 
 				{showInlineSidebar && (
-					<aside className="k-sidebar-wrap" aria-label="侧边栏">
+					<aside className="relative z-20 flex h-full shrink-0" aria-label="侧边栏">
 						{sidebar}
 					</aside>
 				)}
 
-				<main className="k-main-sheet">{children}</main>
+				<main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border bg-card shadow-[var(--shadow-sheet)]">
+					{children}
+				</main>
 
 				{sidePanel}
 			</div>

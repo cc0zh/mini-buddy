@@ -8,6 +8,8 @@ import {
 	Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import { useMemo } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { ConversationSummaryView } from "../../../shared/contracts.ts";
 import type { AppRoute, SidebarMode } from "../../app/useWorkbenchState.ts";
 import { formatRelativeTime } from "../../lib/format.ts";
@@ -66,38 +68,53 @@ function SessionGroups({
 	const groups = useMemo(() => groupConversations(conversations), [conversations]);
 
 	if (conversations.length === 0) {
-		return <div className="k-empty-inline">暂无历史对话</div>;
+		return (
+			<div className="flex-1 px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+				暂无历史对话
+			</div>
+		);
 	}
 
 	return (
-		<div className="k-sidebar-sessions">
+		<div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1.5">
 			{groups.map((g) => (
 				<div key={g.key}>
-					<div className="k-session-group-label">{g.label}</div>
-					<div className="k-session-list">
+					<div className="px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{g.label}</div>
+					<div className="flex flex-col gap-px">
 						{g.items.map((c) => {
 							const active = c.sessionId === activeSessionId;
 							return (
 								<button
 									key={c.sessionId}
 									type="button"
-									className={`k-session-row${active ? " is-active" : ""}`}
+									className={cn(
+										"flex w-full items-center gap-[7px] rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-foreground transition-colors hover:bg-accent",
+										active && "bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)]",
+									)}
 									title={c.title}
 									onClick={() => onSelectConversation(c.sessionId)}
 								>
 									{c.pendingCount > 0 ? (
 										<span
-											className="k-dot is-attention"
+											className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--attention-dot)]"
 											title={`${c.pendingCount} 项待确认`}
 											aria-hidden="true"
 										/>
 									) : c.status === "running" ? (
-										<span className="k-dot is-live" aria-hidden="true" />
+										<span
+											className="inline-block size-1.5 shrink-0 rounded-full bg-control"
+											aria-hidden="true"
+										/>
 									) : c.status === "interrupted" ? (
-										<span className="k-dot is-danger" aria-hidden="true" />
+										<span
+											className="inline-block size-1.5 shrink-0 rounded-full bg-destructive"
+											aria-hidden="true"
+										/>
 									) : null}
-									<span className="k-session-title">{c.title}</span>
-									<span className="k-session-time">{formatRelativeTime(c.updatedAt)}</span>
+									<span className="min-w-0 flex-1 truncate text-[calc(var(--ui-px)-0.5px)]">{c.title}</span>
+									<span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+										{formatRelativeTime(c.updatedAt)}
+									</span>
 								</button>
 							);
 						})}
@@ -107,6 +124,20 @@ function SessionGroups({
 		</div>
 	);
 }
+
+const activityBtnClass = (active = false) =>
+	cn(
+		"relative inline-flex size-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
+		active && "bg-card text-[var(--text-strong)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
+	);
+
+const navItemClass = (active = false) =>
+	cn(
+		"flex h-[29px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[var(--ui-px)] font-medium transition-colors",
+		active
+			? "bg-[var(--bg-active)] text-[var(--text-strong)]"
+			: "text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]",
+	);
 
 export function Sidebar({
 	mode,
@@ -124,9 +155,12 @@ export function Sidebar({
 }: SidebarProps) {
 	if (mode === "activity") {
 		return (
-			<div className="k-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="activity">
-				<nav className="k-activity-bar" aria-label="活动栏">
-					<div className="k-activity-group">
+			<div className="flex h-full overflow-hidden bg-transparent" data-testid="sidebar" data-sidebar-mode="activity">
+				<nav
+					className="flex w-[var(--activity-bar-w)] min-w-[var(--activity-bar-w)] shrink-0 flex-col items-center justify-between border-r-[length:var(--border-width)] border-border bg-transparent py-1.5"
+					aria-label="活动栏"
+				>
+					<div className="flex flex-col items-center gap-1">
 						{NAV_ITEMS.map((item) => {
 							const active = !settingsOpen && route === item.id;
 							return (
@@ -134,7 +168,7 @@ export function Sidebar({
 									key={item.id}
 									type="button"
 									data-testid={`nav-${item.id}`}
-									className={`k-activity-btn${active ? " is-active" : ""}`}
+									className={activityBtnClass(active)}
 									title={item.label}
 									aria-label={item.label}
 									aria-current={active ? "page" : undefined}
@@ -147,7 +181,7 @@ export function Sidebar({
 						<button
 							type="button"
 							data-testid="nav-settings"
-							className={`k-activity-btn${settingsOpen ? " is-active" : ""}`}
+							className={activityBtnClass(settingsOpen)}
 							title="设置"
 							aria-label="设置"
 							aria-haspopup="dialog"
@@ -156,10 +190,10 @@ export function Sidebar({
 							<AppIcon icon={Settings01Icon} size={16} />
 						</button>
 					</div>
-					<div className="k-activity-group">
+					<div className="flex flex-col items-center gap-1">
 						<button
 							type="button"
-							className={`k-activity-btn${explorerOpen ? " is-active" : ""}`}
+							className={activityBtnClass(explorerOpen)}
 							title={explorerOpen ? "收起会话列表" : "展开会话列表"}
 							aria-label={explorerOpen ? "收起会话列表" : "展开会话列表"}
 							onClick={onToggleExplorer}
@@ -168,7 +202,7 @@ export function Sidebar({
 						</button>
 						<button
 							type="button"
-							className="k-activity-btn"
+							className={activityBtnClass()}
 							data-testid="btn-sidebar-mode"
 							title="切换为经典侧边栏"
 							aria-label="切换为经典侧边栏"
@@ -180,19 +214,25 @@ export function Sidebar({
 				</nav>
 
 				{explorerOpen && (
-					<div className="k-explorer-pane" data-testid="sidebar-explorer">
-						<div className="k-sidebar-head">
-							<span className="k-sidebar-brand">会话</span>
-							<div className="k-sidebar-head-actions">
-								<button
-									type="button"
-									className="k-icon-btn"
+					<div
+						className="flex h-full w-[var(--sidebar-explorer-w)] min-w-0 flex-col"
+						data-testid="sidebar-explorer"
+					>
+						<div className="flex shrink-0 items-center justify-between gap-1.5 py-1.5 pr-2 pl-2.5">
+							<span className="text-[calc(var(--ui-px)-0.5px)] font-semibold tracking-[-0.01em] text-[var(--text-strong)]">
+								会话
+							</span>
+							<div className="flex items-center gap-0.5">
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									className="size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 									title="新对话"
 									aria-label="新对话"
 									onClick={onNewChat}
 								>
 									<AppIcon icon={Add01Icon} size={14} />
-								</button>
+								</Button>
 							</div>
 						</div>
 						<SessionGroups
@@ -207,9 +247,12 @@ export function Sidebar({
 	}
 
 	return (
-		<div className="k-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="classic">
-			<div className="k-sidebar-classic">
-				<nav className="k-sidebar-nav" aria-label="主导航">
+		<div className="flex h-full overflow-hidden bg-transparent" data-testid="sidebar" data-sidebar-mode="classic">
+			<div className="flex h-full w-[var(--sidebar-classic-w)] min-w-0 flex-col">
+				<nav
+					className="flex shrink-0 flex-col gap-px border-b-[length:var(--border-width)] border-border p-1.5"
+					aria-label="主导航"
+				>
 					{NAV_ITEMS.map((item) => {
 						const active = !settingsOpen && route === item.id;
 						return (
@@ -217,12 +260,12 @@ export function Sidebar({
 								key={item.id}
 								type="button"
 								data-testid={`nav-${item.id}`}
-								className={`k-nav-item${active ? " is-active" : ""}`}
+								className={navItemClass(active)}
 								aria-current={active ? "page" : undefined}
 								onClick={() => onNavigate(item.id)}
 							>
 								<AppIcon icon={item.icon} size={15} />
-								<span className="k-nav-item-label">{item.label}</span>
+								<span className="min-w-0 flex-1 truncate">{item.label}</span>
 							</button>
 						);
 					})}
@@ -234,27 +277,28 @@ export function Sidebar({
 					onSelectConversation={onSelectConversation}
 				/>
 
-				<div className="k-sidebar-foot">
+				<div className="flex shrink-0 items-center gap-1 border-t-[length:var(--border-width)] border-border p-1.5">
 					<button
 						type="button"
 						data-testid="nav-settings"
-						className={`k-nav-item${settingsOpen ? " is-active" : ""}`}
+						className={cn(navItemClass(settingsOpen), "min-w-0 flex-1")}
 						aria-haspopup="dialog"
 						onClick={onOpenSettings}
 					>
 						<AppIcon icon={Settings01Icon} size={15} />
-						<span className="k-nav-item-label">设置</span>
+						<span className="min-w-0 flex-1 truncate">设置</span>
 					</button>
-					<button
-						type="button"
-						className="k-icon-btn"
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 						data-testid="btn-sidebar-mode"
 						title="切换为活动栏模式"
 						aria-label="切换为活动栏模式"
 						onClick={onToggleMode}
 					>
 						<AppIcon icon={LayoutLeftIcon} size={14.5} />
-					</button>
+					</Button>
 				</div>
 			</div>
 		</div>

@@ -10,6 +10,8 @@ import {
 	SidebarLeftIcon,
 	SquareIcon,
 } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/ui/button.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { DesktopSnapshot } from "../../../shared/contracts.ts";
 import type { AppRoute } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -80,76 +82,102 @@ export function TopBar({
 		}
 	};
 
+	const dotTone =
+		totalPendingCount > 0
+			? "bg-warning"
+			: hasRunning
+				? "bg-control"
+				: snapshot.configured
+					? "bg-success"
+					: "bg-muted-foreground";
+
+	const topBarIconClass = (active = false) =>
+		cn(
+			"app-no-drag relative size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]",
+			active && "bg-[var(--bg-active)] text-[var(--text-strong)]",
+		);
+
 	return (
-		<header className="k-topbar" data-testid="topbar">
-			<div className="k-topbar-left">
-				<button
-					type="button"
-					className={`k-icon-btn${sidebarOpen ? " is-active" : ""}`}
+		<header
+			className="app-drag flex h-[var(--topbar-h)] min-h-[var(--topbar-h)] shrink-0 select-none items-center justify-between gap-2 bg-background pr-2.5 pl-3"
+			data-testid="topbar"
+		>
+			<div className="flex min-w-0 flex-1 items-center gap-1.5">
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className={topBarIconClass(sidebarOpen)}
 					data-testid="btn-toggle-sidebar"
 					title={sidebarOpen ? "收起侧边栏" : "展开侧边栏"}
 					aria-label={sidebarOpen ? "收起侧边栏" : "展开侧边栏"}
 					onClick={onToggleSidebar}
 				>
 					<AppIcon icon={SidebarLeftIcon} size={15} />
-				</button>
-				<span className="k-topbar-title" title={title}>
+				</Button>
+				<span
+					className="max-w-[150px] truncate text-[var(--ui-px)] font-semibold text-[var(--text-strong)] min-[761px]:max-w-[280px]"
+					title={title}
+				>
 					{title}
 				</span>
 			</div>
 
-			<div className="k-topbar-center">
+			<div className="flex shrink-0 items-center justify-center gap-1.5">
 				<button
 					type="button"
-					className={`k-status-capsule${totalPendingCount > 0 ? " is-pending" : ""}`}
+					className={cn(
+						"app-no-drag inline-flex h-[25px] items-center gap-1.5 whitespace-nowrap rounded-full border-[length:var(--border-width)] bg-card px-2.5 text-[calc(var(--ui-px)-1px)] font-medium tabular-nums shadow-[var(--shadow-sheet)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
+						totalPendingCount > 0
+							? "border-border-strong text-[var(--text-strong)]"
+							: "border-border text-[var(--text-secondary)]",
+					)}
 					data-testid="status-capsule"
 					title={totalPendingCount > 0 ? "跳转到待确认项" : statusLabel}
 					onClick={handleStatusClick}
 				>
-					<span
-						className={`k-dot ${
-							totalPendingCount > 0 ? "is-warn" : hasRunning ? "is-live" : snapshot.configured ? "is-accent" : ""
-						}`}
-						aria-hidden="true"
-					/>
+					<span className={cn("inline-block size-1.5 shrink-0 rounded-full", dotTone)} aria-hidden="true" />
 					<span>{statusLabel}</span>
 				</button>
 			</div>
 
-			<div className="k-topbar-right">
-				<button
-					type="button"
-					className="k-icon-btn"
+			<div className="flex shrink-0 items-center justify-end gap-1">
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className={topBarIconClass()}
 					data-testid="btn-new-chat"
 					title="新对话 (Ctrl+N)"
 					aria-label="新对话"
 					onClick={onNewChat}
 				>
 					<AppIcon icon={Add01Icon} size={15} />
-				</button>
-				<button
-					type="button"
-					className="k-icon-btn"
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className={topBarIconClass()}
 					data-testid="btn-open-palette"
 					title="搜索或跳转 (Ctrl+K)"
 					aria-label="命令与搜索"
 					onClick={() => onOpenPalette("sessions")}
 				>
 					<AppIcon icon={Search01Icon} size={14.5} />
-				</button>
-				<button
-					type="button"
-					className={`k-icon-btn${browserActive ? " is-active" : ""}`}
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className={topBarIconClass(browserActive)}
 					data-testid="btn-open-browser"
 					title="内置浏览器"
 					aria-label="内置浏览器"
 					onClick={onOpenBrowser}
 				>
 					<AppIcon icon={Globe02Icon} size={14.5} />
-				</button>
-				<button
-					type="button"
-					className={`k-icon-btn${(snapshot.recentFileChanges?.length ?? 0) > 0 ? " has-activity-badge" : ""}`}
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className={topBarIconClass()}
 					data-testid="btn-workspace-activity"
 					title={
 						snapshot.recentFileChanges?.length
@@ -161,25 +189,29 @@ export function TopBar({
 				>
 					<AppIcon icon={FolderSearchIcon} size={14.5} />
 					{(snapshot.recentFileChanges?.length ?? 0) > 0 && (
-						<span className="k-topbar-badge-dot" aria-hidden="true" />
+						<span className="absolute top-1 right-1 size-1.5 rounded-full bg-control" aria-hidden="true" />
 					)}
-				</button>
+				</Button>
 				{sideTabCount > 0 && (
-					<button
-						type="button"
-						className={`k-icon-btn${sidePanelOpen ? " is-active" : ""}`}
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className={topBarIconClass(sidePanelOpen)}
 						data-testid="btn-toggle-sidepanel"
 						title={sidePanelOpen ? "收起右侧面板" : "展开右侧面板"}
 						aria-label={sidePanelOpen ? "收起右侧面板" : "展开右侧面板"}
 						onClick={onToggleSidePanel}
 					>
 						<AppIcon icon={PanelRightIcon} size={15} />
-					</button>
+					</Button>
 				)}
-				<div className="k-win-controls" data-no-drag="true">
+				<div
+					className="app-no-drag ml-1.5 inline-flex items-center gap-0.5 border-l-[length:var(--border-width)] border-border pl-1.5"
+					data-no-drag="true"
+				>
 					<button
 						type="button"
-						className="k-win-btn"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 						aria-label="最小化"
 						onClick={() => void window.miniBuddy.windowControl("minimize")}
 					>
@@ -187,7 +219,7 @@ export function TopBar({
 					</button>
 					<button
 						type="button"
-						className="k-win-btn"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 						aria-label={maximized ? "还原窗口" : "最大化"}
 						onClick={() => void window.miniBuddy.windowControl("maximize")}
 					>
@@ -195,7 +227,7 @@ export function TopBar({
 					</button>
 					<button
 						type="button"
-						className="k-win-btn is-close"
+						className="inline-flex h-6 w-7 items-center justify-center rounded-[5px] text-[var(--text-secondary)] transition-colors hover:bg-destructive hover:text-white"
 						aria-label="关闭窗口"
 						onClick={() => void window.miniBuddy.windowControl("close")}
 					>

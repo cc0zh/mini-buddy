@@ -11,11 +11,14 @@ import {
 	Sun01Icon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Dialog, DialogContent } from "@/components/ui/dialog.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { ConversationSummaryView, MessageSearchResultView, ThemeMode } from "../../../shared/contracts.ts";
 import type { AppRoute } from "../../app/useWorkbenchState.ts";
 import { formatRelativeTime } from "../../lib/format.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
-import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 interface CommandPaletteProps {
 	initialMode: "sessions" | "messages";
@@ -63,16 +66,6 @@ export function CommandPalette({
 	const [results, setResults] = useState<MessageSearchResultView[]>([]);
 	const [loading, setLoading] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
-	const dialogRef = useRef<HTMLDivElement>(null);
-
-	useOverlayFocus({
-		active: true,
-		containerRef: dialogRef,
-		onClose,
-		trapFocus: true,
-		initialFocusRef: inputRef,
-		fallbackFocusRef,
-	});
 
 	useEffect(() => {
 		void mode;
@@ -173,55 +166,74 @@ export function CommandPalette({
 		return list.filter((a) => `${a.label} ${a.keywords}`.toLowerCase().includes(q));
 	}, [configured, theme, query, onNewConversation, onNavigate, onOpenSettings, onToggleSidebarMode, onSetTheme]);
 
+	const segBtnClass = (active: boolean) =>
+		cn(
+			"inline-flex h-6 items-center gap-[5px] whitespace-nowrap rounded-[6px] px-[9px] text-[calc(var(--ui-px)-1px)] font-medium transition-colors",
+			active
+				? "border-[length:var(--border-width)] border-border bg-card text-[var(--text-strong)] shadow-[0_1px_2px_rgba(0,0,0,0.05)]"
+				: "border-[length:var(--border-width)] border-transparent text-[var(--text-secondary)] hover:text-[var(--text-strong)]",
+		);
+
 	return (
-		<div className="k-modal-scrim">
-			<button type="button" className="k-modal-backdrop" aria-label="关闭命令面板" tabIndex={-1} onClick={onClose} />
-			<div
-				ref={dialogRef}
-				tabIndex={-1}
-				className="k-command-palette"
-				role="dialog"
-				aria-modal="true"
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open) onClose();
+			}}
+		>
+			<DialogContent
+				showCloseButton={false}
+				initialFocus={inputRef}
+				finalFocus={fallbackFocusRef}
 				aria-label="命令与搜索"
 				data-testid="command-palette"
+				className="top-16 left-1/2 flex max-h-[min(520px,calc(100vh-108px))] w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 translate-y-0 flex-col gap-0 overflow-hidden rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border-strong bg-card p-0 shadow-[var(--shadow-popover)] sm:max-w-[560px]"
 			>
-				<div className="k-search-head">
-					<AppIcon icon={Search01Icon} size={15} className="k-tone-muted k-shrink-0" />
+				<div className="flex items-center gap-2 border-b-[length:var(--border-width)] border-border px-3 py-2.5">
+					<AppIcon icon={Search01Icon} size={15} className="shrink-0 text-muted-foreground" />
 					<input
 						ref={inputRef}
 						type="text"
-						className="k-search-input"
+						className="k-search-input min-w-0 flex-1 border-none bg-transparent text-[calc(var(--ui-px)+0.5px)] text-[var(--text-strong)] outline-none placeholder:text-muted-foreground"
 						placeholder={mode === "sessions" ? "切换会话、跳转视图或执行命令…" : "搜索所有对话中的消息内容…"}
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
 					/>
-					<button type="button" className="k-icon-btn" aria-label="关闭命令面板" onClick={onClose}>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="size-[26px] rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
+						aria-label="关闭命令面板"
+						onClick={onClose}
+					>
 						<AppIcon icon={Cancel01Icon} size={15} />
-					</button>
+					</Button>
 				</div>
 
-				<div className="k-search-tabs">
-					<div className="k-segmented">
+				<div className="flex items-center justify-between gap-2 border-b-[length:var(--border-width)] border-border bg-secondary px-3 py-[7px]">
+					<div className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-secondary p-0.5">
 						<button
 							type="button"
-							className={`k-seg-btn${mode === "sessions" ? " is-active" : ""}`}
+							className={segBtnClass(mode === "sessions")}
 							onClick={() => setMode("sessions")}
 						>
 							全部会话
-							<span className="k-seg-count">{conversations.length}</span>
+							<span className="text-[calc(var(--ui-px)-2px)] tabular-nums text-muted-foreground">
+								{conversations.length}
+							</span>
 						</button>
 						<button
 							type="button"
-							className={`k-seg-btn${mode === "messages" ? " is-active" : ""}`}
+							className={segBtnClass(mode === "messages")}
 							onClick={() => setMode("messages")}
 						>
 							消息搜索
 						</button>
 					</div>
 					{configured && (
-						<button
-							type="button"
-							className="k-btn is-sm is-ghost"
+						<Button
+							variant="ghost"
+							size="sm"
 							onClick={() => {
 								onClose();
 								onNewConversation();
@@ -229,16 +241,18 @@ export function CommandPalette({
 						>
 							<AppIcon icon={Add01Icon} size={13.5} />
 							<span>新对话</span>
-						</button>
+						</Button>
 					)}
 				</div>
 
-				<div className="k-search-list">
+				<div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-1.5">
 					{mode === "sessions" ? (
 						<>
 							{filteredConversations.length > 0 && (
 								<>
-									<div className="k-search-section-label">会话</div>
+									<div className="px-2 pt-[5px] pb-[3px] text-[11px] font-semibold text-muted-foreground">
+										会话
+									</div>
 									{filteredConversations.map((c) => {
 										const active = c.sessionId === activeSessionId;
 										const stLabel = CONV_STATUS_TEXT[c.status];
@@ -246,7 +260,10 @@ export function CommandPalette({
 											<button
 												key={c.sessionId}
 												type="button"
-												className={`k-search-row${active ? " is-active" : ""}`}
+												className={cn(
+													"k-search-row flex w-full items-center gap-[9px] rounded-[var(--radius-sm)] px-[9px] py-[7px] text-left text-foreground transition-colors hover:bg-accent",
+													active && "bg-accent",
+												)}
 												onClick={() => {
 													onClose();
 													onSelectConversation(c.sessionId);
@@ -255,23 +272,23 @@ export function CommandPalette({
 												<AppIcon
 													icon={Message01Icon}
 													size={14.5}
-													className={active ? "k-tone-accent" : "k-tone-muted"}
+													className={active ? "text-control" : "text-muted-foreground"}
 												/>
-												<div className="k-search-row-body">
-													<div className="k-search-row-title">{c.title}</div>
-													<div className="k-search-row-sub">
+												<div className="min-w-0 flex-1">
+													<div className="flex items-center gap-1.5 truncate font-medium text-[var(--text-strong)]">
+														{c.title}
+													</div>
+													<div className="truncate text-[11.5px] text-muted-foreground">
 														{formatRelativeTime(c.updatedAt)}
 														{active ? " · 当前对话" : ""}
 													</div>
 												</div>
 												{c.pendingCount > 0 ? (
-													<span className="k-badge is-warn">{c.pendingCount} 项待办</span>
+													<Badge variant="warning">{c.pendingCount} 项待办</Badge>
 												) : stLabel ? (
-													<span
-														className={`k-badge ${c.status === "interrupted" ? "is-danger" : "is-neutral"}`}
-													>
+													<Badge variant={c.status === "interrupted" ? "destructive" : "secondary"}>
 														{stLabel}
-													</span>
+													</Badge>
 												) : null}
 											</button>
 										);
@@ -281,20 +298,24 @@ export function CommandPalette({
 
 							{quickActions.length > 0 && (
 								<>
-									<div className="k-search-section-label">快速跳转与操作</div>
+									<div className="px-2 pt-[5px] pb-[3px] text-[11px] font-semibold text-muted-foreground">
+										快速跳转与操作
+									</div>
 									{quickActions.map((act) => (
 										<button
 											key={act.id}
 											type="button"
-											className="k-search-row"
+											className="k-search-row flex w-full items-center gap-[9px] rounded-[var(--radius-sm)] px-[9px] py-[7px] text-left text-foreground transition-colors hover:bg-accent"
 											onClick={() => {
 												onClose();
 												act.run();
 											}}
 										>
-											<AppIcon icon={act.icon} size={14.5} className="k-tone-muted" />
-											<div className="k-search-row-body">
-												<div className="k-search-row-title">{act.label}</div>
+											<AppIcon icon={act.icon} size={14.5} className="text-muted-foreground" />
+											<div className="min-w-0 flex-1">
+												<div className="flex items-center gap-1.5 truncate font-medium text-[var(--text-strong)]">
+													{act.label}
+												</div>
 											</div>
 										</button>
 									))}
@@ -302,41 +323,53 @@ export function CommandPalette({
 							)}
 
 							{filteredConversations.length === 0 && quickActions.length === 0 && (
-								<div className="k-empty-inline">没有匹配的会话或命令。</div>
+								<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+									没有匹配的会话或命令。
+								</div>
 							)}
 						</>
 					) : !query.trim() ? (
-						<div className="k-empty-inline">输入关键词，在本地全部对话记录中查找消息。</div>
+						<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+							输入关键词，在本地全部对话记录中查找消息。
+						</div>
 					) : loading ? (
-						<div className="k-empty-inline">正在搜索…</div>
+						<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+							正在搜索…
+						</div>
 					) : results.length === 0 ? (
-						<div className="k-empty-inline">未找到包含「{query.trim()}」的历史消息。</div>
+						<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+							未找到包含「{query.trim()}」的历史消息。
+						</div>
 					) : (
 						results.map((hit) => (
 							<button
 								key={hit.id}
 								type="button"
-								className="k-search-row"
+								className="k-search-row flex w-full items-center gap-[9px] rounded-[var(--radius-sm)] px-[9px] py-[7px] text-left text-foreground transition-colors hover:bg-accent"
 								onClick={() => {
 									onClose();
 									if (onLocateMessage) onLocateMessage(hit.sessionId, hit.id);
 									else onSelectConversation(hit.sessionId);
 								}}
 							>
-								<AppIcon icon={Search01Icon} size={14} className="k-tone-muted" />
-								<div className="k-search-row-body">
-									<div className="k-search-row-title">
+								<AppIcon icon={Search01Icon} size={14} className="text-muted-foreground" />
+								<div className="min-w-0 flex-1">
+									<div className="flex items-center gap-1.5 truncate font-medium text-[var(--text-strong)]">
 										{hit.sessionTitle}
-										<span className="k-search-role">{hit.role === "user" ? "我" : "Mini Buddy"}</span>
+										<span className="text-[11px] font-normal text-muted-foreground">
+											{hit.role === "user" ? "我" : "Mini Buddy"}
+										</span>
 									</div>
-									<div className="k-search-row-sub">{hit.snippet}</div>
+									<div className="truncate text-[11.5px] text-muted-foreground">{hit.snippet}</div>
 								</div>
-								<span className="k-search-time">{formatRelativeTime(hit.createdAt)}</span>
+								<span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+									{formatRelativeTime(hit.createdAt)}
+								</span>
 							</button>
 						))
 					)}
 				</div>
-			</div>
-		</div>
+			</DialogContent>
+		</Dialog>
 	);
 }

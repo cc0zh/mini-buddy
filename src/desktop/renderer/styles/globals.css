@@ -100,6 +100,21 @@
 }
 
 /*
+ * Electron frameless titlebar drag regions.
+ * Apply `.app-drag` to draggable chrome and `.app-no-drag` to interactive controls inside it.
+ */
+.app-drag {
+	-webkit-app-region: drag;
+}
+
+.app-no-drag,
+.app-drag button,
+.app-drag input,
+.app-drag [data-no-drag="true"] {
+	-webkit-app-region: no-drag;
+}
+
+/*
  * Cascade safety for incremental migration:
  * Restore list markers inside legacy `.k-md` markdown containers that Tailwind preflight resets.
  */

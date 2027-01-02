@@ -93,6 +93,8 @@ describe("shadcn/ui clean-room primitives", () => {
 
 	it("renders @base-ui/react Switch, Tabs, and ScrollArea cleanly", () => {
 		const switchHtml = renderToStaticMarkup(<Switch defaultChecked aria-label="Toggle" />);
+		expect(switchHtml).toContain("<button");
+		expect(switchHtml).toContain('role="switch"');
 		expect(switchHtml).toContain('data-slot="switch"');
 		expect(switchHtml).toContain('data-slot="switch-thumb"');
 		expect(switchHtml).toContain("data-checked");
