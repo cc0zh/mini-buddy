@@ -722,10 +722,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					return jsonResult({ ok: false, error: error instanceof Error ? error.message : String(error) }, true);
 				}
 
-				const history = runtime.getHistory(worker.id);
-				const msgById = new Map(history.map((m) => [m.id, m]));
-
 				const collectAvailableRefs = (targetRunId?: string) => {
+					const history = runtime.getHistory(worker.id);
 					const runsForFreshness = runtime.listRuns(worker.id);
 					const linMap = runtime.getRunLineageMap(runsForFreshness.map((r) => r.id));
 					const refs: Array<{
@@ -826,7 +824,7 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 							v.totalChars,
 							`${v.persistedTruncated ? 1 : 0}\0${v.mode}\0${v.offset}\0${v.returnedChars}\0${v.text}`,
 						);
-						const fullMsg = msgById.get(v.messageId);
+						const fullMsg = v.toolName === "assistant" ? runtime.getMessageById(v.messageId) : undefined;
 						const outputVersion =
 							v.toolName === "assistant" && fullMsg
 								? computeOutputVersion(
@@ -960,6 +958,8 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 				}
 
 				const budgetChars = defaultResponseBudget;
+				const history = runtime.getHistory(worker.id);
+				const msgById = new Map(history.map((m) => [m.id, m]));
 
 				const allRuns = runtime.listRuns(worker.id);
 				const latestRun = runtime.getLatestRun(worker.id);
@@ -1623,9 +1623,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					throw err;
 				}
 				const queuedBehindActive = Boolean(activeRun && submitted.status === "queued");
-				if (supersededPendingApprovalIds.length > 0 && submitted.status === "queued") {
-					runtime.getPendingRequests(params.sessionId, true);
-				}
 				const waitingForDeps = readyCheck.waitingOn.length > 0;
 				return jsonResult({
 					ok: true,

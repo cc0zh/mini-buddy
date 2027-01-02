@@ -2,6 +2,7 @@ import {
 	createMcpToolName,
 	isMcpInputSchemaDeclarable,
 	limitMcpContent,
+	MCP_OUTPUT_MAX_BYTES,
 	McpAbortError,
 	McpClient,
 	McpConnectionClosedError,
@@ -154,6 +155,8 @@ export class McpManager {
 	private readonly active = new Map<string, ActiveConnection>();
 	private readonly errors = new Map<string, string>();
 	private readonly connecting = new Set<string>();
+	private readonly connectInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+	private readonly reconnectState = new Map<string, { attempts: number; nextRetryAt: number }>();
 	private readonly reservedNames: Set<string>;
 	private readonly redactText: (text: string, maxChars: number) => string;
 	private closed = false;
@@ -223,6 +226,38 @@ export class McpManager {
 	}
 
 	private async connectServer(serverId: string): Promise<{ ok: boolean; error?: string }> {
+		const inFlight = this.connectInFlight.get(serverId);
+		if (inFlight) return inFlight;
+		const promise = this.connectServerInternal(serverId).finally(() => {
+			if (this.connectInFlight.get(serverId) === promise) {
+				this.connectInFlight.delete(serverId);
+			}
+		});
+		this.connectInFlight.set(serverId, promise);
+		return promise;
+	}
+
+	private async tryLazyReconnect(serverId: string): Promise<ActiveConnection | undefined> {
+		if (this.closed || !this.enabled.get(serverId)) return undefined;
+		const existing = this.active.get(serverId);
+		if (existing && !existing.closedByUs) return existing;
+		const state = this.reconnectState.get(serverId) ?? { attempts: 0, nextRetryAt: 0 };
+		const now = Date.now();
+		if (now < state.nextRetryAt) {
+			return undefined;
+		}
+		const res = await this.connectServer(serverId);
+		if (res.ok) {
+			this.reconnectState.delete(serverId);
+			return this.active.get(serverId);
+		}
+		const nextAttempts = state.attempts + 1;
+		const backoffMs = Math.min(30_000, 500 * 2 ** Math.min(nextAttempts - 1, 6));
+		this.reconnectState.set(serverId, { attempts: nextAttempts, nextRetryAt: Date.now() + backoffMs });
+		return undefined;
+	}
+
+	private async connectServerInternal(serverId: string): Promise<{ ok: boolean; error?: string }> {
 		const def = this.defs.get(serverId);
 		if (!def) return { ok: false, error: "未注册的受信服务标识。" };
 		if (this.closed) return { ok: false, error: "管理器已关闭。" };
@@ -318,7 +353,8 @@ export class McpManager {
 					continue;
 				}
 				takenNames.add(toolName);
-				const agentTool = this.buildAgentTool(def, conn, rawTool.name, toolName, label, desc, normalizedSchema);
+				const replay: "safe" | "never" = rawTool.annotations?.readOnlyHint === true ? "safe" : "never";
+				const agentTool = this.buildAgentTool(def, rawTool.name, toolName, label, desc, normalizedSchema, replay);
 				conn.tools.push({
 					serverId: def.id,
 					rawName: rawTool.name,
@@ -335,6 +371,7 @@ export class McpManager {
 				await transport.close().catch(() => {});
 				return { ok: true };
 			}
+			this.reconnectState.delete(serverId);
 			this.active.set(serverId, conn);
 			return { ok: true };
 		} catch (err) {
@@ -350,19 +387,19 @@ export class McpManager {
 
 	private buildAgentTool(
 		def: TrustedMcpServerDefinition,
-		conn: ActiveConnection,
 		rawName: string,
 		toolName: string,
 		label: string,
 		description: string,
 		inputSchema: Record<string, unknown>,
+		replay: "safe" | "never",
 	): AgentTool<any, McpToolResultDetails> {
 		return {
 			name: toolName,
 			label,
 			description: `[MCP:${def.label}] ${description}`,
 			parameters: inputSchema as any,
-			replay: "safe",
+			replay,
 			execute: async (_toolCallId, params, signal): Promise<AgentToolResult<McpToolResultDetails>> => {
 				if (signal?.aborted) {
 					return {
@@ -371,28 +408,67 @@ export class McpManager {
 						isError: true,
 					};
 				}
-				if (this.active.get(def.id) !== conn || conn.closedByUs || !this.enabled.get(def.id)) {
+				if (this.closed || !this.enabled.get(def.id)) {
 					return {
 						content: [{ type: "text", text: `Error (MCP_DISABLED): 服务 ${def.label} 当前未连接或已停用。` }],
 						details: { ok: false, serverId: def.id, rawToolName: rawName, code: "MCP_DISABLED" },
 						isError: true,
 					};
 				}
+				let activeConn = this.active.get(def.id);
+				if (!activeConn || activeConn.closedByUs) {
+					activeConn = await this.tryLazyReconnect(def.id);
+				}
+				if (!activeConn || activeConn.closedByUs) {
+					return {
+						content: [
+							{ type: "text", text: `Error (MCP_DISCONNECTED): 服务 ${def.label} 当前未连接或重连失败。` },
+						],
+						details: { ok: false, serverId: def.id, rawToolName: rawName, code: "MCP_DISCONNECTED" },
+						isError: true,
+					};
+				}
 				const startedAt = Date.now();
-				try {
-					const callRes = await conn.client.callTool(rawName, (params ?? {}) as Record<string, unknown>, {
+				const invokeCall = async (targetConn: ActiveConnection) =>
+					targetConn.client.callTool(rawName, (params ?? {}) as Record<string, unknown>, {
 						signal,
 						timeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS,
 					});
+				try {
+					let callRes: Awaited<ReturnType<typeof invokeCall>>;
+					try {
+						callRes = await invokeCall(activeConn);
+					} catch (firstErr) {
+						if (firstErr instanceof McpConnectionClosedError && replay === "safe" && !signal?.aborted) {
+							if (this.active.get(def.id) === activeConn) {
+								this.active.delete(def.id);
+							}
+							const reconnected = await this.tryLazyReconnect(def.id);
+							if (reconnected) {
+								callRes = await invokeCall(reconnected);
+							} else {
+								throw firstErr;
+							}
+						} else {
+							throw firstErr;
+						}
+					}
 					const durationMs = Date.now() - startedAt;
 					const modelContent = await toMcpModelContent(def.id, callRes);
+					const preLimitBytes = modelContent.reduce(
+						(acc, b) => acc + (b.type === "text" ? Buffer.byteLength(b.text, "utf8") : 0),
+						0,
+					);
 					const limited = await limitMcpContent(modelContent);
 					const rawText = limited.content
 						.flatMap((b) => (b.type === "text" ? [b.text] : []))
 						.join("\n")
 						.trim();
 					const safeText = this.redactText(rawText || "(无文本输出)", DEFAULT_MCP_MAX_RESULT_CHARS);
-					const truncated = rawText.length > DEFAULT_MCP_MAX_RESULT_CHARS || rawText.includes("truncated");
+					const truncated =
+						limited.fullOutputPath !== undefined ||
+						preLimitBytes > MCP_OUTPUT_MAX_BYTES ||
+						rawText.length > DEFAULT_MCP_MAX_RESULT_CHARS;
 
 					if (callRes.isError) {
 						return {

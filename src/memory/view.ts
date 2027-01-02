@@ -194,6 +194,66 @@ export function projectMemorySearchToolResult(
 				details: nextPayload,
 			};
 		}
+		if (parsed.ok === true) {
+			const relativePath = typeof parsed.relativePath === "string" ? parsed.relativePath : undefined;
+			const fm =
+				typeof parsed.frontmatter === "object" && parsed.frontmatter !== null
+					? (parsed.frontmatter as Record<string, unknown>)
+					: undefined;
+			const key = typeof parsed.key === "string" ? parsed.key : typeof fm?.key === "string" ? fm.key : undefined;
+			const version =
+				typeof parsed.version === "number"
+					? parsed.version
+					: typeof fm?.version === "number"
+						? fm.version
+						: undefined;
+
+			let staleReason: string | undefined;
+			let extra: Record<string, unknown> = {};
+			if (key) {
+				const current = store.getKeyState(key);
+				if (current?.status === "deleted") {
+					staleReason = "deleted";
+				} else if (current && version !== undefined && current.version > version) {
+					staleReason = "superseded";
+					extra = { currentVersion: current.version };
+				}
+			}
+			if (!staleReason && relativePath && store.hasStructuredVault()) {
+				const live = store.readStructuredMemory(relativePath);
+				if (!live) {
+					staleReason = "deleted";
+				} else if (live.frontmatter.status === "deprecated") {
+					staleReason = "deprecated";
+					if (live.frontmatter.supersededBy) {
+						extra = { supersededBy: live.frontmatter.supersededBy };
+					}
+				} else if (
+					version !== undefined &&
+					typeof live.frontmatter.version === "number" &&
+					live.frontmatter.version > version
+				) {
+					staleReason = "superseded";
+					extra = { currentVersion: live.frontmatter.version };
+				}
+			}
+			if (staleReason) {
+				const nextPayload = {
+					ok: false,
+					stale: true,
+					reason: staleReason,
+					...(relativePath ? { relativePath } : {}),
+					...(key ? { key } : {}),
+					...(version !== undefined ? { version } : {}),
+					...extra,
+				};
+				return {
+					...message,
+					content: message.content.map((b) => (b === textBlock ? { ...b, text: JSON.stringify(nextPayload) } : b)),
+					details: nextPayload,
+				};
+			}
+		}
 		return message;
 	}
 	if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.hits)) {

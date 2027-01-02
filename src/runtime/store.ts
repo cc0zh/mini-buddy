@@ -572,22 +572,30 @@ export class RuntimeStore {
 	transaction<T>(fn: () => T): T {
 		if (this.txDepth > 0) {
 			const sp = `sp_${this.txDepth}`;
-			this.txDepth++;
 			this.db.exec(`SAVEPOINT ${sp};`);
+			this.txDepth++;
 			try {
 				const result = fn();
 				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
 				return result;
 			} catch (error) {
-				this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
-				this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				try {
+					this.db.exec(`ROLLBACK TO SAVEPOINT ${sp};`);
+				} catch {
+					// Ignore rollback failure so the original SQLite error is never masked.
+				}
+				try {
+					this.db.exec(`RELEASE SAVEPOINT ${sp};`);
+				} catch {
+					// Ignore release failure so the original SQLite error is never masked.
+				}
 				throw error;
 			} finally {
 				this.txDepth--;
 			}
 		}
-		this.txDepth++;
 		this.db.exec("BEGIN IMMEDIATE;");
+		this.txDepth++;
 		try {
 			const result = fn();
 			this.db.exec("COMMIT;");
@@ -858,7 +866,7 @@ export class RuntimeStore {
 
 	getLatestRunForSession(sessionId: string): RunRecord | undefined {
 		const row = this.db
-			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1")
+			.prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY epoch DESC, id DESC LIMIT 1")
 			.get(sessionId) as Record<string, any> | undefined;
 		return row ? mapRun(row) : undefined;
 	}

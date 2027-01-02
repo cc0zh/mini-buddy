@@ -252,7 +252,12 @@ export class SecretaryCoordinator {
 	private delivering = false;
 	private rescanRequested = false;
 	private readonly scheduledParents = new Set<string>();
-	private readonly coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly coalesceTimers = new Map<
+		string,
+		{ timer: ReturnType<typeof setTimeout>; startedAt: number; originMessageId: number }
+	>();
+	private readonly inFlightDistillations = new Set<Promise<unknown>>();
+	private distillAbortController = new AbortController();
 
 	constructor(options: SecretaryCoordinatorOptions) {
 		this.runtime = options.runtime;
@@ -397,10 +402,10 @@ export class SecretaryCoordinator {
 		parentSessionId: string,
 	): Array<{ worker: SessionRecord; latestRun: RunRecord | undefined }> {
 		const workers = this.runtime.listSessions({ parentSessionId, role: "worker" });
-		return workers.map((worker) => {
-			const runs = this.runtime.listRuns(worker.id);
-			return { worker, latestRun: runs[runs.length - 1] };
-		});
+		return workers.map((worker) => ({
+			worker,
+			latestRun: this.runtime.getLatestRun(worker.id),
+		}));
 	}
 
 	private buildTurnStateView(secretarySessionId: string): import("../engine/index.ts").AgentMessage | undefined {
@@ -772,9 +777,9 @@ export class SecretaryCoordinator {
 	}
 
 	private scheduleImmediateDelivery(parentId: string): void {
-		const existingTimer = this.coalesceTimers.get(parentId);
-		if (existingTimer) {
-			clearTimeout(existingTimer);
+		const existing = this.coalesceTimers.get(parentId);
+		if (existing) {
+			clearTimeout(existing.timer);
 			this.coalesceTimers.delete(parentId);
 		}
 		if (this.scheduledParents.has(parentId)) return;
@@ -789,26 +794,56 @@ export class SecretaryCoordinator {
 		});
 	}
 
+	private scheduleAdaptiveCoalesce(parentId: string, originMessageId: number): void {
+		if (this.coalesceTimers.has(parentId)) return;
+		const startedAt = Date.now();
+		const maxCapMs = Math.max(this.siblingCoalesceWindowMs, Math.min(this.siblingCoalesceWindowMs * 4, 2_000));
+		const arm = (delayMs: number): void => {
+			const timer = setTimeout(() => {
+				const current = this.coalesceTimers.get(parentId);
+				if (!current) return;
+				const elapsed = Date.now() - current.startedAt;
+				if (elapsed < maxCapMs && this.hasActiveSiblingWorkers(parentId, "", current.originMessageId)) {
+					const remaining = maxCapMs - elapsed;
+					arm(Math.max(1, Math.min(this.siblingCoalesceWindowMs, remaining)));
+					return;
+				}
+				this.coalesceTimers.delete(parentId);
+				this.scheduleImmediateDelivery(parentId);
+			}, delayMs);
+			this.coalesceTimers.set(parentId, { timer, startedAt, originMessageId });
+		};
+		arm(this.siblingCoalesceWindowMs);
+	}
+
 	/** Subscribe to runtime events and asynchronously deliver child updates outside emit(). */
 	start(): void {
 		if (this.unsubscribe) return;
+		if (this.distillAbortController.signal.aborted) {
+			this.distillAbortController = new AbortController();
+		}
 		this.unsubscribe = this.runtime.subscribe((event: RuntimeEvent) => {
 			if (event.type === "run.completed" && event.runId && this.memory?.distiller && this.memory.enabled !== false) {
 				const sess = this.runtime.getSession(event.sessionId);
 				if (sess?.role === "secretary") {
 					const run = this.runtime.getRun(event.sessionId, event.runId);
 					if (run && run.inputKind === "user" && run.promptText.trim() && run.resultText?.trim()) {
-						void this.memory.distiller
+						const distillPromise = this.memory.distiller
 							.distillTurn({
 								sessionId: event.sessionId,
 								runId: run.id,
 								userText: run.promptText,
 								assistantText: run.resultText,
 								inputKind: "user",
+								signal: this.distillAbortController.signal,
 							})
 							.catch(() => {
 								// Background distillation must never disrupt user conversation.
+							})
+							.finally(() => {
+								this.inFlightDistillations.delete(distillPromise);
 							});
+						this.inFlightDistillations.add(distillPromise);
 					}
 				}
 			}
@@ -818,14 +853,11 @@ export class SecretaryCoordinator {
 			const parentId = child.parentSessionId;
 			if (this.siblingCoalesceWindowMs > 0 && event.type === "run.completed" && event.runId) {
 				const childRun = this.runtime.getRun(child.id, event.runId);
-				if (this.hasActiveSiblingWorkers(parentId, child.id, childRun?.originMessageId)) {
-					if (!this.coalesceTimers.has(parentId)) {
-						const timer = setTimeout(() => {
-							this.coalesceTimers.delete(parentId);
-							this.scheduleImmediateDelivery(parentId);
-						}, this.siblingCoalesceWindowMs);
-						this.coalesceTimers.set(parentId, timer);
-					}
+				if (
+					childRun?.originMessageId !== undefined &&
+					this.hasActiveSiblingWorkers(parentId, child.id, childRun.originMessageId)
+				) {
+					this.scheduleAdaptiveCoalesce(parentId, childRun.originMessageId);
 					return;
 				}
 			}
@@ -833,14 +865,19 @@ export class SecretaryCoordinator {
 		});
 	}
 
-	stop(): void {
+	stop(): Promise<void> {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.scheduledParents.clear();
-		for (const timer of this.coalesceTimers.values()) {
-			clearTimeout(timer);
+		for (const entry of this.coalesceTimers.values()) {
+			clearTimeout(entry.timer);
 		}
 		this.coalesceTimers.clear();
+		this.distillAbortController.abort("coordinator_stopped");
+		if (this.inFlightDistillations.size === 0) {
+			return Promise.resolve();
+		}
+		return Promise.allSettled(Array.from(this.inFlightDistillations)).then(() => {});
 	}
 
 	/**
@@ -1259,14 +1296,6 @@ export class SecretaryCoordinator {
 								},
 							});
 						}
-						// Always keep risky/error/side-effect/approval/web/truncated receipts before ordinary reads.
-						const toolReceipts = [
-							...receiptCandidates.filter((c) => c.risky),
-							...receiptCandidates.filter((c) => !c.risky),
-						]
-							.slice(0, MAX_TOOL_RECEIPTS)
-							.map((c) => c.receipt);
-						const omittedToolReceipts = Math.max(0, childExecs.length - toolReceipts.length);
 						const runRequests = !isWaitingEvent
 							? this.runtime.getPendingRequests(child.id, true).filter((p) => p.runId === childRun.id)
 							: [];
@@ -1363,9 +1392,17 @@ export class SecretaryCoordinator {
 						const surfacedApprovalIds = new Set(approvalOutcomes.map((a) => a.askId));
 						for (const c of receiptCandidates) {
 							if (c.receipt.approvalId && surfacedApprovalIds.has(c.receipt.approvalId)) {
-								c.receipt.approvalId = undefined;
+								delete c.receipt.approvalId;
 							}
 						}
+						// Always keep risky/error/side-effect/approval/web/truncated receipts before ordinary reads.
+						const toolReceipts = [
+							...receiptCandidates.filter((c) => c.risky),
+							...receiptCandidates.filter((c) => !c.risky),
+						]
+							.slice(0, MAX_TOOL_RECEIPTS)
+							.map((c) => c.receipt);
+						const omittedToolReceipts = Math.max(0, childExecs.length - toolReceipts.length);
 						const hasUnknownSideEffect = Boolean(
 							childRunLineage?.sideEffects.some((s) => s.status === "unknown"),
 						);

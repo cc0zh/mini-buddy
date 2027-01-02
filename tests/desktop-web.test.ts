@@ -288,9 +288,15 @@ describe("desktop web config & legacy removal", () => {
 			expect(caps.web.allowedDomains).toEqual(["docs.example.com"]);
 
 			expect(ctrl.sendMessage("请查 docs.example.com").ok).toBe(true);
-			await waitFor(
-				() => observedToolOutputs.length >= 4 && ctrl.getSnapshot().workers.some((w) => w.status === "completed"),
-			);
+			await waitFor(() => {
+				const snap = ctrl.getSnapshot();
+				return (
+					observedToolOutputs.length >= 4 &&
+					snap.workers.some((w) => w.status === "completed") &&
+					snap.secretary.status === "idle" &&
+					(snap.restartImpact?.totalAffected ?? 0) === 0
+				);
+			});
 
 			expect(seenSecretaryTools).not.toContain("web_search");
 			expect(seenSecretaryTools).not.toContain("web_fetch");

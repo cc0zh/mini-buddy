@@ -68,11 +68,54 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 				limit: opt(int({ minimum: 1, maximum: maxLimit })),
 			}),
 			execute: async (_toolCallId, params) => {
-				const hits = options.store.search(params.query, {
+				const limit = params.limit ?? 10;
+				const sqlHits = options.store.search(params.query, {
 					kind: params.kind,
-					limit: params.limit,
+					limit,
 				});
-				return jsonResult({ ok: true, count: hits.length, hits });
+				if (!options.store.hasStructuredVault()) {
+					return jsonResult({ ok: true, count: sqlHits.length, hits: sqlHits });
+				}
+				const vaultHits = options.store.searchBm25f(params.query, {
+					limit: Math.max(limit * 2, 16),
+					skipFillers: false,
+				});
+				const vaultByKey = new Map<string, (typeof vaultHits)[number]>();
+				for (const vh of vaultHits) {
+					if (vh.key) vaultByKey.set(vh.key, vh);
+				}
+				const seenKeys = new Set<string>();
+				const merged: Array<Record<string, unknown>> = sqlHits.map((hit) => {
+					seenKeys.add(hit.key);
+					const matchedVault = vaultByKey.get(hit.key) ?? options.store.readStructuredMemory(hit.key);
+					return matchedVault
+						? {
+								...hit,
+								relativePath: matchedVault.relativePath,
+								category: matchedVault.category,
+							}
+						: { ...hit };
+				});
+				for (const vh of vaultHits) {
+					if (merged.length >= limit) break;
+					const dedupeKey = vh.key ?? vh.relativePath;
+					if (seenKeys.has(dedupeKey)) continue;
+					const mappedKind = vh.category === "preferences" ? "preference" : "fact";
+					if (params.kind && mappedKind !== params.kind) continue;
+					seenKeys.add(dedupeKey);
+					merged.push({
+						key: dedupeKey,
+						relativePath: vh.relativePath,
+						category: vh.category,
+						kind: mappedKind,
+						title: vh.title,
+						content: vh.abstract,
+						score: vh.score,
+						version: 1,
+						source: "vault",
+					});
+				}
+				return jsonResult({ ok: true, count: merged.length, hits: merged });
 			},
 		},
 	};
@@ -100,8 +143,22 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 						ok: true,
 						relativePath: structured.relativePath,
 						category: structured.category,
+						...(structured.frontmatter.key ? { key: structured.frontmatter.key } : {}),
 						frontmatter: structured.frontmatter,
 						body: structured.body,
+					});
+				}
+				const sqlRec = options.store.getByKey(target);
+				if (sqlRec) {
+					return jsonResult({
+						ok: true,
+						key: sqlRec.key,
+						kind: sqlRec.kind,
+						version: sqlRec.version,
+						pinned: sqlRec.pinned,
+						title: sqlRec.title,
+						body: getEffectiveMemoryText(sqlRec),
+						updatedAt: sqlRec.updatedAt,
 					});
 				}
 				return jsonResult({ ok: false, code: "NOT_FOUND", error: `未找到记忆条目：${target}` }, true);
@@ -186,6 +243,23 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 					check.evidence,
 				);
 				if (!res.ok) return jsonResult(res, true);
+				if (options.store.hasStructuredVault()) {
+					try {
+						const category =
+							params.kind === "preference" || params.key.startsWith("pref/") ? "preferences" : "context";
+						options.store.upsertStructured({
+							category,
+							key: res.record.key,
+							title,
+							body: check.groundedText,
+							source: "memory_write",
+							pinned: res.record.pinned,
+							version: res.record.version,
+						});
+					} catch {
+						// Best-effort vault mirror; SQLite remains authoritative for memory_write.
+					}
+				}
 				return jsonResult({
 					...res,
 					storedFromUserInput: true,

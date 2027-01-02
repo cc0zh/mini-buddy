@@ -220,7 +220,7 @@ export function insertEventTimeViews(
 	timeViews: readonly AgentMessage[],
 	resolveMessageSource?: (message: AgentMessage) => MessageSourceInfo | undefined,
 	options?: { keepOnlyLatest?: boolean; trailingViews?: readonly AgentMessage[] },
-): { messages: AgentMessage[]; injectedViews: AgentMessage[] } {
+): { messages: AgentMessage[]; injectedViews: AgentMessage[]; prefixInjectedViews: AgentMessage[] } {
 	const trailingViews = options?.trailingViews ?? [];
 	const applyTrailing = (baseMsgs: AgentMessage[]): AgentMessage[] => {
 		if (trailingViews.length === 0) return baseMsgs;
@@ -238,6 +238,7 @@ export function insertEventTimeViews(
 		return {
 			messages: applyTrailing(withPrefix),
 			injectedViews: [...prefixViews, ...trailingViews],
+			prefixInjectedViews: [...prefixViews],
 		};
 	}
 
@@ -248,6 +249,7 @@ export function insertEventTimeViews(
 		return {
 			messages: prefixViews.length > 0 ? insertAfterSystem(withTime, prefixViews) : withTime,
 			injectedViews: [...prefixViews, ...timeViews, ...trailingViews],
+			prefixInjectedViews: [...prefixViews],
 		};
 	}
 
@@ -299,6 +301,7 @@ export function insertEventTimeViews(
 	return {
 		messages: leadingViews.length > 0 ? insertAfterSystem(out, leadingViews) : out,
 		injectedViews: [...leadingViews, ...eventViews, ...trailingViews],
+		prefixInjectedViews: leadingViews,
 	};
 }
 
@@ -533,13 +536,20 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		const finalRefFn = (m: AgentMessage) => refFn(m) ?? safeResolveRef(m);
 		const finalSourceFn = (m: AgentMessage) => sourceFn(m) ?? safeResolveSource?.(m);
 		const { prefixViews, timeViews, trailingViews } = partitionEphemeralViews(getInjectedViewMessages?.() ?? []);
-		const { messages: withView, injectedViews } =
-			prefixViews.length > 0 || timeViews.length > 0 || trailingViews.length > 0
-				? insertEventTimeViews(projected, prefixViews, timeViews, finalSourceFn, {
-						keepOnlyLatest: pressureOverride === "tight",
-						trailingViews,
-					})
-				: { messages: projected, injectedViews: [] as AgentMessage[] };
+		const {
+			messages: withView,
+			injectedViews,
+			prefixInjectedViews,
+		} = prefixViews.length > 0 || timeViews.length > 0 || trailingViews.length > 0
+			? insertEventTimeViews(projected, prefixViews, timeViews, finalSourceFn, {
+					keepOnlyLatest: pressureOverride === "tight",
+					trailingViews,
+				})
+			: {
+					messages: projected,
+					injectedViews: [] as AgentMessage[],
+					prefixInjectedViews: [] as AgentMessage[],
+				};
 		for (const vm of injectedViews) {
 			ephemeralSourceMap.set(vm, { sourceKind: "ephemeral_view" });
 		}
@@ -553,7 +563,8 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 			messagesHaveSystemLead,
 			messagesHaveToolsInSystem,
 		});
-		const viewHash = injectedViews.length > 0 ? computeContentHash(JSON.stringify(injectedViews)) : "empty";
+		const viewHash =
+			prefixInjectedViews.length > 0 ? computeContentHash(JSON.stringify(prefixInjectedViews)) : "empty";
 		const toolsHash =
 			agent.state.tools && agent.state.tools.length > 0
 				? computeContentHash(
@@ -866,6 +877,15 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 
 						if (savedChars < minSaving || savedChars <= 0) {
 							const comp = await tryCompact(lastRawMessages, model, options?.signal, "overflow", prevSize);
+							if (options?.signal?.aborted || isCancelled()) {
+								const abortedMsg: AssistantMessage = {
+									...makeSafeOverflowAssistant(rawErr, "Aborted", now()),
+									stopReason: "aborted",
+								};
+								out.push({ type: "error", reason: "aborted", error: abortedMsg });
+								out.end(abortedMsg);
+								return;
+							}
 							if (comp.compacted) {
 								rendered = renderView(lastRawMessages, "tight");
 								candidate = rendered.result;

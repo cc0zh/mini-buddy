@@ -282,6 +282,7 @@ export interface SubagentRunHandle {
 	isParentActive: () => boolean;
 	getParentSteerCount: () => number;
 	isClosing: () => boolean;
+	signal?: AbortSignal;
 	incrementCounter: (field: "turns_used" | "tool_calls_used" | "provider_requests_used") => void;
 	appendMessage: (message: AgentMessage) => void;
 	recordToolAudit: (entry: {

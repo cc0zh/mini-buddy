@@ -40,6 +40,31 @@ export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
  */
 export const DEFAULT_AGENT_IDENTITY: ClientIdentity = { attribution: PI_ATTRIBUTION, client: "pi-agent-core" };
 
+function createErrorAssistantMessage(
+	model: AgentLoopConfig["model"],
+	error: unknown,
+	aborted: boolean,
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: aborted ? "aborted" : "error",
+		errorMessage: error instanceof Error ? error.message : String(error),
+		timestamp: Date.now(),
+	};
+}
+
 /**
  * Start an agent loop with a new prompt message.
  * The prompt is added to the context and events are emitted for it.
@@ -62,9 +87,18 @@ export function agentLoop(
 		},
 		signal,
 		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
+	)
+		.then((messages) => {
+			stream.end(messages);
+		})
+		.catch((error) => {
+			const errorMsg = createErrorAssistantMessage(config.model, error, Boolean(signal?.aborted));
+			stream.push({ type: "message_start", message: { ...errorMsg } });
+			stream.push({ type: "message_end", message: errorMsg });
+			stream.push({ type: "turn_end", message: errorMsg, toolResults: [] });
+			stream.push({ type: "agent_end", messages: [errorMsg] });
+			stream.end([errorMsg]);
+		});
 
 	return stream;
 }
@@ -101,9 +135,18 @@ export function agentLoopContinue(
 		},
 		signal,
 		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
+	)
+		.then((messages) => {
+			stream.end(messages);
+		})
+		.catch((error) => {
+			const errorMsg = createErrorAssistantMessage(config.model, error, Boolean(signal?.aborted));
+			stream.push({ type: "message_start", message: { ...errorMsg } });
+			stream.push({ type: "message_end", message: errorMsg });
+			stream.push({ type: "turn_end", message: errorMsg, toolResults: [] });
+			stream.push({ type: "agent_end", messages: [errorMsg] });
+			stream.end([errorMsg]);
+		});
 
 	return stream;
 }

@@ -35,7 +35,7 @@ import {
 	DEFAULT_MAX_TURNS,
 } from "../model/index.ts";
 import { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, evaluateBatchGate, sha256Hex } from "./ask-gate.ts";
-import { attachContextHooks, attachViewOnlyContextHook } from "./context-hook.ts";
+import { attachContextHooks, attachViewOnlyContextHook, markTrailingTurnView } from "./context-hook.ts";
 import { createPlanUpdateTool, formatExecutionPlanView, PLAN_UPDATE_TOOL_NAME } from "./execution-plan.ts";
 import {
 	buildToolResultRecallView,
@@ -178,7 +178,7 @@ interface ActiveRunContext {
 	maxToolCalls: number;
 	nestedToolCallsUsed: number;
 	maxNestedToolCalls?: number;
-	inFlightSteers: PendingSteer[];
+	inFlightSteerByMessage: WeakMap<AgentMessage, PendingSteer>;
 	consumedAwaitingRequest: PendingSteer[];
 	limitHit?: AgentLimitReached;
 	lastStopReason?: string;
@@ -209,15 +209,6 @@ function normalizeTools(input: readonly ToolBindingEntry[] | undefined): Runtime
 }
 
 export function extractAssistantText(message: AssistantMessage): string {
-	return message.content
-		.filter((b): b is { type: "text"; text: string } => b.type === "text")
-		.map((b) => b.text)
-		.join("");
-}
-
-function extractUserText(message: AgentMessage): string {
-	if (message.role !== "user") return "";
-	if (typeof message.content === "string") return message.content;
 	return message.content
 		.filter((b): b is { type: "text"; text: string } => b.type === "text")
 		.map((b) => b.text)
@@ -285,6 +276,9 @@ export class Runtime {
 	private readonly foldedRefsBySession = new Map<string, Set<string>>();
 	private readonly maxTrackedFoldedSessions = 256;
 	private readonly activeOperations = new Set<Promise<unknown>>();
+	private readonly compactingSessions = new Map<string, AbortController>();
+	private readonly recoveryControllers = new Map<string, AbortController>();
+	private readonly activeSubagentControllers = new Set<AbortController>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
 	private readonly streamStates = new Map<
@@ -685,8 +679,15 @@ export class Runtime {
 				);
 
 				let finished = false;
+				const subagentController = new AbortController();
+				let finishOp!: () => void;
+				const opPromise = new Promise<void>((resolve) => {
+					finishOp = resolve;
+				});
+				this.activeOperations.add(opPromise);
+				this.activeSubagentControllers.add(subagentController);
 				const isParentActive = (): boolean => {
-					if (this.closed || this.closing) return false;
+					if (this.closed || this.closing || subagentController.signal.aborted) return false;
 					const cur = this.store.getRun(input.parentSessionId, input.parentRunId);
 					if (!cur || cur.status !== "running" || cur.cancelRequested || cur.epoch !== parentEpoch) {
 						return false;
@@ -697,6 +698,7 @@ export class Runtime {
 					return lin?.freshness !== "superseded";
 				};
 				const getParentSteerCount = (): number => {
+					if (this.closed) return 0;
 					return this.store
 						.listInputs(input.parentSessionId, input.parentRunId)
 						.filter((inp) => inp.kind === "steer" && inp.status !== "discarded").length;
@@ -713,19 +715,20 @@ export class Runtime {
 						authSource: binding.authSource,
 						streamFn: binding.streamFn,
 						fetch: binding.fetch,
+						signal: subagentController.signal,
 						isParentActive,
 						getParentSteerCount,
-						isClosing: () => this.closing || this.closed,
+						isClosing: () => this.closing || this.closed || subagentController.signal.aborted,
 						incrementCounter: (field) => {
-							if (this.closed) return;
+							if (this.closing || this.closed) return;
 							this.store.incrementRunBudget(subagentSessionId, subagentRunId, createdRun.epoch, field);
 						},
 						appendMessage: (message) => {
-							if (this.closed) return;
+							if (this.closing || this.closed) return;
 							this.store.appendMessage(subagentSessionId, message, subagentRunId, binding.authSource);
 						},
 						recordToolAudit: (entry) => {
-							if (this.closed) return;
+							if (this.closing || this.closed) return;
 							const argsHash = sha256Hex(canonicalJson(entry.args));
 							this.store.upsertNestedToolAudit({
 								id: `tex_${randomUUID()}`,
@@ -743,41 +746,48 @@ export class Runtime {
 							});
 						},
 						finish: (fin) => {
-							if (finished || this.closed) return;
+							if (finished) return;
 							finished = true;
-							const moved = this.store.transitionRunStatus(
-								subagentSessionId,
-								subagentRunId,
-								["running"],
-								fin.status,
-								{
-									expectedEpoch: createdRun.epoch,
-									resultText: fin.resultText,
-									errorSummary: fin.errorSummary,
-									outcome: fin.outcome,
-									executionFacts: fin.executionFacts,
-									setFinishedAt: true,
-								},
-							);
-							if (!moved) return;
-							const evType: RuntimeEventType =
-								fin.status === "completed"
-									? "run.completed"
-									: fin.status === "cancelled"
-										? "run.cancelled"
-										: "run.failed";
-							this.emit(
-								subagentSessionId,
-								evType,
-								{
-									runId: subagentRunId,
-									role: input.role,
-									outcome: fin.outcome,
-									stopCause: fin.stopCause,
-									...(fin.errorSummary ? { errorSummary: this.redactor.text(fin.errorSummary, 400) } : {}),
-								},
-								subagentRunId,
-							);
+							try {
+								if (this.closed) return;
+								const moved = this.store.transitionRunStatus(
+									subagentSessionId,
+									subagentRunId,
+									["running"],
+									fin.status,
+									{
+										expectedEpoch: createdRun.epoch,
+										resultText: fin.resultText,
+										errorSummary: fin.errorSummary,
+										outcome: fin.outcome,
+										executionFacts: fin.executionFacts,
+										setFinishedAt: true,
+									},
+								);
+								if (!moved) return;
+								const evType: RuntimeEventType =
+									fin.status === "completed"
+										? "run.completed"
+										: fin.status === "cancelled"
+											? "run.cancelled"
+											: "run.failed";
+								this.emit(
+									subagentSessionId,
+									evType,
+									{
+										runId: subagentRunId,
+										role: input.role,
+										outcome: fin.outcome,
+										stopCause: fin.stopCause,
+										...(fin.errorSummary ? { errorSummary: this.redactor.text(fin.errorSummary, 400) } : {}),
+									},
+									subagentRunId,
+								);
+							} finally {
+								this.activeSubagentControllers.delete(subagentController);
+								this.activeOperations.delete(opPromise);
+								finishOp();
+							}
 						},
 					},
 				};
@@ -1169,6 +1179,11 @@ export class Runtime {
 		return this.store.listMessages(sessionId);
 	}
 
+	getMessageById(messageId: number): StoredMessageRecord | undefined {
+		this.assertOpen();
+		return this.store.getMessageById(messageId);
+	}
+
 	getDatabase(): import("node:sqlite").DatabaseSync {
 		this.assertOpen();
 		return this.store.getDatabase();
@@ -1195,6 +1210,9 @@ export class Runtime {
 		const session = this.store.getSession(sessionId);
 		if (!session) {
 			return { ok: false, error: "会话不存在。" };
+		}
+		if (this.compactingSessions.has(sessionId)) {
+			return { ok: false, error: "当前会话正在压缩中，请稍候。" };
 		}
 		const runs = this.store.listRuns(sessionId);
 		const hasActive = runs.some(
@@ -1265,62 +1283,85 @@ export class Runtime {
 		if (!streamFn) {
 			return { ok: false, error: "当前会话未配置可用的模型流通道。" };
 		}
-		let resultMsg: AssistantMessage;
+
+		const controller = new AbortController();
+		let finishOp!: () => void;
+		const opPromise = new Promise<void>((resolve) => {
+			finishOp = resolve;
+		});
+		this.compactingSessions.set(sessionId, controller);
+		this.activeOperations.add(opPromise);
 		try {
-			const stream = await streamFn(model, summaryContext, {
-				maxTokens: outputReserve,
-				signal: AbortSignal.timeout(45_000),
+			let resultMsg: AssistantMessage;
+			try {
+				const stream = await streamFn(model, summaryContext, {
+					maxTokens: outputReserve,
+					signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]),
+				});
+				resultMsg = await stream.result();
+			} catch (err) {
+				if (this.closed || this.closing || controller.signal.aborted) {
+					return { ok: false, error: "压缩已取消（运行时正在关闭）。" };
+				}
+				const msg = err instanceof Error ? err.message : String(err);
+				return { ok: false, error: `压缩请求失败：${this.redactor.text(msg, 200)}` };
+			}
+			if (this.closed || this.closing || controller.signal.aborted) {
+				return { ok: false, error: "压缩已取消（运行时正在关闭）。" };
+			}
+			if (resultMsg.stopReason !== "stop") {
+				return { ok: false, error: `压缩摘要未正常完成（${resultMsg.stopReason}）。` };
+			}
+			const rawText = this.redactor.text(
+				resultMsg.content
+					.filter((b): b is { type: "text"; text: string } => b.type === "text")
+					.map((b) => b.text)
+					.join(""),
+			);
+			const validated = validateCompactionResult({
+				rawSummaryText: rawText,
+				coveredSliceChars: plan.coveredSliceChars,
+				maxSummaryChars: DEFAULT_MAX_SUMMARY_CHARS,
 			});
-			resultMsg = await stream.result();
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			return { ok: false, error: `压缩请求失败：${this.redactor.text(msg, 200)}` };
+			if (!validated.ok) {
+				return { ok: false, error: `压缩摘要校验未通过（${validated.reason}）。` };
+			}
+			const nextState: SessionSummaryState = {
+				summaryText: validated.summaryText,
+				coveredUpToMessageId: plan.coveredUpToMessageId,
+				sourceModel: `${model.provider}/${model.id}`,
+				inputAnchors: plan.inputAnchors,
+				evidenceRefs: plan.evidenceRefs,
+				meta: plan.meta,
+				revision: plan.previousRevision + 1,
+				updatedAt: this.now(),
+			};
+			const saved = this.store.upsertSessionSummary(sessionId, nextState);
+			if (!saved) {
+				return { ok: false, error: "摘要保存失败（已有更新的压缩版本）。" };
+			}
+			this.pruneFoldedRefs(sessionId, nextState.coveredUpToMessageId);
+			this.emit(sessionId, "context.compacted", {
+				trigger: "manual",
+				revision: nextState.revision,
+				coveredUpToMessageId: nextState.coveredUpToMessageId,
+				coveredMessageCount: plan.coveredMessageCount,
+				coveredSliceChars: plan.coveredSliceChars,
+				summaryChars: nextState.summaryText.length,
+			});
+			return {
+				ok: true,
+				summaryRevision: nextState.revision,
+				coveredMessageCount: plan.coveredMessageCount,
+			};
+		} finally {
+			this.compactingSessions.delete(sessionId);
+			this.activeOperations.delete(opPromise);
+			finishOp();
+			if (!this.closed && !this.closing) {
+				this.pumpQueues();
+			}
 		}
-		if (resultMsg.stopReason !== "stop") {
-			return { ok: false, error: `压缩摘要未正常完成（${resultMsg.stopReason}）。` };
-		}
-		const rawText = this.redactor.text(
-			resultMsg.content
-				.filter((b): b is { type: "text"; text: string } => b.type === "text")
-				.map((b) => b.text)
-				.join(""),
-		);
-		const validated = validateCompactionResult({
-			rawSummaryText: rawText,
-			coveredSliceChars: plan.coveredSliceChars,
-			maxSummaryChars: DEFAULT_MAX_SUMMARY_CHARS,
-		});
-		if (!validated.ok) {
-			return { ok: false, error: `压缩摘要校验未通过（${validated.reason}）。` };
-		}
-		const nextState: SessionSummaryState = {
-			summaryText: validated.summaryText,
-			coveredUpToMessageId: plan.coveredUpToMessageId,
-			sourceModel: `${model.provider}/${model.id}`,
-			inputAnchors: plan.inputAnchors,
-			evidenceRefs: plan.evidenceRefs,
-			meta: plan.meta,
-			revision: plan.previousRevision + 1,
-			updatedAt: this.now(),
-		};
-		const saved = this.store.upsertSessionSummary(sessionId, nextState);
-		if (!saved) {
-			return { ok: false, error: "摘要保存失败（已有更新的压缩版本）。" };
-		}
-		this.pruneFoldedRefs(sessionId, nextState.coveredUpToMessageId);
-		this.emit(sessionId, "context.compacted", {
-			trigger: "manual",
-			revision: nextState.revision,
-			coveredUpToMessageId: nextState.coveredUpToMessageId,
-			coveredMessageCount: plan.coveredMessageCount,
-			coveredSliceChars: plan.coveredSliceChars,
-			summaryChars: nextState.summaryText.length,
-		});
-		return {
-			ok: true,
-			summaryRevision: nextState.revision,
-			coveredMessageCount: plan.coveredMessageCount,
-		};
 	}
 
 	/** Return the persisted on-demand working plan for a specific run, if the agent created one. */
@@ -1753,7 +1794,13 @@ export class Runtime {
 		const blocking = this.store.getBlockingRun(sessionId);
 		const slotAvailable = this.canStartRun(sessionId);
 
-		if (blocking || this.activeBySession.has(sessionId) || !slotAvailable || depsPending) {
+		if (
+			blocking ||
+			this.activeBySession.has(sessionId) ||
+			this.compactingSessions.has(sessionId) ||
+			!slotAvailable ||
+			depsPending
+		) {
 			const run = this.store.createRun({
 				id: runId,
 				sessionId,
@@ -2009,6 +2056,9 @@ export class Runtime {
 		if (this.activeByRun.has(runId) || this.activeBySession.has(sessionId)) {
 			return { sessionId, runId, status: "not_resumable", reason: "Session or run is already active." };
 		}
+		if (this.compactingSessions.has(sessionId)) {
+			return { sessionId, runId, status: "not_resumable", reason: "Session is currently compacting." };
+		}
 		if (!this.canStartRun(sessionId)) {
 			return { sessionId, runId, status: "not_resumable", reason: "Concurrency limit reached." };
 		}
@@ -2045,110 +2095,133 @@ export class Runtime {
 			return { sessionId, runId, status: "not_resumable", reason: summary };
 		};
 
-		const reconcile = await reconcileInterruptedTools(this.toolRunnerDeps(), {
-			sessionId,
-			runId,
-			epoch: run.epoch,
-			authSource: binding.authSource,
-			assistantMessage: lastAssistant,
-			toolSpecsByName,
-			isClosing: () => this.closing,
-			checkAndChargeBudget: () => {
-				const liveRun = this.store.getRun(sessionId, runId)!;
-				if (liveRun.toolCallsUsed >= liveRun.maxToolCalls) {
-					return {
-						ok: false,
-						reason: `Execution limit reached: maximum tool calls (${liveRun.maxToolCalls}) exceeded.`,
-						code: "LIMIT_REACHED",
-					};
-				}
-				this.store.incrementRunBudget(sessionId, runId, run.epoch, "tool_calls_used");
-				return { ok: true };
-			},
-		});
-
-		if (this.closing) {
-			return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
-		}
-		if (reconcile.limitReached) {
-			const rNow = this.store.getRun(sessionId, runId)!;
-			return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
-		}
-		if (reconcile.unknownToolCalls.length > 0) {
-			return {
+		const recoveryController = new AbortController();
+		this.recoveryControllers.set(runId, recoveryController);
+		try {
+			const reconcile = await reconcileInterruptedTools(this.toolRunnerDeps(), {
 				sessionId,
 				runId,
-				status: "blocked_unknown",
-				unknownToolCalls: reconcile.unknownToolCalls,
-				reason: "One or more tool executions have UNKNOWN outcome and require explicit reconciliation.",
-			};
-		}
+				epoch: run.epoch,
+				authSource: binding.authSource,
+				assistantMessage: lastAssistant,
+				toolSpecsByName,
+				signal: recoveryController.signal,
+				isClosing: () => this.closing || recoveryController.signal.aborted,
+				checkAndChargeBudget: () => {
+					const liveRun = this.store.getRun(sessionId, runId)!;
+					if (liveRun.toolCallsUsed >= liveRun.maxToolCalls) {
+						return {
+							ok: false,
+							reason: `Execution limit reached: maximum tool calls (${liveRun.maxToolCalls}) exceeded.`,
+							code: "LIMIT_REACHED",
+						};
+					}
+					this.store.incrementRunBudget(sessionId, runId, run.epoch, "tool_calls_used");
+					return { ok: true };
+				},
+			});
 
-		const freshRun = this.store.getRun(sessionId, runId)!;
-		if (!this.hasCompleteToolPairing(sessionId, runId)) {
-			// Still missing a toolResult for a call that had no intent row (crashed before intent write).
-			const tcList = extractToolCalls(lastAssistant);
-			for (const tc of tcList) {
-				if (this.closing) {
-					return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
-				}
-				if (this.store.hasToolResultForRun(runId, tc.id)) continue;
-				const spec = toolSpecsByName.get(tc.name);
-				if (!spec) {
-					return {
-						sessionId,
-						runId,
-						status: "blocked_unknown",
-						unknownToolCalls: [
-							{
-								toolCallId: tc.id,
-								toolName: tc.name,
-								replayPolicy: "never",
-								reason: "Tool unavailable in current session binding.",
+			if (this.closing || recoveryController.signal.aborted) {
+				return {
+					sessionId,
+					runId,
+					status: "not_resumable",
+					reason: this.closing ? "Runtime is closing." : "Run cancelled during recovery.",
+				};
+			}
+			if (reconcile.limitReached) {
+				const rNow = this.store.getRun(sessionId, runId)!;
+				return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
+			}
+			if (reconcile.unknownToolCalls.length > 0) {
+				return {
+					sessionId,
+					runId,
+					status: "blocked_unknown",
+					unknownToolCalls: reconcile.unknownToolCalls,
+					reason: "One or more tool executions have UNKNOWN outcome and require explicit reconciliation.",
+				};
+			}
+
+			const freshRun = this.store.getRun(sessionId, runId)!;
+			if (!this.hasCompleteToolPairing(sessionId, runId)) {
+				// Still missing a toolResult for a call that had no intent row (crashed before intent write).
+				const tcList = extractToolCalls(lastAssistant);
+				for (const tc of tcList) {
+					if (this.closing || recoveryController.signal.aborted) {
+						return {
+							sessionId,
+							runId,
+							status: "not_resumable",
+							reason: this.closing ? "Runtime is closing." : "Run cancelled during recovery.",
+						};
+					}
+					if (this.store.hasToolResultForRun(runId, tc.id)) continue;
+					const spec = toolSpecsByName.get(tc.name);
+					if (!spec) {
+						return {
+							sessionId,
+							runId,
+							status: "blocked_unknown",
+							unknownToolCalls: [
+								{
+									toolCallId: tc.id,
+									toolName: tc.name,
+									replayPolicy: "never",
+									reason: "Tool unavailable in current session binding.",
+								},
+							],
+							reason: `Tool "${tc.name}" is unavailable in current session binding.`,
+						};
+					}
+					const replay = resolveReplayPolicy(spec);
+					if (replay === "never") {
+						const note = "Interrupted before receipt; replay policy is NEVER.";
+						const tr = makeErrorToolResult(tc.id, tc.name, note, "INTERRUPTED_NO_INTENT", this.now());
+						this.store.appendMessage(sessionId, tr, runId, binding.authSource);
+					} else {
+						const outcome = await executeTrackedTool(this.toolRunnerDeps(), {
+							sessionId,
+							runId,
+							epoch: freshRun.epoch,
+							authSource: binding.authSource,
+							toolCallId: tc.id,
+							spec,
+							args: tc.arguments,
+							assistantMessage: lastAssistant,
+							signal: recoveryController.signal,
+							isClosing: () => this.closing || recoveryController.signal.aborted,
+							checkAndChargeBudget: () => {
+								const liveRun = this.store.getRun(sessionId, runId)!;
+								if (liveRun.toolCallsUsed >= freshRun.maxToolCalls) {
+									return {
+										ok: false,
+										reason: `Execution limit reached: maximum tool calls (${freshRun.maxToolCalls}) exceeded.`,
+										code: "LIMIT_REACHED",
+									};
+								}
+								this.store.incrementRunBudget(sessionId, runId, freshRun.epoch, "tool_calls_used");
+								return { ok: true };
 							},
-						],
-						reason: `Tool "${tc.name}" is unavailable in current session binding.`,
-					};
-				}
-				const replay = resolveReplayPolicy(spec);
-				if (replay === "never") {
-					const note = "Interrupted before receipt; replay policy is NEVER.";
-					const tr = makeErrorToolResult(tc.id, tc.name, note, "INTERRUPTED_NO_INTENT", this.now());
-					this.store.appendMessage(sessionId, tr, runId, binding.authSource);
-				} else {
-					const outcome = await executeTrackedTool(this.toolRunnerDeps(), {
-						sessionId,
-						runId,
-						epoch: freshRun.epoch,
-						authSource: binding.authSource,
-						toolCallId: tc.id,
-						spec,
-						args: tc.arguments,
-						assistantMessage: lastAssistant,
-						isClosing: () => this.closing,
-						checkAndChargeBudget: () => {
-							const liveRun = this.store.getRun(sessionId, runId)!;
-							if (liveRun.toolCallsUsed >= freshRun.maxToolCalls) {
-								return {
-									ok: false,
-									reason: `Execution limit reached: maximum tool calls (${freshRun.maxToolCalls}) exceeded.`,
-									code: "LIMIT_REACHED",
-								};
-							}
-							this.store.incrementRunBudget(sessionId, runId, freshRun.epoch, "tool_calls_used");
-							return { ok: true };
-						},
-					});
-					if (outcome.limitReached) {
-						const rNow = this.store.getRun(sessionId, runId)!;
-						return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
+						});
+						if (outcome.limitReached) {
+							const rNow = this.store.getRun(sessionId, runId)!;
+							return failLimitDuringRecovery(rNow.toolCallsUsed, rNow.maxToolCalls);
+						}
 					}
 				}
 			}
-		}
 
-		if (this.closing) {
-			return { sessionId, runId, status: "not_resumable", reason: "Runtime is closing." };
+			if (this.closing || recoveryController.signal.aborted) {
+				return {
+					sessionId,
+					runId,
+					status: "not_resumable",
+					reason: this.closing ? "Runtime is closing." : "Run cancelled during recovery.",
+				};
+			}
+		} finally {
+			this.recoveryControllers.delete(runId);
 		}
 		if (!this.canStartRun(sessionId)) {
 			return { sessionId, runId, status: "not_resumable", reason: "Concurrency limit reached." };
@@ -2211,9 +2284,10 @@ export class Runtime {
 			epoch: active.epoch,
 			text: safeText,
 		});
-		active.inFlightSteers.push({ inputId, text: safeText });
+		const steerMsg: AgentMessage = { role: "user", content: [{ type: "text", text }], timestamp: this.now() };
+		active.inFlightSteerByMessage.set(steerMsg, { inputId, text: safeText });
 		this.emit(sessionId, "input.accepted", { inputId, kind: "steer", textLength: safeText.length }, active.runId);
-		active.agent.steer({ role: "user", content: [{ type: "text", text }], timestamp: this.now() });
+		active.agent.steer(steerMsg);
 		return { sessionId, runId: active.runId, inputId, accepted: true };
 	}
 
@@ -2609,6 +2683,7 @@ export class Runtime {
 			run.status === "interrupted"
 		) {
 			const prevStatus = run.status;
+			this.recoveryControllers.get(runId)?.abort("cancelled");
 			const cancelledPending = this.store.cancelPendingRequestsForRun(sessionId, runId, "Run cancelled by user.");
 			this.fillMissingToolResults(sessionId, runId, "Operation cancelled by user.");
 			const cancelGuard = this.createProgressGuard(this.getBinding(sessionId));
@@ -2689,6 +2764,16 @@ export class Runtime {
 		this.streamStates.clear();
 		this.foldedRefsBySession.clear();
 
+		for (const ctrl of this.compactingSessions.values()) {
+			ctrl.abort("closing");
+		}
+		for (const ctrl of this.recoveryControllers.values()) {
+			ctrl.abort("closing");
+		}
+		for (const ctrl of this.activeSubagentControllers) {
+			ctrl.abort("closing");
+		}
+
 		const inFlightRuns = Array.from(this.activeByRun.values());
 		for (const ctx of inFlightRuns) {
 			ctx.closing = true;
@@ -2723,6 +2808,7 @@ export class Runtime {
 	// ──────────────────── Internal Scheduling & Pi Wiring ────────────────────
 
 	private startReadyRun(run: RunRecord): RunRecord | undefined {
+		if (this.compactingSessions.has(run.sessionId)) return undefined;
 		if (this.invalidateStaleApprovals([run.id], { pump: false }) > 0) {
 			const fresh = this.store.getRun(run.sessionId, run.id);
 			if (!fresh || fresh.status !== "ready") return undefined;
@@ -2769,6 +2855,7 @@ export class Runtime {
 		for (const sessionId of [...rootSessions, ...childSessions]) {
 			if (this.activeByRun.size >= this.maxConcurrentRuns) break;
 			if (this.activeBySession.has(sessionId)) continue;
+			if (this.compactingSessions.has(sessionId)) continue;
 			if (!this.canStartRun(sessionId)) continue;
 
 			const ready = this.store.getReadyRun(sessionId);
@@ -3410,7 +3497,7 @@ export class Runtime {
 			maxToolCalls: run.maxToolCalls,
 			nestedToolCallsUsed,
 			...(maxNestedToolCalls !== undefined ? { maxNestedToolCalls } : {}),
-			inFlightSteers: [],
+			inFlightSteerByMessage: new WeakMap<AgentMessage, PendingSteer>(),
 			consumedAwaitingRequest: [],
 			promise,
 			resolvePromise,
@@ -3493,14 +3580,19 @@ export class Runtime {
 			if (freshFeedback.length > 0) {
 				turnLatchedFeedbackLines = [...turnLatchedFeedbackLines, ...freshFeedback];
 			}
-			const runtimeParts: string[] = [];
-			if (upstreamHandoffText) runtimeParts.push(upstreamHandoffText);
-			if (turnLatchedPlanView) runtimeParts.push(turnLatchedPlanView);
-			if (turnLatchedFeedbackLines.length > 0) {
-				runtimeParts.push(ctx.progress.formatFeedbackView(turnLatchedFeedbackLines));
+			const outViews: AgentMessage[] = [...baseViews];
+			if (upstreamHandoffText) {
+				outViews.push(buildEphemeralViewMessage(upstreamHandoffText));
 			}
-			if (runtimeParts.length === 0) return baseViews;
-			return [...baseViews, buildEphemeralViewMessage(runtimeParts.join("\n\n"))];
+			const trailingParts: string[] = [];
+			if (turnLatchedPlanView) trailingParts.push(turnLatchedPlanView);
+			if (turnLatchedFeedbackLines.length > 0) {
+				trailingParts.push(ctx.progress.formatFeedbackView(turnLatchedFeedbackLines));
+			}
+			if (trailingParts.length > 0) {
+				outViews.push(markTrailingTurnView(buildEphemeralViewMessage(trailingParts.join("\n\n"))));
+			}
+			return outViews;
 		};
 
 		const canRecall =
@@ -3861,14 +3953,14 @@ export class Runtime {
 					ctx.sawInitialPromptUser = true;
 					sourceKind =
 						run.triggerChainId !== undefined ? "scheduled" : run.inputKind === "notice" ? "notice" : "user";
-				} else if (ctx.inFlightSteers.length > 0) {
-					const text = this.redactor.text(extractUserText(msg), 16_384);
-					if (ctx.inFlightSteers[0].text === text) {
-						const item = ctx.inFlightSteers.shift()!;
+				} else {
+					const steerItem = ctx.inFlightSteerByMessage.get(msg);
+					if (steerItem) {
+						ctx.inFlightSteerByMessage.delete(msg);
 						sourceKind = "steer";
-						if (this.store.markInputConsumed(item.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
-							this.emit(ctx.sessionId, "input.consumed", { inputId: item.inputId }, ctx.runId);
-							ctx.consumedAwaitingRequest.push(item);
+						if (this.store.markInputConsumed(steerItem.inputId, ctx.sessionId, ctx.runId, ctx.epoch)) {
+							this.emit(ctx.sessionId, "input.consumed", { inputId: steerItem.inputId }, ctx.runId);
+							ctx.consumedAwaitingRequest.push(steerItem);
 						}
 					}
 				}
@@ -3993,8 +4085,13 @@ export class Runtime {
 					// Re-inject persisted unconsumed `accepted` steers via Pi's native steer() queue!
 					const unconsumed = this.store.rebindAcceptedInputsEpoch(ctx.sessionId, ctx.runId, ctx.epoch);
 					for (const inp of unconsumed) {
-						ctx.inFlightSteers.push({ inputId: inp.id, text: inp.text });
-						agent.steer({ role: "user", content: [{ type: "text", text: inp.text }], timestamp: this.now() });
+						const steerMsg: AgentMessage = {
+							role: "user",
+							content: [{ type: "text", text: inp.text }],
+							timestamp: this.now(),
+						};
+						ctx.inFlightSteerByMessage.set(steerMsg, { inputId: inp.id, text: inp.text });
+						agent.steer(steerMsg);
 					}
 					await agent.continue();
 				}

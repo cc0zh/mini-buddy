@@ -532,9 +532,10 @@ export function createSubagentTool(opts: SubagentToolOptions): AgentTool<typeof 
 					timedOut = true;
 					timeoutController.abort(new Error("SUBAGENT_TIMEOUT"));
 				}, limits.timeoutMs);
-				const combinedSignal = parentSignal
-					? AbortSignal.any([parentSignal, timeoutController.signal])
-					: timeoutController.signal;
+				const signals: AbortSignal[] = [timeoutController.signal];
+				if (parentSignal) signals.push(parentSignal);
+				if (handle.signal) signals.push(handle.signal);
+				const combinedSignal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
 
 				const wrappedTools: AgentTool<any>[] = selectedSpecs.map((spec) => {
 					const name = spec.tool.name;

@@ -48,8 +48,48 @@ export interface OwnerLockHandle {
 	release(): void;
 }
 
+const FRESH_EMPTY_LOCK_GRACE_MS = 500;
+const HARDLINK_UNSUPPORTED_CODES = new Set(["EPERM", "EXDEV", "ENOTSUP", "ENOSYS", "EROFS"]);
+
+function tryClaimLockAtomically(lockPath: string, token: string, payload: string): void {
+	const tmpPath = `${lockPath}.${process.pid}.${token}.tmp`;
+	fs.writeFileSync(tmpPath, payload, { encoding: "utf8", flag: "wx" });
+	try {
+		fs.linkSync(tmpPath, lockPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code && HARDLINK_UNSUPPORTED_CODES.has(code)) {
+			// Fallback for filesystems where hardlinks are not supported.
+			const fd = fs.openSync(lockPath, "wx");
+			try {
+				fs.writeFileSync(fd, payload, "utf8");
+			} finally {
+				fs.closeSync(fd);
+			}
+			return;
+		}
+		throw err;
+	} finally {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch {
+			// Temp file already cleaned up.
+		}
+	}
+}
+
+function isFreshEmptyLockFile(lockPath: string): boolean {
+	try {
+		const stat = fs.statSync(lockPath);
+		return stat.size === 0 && Date.now() - stat.mtimeMs < FRESH_EMPTY_LOCK_GRACE_MS;
+	} catch {
+		return false;
+	}
+}
+
 /**
- * Simple single-owner advisory lock file (`${dbPath}.lock`) using atomic `O_CREAT | O_EXCL`.
+ * Simple single-owner advisory lock file (`${dbPath}.lock`) using atomic temp-file + `linkSync`
+ * (with `O_CREAT | O_EXCL` + mtime grace fallback if hardlinks are unsupported).
  * Prevents a second Runtime process from marking an active owner's `running` tasks `interrupted`.
  * Automatically reclaims stale locks left by dead PIDs (e.g. after SIGKILL).
  */
@@ -63,14 +103,9 @@ export function acquireOwnerLock(dbPath: string): OwnerLockHandle {
 	const token = randomUUID();
 	const payload = JSON.stringify({ pid: process.pid, token, startedAt: Date.now() } satisfies LockPayload);
 
-	for (let attempt = 0; attempt < 2; attempt++) {
+	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
-			const fd = fs.openSync(lockPath, "wx");
-			try {
-				fs.writeFileSync(fd, payload, "utf8");
-			} finally {
-				fs.closeSync(fd);
-			}
+			tryClaimLockAtomically(lockPath, token, payload);
 			let released = false;
 			return {
 				release: () => {
@@ -96,6 +131,12 @@ export function acquireOwnerLock(dbPath: string): OwnerLockHandle {
 					`Runtime database is already owned by active process pid=${existing.pid}. Open with { readOnly: true } to inspect safely.`,
 					lockPath,
 					existing.pid,
+				);
+			}
+			if (!existing && isFreshEmptyLockFile(lockPath)) {
+				throw new RuntimeBusyError(
+					`Runtime database lock at ${lockPath} is currently being initialized by another process. Open with { readOnly: true } to inspect safely.`,
+					lockPath,
 				);
 			}
 			// Stale lock left by a crashed process: remove once and retry acquisition.

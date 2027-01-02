@@ -264,11 +264,15 @@ describe("Agent Loop upgrade — completion facts, on-demand planning, progress 
 		expect(run?.executionFacts?.planRemainingSteps).toBe(1);
 		expect(run?.executionFacts?.openGaps.some((g) => g.includes("footnote B"))).toBe(true);
 
-		// Turn after steer carried the ephemeral plan view right after system (not persisted in DB!)
+		// Turn after steer carried the ephemeral plan view as a trailing view (not prefix, not persisted in DB!)
 		const steerTurnReq = stream.requests.find((r) => r.serialized.includes("EXECUTION_PLAN_VIEW"));
 		expect(steerTurnReq).toBeDefined();
-		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("EXECUTION_PLAN_VIEW");
-		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).toContain("source A confirmed");
+		expect(steerTurnReq?.messages[1]?.content?.[0]?.text).not.toContain("EXECUTION_PLAN_VIEW");
+		const planViewMsg = steerTurnReq?.messages.find((m: any) =>
+			String(m?.content?.[0]?.text ?? "").includes("EXECUTION_PLAN_VIEW"),
+		);
+		expect(planViewMsg?.content?.[0]?.text).toContain("EXECUTION_PLAN_VIEW");
+		expect(planViewMsg?.content?.[0]?.text).toContain("source A confirmed");
 		expect(runtime.getHistory(s.id).some((m) => JSON.stringify(m.message).includes("EXECUTION_PLAN_VIEW"))).toBe(
 			false,
 		);

@@ -349,10 +349,18 @@ export function countMissedCronSlots(
 		let lastKey = wallClockKey(firstDueMs, timezone);
 		let cursor = firstDueMs;
 		let truncated = false;
-		while (count < cap) {
+		const maxIters = Math.max(cap * 4, cap + MAX_DST_SKIP_ATTEMPTS * 2);
+		let iters = 0;
+		while (count < cap && iters < maxIters) {
+			iters++;
 			const nextDate = cron.nextRun(new Date(cursor));
 			if (!nextDate) break;
 			const nextMs = nextDate.getTime();
+			if (nextMs <= cursor) {
+				const offsetDiff = getOffsetMs(nextMs, timezone) - getOffsetMs(cursor, timezone);
+				cursor = offsetDiff > 0 ? Math.max(nextMs + offsetDiff, cursor + MINUTE_MS) : cursor + MINUTE_MS;
+				continue;
+			}
 			if (nextMs > upToInclusiveMs) break;
 			if (!matchesCronHourMinute(pattern, nextMs, timezone)) {
 				cursor = nextMs;
@@ -372,8 +380,15 @@ export function countMissedCronSlots(
 			let probeCursor = cursor;
 			for (let i = 0; i < MAX_DST_SKIP_ATTEMPTS; i++) {
 				const extra = cron.nextRun(new Date(probeCursor));
-				if (!extra || extra.getTime() > upToInclusiveMs) break;
+				if (!extra) break;
 				const extraMs = extra.getTime();
+				if (extraMs <= probeCursor) {
+					const offsetDiff = getOffsetMs(extraMs, timezone) - getOffsetMs(probeCursor, timezone);
+					probeCursor =
+						offsetDiff > 0 ? Math.max(extraMs + offsetDiff, probeCursor + MINUTE_MS) : probeCursor + MINUTE_MS;
+					continue;
+				}
+				if (extraMs > upToInclusiveMs) break;
 				if (!matchesCronHourMinute(pattern, extraMs, timezone)) {
 					probeCursor = extraMs;
 					continue;

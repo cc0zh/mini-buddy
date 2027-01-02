@@ -467,223 +467,252 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	});
 
 	const allReadRoots = [...allowDirs, ...allowWriteDirs];
-	const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
-	const reservedToolNames = [
-		"file_list",
-		"glob",
-		"grep",
-		"file_read",
-		"file_write",
-		"file_patch",
-		"calculate",
-		"shell",
-		"run_code",
-		"subagent",
-		"web_search",
-		"web_fetch",
-		"browser",
-		"skill_read",
-		"ask_user",
-		"history_read",
-	];
-	const redactText = (t: string, max?: number) => runtime.getRedactor().text(t, max);
-	const mcpManager = new McpManager({
-		definitions: opts.mcpDefinitions ?? [],
-		reservedToolNames,
-		enabledOverrides: opts.mcpEnabledOverrides,
-		redactText,
-	});
-	await mcpManager.startAll();
-	const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
-		resolveModelSearchAuth(opts.modelBundle, target);
-	const secretaryBundle = resolveModelForRole("secretary", opts.modelBundle, opts.fastModelBundle);
-	const distillerBundle = resolveModelForRole("memory_distillation", opts.modelBundle, opts.fastModelBundle);
-	const ownsBrowserManager = enableBrowser && !opts.browserManager;
-	const browserManager = enableBrowser
-		? (opts.browserManager ??
-			new BrowserSessionManager({
-				allowedDomains: allowDomains,
-				headless: opts.browserHeadless === true,
-				userDataDir: opts.browserUserDataDir,
-				cdpUrl: opts.browserCdpUrl,
-				embeddedCdpProvider: opts.browserEmbeddedCdpProvider,
-				idleTimeoutMs: opts.browserIdleTimeoutMs,
-				redactText,
-			}))
-		: undefined;
-	const createWorkerBinding = createWorkerBindingFactory({
-		allowDirs,
-		allowWriteDirs,
-		enableCalculate,
-		enableWeb,
-		isWebEnabled: opts.isWebEnabled,
-		enableBrowser,
-		isBrowserEnabled: opts.isBrowserEnabled,
-		browserManager,
-		enableShell,
-		isShellEnabled: opts.isShellEnabled,
-		enableRunCode,
-		isRunCodeEnabled: opts.isRunCodeEnabled,
-		enableSubagent,
-		isSubagentEnabled: opts.isSubagentEnabled,
-		subagentBridge: runtime.createSubagentBridge(),
-		maxConcurrentSubagents: opts.maxConcurrentSubagents,
-		maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
-		redactText,
-		allowDomains,
-		webFetchFn: opts.webFetchFn,
-		webResolveHost: opts.webResolveHost,
-		resolveSearchAuth,
-		skillCatalog,
-		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
-		models: opts.modelBundle.models,
-		model: opts.modelBundle.model,
-		authSource: opts.modelBundle.authSource,
-		maxTurns,
-		maxToolCalls,
-		...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
-	});
+	let mcpManager: McpManager | undefined;
+	let browserManager: BrowserSessionManager | undefined;
+	let ownsBrowserManager = false;
+	let scheduler: Scheduler | undefined;
+	let coordinator: SecretaryCoordinator | undefined;
 
-	const resolvedMemoryDir =
-		opts.memoryDir ??
-		(opts.dbPath && opts.dbPath !== ":memory:"
-			? path.join(path.dirname(path.resolve(opts.dbPath)), "memory")
-			: undefined);
-	const memoryStore = new MemoryStore(runtime.getDatabase(), {
-		readOnly: disableMemory,
-		redactText,
-		...(resolvedMemoryDir ? { memoryDir: resolvedMemoryDir } : {}),
-	});
-	const vault = memoryStore.getVault();
-	const memoryDistiller =
-		!disableMemory && vault
-			? new MemoryDistiller({
-					vault,
-					model: distillerBundle.model,
-					models: distillerBundle.models,
+	try {
+		const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
+		const reservedToolNames = [
+			"file_list",
+			"glob",
+			"grep",
+			"file_read",
+			"file_write",
+			"file_patch",
+			"calculate",
+			"shell",
+			"run_code",
+			"subagent",
+			"web_search",
+			"web_fetch",
+			"browser",
+			"skill_read",
+			"ask_user",
+			"history_read",
+		];
+		const redactText = (t: string, max?: number) => runtime.getRedactor().text(t, max);
+		mcpManager = new McpManager({
+			definitions: opts.mcpDefinitions ?? [],
+			reservedToolNames,
+			enabledOverrides: opts.mcpEnabledOverrides,
+			redactText,
+		});
+		await mcpManager.startAll();
+		const activeMcpManager = mcpManager;
+		const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
+			resolveModelSearchAuth(opts.modelBundle, target);
+		const secretaryBundle = resolveModelForRole("secretary", opts.modelBundle, opts.fastModelBundle);
+		const distillerBundle = resolveModelForRole("memory_distillation", opts.modelBundle, opts.fastModelBundle);
+		ownsBrowserManager = enableBrowser && !opts.browserManager;
+		browserManager = enableBrowser
+			? (opts.browserManager ??
+				new BrowserSessionManager({
+					allowedDomains: allowDomains,
+					headless: opts.browserHeadless === true,
+					userDataDir: opts.browserUserDataDir,
+					cdpUrl: opts.browserCdpUrl,
+					embeddedCdpProvider: opts.browserEmbeddedCdpProvider,
+					idleTimeoutMs: opts.browserIdleTimeoutMs,
 					redactText,
-				})
+				}))
 			: undefined;
-	const scheduler = new Scheduler(runtime.getDatabase(), {
-		...(opts.now ? { now: opts.now } : {}),
-		onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
-		onDispatchRun: (ctx) => {
-			const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
-				runId: ctx.runtimeRunId,
-				idempotent: true,
-				inputKind: "notice",
-				triggerChainId: ctx.runRecordId,
-			});
-			return { ok: true, status: res.status };
-		},
-		inspectChainRuns: (triggerChainId) =>
-			runtime.listRunsByTriggerChain(triggerChainId).map((r) => ({
-				sessionId: r.sessionId,
-				runId: r.id,
-				status: r.status,
-				isChild: runtime.getSession(r.sessionId)?.role === "worker",
-				errorSummary: r.errorSummary,
-			})),
-		stopQueuedRun: (ownerSessionId, runtimeRunId) => {
-			const existing = runtime.getRun(ownerSessionId, runtimeRunId);
-			if (existing && existing.status === "queued") {
-				return runtime.stopRun(ownerSessionId, runtimeRunId).cancelled;
-			}
-			return false;
-		},
-	});
+		const createWorkerBinding = createWorkerBindingFactory({
+			allowDirs,
+			allowWriteDirs,
+			enableCalculate,
+			enableWeb,
+			isWebEnabled: opts.isWebEnabled,
+			enableBrowser,
+			isBrowserEnabled: opts.isBrowserEnabled,
+			browserManager,
+			enableShell,
+			isShellEnabled: opts.isShellEnabled,
+			enableRunCode,
+			isRunCodeEnabled: opts.isRunCodeEnabled,
+			enableSubagent,
+			isSubagentEnabled: opts.isSubagentEnabled,
+			subagentBridge: runtime.createSubagentBridge(),
+			maxConcurrentSubagents: opts.maxConcurrentSubagents,
+			maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
+			redactText,
+			allowDomains,
+			webFetchFn: opts.webFetchFn,
+			webResolveHost: opts.webResolveHost,
+			resolveSearchAuth,
+			skillCatalog,
+			extraTools: () => activeMcpManager.getToolBindings().map((b) => b.agentTool),
+			models: opts.modelBundle.models,
+			model: opts.modelBundle.model,
+			authSource: opts.modelBundle.authSource,
+			maxTurns,
+			maxToolCalls,
+			...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
+		});
 
-	const hasExtraReadOnlyTools = mcpManager.getToolBindings().length > 0;
-	const hasSubagent =
-		enableSubagent &&
-		(allReadRoots.length > 0 || enableCalculate || enableWeb || skillCatalog.length > 0 || hasExtraReadOnlyTools);
+		const resolvedMemoryDir =
+			opts.memoryDir ??
+			(opts.dbPath && opts.dbPath !== ":memory:"
+				? path.join(path.dirname(path.resolve(opts.dbPath)), "memory")
+				: undefined);
+		const memoryStore = new MemoryStore(runtime.getDatabase(), {
+			readOnly: disableMemory,
+			redactText,
+			...(resolvedMemoryDir ? { memoryDir: resolvedMemoryDir } : {}),
+		});
+		const vault = memoryStore.getVault();
+		const memoryDistiller =
+			!disableMemory && vault
+				? new MemoryDistiller({
+						vault,
+						model: distillerBundle.model,
+						models: distillerBundle.models,
+						redactText,
+					})
+				: undefined;
+		scheduler = new Scheduler(runtime.getDatabase(), {
+			...(opts.now ? { now: opts.now } : {}),
+			onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
+			onDispatchRun: (ctx) => {
+				const res = runtime.submit(ctx.ownerSessionId, ctx.prompt, {
+					runId: ctx.runtimeRunId,
+					idempotent: true,
+					inputKind: "notice",
+					triggerChainId: ctx.runRecordId,
+				});
+				return { ok: true, status: res.status };
+			},
+			inspectChainRuns: (triggerChainId) =>
+				runtime.listRunsByTriggerChain(triggerChainId).map((r) => ({
+					sessionId: r.sessionId,
+					runId: r.id,
+					status: r.status,
+					isChild: runtime.getSession(r.sessionId)?.role === "worker",
+					errorSummary: r.errorSummary,
+				})),
+			stopQueuedRun: (ownerSessionId, runtimeRunId) => {
+				const existing = runtime.getRun(ownerSessionId, runtimeRunId);
+				if (existing && existing.status === "queued") {
+					return runtime.stopRun(ownerSessionId, runtimeRunId).cancelled;
+				}
+				return false;
+			},
+		});
 
-	const coordinator = new SecretaryCoordinator({
-		runtime,
-		capabilities: {
-			hasFileList: allReadRoots.length > 0,
-			hasGlob: allReadRoots.length > 0,
-			hasGrep: allReadRoots.length > 0,
-			hasFileRead: allReadRoots.length > 0,
-			hasFileWrite: allowWriteDirs.length > 0,
-			hasFilePatch: allowWriteDirs.length > 0,
-			hasCalculate: enableCalculate,
-			hasShell: enableShell && allReadRoots.length > 0,
-			shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
-			hasRunCode: enableRunCode,
-			hasSubagent,
-			hasWebSearch: enableWeb,
-			hasWebFetch: enableWeb,
-			hasBrowser: enableBrowser,
-			nativeSearchKind: enableWeb
-				? nativeSearchKindFor(opts.modelBundle.model.api, opts.modelBundle.model.baseUrl)
-				: undefined,
-			allowedDomains: allowDomains,
-			allowedRootLabels: allowDirs.map((d) => path.basename(d)),
-			writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),
-			availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
-			extraTools: mcpManager.getToolBindings().map((b) => ({
-				name: b.toolName,
-				label: b.label,
-				description: b.description,
-			})),
-			schedulerEnabled: true,
-		},
-		createWorkerBinding,
-		secretaryBinding: {
-			models: secretaryBundle.models,
-			model: secretaryBundle.model,
-			authSource: secretaryBundle.authSource,
-			limits: { maxTurns, maxToolCalls },
-		},
-		...(opts.enableTurnStateView ? { enableTurnStateView: true } : {}),
-		memory: {
-			store: memoryStore,
-			enabled: !disableMemory,
-			pointerRecall: memoryStore.hasStructuredVault(),
-			...(memoryDistiller ? { distiller: memoryDistiller } : {}),
-		},
-		scheduler,
-		maxAutoRounds,
-		siblingCoalesceWindowMs: opts.siblingCoalesceWindowMs ?? 120,
-		onDelivery: (summary) => opts.onDelivery?.(summary),
-		...(opts.onDirectApproval ? { onDirectApproval: opts.onDirectApproval } : {}),
-	});
+		const hasExtraReadOnlyTools = activeMcpManager.getToolBindings().length > 0;
+		const hasSubagent =
+			enableSubagent &&
+			(allReadRoots.length > 0 || enableCalculate || enableWeb || skillCatalog.length > 0 || hasExtraReadOnlyTools);
 
-	const secretary = coordinator.ensureSecretarySession({ id: opts.sessionId });
-	coordinator.start();
-	if (opts.startScheduler) {
-		scheduler.start();
+		coordinator = new SecretaryCoordinator({
+			runtime,
+			capabilities: {
+				hasFileList: allReadRoots.length > 0,
+				hasGlob: allReadRoots.length > 0,
+				hasGrep: allReadRoots.length > 0,
+				hasFileRead: allReadRoots.length > 0,
+				hasFileWrite: allowWriteDirs.length > 0,
+				hasFilePatch: allowWriteDirs.length > 0,
+				hasCalculate: enableCalculate,
+				hasShell: enableShell && allReadRoots.length > 0,
+				shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
+				hasRunCode: enableRunCode,
+				hasSubagent,
+				hasWebSearch: enableWeb,
+				hasWebFetch: enableWeb,
+				hasBrowser: enableBrowser,
+				nativeSearchKind: enableWeb
+					? nativeSearchKindFor(opts.modelBundle.model.api, opts.modelBundle.model.baseUrl)
+					: undefined,
+				allowedDomains: allowDomains,
+				allowedRootLabels: allowDirs.map((d) => path.basename(d)),
+				writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),
+				availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+				extraTools: activeMcpManager.getToolBindings().map((b) => ({
+					name: b.toolName,
+					label: b.label,
+					description: b.description,
+				})),
+				schedulerEnabled: true,
+			},
+			createWorkerBinding,
+			secretaryBinding: {
+				models: secretaryBundle.models,
+				model: secretaryBundle.model,
+				authSource: secretaryBundle.authSource,
+				limits: { maxTurns, maxToolCalls },
+			},
+			...(opts.enableTurnStateView ? { enableTurnStateView: true } : {}),
+			memory: {
+				store: memoryStore,
+				enabled: !disableMemory,
+				pointerRecall: memoryStore.hasStructuredVault(),
+				...(memoryDistiller ? { distiller: memoryDistiller } : {}),
+			},
+			scheduler,
+			maxAutoRounds,
+			siblingCoalesceWindowMs: opts.siblingCoalesceWindowMs ?? 120,
+			onDelivery: (summary) => opts.onDelivery?.(summary),
+			...(opts.onDirectApproval ? { onDirectApproval: opts.onDirectApproval } : {}),
+		});
+
+		const secretary = coordinator.ensureSecretarySession({ id: opts.sessionId });
+		coordinator.start();
+		if (opts.startScheduler) {
+			scheduler.start();
+		}
+
+		const activeScheduler = scheduler;
+		const activeCoordinator = coordinator;
+		const activeBrowserManager = browserManager;
+		let closed = false;
+		return {
+			runtime,
+			recovery,
+			memoryStore,
+			scheduler: activeScheduler,
+			coordinator: activeCoordinator,
+			secretary,
+			mcpManager: activeMcpManager,
+			skillCatalog,
+			readRoots: allowDirs,
+			writeRoots: allowWriteDirs,
+			fastModelActive: Boolean(opts.fastModelBundle),
+			...(typeof secretaryBundle.model.contextWindow === "number" && secretaryBundle.model.contextWindow > 0
+				? { secretaryContextWindow: secretaryBundle.model.contextWindow }
+				: {}),
+			async close() {
+				if (closed) return;
+				closed = true;
+				activeScheduler.stop();
+				const coordinatorStopPromise = activeCoordinator.stop();
+				await runtime.close();
+				await coordinatorStopPromise;
+				if (ownsBrowserManager && activeBrowserManager) {
+					await activeBrowserManager.close();
+				} else if (opts.browserManager) {
+					await opts.browserManager.closeActiveSession();
+				}
+				await activeMcpManager.closeAll();
+			},
+		};
+	} catch (error) {
+		try {
+			scheduler?.stop();
+		} catch {
+			// Best-effort cleanup on startup failure.
+		}
+		const coordinatorStopPromise = coordinator ? coordinator.stop().catch(() => {}) : Promise.resolve();
+		await runtime.close().catch(() => {});
+		await coordinatorStopPromise;
+		if (ownsBrowserManager && browserManager) {
+			await browserManager.close().catch(() => {});
+		} else if (opts.browserManager) {
+			await opts.browserManager.closeActiveSession().catch(() => {});
+		}
+		await mcpManager?.closeAll().catch(() => {});
+		throw error;
 	}
-
-	let closed = false;
-	return {
-		runtime,
-		recovery,
-		memoryStore,
-		scheduler,
-		coordinator,
-		secretary,
-		mcpManager,
-		skillCatalog,
-		readRoots: allowDirs,
-		writeRoots: allowWriteDirs,
-		fastModelActive: Boolean(opts.fastModelBundle),
-		...(typeof secretaryBundle.model.contextWindow === "number" && secretaryBundle.model.contextWindow > 0
-			? { secretaryContextWindow: secretaryBundle.model.contextWindow }
-			: {}),
-		async close() {
-			if (closed) return;
-			closed = true;
-			scheduler.stop();
-			coordinator.stop();
-			if (ownsBrowserManager && browserManager) {
-				await browserManager.close();
-			} else if (opts.browserManager) {
-				await opts.browserManager.closeActiveSession();
-			}
-			await mcpManager.closeAll();
-			await runtime.close();
-		},
-	};
 }
