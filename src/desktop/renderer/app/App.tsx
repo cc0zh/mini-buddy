@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
 import type { ArtifactRef, ScheduleItemView } from "../../shared/contracts.ts";
 import { ChatView } from "../features/chat/ChatView.tsx";
 import { LibraryView } from "../features/library/LibraryView.tsx";
@@ -54,42 +55,53 @@ export function App() {
 		}
 	}, [wb, drafts]);
 
-	// Global keyboard shortcuts
+	const handleRevealPath = useCallback((targetPath: string) => {
+		void window.miniBuddy.revealArtifactInFolder(targetPath);
+	}, []);
+
+	const shortcutHandlersRef = useRef({
+		wb,
+		handleNewConversation,
+	});
+	shortcutHandlersRef.current = { wb, handleNewConversation };
+
+	// Global keyboard shortcuts (registered once; delegates via ref to avoid churn)
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			const mod = e.ctrlKey || e.metaKey;
 			if (!mod) return;
+			const { wb: currentWb, handleNewConversation: createNew } = shortcutHandlersRef.current;
 			const key = e.key.toLowerCase();
 			if (key === "k") {
 				e.preventDefault();
-				wb.setPaletteState((prev) => ({ open: !prev.open, mode: "messages" }));
+				currentWb.setPaletteState((prev) => ({ open: !prev.open, mode: "messages" }));
 			} else if (key === "l") {
 				e.preventDefault();
-				wb.setRoute("chat");
-				window.requestAnimationFrame(() => wb.composerRef.current?.focus());
+				currentWb.setRoute("chat");
+				window.requestAnimationFrame(() => currentWb.composerRef.current?.focus());
 			} else if (key === "n") {
 				e.preventDefault();
-				void handleNewConversation();
+				void createNew();
 			} else if (key === "b") {
 				e.preventDefault();
-				wb.setSidebarCollapsed((prev) => !prev);
+				currentWb.setSidebarCollapsed((prev) => !prev);
 			} else if (e.key === ",") {
 				e.preventDefault();
-				wb.openSettings("appearance");
+				currentWb.openSettings("appearance");
 			} else if (e.key === "1") {
 				e.preventDefault();
-				wb.setRoute("chat");
+				currentWb.setRoute("chat");
 			} else if (e.key === "2") {
 				e.preventDefault();
-				wb.setRoute("schedules");
+				currentWb.setRoute("schedules");
 			} else if (e.key === "3") {
 				e.preventDefault();
-				wb.setRoute("library");
+				currentWb.setRoute("library");
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [handleNewConversation, wb]);
+	}, []);
 
 	const handleSend = async (explicitText?: string) => {
 		if (!wb.snapshot?.configured) {
@@ -208,6 +220,20 @@ export function App() {
 	}, [wb]);
 
 	if (!wb.snapshot) {
+		if (wb.initError) {
+			return (
+				<div
+					className="flex h-full flex-col items-center justify-center gap-3 bg-background px-6 text-center text-[var(--ui-px)] text-foreground"
+					data-testid="init-error-fallback"
+				>
+					<div className="font-semibold text-destructive">Mini Buddy 初始化失败</div>
+					<div className="max-w-[420px] text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">{wb.initError}</div>
+					<Button size="sm" data-testid="btn-retry-init" onClick={wb.retryInit}>
+						重试连接
+					</Button>
+				</div>
+			);
+		}
 		return (
 			<div className="flex h-full items-center justify-center bg-background text-[var(--ui-px)] text-muted-foreground">
 				<span>正在加载 Mini Buddy…</span>
@@ -285,6 +311,7 @@ export function App() {
 							}}
 							onPreviewArtifact={wb.openArtifactTab}
 							onRevealArtifact={(art) => void wb.handleRevealArtifact(art)}
+							onRevealPath={handleRevealPath}
 							onContinueEditArtifact={(art) => void handleContinueFromArtifact(art)}
 							onFollowUpWorker={async (wid, text, mode, runId) => {
 								const res = await window.miniBuddy.sendWorkerFollowUp(wid, text, mode, runId);
@@ -394,8 +421,11 @@ export function App() {
 						}}
 						onPreviewArtifact={wb.openArtifactTab}
 						onRevealArtifact={(art) => void wb.handleRevealArtifact(art)}
+						onRevealPath={handleRevealPath}
 						onOpenDiff={wb.openDiffTab}
 						onOpenSettings={(p) => wb.openSettings(p ?? "model")}
+						onNewConversation={() => void handleNewConversation()}
+						onOpenBrowser={() => wb.openBrowserTab(wb.browserState.title)}
 						onLoadOlderChat={async () => {
 							const res = await window.miniBuddy.loadOlderChat();
 							if (!res.ok && res.error) wb.setBannerError(res.error);

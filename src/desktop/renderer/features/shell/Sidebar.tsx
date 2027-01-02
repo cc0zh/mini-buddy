@@ -102,6 +102,13 @@ function SessionGroups({
 											title={`${c.pendingCount} 项待确认`}
 											aria-hidden="true"
 										/>
+									) : c.streaming ? (
+										<span
+											className="inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-control"
+											title="正在回复…"
+											data-testid="sidebar-streaming-dot"
+											aria-hidden="true"
+										/>
 									) : c.status === "running" ? (
 										<span
 											className="inline-block size-1.5 shrink-0 rounded-full bg-control"

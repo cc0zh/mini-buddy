@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type {
 	ActionResult,
 	ArtifactRef,
@@ -12,6 +12,82 @@ import type {
 	ThemeMode,
 	WorkerDetailView,
 } from "../../shared/contracts.ts";
+
+export interface SidePanelState {
+	tabs: SidePanelTab[];
+	activeTabId: string | null;
+}
+
+export type SidePanelAction =
+	| { type: "open"; tab: SidePanelTab }
+	| { type: "select"; tabId: string | null }
+	| { type: "close"; tabId: string }
+	| { type: "close_all" }
+	| { type: "close_workers" }
+	| { type: "update_browser_title"; title: string }
+	| { type: "update_schedule"; schedule: ScheduleItemView };
+
+export function sidePanelReducer(state: SidePanelState, action: SidePanelAction): SidePanelState {
+	switch (action.type) {
+		case "open": {
+			const idx = state.tabs.findIndex((t) => t.id === action.tab.id);
+			const nextTabs =
+				idx >= 0 ? state.tabs.map((t, i) => (i === idx ? action.tab : t)) : [...state.tabs, action.tab];
+			return { tabs: nextTabs, activeTabId: action.tab.id };
+		}
+		case "select": {
+			if (state.activeTabId === action.tabId) return state;
+			return { ...state, activeTabId: action.tabId };
+		}
+		case "close": {
+			const idx = state.tabs.findIndex((t) => t.id === action.tabId);
+			if (idx < 0) return state;
+			const nextTabs = state.tabs.filter((t) => t.id !== action.tabId);
+			const nextActive =
+				state.activeTabId !== action.tabId
+					? state.activeTabId
+					: nextTabs.length === 0
+						? null
+						: (nextTabs[Math.max(0, idx - 1)]?.id ?? null);
+			return { tabs: nextTabs, activeTabId: nextActive };
+		}
+		case "close_all": {
+			if (state.tabs.length === 0 && state.activeTabId === null) return state;
+			return { tabs: [], activeTabId: null };
+		}
+		case "close_workers": {
+			const nextTabs = state.tabs.filter((t) => t.kind !== "worker");
+			if (nextTabs.length === state.tabs.length) return state;
+			const nextActive =
+				state.activeTabId && nextTabs.some((t) => t.id === state.activeTabId)
+					? state.activeTabId
+					: (nextTabs[nextTabs.length - 1]?.id ?? null);
+			return { tabs: nextTabs, activeTabId: nextActive };
+		}
+		case "update_browser_title": {
+			const hasBrowser = state.tabs.some((t) => t.id === "browser:inline" && t.title !== action.title);
+			if (!hasBrowser) return state;
+			return {
+				...state,
+				tabs: state.tabs.map((t) => (t.id === "browser:inline" ? { ...t, title: action.title } : t)),
+			};
+		}
+		case "update_schedule": {
+			const hasMatch = state.tabs.some((t) => t.kind === "schedule" && t.schedule.id === action.schedule.id);
+			if (!hasMatch) return state;
+			return {
+				...state,
+				tabs: state.tabs.map((t) =>
+					t.kind === "schedule" && t.schedule.id === action.schedule.id
+						? { ...t, title: action.schedule.name, schedule: action.schedule }
+						: t,
+				),
+			};
+		}
+		default:
+			return state;
+	}
+}
 
 export type AppRoute = "chat" | "schedules" | "library";
 export type SidebarMode = "classic" | "activity";
@@ -97,6 +173,8 @@ function useAppliedTheme(theme: ThemeMode): void {
 
 export function useWorkbenchState() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
+	const [initError, setInitError] = useState<string | null>(null);
+	const [initRetryNonce, setInitRetryNonce] = useState(0);
 	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
 	const [route, setRoute] = useState<AppRoute>("chat");
 	const [settingsOpen, setSettingsOpen] = useState(false);
@@ -109,9 +187,10 @@ export function useWorkbenchState() {
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 	const [explorerOpen, setExplorerOpen] = useState(true);
 
-	// Unified SidePanelArea state
-	const [sideTabs, setSideTabs] = useState<SidePanelTab[]>([]);
-	const [activeSideTabId, setActiveSideTabId] = useState<string | null>(null);
+	// Unified SidePanelArea state (pure reducer avoids nested sibling setState inside functional updaters)
+	const [sidePanel, dispatchSidePanel] = useReducer(sidePanelReducer, { tabs: [], activeTabId: null });
+	const sideTabs = sidePanel.tabs;
+	const activeSideTabId = sidePanel.activeTabId;
 	const [sidePanelWidth, setSidePanelWidth] = useState<number>(readInitialSidePanelWidth);
 	const [workerDetailsById, setWorkerDetailsById] = useState<Record<string, WorkerDetailView>>({});
 	const [browserState, setBrowserState] = useState<EmbeddedBrowserStateView>(INITIAL_BROWSER_STATE);
@@ -134,7 +213,13 @@ export function useWorkbenchState() {
 	const scrollTargetRef = useRef<((sessionId: string, askId: string) => void) | null>(null);
 	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string } | null>(null);
 	const workerDetailSeqRef = useRef<Record<string, number>>({});
+	const activeSessionIdRef = useRef<string | null>(null);
 	const [navNonce, setNavNonce] = useState(0);
+
+	const retryInit = useCallback(() => {
+		setInitError(null);
+		setInitRetryNonce((n) => n + 1);
+	}, []);
 
 	const theme = snapshot?.config.theme ?? "system";
 	useAppliedTheme(theme);
@@ -174,17 +259,12 @@ export function useWorkbenchState() {
 		}
 	}, []);
 
+	const setActiveSideTabId = useCallback((tabId: string | null) => {
+		dispatchSidePanel({ type: "select", tabId });
+	}, []);
+
 	const openSideTab = useCallback((tab: SidePanelTab) => {
-		setSideTabs((prev) => {
-			const idx = prev.findIndex((t) => t.id === tab.id);
-			if (idx >= 0) {
-				const next = [...prev];
-				next[idx] = tab;
-				return next;
-			}
-			return [...prev, tab];
-		});
-		setActiveSideTabId(tab.id);
+		dispatchSidePanel({ type: "open", tab });
 	}, []);
 
 	const openWorkerTab = useCallback(
@@ -238,63 +318,61 @@ export function useWorkbenchState() {
 	);
 
 	const closeSideTab = useCallback((tabId: string) => {
-		setSideTabs((prev) => {
-			const idx = prev.findIndex((t) => t.id === tabId);
-			if (idx < 0) return prev;
-			const next = prev.filter((t) => t.id !== tabId);
-			setActiveSideTabId((cur) => {
-				if (cur !== tabId) return cur;
-				if (next.length === 0) return null;
-				return next[Math.max(0, idx - 1)]?.id ?? null;
-			});
-			return next;
-		});
+		dispatchSidePanel({ type: "close", tabId });
 	}, []);
 
 	const closeAllSideTabs = useCallback(() => {
-		setSideTabs([]);
-		setActiveSideTabId(null);
+		dispatchSidePanel({ type: "close_all" });
 	}, []);
 
 	const closeWorkerTabs = useCallback(() => {
-		setSideTabs((prev) => {
-			const next = prev.filter((t) => t.kind !== "worker");
-			setActiveSideTabId((cur) => {
-				if (!cur) return null;
-				if (next.some((t) => t.id === cur)) return cur;
-				return next[next.length - 1]?.id ?? null;
-			});
-			return next;
-		});
+		dispatchSidePanel({ type: "close_workers" });
 	}, []);
 
 	useEffect(() => {
+		void initRetryNonce;
 		let mounted = true;
-		void window.miniBuddy.getSnapshot().then((snap) => {
-			if (!mounted) return;
-			setSnapshot(snap);
-			setStreaming(snap.streaming ?? null);
-		});
-		void window.miniBuddy.windowControl("isMaximized").then((st) => {
-			if (mounted) setMaximized(Boolean(st?.maximized));
-		});
-		void window.miniBuddy.browserGetState?.().then((st) => {
-			if (mounted && st) setBrowserState(st);
-		});
+		void window.miniBuddy
+			.getSnapshot()
+			.then((snap) => {
+				if (!mounted) return;
+				activeSessionIdRef.current = snap.activeSessionId;
+				setInitError(null);
+				setSnapshot(snap);
+				setStreaming(snap.streaming ?? null);
+			})
+			.catch((err: unknown) => {
+				if (!mounted) return;
+				setInitError(err instanceof Error ? err.message : String(err || "加载运行时状态失败"));
+			});
+		void window.miniBuddy
+			.windowControl("isMaximized")
+			.then((st) => {
+				if (mounted) setMaximized(Boolean(st?.maximized));
+			})
+			.catch(() => {});
+		void window.miniBuddy
+			.browserGetState?.()
+			.then((st) => {
+				if (mounted && st) setBrowserState(st);
+			})
+			.catch(() => {});
 		const unsub = window.miniBuddy.subscribe((ev: DesktopPushEvent) => {
 			if (ev.type === "snapshot") {
-				setSnapshot((prev) => {
-					if (prev && prev.activeSessionId !== ev.snapshot.activeSessionId) {
-						closeWorkerTabs();
-					}
-					return ev.snapshot;
-				});
+				const prevSid = activeSessionIdRef.current;
+				activeSessionIdRef.current = ev.snapshot.activeSessionId;
+				setInitError(null);
+				setSnapshot(ev.snapshot);
+				if (prevSid && prevSid !== ev.snapshot.activeSessionId) {
+					dispatchSidePanel({ type: "close_workers" });
+				}
 				if (!ev.snapshot.streaming) {
 					setStreaming((cur) => (cur && ev.snapshot.secretary.activeRunId === cur.runId ? cur : null));
 				} else {
 					setStreaming(ev.snapshot.streaming);
 				}
 			} else if (ev.type === "stream") {
+				if (activeSessionIdRef.current && ev.sessionId !== activeSessionIdRef.current) return;
 				if (ev.phase === "clear") {
 					setStreaming((cur) => (cur?.runId === ev.runId ? null : cur));
 				} else {
@@ -308,9 +386,9 @@ export function useWorkbenchState() {
 				setBrowserState(ev.state);
 				const tabTitle = ev.state.title?.trim() ? ev.state.title.trim().slice(0, 24) : "浏览器";
 				if (ev.focusTab) {
-					openSideTab({ id: "browser:inline", kind: "browser", title: tabTitle });
+					dispatchSidePanel({ type: "open", tab: { id: "browser:inline", kind: "browser", title: tabTitle } });
 				} else {
-					setSideTabs((prev) => prev.map((t) => (t.id === "browser:inline" ? { ...t, title: tabTitle } : t)));
+					dispatchSidePanel({ type: "update_browser_title", title: tabTitle });
 				}
 			} else if (ev.type === "navigate") {
 				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
@@ -325,7 +403,7 @@ export function useWorkbenchState() {
 			mounted = false;
 			unsub();
 		};
-	}, [closeWorkerTabs, openSideTab]);
+	}, [initRetryNonce]);
 
 	// Resolve cross-session or notification navigation cleanly after matching snapshot mounts.
 	useEffect(() => {
@@ -457,17 +535,13 @@ export function useWorkbenchState() {
 	}, []);
 
 	const updateScheduleTabItem = useCallback((updated: ScheduleItemView) => {
-		setSideTabs((prev) =>
-			prev.map((t) =>
-				t.kind === "schedule" && t.schedule.id === updated.id
-					? { ...t, title: updated.name, schedule: updated }
-					: t,
-			),
-		);
+		dispatchSidePanel({ type: "update_schedule", schedule: updated });
 	}, []);
 
 	return {
 		snapshot,
+		initError,
+		retryInit,
 		streaming,
 		route,
 		setRoute,

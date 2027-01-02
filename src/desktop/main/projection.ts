@@ -434,7 +434,10 @@ export function countUnknownBlockingTools(runtime: Runtime, sessionId: string, r
 		.length;
 }
 
-export function listSecretaryConversations(runtime: Runtime): ConversationSummaryView[] {
+export function listSecretaryConversations(
+	runtime: Runtime,
+	streamingSessionIds?: ReadonlySet<string>,
+): ConversationSummaryView[] {
 	const secretaries = runtime.listSessions({ role: "secretary" });
 	const out: ConversationSummaryView[] = [];
 	for (const sec of secretaries) {
@@ -466,19 +469,21 @@ export function listSecretaryConversations(runtime: Runtime): ConversationSummar
 			latestAt = Math.max(latestAt, w.updatedAt, wr[wr.length - 1]?.updatedAt ?? 0);
 		}
 
+		const isStreaming = Boolean(streamingSessionIds?.has(sec.id));
 		const status = waitingApproval
 			? "waiting_approval"
 			: waitingInput
 				? "waiting_input"
 				: hasInterrupted
 					? "interrupted"
-					: running
+					: running || isStreaming
 						? "running"
 						: "idle";
 		out.push({
 			sessionId: sec.id,
 			title,
 			status,
+			...(isStreaming ? { streaming: true } : {}),
 			pendingCount,
 			updatedAt: latestAt,
 		});
@@ -664,13 +669,23 @@ export function buildDesktopSnapshot(opts: {
 	config: DesktopConfigView;
 	notifications: readonly NotificationChatItem[];
 	streaming?: { runId: string; text: string };
+	streamingSessionIds?: ReadonlySet<string>;
 	chatLimit?: number;
 	contextWindow?: number;
 }): DesktopSnapshot {
-	const { runtime, secretarySessionId, config, notifications, streaming, chatLimit, contextWindow } = opts;
+	const {
+		runtime,
+		secretarySessionId,
+		config,
+		notifications,
+		streaming,
+		streamingSessionIds,
+		chatLimit,
+		contextWindow,
+	} = opts;
 	const allRoots = [...config.writeDirs, ...config.readDirs];
 	const displayRootByPath = disambiguateRootLabels(allRoots);
-	const conversations = listSecretaryConversations(runtime);
+	const conversations = listSecretaryConversations(runtime, streamingSessionIds);
 	const secRuns = runtime.listRuns(secretarySessionId);
 	const secRunById = new Map(secRuns.map((r) => [r.id, r]));
 	const secHistory = runtime.getHistory(secretarySessionId);
@@ -1285,6 +1300,36 @@ export function buildWorkerDetail(
 				? (t.argsSummary as Record<string, unknown>)
 				: undefined;
 		const targetPath = typeof argsObj?.path === "string" ? argsObj.path : undefined;
+		let inputSummary: string | undefined;
+		if (t.argsSummary !== undefined && t.argsSummary !== null) {
+			try {
+				const rawArgs = typeof t.argsSummary === "string" ? t.argsSummary : JSON.stringify(t.argsSummary, null, 2);
+				if (rawArgs && rawArgs !== "{}") {
+					inputSummary = redact(runtime, rawArgs, 600);
+				}
+			} catch {
+				// ignore unserializable args
+			}
+		}
+		let outputSnippet: string | undefined;
+		let exitCode: number | undefined;
+		if (typeof t.resultMessageId === "number") {
+			const resultRow = runtime.getMessageById(t.resultMessageId);
+			if (resultRow && resultRow.role === "toolResult") {
+				const tr = resultRow.message as ToolResultMessage;
+				const details =
+					typeof tr.details === "object" && tr.details !== null
+						? (tr.details as Record<string, unknown>)
+						: undefined;
+				if (typeof details?.exitCode === "number" && Number.isFinite(details.exitCode)) {
+					exitCode = details.exitCode;
+				}
+				const visible = extractVisibleText(resultRow.message).trim();
+				if (visible) {
+					outputSnippet = redact(runtime, visible, 1_200);
+				}
+			}
+		}
 		return {
 			toolCallId: t.toolCallId,
 			runId: t.runId,
@@ -1294,6 +1339,9 @@ export function buildWorkerDetail(
 			...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
 			...(t.errorSummary ? { errorSummary: redact(runtime, t.errorSummary, 300) } : {}),
 			...(targetPath ? { targetPath } : {}),
+			...(inputSummary ? { inputSummary } : {}),
+			...(outputSnippet ? { outputSnippet } : {}),
+			...(exitCode !== undefined ? { exitCode } : {}),
 		};
 	});
 

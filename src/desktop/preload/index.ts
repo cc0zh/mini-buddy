@@ -75,6 +75,7 @@ const api: MiniBuddyDesktopApi = {
 	browserGoForward: () => ipcRenderer.invoke("mb:browserGoForward"),
 	browserReload: () => ipcRenderer.invoke("mb:browserReload"),
 	browserOpenExternal: () => ipcRenderer.invoke("mb:browserOpenExternal"),
+	openExternalUrl: (url: string) => ipcRenderer.invoke("mb:openExternalUrl", url),
 	browserSetBounds: (bounds: EmbeddedBrowserBounds) => ipcRenderer.invoke("mb:browserSetBounds", bounds),
 	browserClose: () => ipcRenderer.invoke("mb:browserClose"),
 	setFileWatcherEnabled: (enabled: boolean) => ipcRenderer.invoke("mb:setFileWatcherEnabled", enabled),

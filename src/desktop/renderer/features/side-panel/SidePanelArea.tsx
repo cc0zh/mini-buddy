@@ -44,6 +44,7 @@ interface SidePanelAreaProps {
 	onJumpToDecision: (sessionId: string, askId: string) => void;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
+	onRevealPath?: (targetPath: string) => void;
 	onContinueEditArtifact: (art: ArtifactRef) => void;
 	onFollowUpWorker: (
 		workerSessionId: string,
@@ -81,6 +82,7 @@ export function SidePanelArea({
 	onJumpToDecision,
 	onPreviewArtifact,
 	onRevealArtifact,
+	onRevealPath,
 	onContinueEditArtifact,
 	onFollowUpWorker,
 	onJumpToSession,
@@ -95,6 +97,7 @@ export function SidePanelArea({
 }: SidePanelAreaProps) {
 	const panelRef = useRef<HTMLElement>(null);
 	const activeTabElRef = useRef<HTMLDivElement>(null);
+	const resizeCleanupRef = useRef<(() => void) | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const [isOverlay, setIsOverlay] = useState(() =>
 		typeof window !== "undefined" ? window.innerWidth < OVERLAY_BREAKPOINT : false,
@@ -106,15 +109,29 @@ export function SidePanelArea({
 		return () => window.removeEventListener("resize", onResize);
 	}, []);
 
+	useEffect(() => {
+		return () => {
+			resizeCleanupRef.current?.();
+			resizeCleanupRef.current = null;
+		};
+	}, []);
+
 	const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+	const activeTabIdForFocus = activeTab?.id ?? null;
 
 	useEffect(() => {
-		if (!activeTab?.id) return;
+		if (!activeTabIdForFocus) return;
 		activeTabElRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-	}, [activeTab?.id]);
+		if (!isOverlay) {
+			const panel = panelRef.current;
+			if (panel && !panel.contains(document.activeElement)) {
+				panel.focus({ preventScroll: true });
+			}
+		}
+	}, [activeTabIdForFocus, isOverlay]);
 
 	useOverlayFocus({
-		active: Boolean(activeTab),
+		active: isOverlay && Boolean(activeTab),
 		containerRef: panelRef,
 		onClose: () => {
 			if (activeTab) onCloseTab(activeTab.id);
@@ -127,6 +144,7 @@ export function SidePanelArea({
 
 	const startResize = (e: React.PointerEvent<HTMLButtonElement>) => {
 		e.preventDefault();
+		resizeCleanupRef.current?.();
 		const target = e.currentTarget;
 		const pointerId = e.pointerId;
 		try {
@@ -142,7 +160,7 @@ export function SidePanelArea({
 			const next = Math.max(300, Math.min(760, startW + delta));
 			onWidthChange(next);
 		};
-		const onUp = () => {
+		const cleanup = () => {
 			setDragging(false);
 			try {
 				if (target.hasPointerCapture(pointerId)) {
@@ -152,10 +170,16 @@ export function SidePanelArea({
 				// ignore
 			}
 			window.removeEventListener("pointermove", onMove);
-			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointerup", cleanup);
+			window.removeEventListener("pointercancel", cleanup);
+			if (resizeCleanupRef.current === cleanup) {
+				resizeCleanupRef.current = null;
+			}
 		};
+		resizeCleanupRef.current = cleanup;
 		window.addEventListener("pointermove", onMove);
-		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointerup", cleanup);
+		window.addEventListener("pointercancel", cleanup);
 	};
 
 	const tabIcon = (tab: SidePanelTab) => {
@@ -179,6 +203,13 @@ export function SidePanelArea({
 			style={{ width: `${width}px` }}
 			data-testid="side-panel"
 			aria-label="侧边检查面板"
+			onKeyDown={(e) => {
+				if (!isOverlay && e.key === "Escape" && !e.defaultPrevented) {
+					e.preventDefault();
+					e.stopPropagation();
+					onCloseTab(activeTab.id);
+				}
+			}}
 		>
 			{!isOverlay && (
 				<button
@@ -273,7 +304,12 @@ export function SidePanelArea({
 				)}
 
 				{activeTab.kind === "diff" && (
-					<DiffPane title={activeTab.title} targetPath={activeTab.targetPath} diffLines={activeTab.diffLines} />
+					<DiffPane
+						title={activeTab.title}
+						targetPath={activeTab.targetPath}
+						diffLines={activeTab.diffLines}
+						onRevealPath={onRevealPath}
+					/>
 				)}
 
 				{activeTab.kind === "schedule" && (

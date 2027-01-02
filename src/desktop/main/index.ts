@@ -380,6 +380,25 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:browserOpenExternal", () =>
 		embeddedBrowser ? embeddedBrowser.openExternal() : { ok: false, error: "内置浏览器不可用。" },
 	);
+	ipcMain.handle("mb:openExternalUrl", async (_e, rawUrl: string) => {
+		const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+		if (!trimmed) return { ok: false, error: "无效链接。" };
+		let parsed: URL;
+		try {
+			parsed = new URL(trimmed);
+		} catch {
+			return { ok: false, error: "链接格式无效。" };
+		}
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+			return { ok: false, error: `不支持打开 ${parsed.protocol} 协议链接。` };
+		}
+		try {
+			await shell.openExternal(parsed.toString());
+			return { ok: true };
+		} catch (error) {
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+	});
 	ipcMain.handle("mb:browserSetBounds", (_e, bounds: EmbeddedBrowserBounds) => {
 		if (embeddedBrowser && bounds && typeof bounds === "object") {
 			embeddedBrowser.setBounds(bounds);

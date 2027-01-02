@@ -9,7 +9,7 @@ import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-shots-v4-9fc185b1";
+const SHOT_DIR = process.env.DESKTOP_E2E_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-m8-shots-v4-9fc185b1");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {

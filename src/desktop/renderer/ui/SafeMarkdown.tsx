@@ -1,6 +1,13 @@
-import { ArrowDown02Icon, Copy01Icon, TextWrapIcon, Tick01Icon, UnfoldLessIcon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import {
+	ArrowDown02Icon,
+	Copy01Icon,
+	LinkSquare02Icon,
+	TextWrapIcon,
+	Tick01Icon,
+	UnfoldLessIcon,
+} from "@hugeicons/core-free-icons";
+import { memo, type ReactNode, useMemo, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -10,6 +17,54 @@ import { MermaidPreview } from "./MermaidPreview.tsx";
 import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 const FOLD_THRESHOLD_LINES = 24;
+const REMARK_PLUGINS = [remarkGfm];
+
+function isSafeExternalHref(href: string | undefined): href is string {
+	if (!href) return false;
+	return /^https?:\/\/[^\s]+$/i.test(href.trim());
+}
+
+function SafeExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
+	const { copied, copy } = useCopyFeedback();
+	if (!isSafeExternalHref(href)) {
+		return (
+			<span className="k-md-link-inert" title={href ?? ""}>
+				{children}
+			</span>
+		);
+	}
+	const cleanUrl = href.trim();
+	return (
+		<span className="group/link inline-flex max-w-full items-baseline gap-0.5 align-baseline">
+			<a
+				href={cleanUrl}
+				title={cleanUrl}
+				rel="noopener noreferrer"
+				className="inline-flex items-baseline gap-0.5 text-control underline decoration-control/40 underline-offset-2 transition-colors hover:decoration-control"
+				onClick={(e) => {
+					e.preventDefault();
+					void window.miniBuddy?.openExternalUrl?.(cleanUrl);
+				}}
+			>
+				<span>{children}</span>
+				<AppIcon icon={LinkSquare02Icon} size={11.5} className="inline shrink-0 self-center opacity-75" />
+			</a>
+			<button
+				type="button"
+				className="inline-flex size-4 shrink-0 items-center justify-center self-center rounded-[3px] text-muted-foreground opacity-0 transition-opacity group-hover/link:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-[var(--text-strong)]"
+				title={copied ? "已复制链接" : "复制链接"}
+				aria-label={copied ? "已复制链接" : "复制链接"}
+				onClick={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					copy(cleanUrl);
+				}}
+			>
+				<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={11} />
+			</button>
+		</span>
+	);
+}
 
 function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
 	const { copied, copy } = useCopyFeedback();
@@ -37,7 +92,7 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 			data-folded={isLong && folded ? "true" : "false"}
 		>
 			<div
-				className="sticky -top-[18px] z-[3] flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-md)-1px)] border-b border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground"
+				className="sticky top-0 z-[3] flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-md)-1px)] border-b border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground"
 				data-testid="code-sticky-head"
 			>
 				<div className="inline-flex min-w-0 items-center gap-[7px]">
@@ -119,41 +174,34 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 	);
 }
 
-export function SafeMarkdown({ text }: { text: string }) {
+const MARKDOWN_COMPONENTS: Components = {
+	a: ({ children, href }) => <SafeExternalLink href={href}>{children}</SafeExternalLink>,
+	img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
+	table: ({ children }) => (
+		<div
+			className="my-2 w-full overflow-x-auto rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card [&_table]:my-0 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[calc(var(--ui-px)-1px)] [&_table]:tabular-nums [&_tbody_tr:hover]:bg-accent [&_tbody_tr:last-child_td]:border-b-0 [&_td]:max-w-[260px] [&_td]:truncate [&_td]:border-0 [&_td]:border-r-[length:var(--border-width)] [&_td]:border-b-[length:var(--border-width)] [&_td]:border-border [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-left [&_td]:align-top [&_td:last-child]:border-r-0 [&_th]:sticky [&_th]:top-0 [&_th]:max-w-[260px] [&_th]:truncate [&_th]:border-0 [&_th]:border-r-[length:var(--border-width)] [&_th]:border-b-[length:var(--border-width)] [&_th]:border-border [&_th]:bg-secondary [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-top [&_th]:font-semibold [&_th]:text-[var(--text-strong)] [&_th:last-child]:border-r-0"
+			data-testid="md-table-wrap"
+		>
+			<table>{children}</table>
+		</div>
+	),
+	pre: ({ children }) => <>{children}</>,
+	code: ({ className, children }) => {
+		const content = String(children ?? "");
+		const isBlock = Boolean(className) || content.includes("\n");
+		if (isBlock) {
+			return <CodeBlock className={className}>{content}</CodeBlock>;
+		}
+		return <code className="k-inline-code">{children}</code>;
+	},
+};
+
+export const SafeMarkdown = memo(function SafeMarkdown({ text }: { text: string }) {
 	return (
 		<div className="k-md">
-			<ReactMarkdown
-				remarkPlugins={[remarkGfm]}
-				skipHtml
-				components={{
-					// Never auto-navigate or passively fetch external images/links inside desktop renderer.
-					a: ({ children, href }) => (
-						<span className="k-md-link-inert" title={href ?? ""}>
-							{children}
-						</span>
-					),
-					img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
-					table: ({ children }) => (
-						<div
-							className="my-2 w-full overflow-x-auto rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card [&_table]:my-0 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[calc(var(--ui-px)-1px)] [&_table]:tabular-nums [&_tbody_tr:hover]:bg-accent [&_tbody_tr:last-child_td]:border-b-0 [&_td]:max-w-[260px] [&_td]:truncate [&_td]:border-0 [&_td]:border-r-[length:var(--border-width)] [&_td]:border-b-[length:var(--border-width)] [&_td]:border-border [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-left [&_td]:align-top [&_td:last-child]:border-r-0 [&_th]:sticky [&_th]:top-0 [&_th]:max-w-[260px] [&_th]:truncate [&_th]:border-0 [&_th]:border-r-[length:var(--border-width)] [&_th]:border-b-[length:var(--border-width)] [&_th]:border-border [&_th]:bg-secondary [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-top [&_th]:font-semibold [&_th]:text-[var(--text-strong)] [&_th:last-child]:border-r-0"
-							data-testid="md-table-wrap"
-						>
-							<table>{children}</table>
-						</div>
-					),
-					pre: ({ children }) => <>{children}</>,
-					code: ({ className, children }) => {
-						const content = String(children ?? "");
-						const isBlock = Boolean(className) || content.includes("\n");
-						if (isBlock) {
-							return <CodeBlock className={className}>{content}</CodeBlock>;
-						}
-						return <code className="k-inline-code">{children}</code>;
-					},
-				}}
-			>
+			<ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={MARKDOWN_COMPONENTS}>
 				{text}
 			</ReactMarkdown>
 		</div>
 	);
-}
+});

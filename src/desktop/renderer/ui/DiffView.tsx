@@ -7,6 +7,60 @@ import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 const COLLAPSE_AFTER_LINES = 14;
 
+export type DiffViewMode = "unified" | "split";
+
+export interface SplitDiffRow {
+	rowKey: string;
+	kind: "meta" | "pair";
+	metaLine?: DiffLine;
+	left?: DiffLine;
+	right?: DiffLine;
+}
+
+export function buildSplitDiffRows(lines: readonly DiffLine[]): SplitDiffRow[] {
+	const rows: SplitDiffRow[] = [];
+	let i = 0;
+	while (i < lines.length) {
+		const line = lines[i];
+		if (line.type === "meta" || line.type === "hunk") {
+			rows.push({ rowKey: `m-${i}-${line.type}`, kind: "meta", metaLine: line });
+			i += 1;
+			continue;
+		}
+		if (line.type === "context") {
+			rows.push({
+				rowKey: `c-${i}-${line.oldLine ?? ""}-${line.newLine ?? ""}`,
+				kind: "pair",
+				left: line,
+				right: line,
+			});
+			i += 1;
+			continue;
+		}
+		// Pair contiguous del/add blocks side-by-side
+		const blockStart = i;
+		const dels: DiffLine[] = [];
+		const adds: DiffLine[] = [];
+		while (i < lines.length && (lines[i].type === "del" || lines[i].type === "add")) {
+			if (lines[i].type === "del") dels.push(lines[i]);
+			else adds.push(lines[i]);
+			i += 1;
+		}
+		const maxLen = Math.max(dels.length, adds.length);
+		for (let k = 0; k < maxLen; k += 1) {
+			const left = dels[k];
+			const right = adds[k];
+			rows.push({
+				rowKey: `p-${blockStart}-${k}-${left?.oldLine ?? ""}-${right?.newLine ?? ""}`,
+				kind: "pair",
+				left,
+				right,
+			});
+		}
+	}
+	return rows;
+}
+
 function serializeDiffLines(lines: readonly DiffLine[]): string {
 	return lines
 		.map((l) => {
@@ -21,10 +75,16 @@ export function DiffView({
 	lines,
 	hideFileMeta = false,
 	defaultExpanded = false,
+	fillHeight = false,
+	maxHeight,
+	defaultViewMode = "unified",
 }: {
 	lines: DiffLine[];
 	hideFileMeta?: boolean;
 	defaultExpanded?: boolean;
+	fillHeight?: boolean;
+	maxHeight?: string;
+	defaultViewMode?: DiffViewMode;
 }) {
 	const visible = useMemo(
 		() =>
@@ -33,10 +93,12 @@ export function DiffView({
 				: lines,
 		[lines, hideFileMeta],
 	);
-	const [expanded, setExpanded] = useState(defaultExpanded);
+	const [expanded, setExpanded] = useState(defaultExpanded || fillHeight);
+	const [viewMode, setViewMode] = useState<DiffViewMode>(defaultViewMode);
 	const { copied, copy } = useCopyFeedback();
-	const canCollapse = visible.length > COLLAPSE_AFTER_LINES;
+	const canCollapse = !fillHeight && visible.length > COLLAPSE_AFTER_LINES;
 	const shown = canCollapse && !expanded ? visible.slice(0, COLLAPSE_AFTER_LINES) : visible;
+	const splitRows = useMemo(() => (viewMode === "split" ? buildSplitDiffRows(shown) : []), [viewMode, shown]);
 
 	const addCount = visible.filter((l) => l.type === "add").length;
 	const delCount = visible.filter((l) => l.type === "del").length;
@@ -45,13 +107,17 @@ export function DiffView({
 
 	return (
 		<section
-			className="k-diff-box overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card font-mono text-[calc(var(--ui-px)-1.5px)]"
+			className={cn(
+				"k-diff-box overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card font-mono text-[calc(var(--ui-px)-1.5px)]",
+				fillHeight && "flex min-h-0 flex-1 flex-col",
+			)}
 			aria-label="文件变更对比"
 			data-testid="diff-view"
+			data-diff-mode={viewMode}
 		>
 			{visible.length > 0 && (
 				<div
-					className="flex flex-wrap items-center justify-between gap-2 border-b-[length:var(--border-width)] border-border bg-[var(--code-head-bg)] px-2.5 py-1.5 tabular-nums"
+					className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-[length:var(--border-width)] border-border bg-[var(--code-head-bg)] px-2.5 py-1.5 tabular-nums"
 					data-testid="diff-summary-bar"
 				>
 					<div className="inline-flex items-center gap-1.5">
@@ -78,6 +144,39 @@ export function DiffView({
 						)}
 					</div>
 					<div className="ml-auto inline-flex items-center gap-1.5">
+						<fieldset
+							className="m-0 inline-flex items-center gap-0.5 rounded-[5px] border-[length:var(--border-width)] border-border bg-secondary p-[1.5px] font-sans"
+							aria-label="差异视图模式"
+						>
+							<button
+								type="button"
+								className={cn(
+									"inline-flex h-[19px] items-center rounded-[3.5px] px-1.5 text-[11px] font-medium transition-colors",
+									viewMode === "unified"
+										? "bg-card text-[var(--text-strong)] shadow-[0_1px_1px_rgba(0,0,0,0.06)]"
+										: "text-[var(--text-secondary)] hover:text-[var(--text-strong)]",
+								)}
+								aria-pressed={viewMode === "unified"}
+								data-testid="diff-mode-unified"
+								onClick={() => setViewMode("unified")}
+							>
+								统一
+							</button>
+							<button
+								type="button"
+								className={cn(
+									"inline-flex h-[19px] items-center rounded-[3.5px] px-1.5 text-[11px] font-medium transition-colors",
+									viewMode === "split"
+										? "bg-card text-[var(--text-strong)] shadow-[0_1px_1px_rgba(0,0,0,0.06)]"
+										: "text-[var(--text-secondary)] hover:text-[var(--text-strong)]",
+								)}
+								aria-pressed={viewMode === "split"}
+								data-testid="diff-mode-split"
+								onClick={() => setViewMode("split")}
+							>
+								分栏
+							</button>
+						</fieldset>
 						{canCollapse && (
 							<button
 								type="button"
@@ -100,36 +199,100 @@ export function DiffView({
 					</div>
 				</div>
 			)}
-			<div className="k-diff-scroll max-h-[280px] overflow-x-auto overflow-y-auto">
-				{shown.map((line, idx) => {
-					if (line.type === "meta" || line.type === "hunk") {
-						return (
-							<div
-								key={`${line.type}-${idx}`}
-								className="flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] whitespace-pre text-[var(--diff-hunk-fg)]"
-							>
-								{line.text}
-							</div>
-						);
-					}
-					const sign = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
-					return (
-						<div
-							key={`${line.type}-${idx}`}
-							className={cn(
-								"flex items-baseline px-2.5 py-px leading-[1.55] whitespace-pre",
-								line.type === "add" && "bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]",
-								line.type === "del" && "bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]",
-							)}
-						>
-							<span className="w-[34px] shrink-0 pr-2 text-right tabular-nums text-muted-foreground select-none">
-								{line.oldLine ?? line.newLine ?? ""}
-							</span>
-							<span className="w-3.5 shrink-0 select-none">{sign}</span>
-							<span className="flex-1">{line.text || " "}</span>
-						</div>
-					);
-				})}
+			<div
+				className={cn(
+					"k-diff-scroll overflow-x-auto overflow-y-auto",
+					fillHeight ? "min-h-0 flex-1" : !maxHeight && "max-h-[280px]",
+				)}
+				style={!fillHeight && maxHeight ? { maxHeight } : undefined}
+			>
+				{viewMode === "unified"
+					? shown.map((line, idx) => {
+							if (line.type === "meta" || line.type === "hunk") {
+								return (
+									<div
+										key={`${line.type}-${idx}`}
+										className="flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] whitespace-pre text-[var(--diff-hunk-fg)]"
+									>
+										{line.text}
+									</div>
+								);
+							}
+							const sign = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
+							return (
+								<div
+									key={`${line.type}-${idx}`}
+									className={cn(
+										"flex items-baseline px-2.5 py-px leading-[1.55] whitespace-pre",
+										line.type === "add" && "bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]",
+										line.type === "del" && "bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]",
+									)}
+								>
+									<span
+										className="w-[30px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none"
+										data-gutter="old"
+									>
+										{line.oldLine ?? ""}
+									</span>
+									<span
+										className="w-[30px] shrink-0 pr-2 text-right tabular-nums text-muted-foreground select-none"
+										data-gutter="new"
+									>
+										{line.newLine ?? ""}
+									</span>
+									<span className="w-3.5 shrink-0 select-none">{sign}</span>
+									<span className="flex-1">{line.text || " "}</span>
+								</div>
+							);
+						})
+					: splitRows.map((row) => {
+							if (row.kind === "meta" && row.metaLine) {
+								return (
+									<div
+										key={row.rowKey}
+										className="flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] whitespace-pre text-[var(--diff-hunk-fg)]"
+									>
+										{row.metaLine.text}
+									</div>
+								);
+							}
+							const left = row.left;
+							const right = row.right;
+							return (
+								<div key={row.rowKey} className="grid min-w-[520px] grid-cols-2 leading-[1.55]">
+									<div
+										className={cn(
+											"flex min-w-0 items-baseline border-r border-border/60 px-2 py-px whitespace-pre",
+											left?.type === "del" && "bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]",
+											!left && "bg-secondary/40",
+										)}
+									>
+										<span className="w-[28px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
+											{left?.oldLine ?? ""}
+										</span>
+										<span className="w-3 shrink-0 select-none">{left?.type === "del" ? "-" : " "}</span>
+										<span className="min-w-0 flex-1 overflow-x-hidden text-ellipsis">
+											{left ? left.text || " " : " "}
+										</span>
+									</div>
+									<div
+										className={cn(
+											"flex min-w-0 items-baseline px-2 py-px whitespace-pre",
+											right?.type === "add" && "bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]",
+											!right && "bg-secondary/40",
+										)}
+									>
+										<span className="w-[28px] shrink-0 pr-1.5 text-right tabular-nums text-muted-foreground select-none">
+											{right?.newLine ?? ""}
+										</span>
+										<span className="w-3 shrink-0 select-none">{right?.type === "add" ? "+" : " "}</span>
+										<span className="min-w-0 flex-1 overflow-x-hidden text-ellipsis">
+											{right ? right.text || " " : " "}
+										</span>
+									</div>
+								</div>
+							);
+						})}
 			</div>
 		</section>
 	);

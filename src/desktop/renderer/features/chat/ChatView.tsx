@@ -58,8 +58,11 @@ interface ChatViewProps {
 	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
+	onRevealPath?: (targetPath: string) => void;
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
+	onNewConversation?: () => void;
+	onOpenBrowser?: () => void;
 	onLoadOlderChat?: () => Promise<void>;
 	onCompactSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string; coveredMessageCount?: number }>;
 	scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -96,8 +99,11 @@ export function ChatView({
 	onStopWorker,
 	onPreviewArtifact,
 	onRevealArtifact,
+	onRevealPath,
 	onOpenDiff,
 	onOpenSettings,
+	onNewConversation,
+	onOpenBrowser,
 	onLoadOlderChat,
 	onCompactSession,
 	scrollRef,
@@ -570,6 +576,7 @@ export function ChatView({
 						onStopWorker={onStopWorker}
 						onPreviewArtifact={onPreviewArtifact}
 						onRevealArtifact={onRevealArtifact}
+						onRevealPath={onRevealPath}
 						onContinueEditArtifact={triggerContinueEdit}
 						onOpenDiff={onOpenDiff}
 						onResumeBlocked={onResumeBlocked}
@@ -700,6 +707,8 @@ export function ChatView({
 						onAttachClick={() => void handleAttachClick()}
 						onRemoveAttachment={onRemoveAttachment}
 						onOpenSettings={onOpenSettings}
+						onNewConversation={onNewConversation}
+						onOpenBrowser={onOpenBrowser}
 						sending={sending}
 						isSecRunning={isSecRunning}
 						activeSecRunId={activeSecRunId}

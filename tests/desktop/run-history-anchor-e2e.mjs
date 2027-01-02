@@ -7,7 +7,7 @@ import { _electron as electron } from "playwright-core";
 import { openRuntime } from "../../src/runtime/index.ts";
 import { RuntimeStore } from "../../src/runtime/store.ts";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-ui-7eb088e-v5";
+const SHOT_DIR = process.env.HISTORY_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-ui-7eb088e-v5");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {

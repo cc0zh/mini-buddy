@@ -92,6 +92,7 @@ const MAX_PREVIEW_BYTES = 256 * 1024;
 const MAX_PREVIEW_CHARS = 32_000;
 const MAX_PREVIEW_PDF_PAGES = 20;
 const SNAPSHOT_PUSH_COALESCE_MS = 40;
+const STREAM_PUSH_THROTTLE_MS = 40;
 
 export interface DesktopControllerOptions {
 	userDataDir: string;
@@ -140,7 +141,13 @@ export class DesktopController {
 	private lastError?: string;
 	private notificationsBySession = new Map<string, NotificationChatItem[]>();
 	private chatLimitBySession = new Map<string, number>();
-	private streamingState?: { runId: string; text: string };
+	private streamingBySession = new Map<string, { runId: string; text: string }>();
+	private streamFlushTimers = new Map<string, NodeJS.Timeout>();
+	private lastStreamPushAt = new Map<string, number>();
+	private restartInFlight?: Promise<ActionResult>;
+	private restartPending = false;
+	private restartPendingPromise?: Promise<ActionResult>;
+	private restartPendingResolve?: (res: ActionResult) => void;
 	private pushTimer?: NodeJS.Timeout;
 	private disposed = false;
 
@@ -333,6 +340,64 @@ export class DesktopController {
 		}
 	}
 
+	private clearAllStreamTimers(): void {
+		for (const timer of this.streamFlushTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.streamFlushTimers.clear();
+		this.lastStreamPushAt.clear();
+	}
+
+	private clearSessionStreamTimer(sessionId: string): void {
+		const timer = this.streamFlushTimers.get(sessionId);
+		if (timer) {
+			clearTimeout(timer);
+			this.streamFlushTimers.delete(sessionId);
+		}
+	}
+
+	private emitStreamUpdate(sessionId: string, runId: string, phase: "streaming" | "clear", text: string): void {
+		if (this.disposed) return;
+		if (phase === "clear") {
+			this.clearSessionStreamTimer(sessionId);
+			this.lastStreamPushAt.delete(sessionId);
+			if (sessionId === this.activeSessionId) {
+				this.onPush({ type: "stream", sessionId, runId, phase: "clear", text });
+			}
+			return;
+		}
+		const now = Date.now();
+		const lastAt = this.lastStreamPushAt.get(sessionId) ?? 0;
+		const elapsed = now - lastAt;
+		if (elapsed >= STREAM_PUSH_THROTTLE_MS) {
+			this.clearSessionStreamTimer(sessionId);
+			this.lastStreamPushAt.set(sessionId, now);
+			if (sessionId === this.activeSessionId) {
+				this.onPush({ type: "stream", sessionId, runId, phase: "streaming", text });
+			}
+			return;
+		}
+		if (this.streamFlushTimers.has(sessionId)) return;
+		const delay = Math.max(1, STREAM_PUSH_THROTTLE_MS - elapsed);
+		const timer = setTimeout(() => {
+			this.streamFlushTimers.delete(sessionId);
+			if (this.disposed) return;
+			const current = this.streamingBySession.get(sessionId);
+			if (!current) return;
+			this.lastStreamPushAt.set(sessionId, Date.now());
+			if (sessionId === this.activeSessionId) {
+				this.onPush({
+					type: "stream",
+					sessionId,
+					runId: current.runId,
+					phase: "streaming",
+					text: current.text,
+				});
+			}
+		}, delay);
+		this.streamFlushTimers.set(sessionId, timer);
+	}
+
 	private async teardownHost(): Promise<void> {
 		this.ghostCompleter.cancel();
 		this.mainModelBundle = undefined;
@@ -342,11 +407,12 @@ export class DesktopController {
 			clearTimeout(this.pushTimer);
 			this.pushTimer = undefined;
 		}
+		this.clearAllStreamTimers();
 		this.unsubEvents?.();
 		this.unsubEvents = undefined;
 		this.unsubStream?.();
 		this.unsubStream = undefined;
-		this.streamingState = undefined;
+		this.streamingBySession.clear();
 		const old = this.host;
 		this.host = undefined;
 		if (old) {
@@ -354,8 +420,52 @@ export class DesktopController {
 		}
 	}
 
-	private async restartHost(): Promise<ActionResult> {
+	private restartHost(): Promise<ActionResult> {
+		if (this.disposed) {
+			return Promise.resolve({ ok: false, error: "控制器已关闭。" });
+		}
+		if (this.restartInFlight) {
+			this.restartPending = true;
+			if (!this.restartPendingPromise) {
+				this.restartPendingPromise = new Promise<ActionResult>((resolve) => {
+					this.restartPendingResolve = resolve;
+				});
+			}
+			return this.restartPendingPromise;
+		}
+		const runLoop = async (): Promise<ActionResult> => {
+			let lastResult = await this.executeRestartHost();
+			while (this.restartPending && !this.disposed) {
+				this.restartPending = false;
+				const resolveWaiters = this.restartPendingResolve;
+				this.restartPendingPromise = undefined;
+				this.restartPendingResolve = undefined;
+				lastResult = await this.executeRestartHost();
+				resolveWaiters?.(lastResult);
+			}
+			if (this.restartPendingResolve) {
+				const resolveWaiters = this.restartPendingResolve;
+				this.restartPending = false;
+				this.restartPendingPromise = undefined;
+				this.restartPendingResolve = undefined;
+				resolveWaiters({ ok: false, error: "控制器已关闭。" });
+			}
+			return lastResult;
+		};
+		const task = runLoop().finally(() => {
+			if (this.restartInFlight === task) {
+				this.restartInFlight = undefined;
+			}
+		});
+		this.restartInFlight = task;
+		return task;
+	}
+
+	private async executeRestartHost(): Promise<ActionResult> {
 		await this.teardownHost();
+		if (this.disposed) {
+			return { ok: false, error: "控制器已关闭。" };
+		}
 		const validationError = validateDesktopConfigForConnection(this.config);
 		if (validationError) {
 			this.lastError = validationError;
@@ -504,21 +614,21 @@ export class DesktopController {
 				this.scheduleSnapshotPush();
 			});
 			this.unsubStream = handle.runtime.subscribeStream((ev) => {
-				if (ev.sessionId !== this.activeSessionId) return;
 				if (ev.phase === "clear") {
-					if (this.streamingState?.runId === ev.runId) {
-						this.streamingState = undefined;
+					const existing = this.streamingBySession.get(ev.sessionId);
+					if (existing?.runId === ev.runId) {
+						this.streamingBySession.delete(ev.sessionId);
+						this.scheduleSnapshotPush();
 					}
+					this.emitStreamUpdate(ev.sessionId, ev.runId, "clear", ev.text);
 				} else {
-					this.streamingState = { runId: ev.runId, text: ev.text };
+					const wasStreaming = this.streamingBySession.has(ev.sessionId);
+					this.streamingBySession.set(ev.sessionId, { runId: ev.runId, text: ev.text });
+					if (!wasStreaming) {
+						this.scheduleSnapshotPush();
+					}
+					this.emitStreamUpdate(ev.sessionId, ev.runId, "streaming", ev.text);
 				}
-				this.onPush({
-					type: "stream",
-					sessionId: ev.sessionId,
-					runId: ev.runId,
-					phase: ev.phase,
-					text: ev.text,
-				});
 			});
 			await this.syncTelegramBridge();
 			this.pushSnapshotNow();
@@ -541,6 +651,10 @@ export class DesktopController {
 
 	private pushSnapshotNow(): void {
 		if (this.disposed) return;
+		if (this.pushTimer) {
+			clearTimeout(this.pushTimer);
+			this.pushTimer = undefined;
+		}
 		const snapshot = this.getSnapshot();
 		const totalPending = snapshot.conversations.reduce((acc, c) => acc + c.pendingCount, 0);
 		this.onPendingCountChange?.(totalPending);
@@ -926,7 +1040,8 @@ export class DesktopController {
 			secretarySessionId: this.activeSessionId,
 			config: configView,
 			notifications: notes,
-			streaming: this.streamingState,
+			streaming: this.streamingBySession.get(this.activeSessionId),
+			streamingSessionIds: new Set(this.streamingBySession.keys()),
 			chatLimit: this.chatLimitBySession.get(this.activeSessionId),
 			contextWindow: this.host.secretaryContextWindow,
 		});
@@ -971,7 +1086,6 @@ export class DesktopController {
 		if (existingBlank) {
 			this.host.coordinator.ensureSecretarySession({ id: existingBlank.id });
 			this.activeSessionId = existingBlank.id;
-			this.streamingState = undefined;
 			this.config = { ...this.config, lastSessionId: existingBlank.id };
 			saveDesktopConfig(this.userDataDir, this.config);
 			this.pushSnapshotNow();
@@ -980,7 +1094,6 @@ export class DesktopController {
 		const id = `sec-${randomUUID().slice(0, 8)}`;
 		this.host.coordinator.ensureSecretarySession({ id });
 		this.activeSessionId = id;
-		this.streamingState = undefined;
 		this.config = { ...this.config, lastSessionId: id };
 		saveDesktopConfig(this.userDataDir, this.config);
 		this.pushSnapshotNow();
@@ -995,10 +1108,19 @@ export class DesktopController {
 		}
 		this.host.coordinator.ensureSecretarySession({ id: target.id });
 		this.activeSessionId = target.id;
-		this.streamingState = undefined;
 		this.config = { ...this.config, lastSessionId: target.id };
 		saveDesktopConfig(this.userDataDir, this.config);
 		this.pushSnapshotNow();
+		const activeStream = this.streamingBySession.get(target.id);
+		if (activeStream) {
+			this.onPush({
+				type: "stream",
+				sessionId: target.id,
+				runId: activeStream.runId,
+				phase: "streaming",
+				text: activeStream.text,
+			});
+		}
 		return { ok: true };
 	}
 
@@ -1631,9 +1753,13 @@ export class DesktopController {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.restartPending = false;
 		this.webEnabledLive = false;
 		this.browserEnabledLive = false;
 		this.fileWatcher.close();
+		if (this.restartInFlight) {
+			await this.restartInFlight.catch(() => {});
+		}
 		await this.teardownHost();
 	}
 }

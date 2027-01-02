@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
-const SHOT_DIR = "C:\\tmp\\mini-buddy-m8-draft-evidence-9fc185b1";
+const SHOT_DIR = process.env.DRAFT_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-m8-draft-evidence-9fc185b1");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
 function makeTmp(prefix) {

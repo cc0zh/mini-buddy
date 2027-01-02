@@ -261,6 +261,7 @@ export interface ConversationSummaryView {
 	sessionId: string;
 	title: string;
 	status: "idle" | "running" | "waiting_input" | "waiting_approval" | "interrupted";
+	streaming?: boolean;
 	pendingCount: number;
 	updatedAt: number;
 }
@@ -479,6 +480,9 @@ export interface WorkerToolStepView {
 	durationMs?: number;
 	errorSummary?: string;
 	targetPath?: string;
+	inputSummary?: string;
+	outputSnippet?: string;
+	exitCode?: number;
 }
 
 export interface ResolvedDecisionView {
@@ -717,6 +721,7 @@ export interface MiniBuddyDesktopApi {
 	browserGoForward(): Promise<ActionResult>;
 	browserReload(): Promise<ActionResult>;
 	browserOpenExternal(): Promise<ActionResult>;
+	openExternalUrl(url: string): Promise<ActionResult>;
 	browserSetBounds(bounds: EmbeddedBrowserBounds): Promise<void>;
 	browserClose(): Promise<ActionResult>;
 	setFileWatcherEnabled(enabled: boolean): Promise<ActionResult>;

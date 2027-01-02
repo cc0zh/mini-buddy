@@ -41,6 +41,7 @@ export function WorkerPane({
 }: WorkerPaneProps) {
 	const [showSteps, setShowSteps] = useState(false);
 	const [showTech, setShowTech] = useState(false);
+	const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 	const [sending, setSending] = useState(false);
 
 	if (!detail) {
@@ -56,6 +57,21 @@ export function WorkerPane({
 	const activeRun = detail.runs.find((r) => r.runId === detail.activeRunId);
 	const isWaiting = detail.status === "awaiting_approval" || detail.status === "awaiting_input";
 	const canSteer = Boolean(activeRun && activeRun.status === "running");
+	const canRetry = detail.status === "failed" || detail.status === "interrupted";
+
+	const toggleToolExpanded = (key: string) => {
+		setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
+	};
+
+	const handleRetry = async () => {
+		if (sending) return;
+		setSending(true);
+		try {
+			await onFollowUp(detail.sessionId, "请重试刚才未完成的任务", "next_run");
+		} finally {
+			setSending(false);
+		}
+	};
 
 	const submitFollow = async () => {
 		const trimmed = followText.trim();
@@ -92,8 +108,20 @@ export function WorkerPane({
 					</Badge>
 					<span className="shrink-0">{detail.tools.length} 步调用</span>
 				</div>
-				{activeRun && (
-					<div className="inline-flex shrink-0 items-center gap-[3px]">
+				<div className="inline-flex shrink-0 items-center gap-1">
+					{canRetry && (
+						<Button
+							variant="outline"
+							size="xs"
+							className="h-6 px-2 text-[11px]"
+							disabled={sending}
+							data-testid="btn-retry-worker"
+							onClick={() => void handleRetry()}
+						>
+							重试
+						</Button>
+					)}
+					{activeRun && (
 						<Button
 							variant="ghost"
 							size="icon-sm"
@@ -104,8 +132,8 @@ export function WorkerPane({
 						>
 							<AppIcon icon={StopIcon} size={13.5} />
 						</Button>
-					</div>
-				)}
+					)}
+				</div>
 			</div>
 
 			<div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3">
@@ -214,33 +242,100 @@ export function WorkerPane({
 										{showTech ? "隐藏技术参数" : "展开技术细节"}
 									</button>
 								</div>
-								{detail.tools.map((t) => (
-									<div
-										key={`${t.runId}-${t.toolCallId}`}
-										className="flex items-center gap-1.5 rounded-[5px] bg-secondary px-1.5 py-1 text-xs text-[var(--text-secondary)]"
-									>
-										<AppIcon
-											icon={t.isError ? CancelCircleIcon : CheckmarkCircle02Icon}
-											size={13}
-											className={t.isError ? "shrink-0 text-destructive" : "shrink-0 text-success"}
-										/>
-										<span className="shrink-0 font-medium text-foreground">
-											{resolveToolLabel(t.toolName, t.isError)}
-										</span>
-										<span
-											className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
-											title={t.targetPath ?? t.errorSummary ?? ""}
+								{detail.tools.map((t) => {
+									const toolKey = `${t.runId}-${t.toolCallId}`;
+									const isExpanded = Boolean(expandedTools[toolKey]);
+									const hasDetails = Boolean(
+										t.inputSummary ||
+											t.outputSnippet ||
+											t.errorSummary ||
+											t.exitCode !== undefined ||
+											t.durationMs !== undefined,
+									);
+									return (
+										<div
+											key={toolKey}
+											className="flex flex-col rounded-[5px] bg-secondary text-xs text-[var(--text-secondary)]"
+											data-testid={`worker-tool-step-${t.toolCallId}`}
 										>
-											{t.targetPath ?? t.errorSummary ?? ""}
-										</span>
-										{showTech && (
-											<span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
-												{t.toolName}
-												{t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
-											</span>
-										)}
-									</div>
-								))}
+											<button
+												type="button"
+												className="flex w-full items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-left transition-colors hover:bg-accent/70"
+												aria-expanded={isExpanded}
+												onClick={() => toggleToolExpanded(toolKey)}
+											>
+												<AppIcon
+													icon={isExpanded ? ArrowDown01Icon : ArrowRight01Icon}
+													size={11.5}
+													className="shrink-0 text-muted-foreground"
+												/>
+												<AppIcon
+													icon={t.isError ? CancelCircleIcon : CheckmarkCircle02Icon}
+													size={13}
+													className={t.isError ? "shrink-0 text-destructive" : "shrink-0 text-success"}
+												/>
+												<span className="shrink-0 font-medium text-foreground">
+													{resolveToolLabel(t.toolName, t.isError)}
+												</span>
+												<span
+													className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+													title={t.targetPath ?? t.errorSummary ?? ""}
+												>
+													{t.targetPath ?? t.errorSummary ?? ""}
+												</span>
+												{(showTech || t.exitCode !== undefined) && (
+													<span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
+														{showTech ? t.toolName : ""}
+														{t.exitCode !== undefined ? `${showTech ? " · " : ""}exit ${t.exitCode}` : ""}
+														{showTech && t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
+													</span>
+												)}
+											</button>
+											{isExpanded && (
+												<div
+													className="flex flex-col gap-1.5 border-t border-border/70 px-2.5 py-2 font-mono text-[11px] text-[var(--text-secondary)]"
+													data-testid={`worker-tool-detail-${t.toolCallId}`}
+												>
+													<div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] tabular-nums text-muted-foreground">
+														<span>工具：{t.toolName}</span>
+														<span>状态：{t.isError ? "失败" : "成功"}</span>
+														{t.exitCode !== undefined && <span>退出码：{t.exitCode}</span>}
+														{t.durationMs !== undefined && <span>耗时：{t.durationMs}ms</span>}
+													</div>
+													{t.inputSummary && (
+														<div className="flex flex-col gap-0.5">
+															<span className="font-sans text-[10.5px] font-medium text-muted-foreground">
+																输入摘要
+															</span>
+															<pre className="m-0 max-h-[120px] overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words text-foreground">
+																{t.inputSummary}
+															</pre>
+														</div>
+													)}
+													{(t.outputSnippet || t.errorSummary) && (
+														<div className="flex flex-col gap-0.5">
+															<span className="font-sans text-[10.5px] font-medium text-muted-foreground">
+																{t.isError ? "错误 / 输出摘要" : "输出摘要"}
+															</span>
+															<pre
+																className={`m-0 max-h-[140px] overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words ${
+																	t.isError ? "text-destructive" : "text-foreground"
+																}`}
+															>
+																{t.outputSnippet ?? t.errorSummary}
+															</pre>
+														</div>
+													)}
+													{!hasDetails && (
+														<div className="font-sans text-[11px] text-muted-foreground">
+															无更多执行详情。
+														</div>
+													)}
+												</div>
+											)}
+										</div>
+									);
+								})}
 							</div>
 						)}
 					</section>

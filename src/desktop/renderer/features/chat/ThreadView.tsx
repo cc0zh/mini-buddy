@@ -10,22 +10,27 @@ import {
 	SlidersHorizontalIcon,
 	Tick01Icon,
 } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { memo } from "react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { cn } from "@/lib/utils.ts";
 import type {
 	ArtifactRef,
+	AssistantChatItem,
 	ChatItem,
 	DeliveryGroup,
 	DesktopSnapshot,
 	DiffLine,
+	NotificationChatItem,
+	UserChatItem,
 	WorkerBadgeStatus,
+	WorkerCardChatItem,
 } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { cleanPlainSummary, formatShortTime, WORKER_STATUS_LABEL } from "../../lib/format.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
+import { useCopyFeedback } from "../../ui/useCopyFeedback.ts";
 import { DecisionCard, SettledDecisionRow } from "./DecisionCard.tsx";
 import { DeliverableRow } from "./DeliverableRow.tsx";
 import { TimelineRail } from "./TimelineRail.tsx";
@@ -71,7 +76,7 @@ function workerDotClass(status: WorkerBadgeStatus): string {
 }
 
 function CopyActionButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState(false);
+	const { copied, copy } = useCopyFeedback();
 	return (
 		<Button
 			variant="ghost"
@@ -79,17 +84,303 @@ function CopyActionButton({ text }: { text: string }) {
 			className="size-6 rounded-[5px] text-muted-foreground hover:bg-accent hover:text-[var(--text-strong)]"
 			title={copied ? "已复制" : "复制回复"}
 			aria-label={copied ? "已复制" : "复制回复"}
-			onClick={() => {
-				void navigator.clipboard?.writeText(text).then(() => {
-					setCopied(true);
-					window.setTimeout(() => setCopied(false), 1400);
-				});
-			}}
+			onClick={() => copy(text)}
 		>
 			<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={13.5} />
 		</Button>
 	);
 }
+
+const UserMessageRow = memo(function UserMessageRow({ item, turnIdx }: { item: UserChatItem; turnIdx: number }) {
+	const hasStatusBadge = item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
+	return (
+		<div className="k-row is-user group flex justify-end" data-message-id={item.id} data-turn-index={turnIdx}>
+			<div className="flex max-w-[82%] flex-col items-end gap-1">
+				<div className="rounded-tl-[12px] rounded-tr-[12px] rounded-br-[4px] rounded-bl-[12px] border border-border bg-[var(--bg-user-msg)] px-3.5 py-2.5 text-[length:var(--prose-px)] leading-[1.6] break-words whitespace-pre-wrap text-[var(--text-strong)]">
+					<div className="k-user-text">{item.text}</div>
+				</div>
+				<div
+					className={cn(
+						"flex items-center gap-1.5 opacity-0 transition-opacity duration-120 group-hover:opacity-100",
+						hasStatusBadge && "opacity-100",
+					)}
+				>
+					{item.status === "queued" && <Badge variant="secondary">排队中</Badge>}
+					{item.status === "interrupted" && <Badge variant="destructive">已中断</Badge>}
+					{item.status === "cancelled" && <Badge variant="secondary">已停止</Badge>}
+					<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
+						{formatShortTime(item.createdAt)}
+					</span>
+				</div>
+			</div>
+		</div>
+	);
+});
+
+const DeliveryGroupBlock = memo(function DeliveryGroupBlock({
+	parentId,
+	delivery: d,
+	expanded,
+	onToggleRecord,
+	onOpenWorker,
+	onPreviewArtifact,
+	onRevealArtifact,
+	onContinueEditArtifact,
+}: {
+	parentId: string;
+	delivery: DeliveryGroup;
+	expanded: boolean;
+	onToggleRecord: (key: string) => void;
+	onOpenWorker: (workerSessionId: string) => void;
+	onPreviewArtifact: (art: ArtifactRef) => void;
+	onRevealArtifact: (art: ArtifactRef) => void;
+	onContinueEditArtifact: (art: ArtifactRef) => void;
+}) {
+	const recordKey = `${parentId}:${d.workerSessionId}:${d.runId ?? ""}`;
+	const hasHonestNonOk =
+		d.status === "denied" || d.status === "failed" || d.status === "cancelled" || d.status === "interrupted";
+	return (
+		<div className="flex flex-col gap-1.5" data-worker-card-id={d.workerSessionId}>
+			{hasHonestNonOk && (
+				<div className="k-delivery-status-note inline-flex items-center gap-1.5 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
+					<span
+						className={cn("inline-block shrink-0 rounded-full", workerDotClass(d.status))}
+						aria-hidden="true"
+					/>
+					<span>
+						{d.workerTitle} · {WORKER_STATUS_LABEL[d.status]}
+					</span>
+				</div>
+			)}
+			{d.artifacts.length > 0 && (
+				<div className="flex flex-col gap-1.5">
+					{d.artifacts.map((art) => (
+						<DeliverableRow
+							key={art.id}
+							art={art}
+							onPreview={onPreviewArtifact}
+							onReveal={onRevealArtifact}
+							onContinueEdit={onContinueEditArtifact}
+						/>
+					))}
+				</div>
+			)}
+			<TimelineRail
+				recordKey={recordKey}
+				records={d.records}
+				workerSessionId={d.workerSessionId}
+				toolCount={d.toolCount}
+				expanded={expanded}
+				onToggle={onToggleRecord}
+				onOpenWorker={onOpenWorker}
+			/>
+		</div>
+	);
+});
+
+const AssistantMessageRow = memo(function AssistantMessageRow({
+	item,
+	turnIdx,
+	expandedRecords,
+	onToggleRecord,
+	onOpenWorker,
+	onPreviewArtifact,
+	onRevealArtifact,
+	onContinueEditArtifact,
+	onSetQuote,
+	onFocusComposer,
+}: {
+	item: AssistantChatItem;
+	turnIdx: number;
+	expandedRecords: Record<string, boolean>;
+	onToggleRecord: (key: string) => void;
+	onOpenWorker: (workerSessionId: string) => void;
+	onPreviewArtifact: (art: ArtifactRef) => void;
+	onRevealArtifact: (art: ArtifactRef) => void;
+	onContinueEditArtifact: (art: ArtifactRef) => void;
+	onSetQuote: (q: ComposerQuote | null) => void;
+	onFocusComposer: () => void;
+}) {
+	const snippet = cleanPlainSummary(item.text).slice(0, 140);
+	return (
+		<div
+			className="k-row is-assistant group flex min-w-0 flex-col gap-2"
+			data-message-id={item.id}
+			data-turn-index={turnIdx}
+		>
+			<div
+				className={cn(
+					"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
+					item.status === "failed" && "text-destructive",
+				)}
+			>
+				<SafeMarkdown text={item.text} />
+			</div>
+			{item.deliveries && item.deliveries.length > 0 && (
+				<div className="flex flex-col gap-2">
+					{item.deliveries.map((d) => {
+						const recordKey = `${item.id}:${d.workerSessionId}:${d.runId ?? ""}`;
+						return (
+							<DeliveryGroupBlock
+								key={recordKey}
+								parentId={item.id}
+								delivery={d}
+								expanded={Boolean(expandedRecords[recordKey])}
+								onToggleRecord={onToggleRecord}
+								onOpenWorker={onOpenWorker}
+								onPreviewArtifact={onPreviewArtifact}
+								onRevealArtifact={onRevealArtifact}
+								onContinueEditArtifact={onContinueEditArtifact}
+							/>
+						);
+					})}
+				</div>
+			)}
+			<div className="flex items-center gap-1 opacity-0 transition-opacity duration-120 group-focus-within:opacity-100 group-hover:opacity-100">
+				<CopyActionButton text={item.text} />
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					className="size-6 rounded-[5px] text-muted-foreground hover:bg-accent hover:text-[var(--text-strong)]"
+					title="引用并追问"
+					aria-label="引用并追问"
+					onClick={() => {
+						onSetQuote({ kind: "message", messageId: item.id, label: "Mini Buddy", snippet });
+						onFocusComposer();
+					}}
+				>
+					<AppIcon icon={MailReply01Icon} size={13.5} />
+				</Button>
+				<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
+					{formatShortTime(item.createdAt)}
+				</span>
+			</div>
+		</div>
+	);
+});
+
+const NotificationMessageRow = memo(function NotificationMessageRow({ item }: { item: NotificationChatItem }) {
+	return (
+		<div className="flex items-start gap-[9px] rounded-[var(--radius-md)] border border-border bg-secondary px-3 py-[9px]">
+			<AppIcon
+				icon={Notification01Icon}
+				size={14}
+				className={cn("shrink-0", item.severity === "error" ? "text-destructive" : "text-[var(--text-secondary)]")}
+			/>
+			<div className="min-w-0">
+				<div className="text-[calc(var(--ui-px)-0.5px)] font-semibold text-[var(--text-strong)]">{item.title}</div>
+				<div className="text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">{item.text}</div>
+			</div>
+		</div>
+	);
+});
+
+const WorkerCardRow = memo(function WorkerCardRow({
+	item,
+	expanded,
+	onToggleRecord,
+	onOpenWorker,
+	onStopWorker,
+	onPreviewArtifact,
+	onRevealArtifact,
+	onContinueEditArtifact,
+}: {
+	item: WorkerCardChatItem;
+	expanded: boolean;
+	onToggleRecord: (key: string) => void;
+	onOpenWorker: (workerSessionId: string) => void;
+	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
+	onPreviewArtifact: (art: ArtifactRef) => void;
+	onRevealArtifact: (art: ArtifactRef) => void;
+	onContinueEditArtifact: (art: ArtifactRef) => void;
+}) {
+	if (item.standaloneDelivery) {
+		const hasNonOk =
+			item.status === "denied" ||
+			item.status === "failed" ||
+			item.status === "cancelled" ||
+			item.status === "interrupted";
+		return (
+			<div className="k-row is-assistant flex min-w-0 flex-col gap-2" data-worker-card-id={item.workerSessionId}>
+				<div className="flex items-center gap-2 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
+					<span className="font-semibold text-[var(--text-strong)]">{item.title}</span>
+					{hasNonOk && (
+						<Badge
+							variant={item.status === "failed" || item.status === "interrupted" ? "destructive" : "warning"}
+						>
+							{WORKER_STATUS_LABEL[item.status]}
+						</Badge>
+					)}
+					<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
+						{formatShortTime(item.finishedAt ?? item.createdAt)}
+					</span>
+				</div>
+				{item.summary && (
+					<div
+						className={cn(
+							"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
+							item.status === "failed" && "text-destructive",
+						)}
+					>
+						<SafeMarkdown text={item.summary} />
+					</div>
+				)}
+				{item.artifacts.length > 0 && (
+					<div className="flex flex-col gap-1.5">
+						{item.artifacts.map((art) => (
+							<DeliverableRow
+								key={art.id}
+								art={art}
+								onPreview={onPreviewArtifact}
+								onReveal={onRevealArtifact}
+								onContinueEdit={onContinueEditArtifact}
+							/>
+						))}
+					</div>
+				)}
+				<TimelineRail
+					recordKey={item.id}
+					records={item.records ?? []}
+					workerSessionId={item.workerSessionId}
+					toolCount={item.toolCount}
+					expanded={expanded}
+					onToggle={onToggleRecord}
+					onOpenWorker={onOpenWorker}
+				/>
+			</div>
+		);
+	}
+
+	return (
+		<div
+			className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-border bg-secondary px-2.5 py-1.5 text-[calc(var(--ui-px)-0.5px)]"
+			data-worker-card-id={item.workerSessionId}
+		>
+			<span className={cn("inline-block shrink-0 rounded-full", workerDotClass(item.status))} aria-hidden="true" />
+			<span className="min-w-0 flex-1 truncate text-foreground">
+				{WORKER_STATUS_LABEL[item.status]} · {item.title}
+			</span>
+			<Button
+				variant="ghost"
+				size="xs"
+				className="h-auto rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] font-normal text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
+				onClick={() => onOpenWorker(item.workerSessionId)}
+			>
+				查看详情
+			</Button>
+			{item.runId && onStopWorker && (item.status === "running" || item.status === "queued") && (
+				<Button
+					variant="ghost"
+					size="xs"
+					className="h-auto rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] font-normal text-destructive hover:bg-danger-soft hover:text-destructive"
+					onClick={() => void onStopWorker(item.workerSessionId, item.runId as string)}
+				>
+					停止
+				</Button>
+			)}
+		</div>
+	);
+});
 
 interface ThreadViewProps {
 	snapshot: DesktopSnapshot;
@@ -116,6 +407,7 @@ interface ThreadViewProps {
 	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
+	onRevealPath?: (targetPath: string) => void;
 	onContinueEditArtifact: (art: ArtifactRef) => void;
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
 	onResumeBlocked: (sessionId: string, runId: string) => Promise<void>;
@@ -142,6 +434,7 @@ export function ThreadView({
 	onStopWorker,
 	onPreviewArtifact,
 	onRevealArtifact,
+	onRevealPath,
 	onContinueEditArtifact,
 	onOpenDiff,
 	onResumeBlocked,
@@ -150,250 +443,49 @@ export function ThreadView({
 	const blockingRun = snapshot.secretary.blockingRun;
 	const isEmpty = snapshot.chat.length === 0 && !streaming && !blockingRun;
 
-	const renderDeliveryGroup = (parentId: string, d: DeliveryGroup) => {
-		const recordKey = `${parentId}:${d.workerSessionId}:${d.runId ?? ""}`;
-		const hasHonestNonOk =
-			d.status === "denied" || d.status === "failed" || d.status === "cancelled" || d.status === "interrupted";
-		return (
-			<div key={recordKey} className="flex flex-col gap-1.5" data-worker-card-id={d.workerSessionId}>
-				{hasHonestNonOk && (
-					<div className="k-delivery-status-note inline-flex items-center gap-1.5 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
-						<span
-							className={cn("inline-block shrink-0 rounded-full", workerDotClass(d.status))}
-							aria-hidden="true"
-						/>
-						<span>
-							{d.workerTitle} · {WORKER_STATUS_LABEL[d.status]}
-						</span>
-					</div>
-				)}
-				{d.artifacts.length > 0 && (
-					<div className="flex flex-col gap-1.5">
-						{d.artifacts.map((art) => (
-							<DeliverableRow
-								key={art.id}
-								art={art}
-								onPreview={onPreviewArtifact}
-								onReveal={onRevealArtifact}
-								onContinueEdit={onContinueEditArtifact}
-							/>
-						))}
-					</div>
-				)}
-				<TimelineRail
-					recordKey={recordKey}
-					records={d.records}
-					workerSessionId={d.workerSessionId}
-					toolCount={d.toolCount}
-					expanded={Boolean(expandedRecords[recordKey])}
-					onToggle={onToggleRecord}
-					onOpenWorker={onOpenWorker}
-				/>
-			</div>
-		);
-	};
-
 	let turnCounter = 0;
 	const renderItem = (item: ChatItem) => {
 		if (item.kind === "user") {
 			const turnIdx = turnCounter++;
-			const hasStatusBadge =
-				item.status === "queued" || item.status === "interrupted" || item.status === "cancelled";
-			return (
-				<div
-					key={item.id}
-					className="k-row is-user group flex justify-end"
-					data-message-id={item.id}
-					data-turn-index={turnIdx}
-				>
-					<div className="flex max-w-[82%] flex-col items-end gap-1">
-						<div className="rounded-tl-[12px] rounded-tr-[12px] rounded-br-[4px] rounded-bl-[12px] border border-border bg-[var(--bg-user-msg)] px-3.5 py-2.5 text-[length:var(--prose-px)] leading-[1.6] break-words whitespace-pre-wrap text-[var(--text-strong)]">
-							<div className="k-user-text">{item.text}</div>
-						</div>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 opacity-0 transition-opacity duration-120 group-hover:opacity-100",
-								hasStatusBadge && "opacity-100",
-							)}
-						>
-							{item.status === "queued" && <Badge variant="secondary">排队中</Badge>}
-							{item.status === "interrupted" && <Badge variant="destructive">已中断</Badge>}
-							{item.status === "cancelled" && <Badge variant="secondary">已停止</Badge>}
-							<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
-								{formatShortTime(item.createdAt)}
-							</span>
-						</div>
-					</div>
-				</div>
-			);
+			return <UserMessageRow key={item.id} item={item} turnIdx={turnIdx} />;
 		}
 
 		if (item.kind === "assistant") {
 			const turnIdx = turnCounter++;
-			const snippet = cleanPlainSummary(item.text).slice(0, 140);
 			return (
-				<div
+				<AssistantMessageRow
 					key={item.id}
-					className="k-row is-assistant group flex min-w-0 flex-col gap-2"
-					data-message-id={item.id}
-					data-turn-index={turnIdx}
-				>
-					<div
-						className={cn(
-							"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
-							item.status === "failed" && "text-destructive",
-						)}
-					>
-						<SafeMarkdown text={item.text} />
-					</div>
-					{item.deliveries && item.deliveries.length > 0 && (
-						<div className="flex flex-col gap-2">
-							{item.deliveries.map((d) => renderDeliveryGroup(item.id, d))}
-						</div>
-					)}
-					<div className="flex items-center gap-1 opacity-0 transition-opacity duration-120 group-focus-within:opacity-100 group-hover:opacity-100">
-						<CopyActionButton text={item.text} />
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							className="size-6 rounded-[5px] text-muted-foreground hover:bg-accent hover:text-[var(--text-strong)]"
-							title="引用并追问"
-							aria-label="引用并追问"
-							onClick={() => {
-								onSetQuote({ kind: "message", messageId: item.id, label: "Mini Buddy", snippet });
-								onFocusComposer();
-							}}
-						>
-							<AppIcon icon={MailReply01Icon} size={13.5} />
-						</Button>
-						<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
-							{formatShortTime(item.createdAt)}
-						</span>
-					</div>
-				</div>
+					item={item}
+					turnIdx={turnIdx}
+					expandedRecords={expandedRecords}
+					onToggleRecord={onToggleRecord}
+					onOpenWorker={onOpenWorker}
+					onPreviewArtifact={onPreviewArtifact}
+					onRevealArtifact={onRevealArtifact}
+					onContinueEditArtifact={onContinueEditArtifact}
+					onSetQuote={onSetQuote}
+					onFocusComposer={onFocusComposer}
+				/>
 			);
 		}
 
 		if (item.kind === "notification") {
-			return (
-				<div
-					key={item.id}
-					className="flex items-start gap-[9px] rounded-[var(--radius-md)] border border-border bg-secondary px-3 py-[9px]"
-				>
-					<AppIcon
-						icon={Notification01Icon}
-						size={14}
-						className={cn(
-							"shrink-0",
-							item.severity === "error" ? "text-destructive" : "text-[var(--text-secondary)]",
-						)}
-					/>
-					<div className="min-w-0">
-						<div className="text-[calc(var(--ui-px)-0.5px)] font-semibold text-[var(--text-strong)]">
-							{item.title}
-						</div>
-						<div className="text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">{item.text}</div>
-					</div>
-				</div>
-			);
+			return <NotificationMessageRow key={item.id} item={item} />;
 		}
 
 		if (item.kind === "worker_card") {
-			if (item.standaloneDelivery) {
-				const hasNonOk =
-					item.status === "denied" ||
-					item.status === "failed" ||
-					item.status === "cancelled" ||
-					item.status === "interrupted";
-				return (
-					<div
-						key={item.id}
-						className="k-row is-assistant flex min-w-0 flex-col gap-2"
-						data-worker-card-id={item.workerSessionId}
-					>
-						<div className="flex items-center gap-2 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
-							<span className="font-semibold text-[var(--text-strong)]">{item.title}</span>
-							{hasNonOk && (
-								<Badge
-									variant={
-										item.status === "failed" || item.status === "interrupted" ? "destructive" : "warning"
-									}
-								>
-									{WORKER_STATUS_LABEL[item.status]}
-								</Badge>
-							)}
-							<span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
-								{formatShortTime(item.finishedAt ?? item.createdAt)}
-							</span>
-						</div>
-						{item.summary && (
-							<div
-								className={cn(
-									"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
-									item.status === "failed" && "text-destructive",
-								)}
-							>
-								<SafeMarkdown text={item.summary} />
-							</div>
-						)}
-						{item.artifacts.length > 0 && (
-							<div className="flex flex-col gap-1.5">
-								{item.artifacts.map((art) => (
-									<DeliverableRow
-										key={art.id}
-										art={art}
-										onPreview={onPreviewArtifact}
-										onReveal={onRevealArtifact}
-										onContinueEdit={onContinueEditArtifact}
-									/>
-								))}
-							</div>
-						)}
-						<TimelineRail
-							recordKey={item.id}
-							records={item.records ?? []}
-							workerSessionId={item.workerSessionId}
-							toolCount={item.toolCount}
-							expanded={Boolean(expandedRecords[item.id])}
-							onToggle={onToggleRecord}
-							onOpenWorker={onOpenWorker}
-						/>
-					</div>
-				);
-			}
-
 			return (
-				<div
+				<WorkerCardRow
 					key={item.id}
-					className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-border bg-secondary px-2.5 py-1.5 text-[calc(var(--ui-px)-0.5px)]"
-					data-worker-card-id={item.workerSessionId}
-				>
-					<span
-						className={cn("inline-block shrink-0 rounded-full", workerDotClass(item.status))}
-						aria-hidden="true"
-					/>
-					<span className="min-w-0 flex-1 truncate text-foreground">
-						{WORKER_STATUS_LABEL[item.status]} · {item.title}
-					</span>
-					<Button
-						variant="ghost"
-						size="xs"
-						className="h-auto rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] font-normal text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
-						onClick={() => onOpenWorker(item.workerSessionId)}
-					>
-						查看详情
-					</Button>
-					{item.runId && onStopWorker && (item.status === "running" || item.status === "queued") && (
-						<Button
-							variant="ghost"
-							size="xs"
-							className="h-auto rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] font-normal text-destructive hover:bg-danger-soft hover:text-destructive"
-							onClick={() => void onStopWorker(item.workerSessionId, item.runId as string)}
-						>
-							停止
-						</Button>
-					)}
-				</div>
+					item={item}
+					expanded={Boolean(expandedRecords[item.id])}
+					onToggleRecord={onToggleRecord}
+					onOpenWorker={onOpenWorker}
+					onStopWorker={onStopWorker}
+					onPreviewArtifact={onPreviewArtifact}
+					onRevealArtifact={onRevealArtifact}
+					onContinueEditArtifact={onContinueEditArtifact}
+				/>
 			);
 		}
 
@@ -409,6 +501,7 @@ export function ThreadView({
 					onDecide={onDecide}
 					onOpenWorker={onOpenWorker}
 					onOpenDiff={onOpenDiff}
+					onRevealPath={onRevealPath}
 				/>
 			);
 		}

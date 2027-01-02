@@ -50,6 +50,8 @@ interface ComposerProps {
 	onAttachClick: () => void;
 	onRemoveAttachment: (fullPath: string) => void;
 	onOpenSettings: (page?: "model" | "folders") => void;
+	onNewConversation?: () => void;
+	onOpenBrowser?: () => void;
 	sending: boolean;
 	isSecRunning: boolean;
 	activeSecRunId?: string;
@@ -60,6 +62,115 @@ interface ComposerProps {
 }
 
 const EMPTY_LIST: readonly string[] = [];
+
+export type SlashCommandId = "new" | "compact" | "settings" | "browser" | "clear";
+
+export interface SlashCommandItem {
+	id: SlashCommandId;
+	command: `/${SlashCommandId}`;
+	label: string;
+	description: string;
+}
+
+export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
+	{ id: "new", command: "/new", label: "新建对话", description: "创建一个新的对话线程" },
+	{ id: "compact", command: "/compact", label: "压缩上下文", description: "整理并压缩当前会话上下文" },
+	{ id: "settings", command: "/settings", label: "打开设置", description: "配置模型、目录与外观偏好" },
+	{ id: "browser", command: "/browser", label: "内置浏览器", description: "在侧边栏打开网页预览" },
+	{ id: "clear", command: "/clear", label: "清空输入", description: "清除当前输入框草稿" },
+];
+
+export function matchSlashCommands(draft: string): SlashCommandItem[] {
+	if (!draft.startsWith("/") || /\s/.test(draft)) return [];
+	const q = draft.slice(1).toLowerCase();
+	if (!q) return [...SLASH_COMMANDS];
+	return SLASH_COMMANDS.filter(
+		(item) => item.id.includes(q) || item.command.includes(q) || item.label.toLowerCase().includes(q),
+	);
+}
+
+function fuzzyMatchPath(candidate: string, query: string): boolean {
+	if (!query) return true;
+	const target = candidate.toLowerCase();
+	const q = query.toLowerCase();
+	if (target.includes(q)) return true;
+	let qi = 0;
+	for (let i = 0; i < target.length && qi < q.length; i += 1) {
+		if (target[i] === q[qi]) qi += 1;
+	}
+	return qi === q.length;
+}
+
+export interface AtFileMatchResult {
+	tokenStart: number;
+	query: string;
+	items: string[];
+}
+
+export function matchAtFileCandidates(
+	draft: string,
+	selectionEnd: number,
+	recentFilePaths: readonly string[],
+	workspacePaths: readonly string[],
+	limit = 8,
+): AtFileMatchResult | null {
+	const beforeCaret = draft.slice(0, selectionEnd);
+	const m = /(?:^|\s)@([^\s@]*)$/.exec(beforeCaret);
+	if (!m) return null;
+	const query = m[1] ?? "";
+	const tokenStart = beforeCaret.length - query.length - 1;
+	const seen = new Set<string>();
+	const pool: string[] = [];
+	for (const p of recentFilePaths) {
+		if (p && !seen.has(p)) {
+			seen.add(p);
+			pool.push(p);
+		}
+	}
+	for (const p of workspacePaths) {
+		if (p && !seen.has(p)) {
+			seen.add(p);
+			pool.push(p);
+		}
+	}
+	if (pool.length === 0) return null;
+	const matched = pool.filter((p) => fuzzyMatchPath(p, query));
+	if (matched.length === 0) return null;
+	// If the user already completed an exact match and there are no other candidates, hide the popover.
+	if (matched.length === 1 && matched[0] === query) return null;
+	return { tokenStart, query, items: matched.slice(0, limit) };
+}
+
+export function stepPromptHistory(
+	state: { index: number; savedDraft: string },
+	direction: "up" | "down",
+	history: readonly string[],
+	currentDraft: string,
+): { nextDraft: string; nextIndex: number; nextSavedDraft: string } | null {
+	if (direction === "up") {
+		if (history.length === 0) return null;
+		if (state.index === -1) {
+			return { nextDraft: history[0]!, nextIndex: 0, nextSavedDraft: currentDraft };
+		}
+		if (state.index + 1 < history.length) {
+			return {
+				nextDraft: history[state.index + 1]!,
+				nextIndex: state.index + 1,
+				nextSavedDraft: state.savedDraft,
+			};
+		}
+		return null;
+	}
+	if (state.index === -1) return null;
+	if (state.index === 0) {
+		return { nextDraft: state.savedDraft, nextIndex: -1, nextSavedDraft: "" };
+	}
+	return {
+		nextDraft: history[state.index - 1]!,
+		nextIndex: state.index - 1,
+		nextSavedDraft: state.savedDraft,
+	};
+}
 
 export function Composer({
 	configured,
@@ -82,6 +193,8 @@ export function Composer({
 	onAttachClick,
 	onRemoveAttachment,
 	onOpenSettings,
+	onNewConversation,
+	onOpenBrowser,
 	sending,
 	isSecRunning,
 	activeSecRunId,
@@ -105,6 +218,12 @@ export function Composer({
 		end: draft.length,
 	});
 	const [dismissedForDraft, setDismissedForDraft] = useState<string | null>(null);
+	const [dismissedMenuDraft, setDismissedMenuDraft] = useState<string | null>(null);
+	const [menuIndex, setMenuIndex] = useState(0);
+	const [historyState, setHistoryState] = useState<{ index: number; savedDraft: string }>({
+		index: -1,
+		savedDraft: "",
+	});
 	const [aiSuggestion, setAiSuggestion] = useState<{ draft: string; suffix: string } | null>(null);
 
 	const cancelPendingAiGhost = useCallback(() => {
@@ -126,6 +245,8 @@ export function Composer({
 		cancelPendingAiGhost();
 		setAiSuggestion(null);
 		setDismissedForDraft(null);
+		setDismissedMenuDraft(null);
+		setHistoryState({ index: -1, savedDraft: "" });
 		return () => {
 			aiReqSeqRef.current++;
 			cancelPendingAiGhost();
@@ -143,7 +264,10 @@ export function Composer({
 		if (dismissedForDraft !== null && dismissedForDraft !== draft) {
 			setDismissedForDraft(null);
 		}
-	}, [draft, composerRef, dismissedForDraft]);
+		if (dismissedMenuDraft !== null && dismissedMenuDraft !== draft) {
+			setDismissedMenuDraft(null);
+		}
+	}, [draft, composerRef, dismissedForDraft, dismissedMenuDraft]);
 
 	const syncSelectionFromEl = useCallback(() => {
 		const el = composerRef.current;
@@ -300,6 +424,85 @@ export function Composer({
 		setDismissedForDraft(draft);
 	}, [draft, cancelPendingAiGhost]);
 
+	const slashMatches = useMemo(() => {
+		if (isComposing || dismissedMenuDraft === draft) return [];
+		return matchSlashCommands(draft);
+	}, [draft, isComposing, dismissedMenuDraft]);
+
+	const atFileMatch = useMemo(() => {
+		if (isComposing || dismissedMenuDraft === draft || slashMatches.length > 0) return null;
+		if (selection.start !== selection.end) return null;
+		return matchAtFileCandidates(draft, selection.end, recentFilePaths, workspacePaths);
+	}, [
+		draft,
+		selection.start,
+		selection.end,
+		isComposing,
+		dismissedMenuDraft,
+		slashMatches.length,
+		recentFilePaths,
+		workspacePaths,
+	]);
+
+	const activeMenuKind: "slash" | "at" | null =
+		slashMatches.length > 0 ? "slash" : atFileMatch && atFileMatch.items.length > 0 ? "at" : null;
+	const activeMenuLength =
+		activeMenuKind === "slash" ? slashMatches.length : activeMenuKind === "at" ? (atFileMatch?.items.length ?? 0) : 0;
+
+	useEffect(() => {
+		void activeMenuKind;
+		void draft;
+		void activeMenuLength;
+		setMenuIndex(0);
+	}, [activeMenuKind, draft, activeMenuLength]);
+
+	const executeSlashCommand = useCallback(
+		(cmd: SlashCommandItem) => {
+			onDraftChange("", 0, 0);
+			setDismissedMenuDraft(null);
+			setHistoryState({ index: -1, savedDraft: "" });
+			if (cmd.id === "new") {
+				onNewConversation?.();
+			} else if (cmd.id === "compact") {
+				void onCompactSession?.(activeSessionId);
+			} else if (cmd.id === "settings") {
+				onOpenSettings();
+			} else if (cmd.id === "browser") {
+				onOpenBrowser?.();
+			}
+			window.requestAnimationFrame(() => composerRef.current?.focus());
+		},
+		[onDraftChange, onNewConversation, onCompactSession, activeSessionId, onOpenSettings, onOpenBrowser, composerRef],
+	);
+
+	const applyAtFileCandidate = useCallback(
+		(filePath: string) => {
+			if (!atFileMatch) return;
+			const before = draft.slice(0, atFileMatch.tokenStart);
+			const after = draft.slice(selection.end);
+			const inserted = `@${filePath}`;
+			const next = `${before}${inserted}${after}`;
+			const caret = before.length + inserted.length;
+			aiReqSeqRef.current++;
+			cancelPendingAiGhost();
+			setAiSuggestion(null);
+			setDismissedMenuDraft(null);
+			onDraftChange(next, caret, caret);
+			setSelection({ start: caret, end: caret });
+			window.requestAnimationFrame(() => {
+				const el = composerRef.current;
+				if (!el) return;
+				el.focus();
+				try {
+					el.setSelectionRange(caret, caret);
+				} catch {
+					// ignore
+				}
+			});
+		},
+		[atFileMatch, draft, selection.end, cancelPendingAiGhost, onDraftChange, composerRef],
+	);
+
 	const canSubmit = Boolean(draft.trim() || attachments.length > 0);
 	const runStateText = isSecRunning
 		? "回复中"
@@ -312,7 +515,72 @@ export function Composer({
 					: "";
 
 	return (
-		<div className="k-composer-card flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[var(--shadow-composer-focus)]">
+		<div className="k-composer-card relative flex flex-col gap-2 rounded-[var(--composer-radius)] border border-border bg-card px-3.5 pt-3 pb-2.5 shadow-[var(--elevation-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[var(--shadow-composer-focus)]">
+			{activeMenuKind === "slash" && (
+				<div
+					className="absolute right-0 bottom-full left-0 z-30 mb-1.5 flex max-h-[220px] flex-col gap-0.5 overflow-y-auto rounded-[var(--radius-md)] border border-border-strong bg-popover p-1 shadow-[var(--shadow-popover)]"
+					role="listbox"
+					aria-label="快捷指令"
+					data-testid="composer-slash-menu"
+				>
+					{slashMatches.map((cmd, idx) => {
+						const highlighted = idx === menuIndex;
+						return (
+							<button
+								key={cmd.id}
+								type="button"
+								role="option"
+								aria-selected={highlighted}
+								data-testid={`slash-cmd-${cmd.id}`}
+								className={cn(
+									"flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[calc(var(--ui-px)-0.5px)] transition-colors hover:bg-accent",
+									highlighted && "bg-accent text-[var(--text-strong)]",
+								)}
+								onMouseDown={(e) => e.preventDefault()}
+								onMouseEnter={() => setMenuIndex(idx)}
+								onClick={() => executeSlashCommand(cmd)}
+							>
+								<span className="inline-flex items-center gap-2">
+									<code className="font-mono font-semibold text-control">{cmd.command}</code>
+									<span className="font-medium text-[var(--text-strong)]">{cmd.label}</span>
+								</span>
+								<span className="truncate text-[11px] text-muted-foreground">{cmd.description}</span>
+							</button>
+						);
+					})}
+				</div>
+			)}
+
+			{activeMenuKind === "at" && atFileMatch && (
+				<div
+					className="absolute right-0 bottom-full left-0 z-30 mb-1.5 flex max-h-[220px] flex-col gap-0.5 overflow-y-auto rounded-[var(--radius-md)] border border-border-strong bg-popover p-1 shadow-[var(--shadow-popover)]"
+					role="listbox"
+					aria-label="引用文件建议"
+					data-testid="composer-at-menu"
+				>
+					{atFileMatch.items.map((filePath, idx) => {
+						const highlighted = idx === menuIndex;
+						return (
+							<button
+								key={filePath}
+								type="button"
+								role="option"
+								aria-selected={highlighted}
+								className={cn(
+									"flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left font-mono text-[calc(var(--ui-px)-1px)] transition-colors hover:bg-accent",
+									highlighted && "bg-accent text-[var(--text-strong)]",
+								)}
+								onMouseDown={(e) => e.preventDefault()}
+								onMouseEnter={() => setMenuIndex(idx)}
+								onClick={() => applyAtFileCandidate(filePath)}
+							>
+								<AppIcon icon={File02Icon} size={13} className="shrink-0 text-muted-foreground" />
+								<span className="min-w-0 flex-1 truncate">{filePath}</span>
+							</button>
+						);
+					})}
+				</div>
+			)}
 			{(quote || attachments.length > 0) && (
 				<div className="flex flex-wrap gap-1.5">
 					{quote && (
@@ -424,6 +692,9 @@ export function Composer({
 						const start = e.target.selectionStart ?? e.target.value.length;
 						const end = e.target.selectionEnd ?? e.target.value.length;
 						setSelection({ start, end });
+						if (historyState.index !== -1) {
+							setHistoryState({ index: -1, savedDraft: "" });
+						}
 						onDraftChange(e.target.value, start, end);
 					}}
 					onKeyDown={(e) => {
@@ -446,10 +717,40 @@ export function Composer({
 								return;
 							}
 						}
+						if (activeMenuKind && !composing) {
+							if (e.key === "ArrowDown") {
+								e.preventDefault();
+								setMenuIndex((prev) => (prev + 1) % activeMenuLength);
+								return;
+							}
+							if (e.key === "ArrowUp") {
+								e.preventDefault();
+								setMenuIndex((prev) => (prev - 1 + activeMenuLength) % activeMenuLength);
+								return;
+							}
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault();
+								if (activeMenuKind === "slash") {
+									const cmd = slashMatches[menuIndex] ?? slashMatches[0];
+									if (cmd) executeSlashCommand(cmd);
+								} else if (activeMenuKind === "at" && atFileMatch) {
+									const file = atFileMatch.items[menuIndex] ?? atFileMatch.items[0];
+									if (file) applyAtFileCandidate(file);
+								}
+								return;
+							}
+						}
 						if (e.key === "Escape" && activeGhostSuffix) {
 							e.preventDefault();
 							e.stopPropagation();
 							dismissGhostSuggestion();
+							if (activeMenuKind) setDismissedMenuDraft(draft);
+							return;
+						}
+						if (e.key === "Escape" && activeMenuKind) {
+							e.preventDefault();
+							e.stopPropagation();
+							setDismissedMenuDraft(draft);
 							return;
 						}
 						if (e.key === "Escape" && quote) {
@@ -458,11 +759,49 @@ export function Composer({
 							onSetQuote(null);
 							return;
 						}
+						if (e.key === "Escape" && isSecRunning && activeSecRunId) {
+							e.preventDefault();
+							e.stopPropagation();
+							void onStopSecretary(activeSessionId, activeSecRunId);
+							return;
+						}
+						if (
+							(e.key === "ArrowUp" || e.key === "ArrowDown") &&
+							!e.altKey &&
+							!e.ctrlKey &&
+							!e.metaKey &&
+							!e.shiftKey &&
+							!composing
+						) {
+							const el = e.currentTarget;
+							const selStart = el.selectionStart ?? 0;
+							const selEnd = el.selectionEnd ?? 0;
+							const onFirstLine = selStart === selEnd && !draft.slice(0, selStart).includes("\n");
+							const onLastLine = selStart === selEnd && !draft.slice(selEnd).includes("\n");
+							if (e.key === "ArrowUp" && onFirstLine && (draft.length === 0 || historyState.index >= 0)) {
+								const stepped = stepPromptHistory(historyState, "up", recentUserPrompts, draft);
+								if (stepped) {
+									e.preventDefault();
+									setHistoryState({ index: stepped.nextIndex, savedDraft: stepped.nextSavedDraft });
+									onDraftChange(stepped.nextDraft, stepped.nextDraft.length, stepped.nextDraft.length);
+									return;
+								}
+							} else if (e.key === "ArrowDown" && onLastLine && historyState.index >= 0) {
+								const stepped = stepPromptHistory(historyState, "down", recentUserPrompts, draft);
+								if (stepped) {
+									e.preventDefault();
+									setHistoryState({ index: stepped.nextIndex, savedDraft: stepped.nextSavedDraft });
+									onDraftChange(stepped.nextDraft, stepped.nextDraft.length, stepped.nextDraft.length);
+									return;
+								}
+							}
+						}
 						if (e.key === "Enter" && !e.shiftKey && !composing) {
 							e.preventDefault();
 							aiReqSeqRef.current++;
 							cancelPendingAiGhost();
 							setAiSuggestion(null);
+							setHistoryState({ index: -1, savedDraft: "" });
 							void onSend();
 						}
 					}}

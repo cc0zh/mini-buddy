@@ -6,6 +6,7 @@ import {
 	Clock01Icon,
 	CodeIcon,
 	CommandLineIcon,
+	Folder01Icon,
 	HelpCircleIcon,
 	LinkSquare02Icon,
 	Tick01Icon,
@@ -34,6 +35,7 @@ interface DecisionCardProps {
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker?: (workerSessionId: string) => void;
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
+	onRevealPath?: (targetPath: string) => void;
 }
 
 export function DecisionCard({
@@ -44,6 +46,7 @@ export function DecisionCard({
 	onDecide,
 	onOpenWorker,
 	onOpenDiff,
+	onRevealPath,
 }: DecisionCardProps) {
 	const [answerText, setAnswerText] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -159,6 +162,18 @@ export function DecisionCard({
 		}
 	};
 
+	const handleCardKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+		if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) {
+			return;
+		}
+		e.preventDefault();
+		if (noteValue.trim().length > 0) {
+			void handleDecision(false);
+		} else if (!card.blocked) {
+			void handleDecision(true);
+		}
+	};
+
 	return (
 		<section
 			className={cn(
@@ -170,6 +185,7 @@ export function DecisionCard({
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
+			onKeyDown={handleCardKeyDown}
 		>
 			<div className="flex min-w-0 flex-col gap-2.5 px-3.5 py-3 max-[760px]:gap-2 max-[760px]:px-3 max-[760px]:py-2.5 [@media(max-height:580px)]:gap-2 [@media(max-height:580px)]:px-3 [@media(max-height:580px)]:py-2.5">
 				<div className="flex min-w-0 items-start justify-between gap-2.5">
@@ -216,6 +232,18 @@ export function DecisionCard({
 						)}
 					</div>
 					<div className="inline-flex shrink-0 items-center gap-1.5">
+						{!isShell && card.targetPath && onRevealPath && (
+							<Button
+								variant="outline"
+								size="xs"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
+								title="在文件夹中显示"
+								onClick={() => onRevealPath(card.targetPath!)}
+							>
+								<AppIcon icon={Folder01Icon} size={12} />
+								<span>定位</span>
+							</Button>
+						)}
 						{card.diffLines && card.diffLines.length > 0 && onOpenDiff && (
 							<Button
 								variant="outline"
@@ -313,6 +341,14 @@ export function DecisionCard({
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 							e.preventDefault();
+							if (e.metaKey || e.ctrlKey) {
+								e.stopPropagation();
+								if (noteValue.trim().length > 0) {
+									void handleDecision(false);
+								} else if (!card.blocked) {
+									void handleDecision(true);
+								}
+							}
 						}
 					}}
 				/>
