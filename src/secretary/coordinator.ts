@@ -393,12 +393,19 @@ export class SecretaryCoordinator {
 		return { allowed: true, source: "user_run", sourceRunId: run.id };
 	}
 
+	private listWorkerLatestRuns(
+		parentSessionId: string,
+	): Array<{ worker: SessionRecord; latestRun: RunRecord | undefined }> {
+		const workers = this.runtime.listSessions({ parentSessionId, role: "worker" });
+		return workers.map((worker) => {
+			const runs = this.runtime.listRuns(worker.id);
+			return { worker, latestRun: runs[runs.length - 1] };
+		});
+	}
+
 	private buildTurnStateView(secretarySessionId: string): import("../engine/index.ts").AgentMessage | undefined {
-		const workers = this.runtime.listSessions({ parentSessionId: secretarySessionId, role: "worker" });
 		const activeWorkers: string[] = [];
-		for (const w of workers) {
-			const runs = this.runtime.listRuns(w.id);
-			const latest = runs[runs.length - 1];
+		for (const { worker: w, latestRun: latest } of this.listWorkerLatestRuns(secretarySessionId)) {
 			if (
 				latest &&
 				(latest.status === "running" ||
@@ -751,11 +758,8 @@ export class SecretaryCoordinator {
 
 	private hasActiveSiblingWorkers(parentId: string, childSessionId: string, originMessageId?: number): boolean {
 		if (originMessageId === undefined) return false;
-		const workers = this.runtime.listSessions({ parentSessionId: parentId, role: "worker" });
-		for (const w of workers) {
+		for (const { worker: w, latestRun: latest } of this.listWorkerLatestRuns(parentId)) {
 			if (w.id === childSessionId) continue;
-			const runs = this.runtime.listRuns(w.id);
-			const latest = runs[runs.length - 1];
 			if (
 				latest &&
 				latest.originMessageId === originMessageId &&

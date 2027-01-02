@@ -73,7 +73,6 @@ export {
 	type StructuredMemoryWriteInput,
 } from "./types.ts";
 export {
-	inferCategoryFromLegacyRecord,
 	StructuredMemoryVault,
 	type StructuredMemoryVaultOptions,
 	type StructuredUpsertResult,

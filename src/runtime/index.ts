@@ -38,7 +38,7 @@ export {
 export { acquireOwnerLock, type OwnerLockHandle, RuntimeBusyError } from "./owner-lock.ts";
 export { EMPTY_RESPONSE_ERROR, NO_PROGRESS_ERROR } from "./progress-guard.ts";
 export { createRedactor, type Redactor } from "./redact.ts";
-export { OUTPUT_TRUNCATED_ERROR, openRuntime, Runtime } from "./runtime.ts";
+export { extractAssistantText, OUTPUT_TRUNCATED_ERROR, openRuntime, Runtime } from "./runtime.ts";
 export { getToolExecutionContext } from "./tool-runner.ts";
 export type {
 	CreateSessionOptions,

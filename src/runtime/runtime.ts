@@ -193,7 +193,7 @@ function normalizeTools(input: readonly ToolBindingEntry[] | undefined): Runtime
 	return specs;
 }
 
-function extractAssistantText(message: AssistantMessage): string {
+export function extractAssistantText(message: AssistantMessage): string {
 	return message.content
 		.filter((b): b is { type: "text"; text: string } => b.type === "text")
 		.map((b) => b.text)

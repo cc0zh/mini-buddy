@@ -455,11 +455,12 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		"ask_user",
 		"history_read",
 	];
+	const redactText = (t: string, max?: number) => runtime.getRedactor().text(t, max);
 	const mcpManager = new McpManager({
 		definitions: opts.mcpDefinitions ?? [],
 		reservedToolNames,
 		enabledOverrides: opts.mcpEnabledOverrides,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
 	});
 	await mcpManager.startAll();
 	const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
@@ -481,7 +482,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		subagentBridge: runtime.createSubagentBridge(),
 		maxConcurrentSubagents: opts.maxConcurrentSubagents,
 		maxSubagentsPerParentRun: opts.maxSubagentsPerParentRun,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
 		allowDomains,
 		webFetchFn: opts.webFetchFn,
 		webResolveHost: opts.webResolveHost,
@@ -503,7 +504,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			: undefined);
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
 		readOnly: disableMemory,
-		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		redactText,
 		...(resolvedMemoryDir ? { memoryDir: resolvedMemoryDir } : {}),
 	});
 	const vault = memoryStore.getVault();
@@ -513,7 +514,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 					vault,
 					model: distillerBundle.model,
 					models: distillerBundle.models,
-					redactText: (t, max) => runtime.getRedactor().text(t, max),
+					redactText,
 				})
 			: undefined;
 	const scheduler = new Scheduler(runtime.getDatabase(), {

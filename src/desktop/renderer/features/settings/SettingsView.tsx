@@ -12,17 +12,18 @@ import {
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-	ActionResult,
-	AuthMode,
-	CapabilitiesView,
-	DesktopConfig,
-	DesktopConfigView,
-	FastModelConfig,
-	HostRestartImpact,
-	MemoryListView,
-	RestartConfirmToken,
-	ThemeMode,
+import {
+	type ActionResult,
+	type AuthMode,
+	type CapabilitiesView,
+	DEFAULT_FAST_MODEL_CONFIG,
+	type DesktopConfig,
+	type DesktopConfigView,
+	type FastModelConfig,
+	type HostRestartImpact,
+	type MemoryListView,
+	type RestartConfirmToken,
+	type ThemeMode,
 } from "../../../shared/contracts.ts";
 import type { SettingsPageId, UiScaleId } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -141,15 +142,6 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	},
 };
 
-const DEFAULT_FAST_MODEL_FORM: FastModelConfig = {
-	enabled: false,
-	baseUrl: "",
-	modelId: "",
-	api: "openai-responses",
-	authMode: "keyless",
-	apiKeyEnv: "OPENAI_API_KEY",
-};
-
 export function SettingsView({
 	config,
 	initialPage = "appearance",
@@ -175,7 +167,7 @@ export function SettingsView({
 	const [authMode, setAuthMode] = useState<AuthMode>(config.authMode);
 	const [apiKeyEnv, setApiKeyEnv] = useState(config.apiKeyEnv);
 	const [supportsVision, setSupportsVision] = useState(config.supportsVision === true);
-	const [fastModel, setFastModel] = useState<FastModelConfig>(config.fastModel ?? DEFAULT_FAST_MODEL_FORM);
+	const [fastModel, setFastModel] = useState<FastModelConfig>(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 	const [readDirs, setReadDirs] = useState<string[]>(config.readDirs);
 	const [writeDirs, setWriteDirs] = useState<string[]>(config.writeDirs);
 	const [webEnabled, setWebEnabled] = useState(config.webEnabled === true);
@@ -206,7 +198,7 @@ export function SettingsView({
 		setAuthMode(config.authMode);
 		setApiKeyEnv(config.apiKeyEnv);
 		setSupportsVision(config.supportsVision === true);
-		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_FORM);
+		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
 		setReadDirs(config.readDirs);
 		setWriteDirs(config.writeDirs);
 		setWebEnabled(config.webEnabled === true);

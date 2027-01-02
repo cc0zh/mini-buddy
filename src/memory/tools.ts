@@ -104,18 +104,6 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 						body: structured.body,
 					});
 				}
-				const legacy = options.store.getByKey(target);
-				if (legacy) {
-					return jsonResult({
-						ok: true,
-						key: legacy.key,
-						kind: legacy.kind,
-						title: legacy.title,
-						body: getEffectiveMemoryText(legacy),
-						version: legacy.version,
-						updatedAt: legacy.updatedAt,
-					});
-				}
 				return jsonResult({ ok: false, code: "NOT_FOUND", error: `未找到记忆条目：${target}` }, true);
 			},
 		},

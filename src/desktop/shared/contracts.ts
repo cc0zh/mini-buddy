@@ -5,8 +5,7 @@ import type { RunStatus } from "../../runtime/index.ts";
 export type ThemeMode = "system" | "light" | "dark";
 export type AuthMode = "keyless" | "env";
 
-export interface FastModelConfig {
-	enabled: boolean;
+export interface ModelConnectionConfig {
 	baseUrl: string;
 	modelId: string;
 	api: SupportedCustomApi;
@@ -14,12 +13,20 @@ export interface FastModelConfig {
 	apiKeyEnv: string;
 }
 
-export interface DesktopConfig {
-	baseUrl: string;
-	modelId: string;
-	api: SupportedCustomApi;
-	authMode: AuthMode;
-	apiKeyEnv: string;
+export interface FastModelConfig extends ModelConnectionConfig {
+	enabled: boolean;
+}
+
+export const DEFAULT_FAST_MODEL_CONFIG: FastModelConfig = {
+	enabled: false,
+	baseUrl: "",
+	modelId: "",
+	api: "openai-responses",
+	authMode: "keyless",
+	apiKeyEnv: "OPENAI_API_KEY",
+};
+
+export interface DesktopConfig extends ModelConnectionConfig {
 	/** Optional lightweight/fast model for triage, summaries, distillation, and quiet checks. */
 	fastModel?: FastModelConfig;
 	readDirs: string[];

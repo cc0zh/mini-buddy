@@ -51,6 +51,10 @@ export function detectPromptInjection(text: string): InjectionScanResult {
 	return { safe: true };
 }
 
+export function defaultRedactText(text: string, maxChars?: number): string {
+	return maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text;
+}
+
 export function isRedactedOnlyText(text: string): boolean {
 	const stripped = text.replace(/\[REDACTED\]/g, "").replace(/[:=\s"'`,;()_-]/g, "");
 	return stripped.length === 0;

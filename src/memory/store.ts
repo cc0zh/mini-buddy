@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { slugifyMemoryName } from "./frontmatter.ts";
+import { defaultRedactText, isRedactedOnlyText } from "./safety.ts";
 import { clipCodePoints, getEffectiveMemoryText, getEffectiveMemoryTitle } from "./text.ts";
 import { buildSafeFtsQuery, tokenizeForIndex, uniqueQueryTokens } from "./tokenizer.ts";
 import type {
@@ -20,7 +20,7 @@ import type {
 	StructuredMemoryPointer,
 	StructuredMemoryWriteInput,
 } from "./types.ts";
-import { inferCategoryFromLegacyRecord, StructuredMemoryVault, type StructuredUpsertResult } from "./vault.ts";
+import { StructuredMemoryVault, type StructuredUpsertResult } from "./vault.ts";
 
 const MEMORY_SCHEMA_VERSION = 1;
 const MAX_KEY_LENGTH = 80;
@@ -168,11 +168,6 @@ function advancePosition(previous: number | null | undefined, incoming: number |
 	return incoming === undefined ? (previous ?? null) : Math.max(previous ?? 0, incoming);
 }
 
-function isRedactedEmpty(text: string): boolean {
-	const stripped = text.replace(/\[REDACTED\]/g, "").replace(/[:=\s"'`,;()_-]/g, "");
-	return stripped.length === 0;
-}
-
 export class MemoryStore {
 	private readonly db: DatabaseSync;
 	private readonly readOnly: boolean;
@@ -185,9 +180,7 @@ export class MemoryStore {
 		this.db = db;
 		this.readOnly = options.readOnly === true;
 		this.now = options.now ?? Date.now;
-		this.redactText =
-			options.redactText ??
-			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		this.redactText = options.redactText ?? defaultRedactText;
 		if (!this.readOnly) {
 			this.migrate();
 		}
@@ -198,9 +191,6 @@ export class MemoryStore {
 				now: this.now,
 				redactText: this.redactText,
 			});
-			if (!this.readOnly) {
-				this.vault.migrateFromLegacyRecords(this.listActive());
-			}
 		}
 	}
 
@@ -478,8 +468,8 @@ export class MemoryStore {
 			rawRedactedKeywords !== rawKeywords ||
 			safeUserQuote !== rawUserQuote;
 		if (
-			(safeContent !== rawContent && isRedactedEmpty(safeContent)) ||
-			(safeTitle !== rawTitle && isRedactedEmpty(safeTitle))
+			(safeContent !== rawContent && isRedactedOnlyText(safeContent)) ||
+			(safeTitle !== rawTitle && isRedactedOnlyText(safeTitle))
 		) {
 			return {
 				ok: false,
@@ -568,35 +558,10 @@ export class MemoryStore {
 			this.syncFtsIndex(key, indexText);
 
 			const saved = this.getRawRow(key)!;
-			const mapped = mapActiveRecord(saved);
-			if (this.vault) {
-				const kwList = mapped.keywords
-					? mapped.keywords
-							.split(/[,，\s]+/)
-							.map((s) => s.trim())
-							.filter(Boolean)
-					: [];
-				this.vault.upsertEntry({
-					category: inferCategoryFromLegacyRecord(mapped),
-					key: mapped.key,
-					slug: slugifyMemoryName(mapped.key.replace(/\//g, "-")),
-					title: mapped.title,
-					body: mapped.content,
-					keywords: kwList,
-					aliases: [mapped.key],
-					source: mapped.sourceSessionId
-						? `user_direct:${mapped.sourceSessionId}${mapped.sourceRunId ? `:${mapped.sourceRunId}` : ""}`
-						: "user_direct",
-					status: "active",
-					verifiedAt: new Date(mapped.updatedAt).toISOString(),
-					pinned: mapped.pinned,
-					version: mapped.version,
-				});
-			}
 			return {
 				ok: true,
 				action,
-				record: mapped,
+				record: mapActiveRecord(saved),
 				redacted,
 				...(similarExisting.length > 0 ? { similarExisting } : {}),
 			};
@@ -694,7 +659,6 @@ export class MemoryStore {
 					key,
 				);
 			this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
-			this.vault?.deleteByKey(key);
 			return { ok: true, status: "deleted", key, version: nextVersion };
 		});
 	}

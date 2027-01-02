@@ -188,49 +188,13 @@ describe("Phase 1: EnsoCode-Style Non-Vector Memory", () => {
 		const details = readRes.details as { ok: boolean; body?: string; relativePath?: string };
 		expect(details.ok).toBe(true);
 		expect(details.body).toContain(secretBodyMarker);
+
+		// memory_read strictly reads from structured memory (no legacy KV fallback)
+		const missingRes = await readTool.execute("tc_2", { key: "pref/nonexistent_legacy" });
+		const missingDetails = missingRes.details as { ok: boolean; code?: string };
+		expect(missingDetails.ok).toBe(false);
+		expect(missingDetails.code).toBe("NOT_FOUND");
 		db.close();
-	});
-
-	it("migrates existing flat SQLite KV memory records into 5-category Markdown files automatically", () => {
-		const dir = makeTempDir("mb-mem-mig-");
-		const dbPath = path.join(dir, "legacy.sqlite");
-		const db1 = new DatabaseSync(dbPath);
-		const legacyStore = new MemoryStore(db1);
-		const writeRes = legacyStore.upsert(
-			{
-				key: "pref/quote_display",
-				kind: "preference",
-				title: "报价展示方式",
-				content: "报价单默认用表格展示，价格保留两位小数。",
-				keywords: ["报价", "表格"],
-				pinned: true,
-			},
-			{ sourceSessionId: "sec-legacy", sourceRunId: "run-1", acceptEventId: 1, originMessageId: 1 },
-		);
-		expect(writeRes.ok).toBe(true);
-		db1.close();
-
-		// Reopen with memoryDir enabled -> automatic migration
-		const db2 = new DatabaseSync(dbPath);
-		const upgraded = new MemoryStore(db2, { memoryDir: path.join(dir, "memory") });
-		expect(upgraded.hasStructuredVault()).toBe(true);
-		const structured = upgraded.listStructured();
-		expect(structured).toHaveLength(1);
-		expect(structured[0]!.category).toBe("preferences");
-		expect(structured[0]!.frontmatter.title).toBe("报价展示方式");
-		expect(structured[0]!.body).toContain("价格保留两位小数");
-
-		// File exists on disk with YAML frontmatter
-		const diskPath = path.join(dir, "memory", structured[0]!.relativePath);
-		expect(fs.existsSync(diskPath)).toBe(true);
-		const diskText = fs.readFileSync(diskPath, "utf8");
-		expect(diskText.startsWith("---\n")).toBe(true);
-
-		// Legacy KV search & BM25F pointer recall both work
-		const ptrs = upgraded.recallPointers("报价单怎么展示");
-		expect(ptrs.length).toBe(1);
-		expect(ptrs[0]!.relativePath).toBe(structured[0]!.relativePath);
-		db2.close();
 	});
 
 	it("distills observations in background, supersedes stale entries, and blocks prompt injection / secrets", async () => {

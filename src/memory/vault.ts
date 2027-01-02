@@ -8,14 +8,13 @@ import {
 	serializeStructuredMemory,
 	slugifyMemoryName,
 } from "./frontmatter.ts";
-import { detectPromptInjection, sanitizeMemoryField } from "./safety.ts";
+import { defaultRedactText, detectPromptInjection, sanitizeMemoryField } from "./safety.ts";
 import { clipCodePoints } from "./text.ts";
 import { tokenizeBilingual } from "./tokenizer.ts";
 import {
 	type Bm25fSearchHit,
 	MEMORY_CATEGORIES,
 	type MemoryCategory,
-	type MemoryRecord,
 	type StructuredMemoryEntry,
 	type StructuredMemoryFrontmatter,
 	type StructuredMemoryPointer,
@@ -39,30 +38,6 @@ export interface StructuredMemoryVaultOptions {
 export type StructuredUpsertResult =
 	| { ok: true; entry: StructuredMemoryEntry; action: "created" | "updated"; redacted: boolean }
 	| { ok: false; code: "INVALID_INPUT" | "PROMPT_INJECTION_REJECTED" | "EMPTY_SECRET_REJECTED"; error: string };
-
-export function inferCategoryFromLegacyRecord(
-	record: Pick<MemoryRecord, "key" | "kind" | "title" | "content">,
-): MemoryCategory {
-	const keyLower = record.key.toLowerCase();
-	if (keyLower.startsWith("profile/") || keyLower.startsWith("bio/") || keyLower.startsWith("user/")) {
-		return "profile";
-	}
-	if (keyLower.startsWith("pref/") || keyLower.startsWith("preferences/") || record.kind === "preference") {
-		return "preferences";
-	}
-	if (keyLower.startsWith("decision/") || keyLower.startsWith("decisions/") || keyLower.startsWith("rule/")) {
-		return "decisions";
-	}
-	if (
-		keyLower.startsWith("exp/") ||
-		keyLower.startsWith("experience/") ||
-		keyLower.startsWith("experiences/") ||
-		keyLower.startsWith("lesson/")
-	) {
-		return "experiences";
-	}
-	return "context";
-}
 
 function extractAutoKeywords(title: string, body: string, existing: readonly string[] | undefined): string[] {
 	const base = Array.from(new Set((existing ?? []).map((s) => s.trim()).filter(Boolean)));
@@ -93,9 +68,7 @@ export class StructuredMemoryVault {
 		this.memoryDir = path.resolve(options.memoryDir);
 		this.readOnly = options.readOnly === true;
 		this.now = options.now ?? Date.now;
-		this.redactText =
-			options.redactText ??
-			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		this.redactText = options.redactText ?? defaultRedactText;
 		this.index = new Bm25fIndex(options.bm25f);
 		if (!this.readOnly) {
 			this.ensureCategoryDirs();
@@ -368,41 +341,5 @@ export class StructuredMemoryVault {
 			...(h.key ? { key: h.key } : {}),
 			updatedAt: h.updatedAt,
 		}));
-	}
-
-	/**
-	 * Idempotently migrate active legacy flat KV records into 5-category Markdown files.
-	 */
-	migrateFromLegacyRecords(records: readonly MemoryRecord[]): number {
-		if (this.readOnly) return 0;
-		let migrated = 0;
-		for (const rec of records) {
-			if (this.pathByKey.has(rec.key)) continue;
-			const category = inferCategoryFromLegacyRecord(rec);
-			const kwList = rec.keywords
-				? rec.keywords
-						.split(/[,，\s]+/)
-						.map((s) => s.trim())
-						.filter(Boolean)
-				: [];
-			const res = this.upsertEntry({
-				category,
-				key: rec.key,
-				slug: slugifyMemoryName(rec.key.replace(/\//g, "-")),
-				title: rec.title,
-				body: rec.content,
-				keywords: kwList,
-				aliases: [rec.key],
-				source: rec.sourceSessionId
-					? `migrated_kv:${rec.sourceSessionId}${rec.sourceRunId ? `:${rec.sourceRunId}` : ""}`
-					: "migrated_kv",
-				status: "active",
-				verifiedAt: new Date(rec.updatedAt).toISOString(),
-				pinned: rec.pinned,
-				version: rec.version,
-			});
-			if (res.ok) migrated++;
-		}
-		return migrated;
 	}
 }

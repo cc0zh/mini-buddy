@@ -1,8 +1,9 @@
-import { type Api, type AssistantMessage, type Model, type Models, normalizeContext } from "@earendil-works/pi-ai";
+import { type Api, type Model, type Models, normalizeContext } from "@earendil-works/pi-ai";
 import type { StreamFn } from "../engine/index.ts";
+import { extractAssistantText } from "../runtime/index.ts";
 import { isConversationalFiller } from "./bm25f.ts";
 import { isMemoryCategory } from "./frontmatter.ts";
-import { detectPromptInjection } from "./safety.ts";
+import { defaultRedactText, detectPromptInjection } from "./safety.ts";
 import type { DistilledMemoryCandidate, MemoryDistillResult, StructuredMemoryEntry } from "./types.ts";
 import type { StructuredMemoryVault } from "./vault.ts";
 
@@ -28,13 +29,6 @@ export interface DistillTurnInput {
 
 const MAX_TRANSCRIPT_CHARS = 3_000;
 const DEFAULT_MAX_CANDIDATES = 3;
-
-function extractAssistantText(message: AssistantMessage): string {
-	return message.content
-		.filter((b): b is { type: "text"; text: string } => b.type === "text")
-		.map((b) => b.text)
-		.join("");
-}
 
 function buildDistillationPrompt(
 	userText: string,
@@ -136,9 +130,7 @@ export class MemoryDistiller {
 		this.model = options.model;
 		this.models = options.models;
 		this.streamFn = options.streamFn;
-		this.redactText =
-			options.redactText ??
-			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		this.redactText = options.redactText ?? defaultRedactText;
 		this.now = options.now ?? Date.now;
 		this.maxCandidatesPerTurn = options.maxCandidatesPerTurn ?? DEFAULT_MAX_CANDIDATES;
 	}
