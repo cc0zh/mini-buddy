@@ -1110,7 +1110,8 @@ describe("R1/R2/R3 independent audit regressions", () => {
 					grepDataLeak: JSON.stringify(gr.data).includes(probe),
 					secretReadTextLeak: secretRead.text.includes(probe),
 					secretReadDetailsLeak: JSON.stringify(secretRead.details).includes(probe),
-					secretReadDataIsNull: secretRead.data === null,
+					secretReadDataLeak: JSON.stringify(secretRead.data).includes(probe),
+					secretReadDataContent: secretRead.data?.content,
 					redactedEntryHasReadPath: Boolean(redactedEntry && "readPath" in redactedEntry),
 					pathsIncludeRedactedPlaceholder: g.data.paths.some(p => p.includes("[REDACTED]") && p === "fn-[REDACTED].txt" && redactedEntry && redactedEntry.path === p) ? false : g.data.entries.filter(e => e.redactedPath).every(e => !("readPath" in e)),
 					cleanContent: clean.data.content.trim(),
@@ -1128,7 +1129,8 @@ describe("R1/R2/R3 independent audit regressions", () => {
 		expect(out.grepDataLeak).toBe(false);
 		expect(out.secretReadTextLeak).toBe(false);
 		expect(out.secretReadDetailsLeak).toBe(false);
-		expect(out.secretReadDataIsNull).toBe(true);
+		expect(out.secretReadDataLeak).toBe(false);
+		expect(out.secretReadDataContent).toContain("[REDACTED]");
 		expect(out.redactedEntryHasReadPath).toBe(false);
 		expect(out.cleanContent).toBe("NORMAL_LINE=42");
 
