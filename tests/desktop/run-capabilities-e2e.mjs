@@ -482,16 +482,16 @@ try {
 	await page.getByTestId("settings-nav-web").click();
 	await page.getByTestId("web-settings-section").waitFor({ state: "visible", timeout: 8000 });
 
-	// Verify initial Web switch is OFF and new EnsoCode/Exa fallback disclosure is visible
+	// Verify initial Web switch is ON (default enabled) and Exa fallback disclosure is visible
 	const webSec1 = page.getByTestId("web-settings-section");
-	assert.equal(await page.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "false");
+	assert.equal(await page.getByTestId("toggle-web-btn").locator("button").getAttribute("aria-checked"), "true");
 	const webBodyText = await webSec1.textContent();
 	assert.ok(webBodyText?.includes("Exa MCP"), `Expected Exa MCP fallback disclosure in WebSettingsSection, got: ${webBodyText}`);
-	assert.ok(webBodyText?.includes("默认关闭"), "Expected 默认关闭 retained in WebSettingsSection description");
+	assert.ok(webBodyText?.includes("默认开启"), "Expected 默认开启 in WebSettingsSection description");
 
-	// Enable Web + domain whitelist
+	// Save domain whitelist while Web stays enabled
 	await page.locator("#k-web-domains").fill("example.com");
-	await page.getByTestId("toggle-web-btn").locator("button").click();
+	await webSec1.getByRole("button", { name: "保存域名设置" }).click();
 	await page.waitForFunction(() => document.querySelector('[data-testid="toggle-web-btn"] button')?.getAttribute("aria-checked") === "true");
 
 	// Enable Shell + run_code

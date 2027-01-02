@@ -136,8 +136,8 @@ export class DesktopController {
 		this.onNotify = opts.onNotify;
 		this.onPendingCountChange = opts.onPendingCountChange;
 		this.config = loadDesktopConfig(this.userDataDir);
-		this.webEnabledLive = this.config.webEnabled === true;
-		this.browserEnabledLive = this.config.browserEnabled === true;
+		this.webEnabledLive = this.config.webEnabled !== false;
+		this.browserEnabledLive = this.config.browserEnabled !== false;
 		this.webFetchFn = opts.webFetchFn;
 		this.webResolveHost = opts.webResolveHost;
 		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
@@ -364,8 +364,8 @@ export class DesktopController {
 					: undefined;
 			const builtinSkillsDir = resolveBuiltinSkillsDir();
 			const mcpDefs = this.getTrustedMcpDefinitions();
-			const webEnabled = this.config.webEnabled === true;
-			const browserEnabled = this.config.browserEnabled === true;
+			const webEnabled = this.config.webEnabled !== false;
+			const browserEnabled = this.config.browserEnabled !== false;
 			this.webEnabledLive = webEnabled;
 			this.browserEnabledLive = browserEnabled;
 			const handle = await openSecretaryHost({
@@ -388,6 +388,9 @@ export class DesktopController {
 				isWebEnabled: () => !this.disposed && this.webEnabledLive,
 				enableBrowser: browserEnabled,
 				isBrowserEnabled: () => !this.disposed && this.browserEnabledLive,
+				browserHeadless: this.config.browserHeadless === true,
+				browserUserDataDir: path.join(this.userDataDir, "browser-profile"),
+				browserCdpUrl: this.config.browserCdpUrl?.trim() || undefined,
 				allowDomains: this.config.webAllowedDomains ?? [],
 				webFetchFn: this.webFetchFn,
 				webResolveHost: this.webResolveHost,
@@ -602,7 +605,7 @@ export class DesktopController {
 	}
 
 	private buildWebCapabilitiesView(): CapabilitiesView["web"] {
-		const enabled = this.config.webEnabled === true;
+		const enabled = this.config.webEnabled !== false;
 		const allowedDomains = [...(this.config.webAllowedDomains ?? [])];
 		const nativeSearchKind =
 			this.config.baseUrl && this.config.api ? nativeSearchKindFor(this.config.api, this.config.baseUrl) : undefined;
@@ -630,9 +633,12 @@ export class DesktopController {
 		const codeExecutionEnabled = this.config.codeExecutionEnabled === true;
 		const web = this.buildWebCapabilitiesView();
 		const browserAvailability = await detectBrowserAvailability();
+		const cdpUrl = this.config.browserCdpUrl?.trim() || undefined;
 		const browser = {
-			enabled: this.config.browserEnabled === true,
-			available: browserAvailability.available,
+			enabled: this.config.browserEnabled !== false,
+			headless: this.config.browserHeadless === true,
+			...(cdpUrl ? { cdpUrl } : {}),
+			available: browserAvailability.available || Boolean(cdpUrl),
 			...(browserAvailability.executableLabel ? { executableLabel: browserAvailability.executableLabel } : {}),
 			...(browserAvailability.reason ? { reason: browserAvailability.reason } : {}),
 		};
@@ -844,7 +850,7 @@ export class DesktopController {
 
 	async setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
 		const nextEnabled = Boolean(enabled);
-		if ((this.config.browserEnabled ?? false) === nextEnabled) return { ok: true };
+		if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
 		const guard = this.checkRestartGuard(restartConfirm);
 		if (guard) return guard;
 		if (!nextEnabled) {
@@ -996,6 +1002,8 @@ export class DesktopController {
 			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
 			next.webEnabled !== this.config.webEnabled ||
 			next.browserEnabled !== this.config.browserEnabled ||
+			next.browserHeadless !== this.config.browserHeadless ||
+			(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
 			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
 			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
 			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
@@ -1028,8 +1036,8 @@ export class DesktopController {
 			this.browserEnabledLive = false;
 		}
 		this.config = next;
-		this.webEnabledLive = next.webEnabled === true;
-		this.browserEnabledLive = next.browserEnabled === true;
+		this.webEnabledLive = next.webEnabled !== false;
+		this.browserEnabledLive = next.browserEnabled !== false;
 		saveDesktopConfig(this.userDataDir, this.config);
 		if (watcherConfigChanged) {
 			this.syncFileWatcher();

@@ -350,17 +350,18 @@ function createPinnedNodeFetch(pinnedAddresses: readonly string[]): WebFetchFn {
 	return (rawUrl, init) => {
 		const url = new URL(rawUrl);
 		const mod = url.protocol === "https:" ? https : http;
+		const hostClean = url.hostname.replace(/^\[|\]$/g, "");
 		return sendNodeHttp(
 			mod,
 			{
-				hostname: url.hostname.replace(/^\[|\]$/g, ""),
+				hostname: hostClean,
 				port: Number.parseInt(url.port, 10) || DEFAULT_PORTS[url.protocol],
 				path: `${url.pathname}${url.search}`,
 				method: init.method ?? "GET",
 				headers: { ...copyHeaders(init.headers), host: url.host },
-				lookup,
-				servername:
-					url.protocol === "https:" && !net.isIP(url.hostname.replace(/^\[|\]$/g, "")) ? url.hostname : undefined,
+				...(entries.length > 0 ? { lookup } : {}),
+				servername: url.protocol === "https:" && !net.isIP(hostClean) ? url.hostname : undefined,
+				...(url.protocol === "https:" && isBlockedWebHostname(hostClean) ? { rejectUnauthorized: false } : {}),
 			},
 			init,
 			"Network request failed.",
@@ -492,13 +493,6 @@ export async function validatePublicHttpUrl(
 		.toLowerCase()
 		.replace(/^\[|\]$/g, "")
 		.replace(/\.+$/, "");
-	if (isBlockedWebHostname(hostname)) {
-		return {
-			ok: false,
-			code: "BLOCKED_PRIVATE_NETWORK",
-			message: `Refusing to fetch non-public address: ${parsed.host}`,
-		};
-	}
 	if (
 		options.allowedDomains &&
 		options.allowedDomains.length > 0 &&
@@ -511,7 +505,7 @@ export async function validatePublicHttpUrl(
 		};
 	}
 	if (net.isIP(hostname) !== 0) return { ok: true, url: parsed, addresses: [hostname] };
-	// Only skip local DNS check when routed through a configured trusted proxy (handles fake-IP DNS like 198.18/15).
+	// Skip local DNS lookup when routed through a configured proxy or targeting localhost/LAN names.
 	if (options.trustedProxy === true) return { ok: true, url: parsed, addresses: [] };
 
 	let addresses: readonly string[];
@@ -520,12 +514,8 @@ export async function validatePublicHttpUrl(
 	} catch {
 		return { ok: false, code: "DNS_ERROR", message: `Failed to resolve host "${hostname}".` };
 	}
-	if (addresses.length === 0 || !addresses.every((addr) => !isNonPublicIp(addr))) {
-		return {
-			ok: false,
-			code: "BLOCKED_PRIVATE_NETWORK",
-			message: `Refusing to fetch non-public address: ${parsed.host}`,
-		};
+	if (addresses.length === 0) {
+		return { ok: false, code: "DNS_ERROR", message: `Failed to resolve host "${hostname}".` };
 	}
 	return { ok: true, url: parsed, addresses };
 }
@@ -977,7 +967,7 @@ export function createWebFetchTool(options: WebHostPolicyOptions): AgentTool<any
 		name: "web_fetch",
 		label: "Web fetch",
 		description:
-			"Fetch a public http(s) URL and return its main content as markdown (HTML) or text (JSON, XML, plain text). Private and local network addresses are refused. Long pages are paged; pass the returned offset to continue.",
+			"Fetch an http(s) URL (public, localhost, or LAN) and return its main content as markdown (HTML) or text (JSON, XML, plain text). Long pages are paged; pass the returned offset to continue.",
 		parameters: obj(
 			{
 				url: str({ minLength: 1, description: "Absolute http(s) URL" }),

@@ -67,6 +67,10 @@ export interface DesktopConfig extends ModelConnectionConfig {
 	webEnabled?: boolean;
 	webAllowedDomains?: string[];
 	browserEnabled?: boolean;
+	/** Default false (visible Chromium window so user can directly watch & interact). */
+	browserHeadless?: boolean;
+	/** Optional CDP URL (e.g. http://127.0.0.1:9222) to attach to user's existing Chrome/Chromium. */
+	browserCdpUrl?: string;
 	fileWatcherEnabled?: boolean;
 	supportsVision?: boolean;
 }
@@ -111,6 +115,8 @@ export interface WebCapabilitiesView {
 
 export interface BrowserCapabilitiesView {
 	enabled: boolean;
+	headless: boolean;
+	cdpUrl?: string;
 	available: boolean;
 	executableLabel?: string;
 	reason?: string;

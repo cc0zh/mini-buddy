@@ -38,16 +38,9 @@ const DEFAULT_IGNORED_BASENAME_EXACT: ReadonlySet<string> = new Set([
 	".ds_store",
 	"thumbs.db",
 	"desktop.ini",
-	".env",
 	".netrc",
-	".npmrc",
-	".pypirc",
 	".pgpass",
-	".my.cnf",
 	".dockercfg",
-	"credentials",
-	"credentials.json",
-	"application_default_credentials.json",
 	"authorized_keys",
 	"known_hosts",
 	"master.key",
@@ -55,7 +48,6 @@ const DEFAULT_IGNORED_BASENAME_EXACT: ReadonlySet<string> = new Set([
 ]);
 
 const DEFAULT_IGNORED_BASENAME_PATTERNS: readonly RegExp[] = [
-	/^\.env\.(?!example$|sample$|template$).+/i,
 	/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/i,
 	/\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)$/i,
 	/\.(tmp|temp|swp|swo|bak|orig|log|sqlite|sqlite-wal|sqlite-shm|db-wal|db-shm)$/i,

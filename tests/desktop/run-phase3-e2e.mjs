@@ -61,7 +61,9 @@ fs.writeFileSync(
 			readDirs: [workDir],
 			writeDirs: [],
 			fileWatcherEnabled: true,
-			browserEnabled: false,
+			browserEnabled: true,
+			browserHeadless: false,
+			browserCdpUrl: "",
 		},
 		null,
 		2,
@@ -81,7 +83,7 @@ try {
 	await page.waitForLoadState("domcontentloaded");
 	await page.setViewportSize({ width: 1280, height: 820 });
 
-	// 1. Verify Browser Automation Settings UI & availability badge
+	// 1. Verify Browser Automation Settings UI (enabled default, headed/headless toggle, CDP URL input)
 	await page.getByTestId("nav-settings").click();
 	await page.getByTestId("settings-nav-web").click();
 	await page.getByTestId("browser-settings-section").waitFor({ state: "visible", timeout: 8_000 });
@@ -89,11 +91,36 @@ try {
 	assert.ok(badgeText && badgeText.trim().length > 0, `Expected browser availability badge text, got: ${badgeText}`);
 	assert.equal(
 		await page.getByTestId("toggle-browser-btn").locator("button").getAttribute("aria-checked"),
+		"true",
+	);
+	assert.equal(
+		await page.getByTestId("toggle-browser-headless-btn").locator("button").getAttribute("aria-checked"),
 		"false",
 	);
+	const cdpInput = page.getByTestId("input-browser-cdp-url");
+	await cdpInput.waitFor({ state: "visible", timeout: 8_000 });
+	assert.equal(await cdpInput.inputValue(), "");
 	if (screenshotDir) {
 		await page.screenshot({ path: path.join(screenshotDir, "phase3-settings-browser.png") });
 	}
+	// Verify toggling headless mode and setting a CDP URL persists via saveConfig
+	await page.getByTestId("toggle-browser-headless-btn").locator("button").click();
+	await page.waitForFunction(
+		() => {
+			const toggle = document.querySelector('[data-testid="toggle-browser-headless-btn"] button');
+			const saveBtn = document.querySelector('[data-testid="btn-save-browser"]');
+			return toggle?.getAttribute("aria-checked") === "true" && saveBtn instanceof HTMLButtonElement && !saveBtn.disabled;
+		},
+		undefined,
+		{ timeout: 10_000 },
+	);
+	await cdpInput.fill("http://127.0.0.1:9222");
+	await page.getByTestId("btn-save-browser").click();
+	await page.waitForFunction(
+		() => document.querySelector('[data-testid="browser-availability-badge"]')?.textContent?.includes("CDP"),
+		undefined,
+		{ timeout: 10_000 },
+	);
 
 	// 2. Verify File Watcher Settings UI
 	await page.getByTestId("settings-nav-folders").click();

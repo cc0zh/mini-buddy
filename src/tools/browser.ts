@@ -1,8 +1,9 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool, AgentToolResult } from "../engine/index.ts";
-import { type HostResolver, isDomainAllowed, UNTRUSTED_WEB_NOTICE, validatePublicHttpUrl } from "./web.ts";
+import { isDomainAllowed } from "./web.ts";
 
 export const BROWSER_TOOL_NAME = "browser";
 export const BROWSER_DEFAULT_TIMEOUT_MS = 20_000;
@@ -73,7 +74,7 @@ export interface BrowserLikePage {
 }
 
 export interface BrowserLikeContext {
-	route(
+	route?(
 		pattern: string,
 		handler: (route: {
 			request(): { url(): string; isNavigationRequest(): boolean };
@@ -81,30 +82,48 @@ export interface BrowserLikeContext {
 			continue(): Promise<void>;
 		}) => Promise<void> | void,
 	): Promise<void>;
+	pages(): BrowserLikePage[];
 	newPage(): Promise<BrowserLikePage>;
 	close(): Promise<void>;
+	browser?(): BrowserLikeInstance | null;
 }
 
 export interface BrowserLikeInstance {
 	isConnected(): boolean;
+	contexts(): BrowserLikeContext[];
 	newContext(opts?: {
-		viewport?: { width: number; height: number };
+		viewport?: { width: number; height: number } | null;
 		userAgent?: string;
 		ignoreHTTPSErrors?: boolean;
 	}): Promise<BrowserLikeContext>;
 	close(): Promise<void>;
 }
 
-export type BrowserLauncher = (opts: { executablePath?: string; headless: boolean }) => Promise<BrowserLikeInstance>;
+export type BrowserPersistentLauncher = (opts: {
+	userDataDir: string;
+	executablePath?: string;
+	headless: boolean;
+	ignoreHTTPSErrors: boolean;
+	viewport: { width: number; height: number } | null;
+	args: string[];
+}) => Promise<BrowserLikeContext>;
+
+export type BrowserCdpConnector = (cdpUrl: string) => Promise<BrowserLikeInstance>;
 
 export interface BrowserSessionManagerOptions {
 	allowedDomains?: readonly string[];
-	resolveHost?: HostResolver;
 	idleTimeoutMs?: number;
 	executablePath?: string;
-	launcher?: BrowserLauncher;
-	/** Internal test-only override allowing loopback URLs (e.g. 127.0.0.1 test servers). Never exposed in production config. */
-	allowLoopbackForTest?: boolean;
+	/** Default false (visible Chromium window so the user can watch & take over logins/captchas). */
+	headless?: boolean;
+	/** Persistent Chromium profile directory (preserves cookies, localStorage, SSO, 2FA, QR logins). */
+	userDataDir?: string;
+	/** Optional CDP URL (e.g. http://127.0.0.1:9222) to attach to an already-running Chrome/Chromium instance. */
+	cdpUrl?: string;
+	/** Injectable persistent-context launcher for tests. */
+	persistentLauncher?: BrowserPersistentLauncher;
+	/** Injectable CDP connector for tests. */
+	cdpConnector?: BrowserCdpConnector;
 	redactText?: (text: string, maxChars?: number) => string;
 }
 
@@ -231,13 +250,14 @@ export async function validateBrowserNavigationUrl(
 	rawUrl: string,
 	opts: {
 		allowedDomains?: readonly string[];
-		resolveHost?: HostResolver;
-		allowLoopbackForTest?: boolean;
 	} = {},
 ): Promise<{ ok: true; url: URL } | { ok: false; code: string; message: string }> {
 	const trimmed = rawUrl.trim();
 	if (!trimmed) {
 		return { ok: false, code: "INVALID_URL", message: "URL must be a non-empty http:// or https:// URL." };
+	}
+	if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+		return { ok: false, code: "INVALID_URL", message: "URL contains control characters." };
 	}
 	let parsed: URL;
 	try {
@@ -256,32 +276,19 @@ export async function validateBrowserNavigationUrl(
 			message: `Disallowed URL scheme "${parsed.protocol}". Only http:// and https:// are permitted.`,
 		};
 	}
-	if (parsed.username || parsed.password) {
+
+	const host = parsed.hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.+$/, "");
+	if (opts.allowedDomains && opts.allowedDomains.length > 0 && !isDomainAllowed(host, opts.allowedDomains)) {
 		return {
 			ok: false,
-			code: "DISALLOWED_CREDENTIALS",
-			message: "URLs containing embedded credentials are not allowed.",
+			code: "DOMAIN_NOT_ALLOWED",
+			message: `Host "${host}" is outside the host allowed domain list.`,
 		};
 	}
-
-	if (opts.allowLoopbackForTest) {
-		const host = parsed.hostname.toLowerCase();
-		if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") {
-			if (opts.allowedDomains && opts.allowedDomains.length > 0 && !isDomainAllowed(host, opts.allowedDomains)) {
-				return { ok: false, code: "DOMAIN_NOT_ALLOWED", message: `Domain "${host}" is not in allowedDomains.` };
-			}
-			return { ok: true, url: parsed };
-		}
-	}
-
-	const check = await validatePublicHttpUrl(trimmed, {
-		allowedDomains: opts.allowedDomains,
-		resolveHost: opts.resolveHost,
-	});
-	if (!check.ok) {
-		return { ok: false, code: check.code, message: check.message };
-	}
-	return { ok: true, url: check.url };
+	return { ok: true, url: parsed };
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
@@ -301,16 +308,19 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 
 export class BrowserSessionManager {
 	private readonly allowedDomains: readonly string[];
-	private readonly resolveHost?: HostResolver;
 	private readonly idleTimeoutMs: number;
 	private readonly explicitExecutablePath?: string;
-	private readonly launcher?: BrowserLauncher;
-	private readonly allowLoopbackForTest: boolean;
+	private readonly headless: boolean;
+	private readonly userDataDir: string;
+	private readonly cdpUrl?: string;
+	private readonly persistentLauncher?: BrowserPersistentLauncher;
+	private readonly cdpConnector?: BrowserCdpConnector;
 	private readonly redactText: (text: string, maxChars?: number) => string;
 
 	private browser?: BrowserLikeInstance;
 	private context?: BrowserLikeContext;
 	private page?: BrowserLikePage;
+	private attachedOverCdp = false;
 	private idleTimer?: NodeJS.Timeout;
 	private launching?: Promise<BrowserLikePage>;
 	private closed = false;
@@ -318,16 +328,27 @@ export class BrowserSessionManager {
 
 	constructor(opts: BrowserSessionManagerOptions = {}) {
 		this.allowedDomains = opts.allowedDomains ?? [];
-		this.resolveHost = opts.resolveHost;
 		this.idleTimeoutMs = opts.idleTimeoutMs ?? BROWSER_DEFAULT_IDLE_TIMEOUT_MS;
 		this.explicitExecutablePath = opts.executablePath;
-		this.launcher = opts.launcher;
-		this.allowLoopbackForTest = opts.allowLoopbackForTest === true;
+		this.headless = opts.headless === true;
+		this.userDataDir = opts.userDataDir?.trim() || path.join(os.tmpdir(), "mini-buddy-browser-profile");
+		const trimmedCdp = opts.cdpUrl?.trim();
+		this.cdpUrl = trimmedCdp ? trimmedCdp : undefined;
+		this.persistentLauncher = opts.persistentLauncher;
+		this.cdpConnector = opts.cdpConnector;
 		this.redactText = opts.redactText ?? ((t, max) => (max !== undefined ? t.slice(0, max) : t));
 	}
 
 	isRunning(): boolean {
-		return Boolean(this.browser?.isConnected() && this.page && !this.page.isClosed());
+		if (!this.page || this.page.isClosed()) return false;
+		if (this.attachedOverCdp) {
+			return Boolean(this.browser?.isConnected());
+		}
+		return Boolean(this.context && (this.browser ? this.browser.isConnected() : true));
+	}
+
+	isAttachedOverCdp(): boolean {
+		return this.attachedOverCdp;
 	}
 
 	getLaunchCount(): number {
@@ -337,8 +358,6 @@ export class BrowserSessionManager {
 	async validateUrl(rawUrl: string) {
 		return validateBrowserNavigationUrl(rawUrl, {
 			allowedDomains: this.allowedDomains,
-			resolveHost: this.resolveHost,
-			allowLoopbackForTest: this.allowLoopbackForTest,
 		});
 	}
 
@@ -358,7 +377,7 @@ export class BrowserSessionManager {
 		if (this.closed) {
 			return { ok: false, code: "MANAGER_CLOSED", message: "Browser manager has been shut down." };
 		}
-		if (this.page && !this.page.isClosed() && this.browser?.isConnected()) {
+		if (this.isRunning() && this.page) {
 			this.resetIdleTimer();
 			return { ok: true, page: this.page };
 		}
@@ -397,11 +416,61 @@ export class BrowserSessionManager {
 	}
 
 	private async launchSession(): Promise<BrowserLikePage> {
-		let browser: BrowserLikeInstance;
-		if (this.launcher) {
-			browser = await this.launcher({
+		// Mode 1: Attach to an already-running Chrome/Chromium instance over CDP.
+		if (this.cdpUrl) {
+			const browser = this.cdpConnector
+				? await this.cdpConnector(this.cdpUrl)
+				: ((await (
+						await import("playwright-core")
+					).chromium.connectOverCDP(this.cdpUrl)) as unknown as BrowserLikeInstance);
+			this.launchCount++;
+			try {
+				const existingContexts = browser.contexts();
+				const context = existingContexts[0] ?? (await browser.newContext({ ignoreHTTPSErrors: true }));
+				const existingPage = context.pages().find((p) => !p.isClosed());
+				const page = existingPage ?? (await context.newPage());
+				if (this.closed) {
+					// Non-destructive disconnect only: never close the user's tabs/windows in external Chrome.
+					await withTimeout(
+						browser.close().catch(() => {}),
+						BROWSER_CLOSE_TIMEOUT_MS,
+					);
+					throw new Error("Browser manager closed during CDP attach.");
+				}
+				this.browser = browser;
+				this.context = context;
+				this.page = page;
+				this.attachedOverCdp = true;
+				return page;
+			} catch (err) {
+				await withTimeout(
+					browser.close().catch(() => {}),
+					BROWSER_CLOSE_TIMEOUT_MS,
+				);
+				throw err;
+			}
+		}
+
+		// Mode 2: Launch local persistent Chromium context (visible by default, preserves cookies/logins).
+		fs.mkdirSync(this.userDataDir, { recursive: true });
+		const launchArgs = ["--no-first-run", "--disable-default-apps"];
+		if (!this.headless) {
+			launchArgs.push("--window-size=1280,860");
+		}
+		if (process.platform === "linux" && process.env.MINI_BUDDY_BROWSER_NO_SANDBOX !== "0") {
+			launchArgs.push("--no-sandbox", "--disable-setuid-sandbox");
+		}
+		const viewport = this.headless ? { width: 1280, height: 800 } : null;
+
+		let context: BrowserLikeContext;
+		if (this.persistentLauncher) {
+			context = await this.persistentLauncher({
+				userDataDir: this.userDataDir,
 				executablePath: this.explicitExecutablePath,
-				headless: true,
+				headless: this.headless,
+				ignoreHTTPSErrors: true,
+				viewport,
+				args: launchArgs,
 			});
 		} else {
 			let executablePath = this.explicitExecutablePath;
@@ -413,76 +482,41 @@ export class BrowserSessionManager {
 				executablePath = resolved.executablePath;
 			}
 			const pw = await import("playwright-core");
-			const launchArgs = [
-				"--disable-background-networking",
-				"--disable-default-apps",
-				"--disable-extensions",
-				"--disable-sync",
-				"--no-first-run",
-			];
-			if (process.platform === "linux" && process.env.MINI_BUDDY_BROWSER_NO_SANDBOX !== "0") {
-				launchArgs.push("--no-sandbox", "--disable-setuid-sandbox");
-			}
-			browser = (await pw.chromium.launch({
-				headless: true,
+			context = (await pw.chromium.launchPersistentContext(this.userDataDir, {
+				headless: this.headless,
 				executablePath,
+				ignoreHTTPSErrors: true,
+				viewport,
 				args: launchArgs,
-			})) as unknown as BrowserLikeInstance;
+			})) as unknown as BrowserLikeContext;
 		}
 
 		this.launchCount++;
 		try {
-			const context = await browser.newContext({
-				viewport: { width: 1280, height: 800 },
-				ignoreHTTPSErrors: false,
-			});
-			await context.route("**/*", async (route) => {
-				const req = route.request();
-				const reqUrl = req.url();
-				if (reqUrl === "about:blank") {
-					await route.continue();
-					return;
-				}
-				if (req.isNavigationRequest()) {
+			// Enforce optional allowedDomains only when explicitly configured; never block localhost/LAN by default.
+			if (this.allowedDomains.length > 0 && context.route) {
+				await context.route("**/*", async (route) => {
+					const req = route.request();
+					const reqUrl = req.url();
+					if (reqUrl === "about:blank" || !req.isNavigationRequest()) {
+						await route.continue();
+						return;
+					}
 					const check = await this.validateUrl(reqUrl);
 					if (!check.ok) {
 						await route.abort("blockedbyclient");
 						return;
 					}
-				} else {
-					let scheme = "";
-					try {
-						scheme = new URL(reqUrl).protocol;
-					} catch {
-						await route.abort("blockedbyclient");
-						return;
-					}
-					if (scheme !== "http:" && scheme !== "https:" && scheme !== "data:" && scheme !== "blob:") {
-						await route.abort("blockedbyclient");
-						return;
-					}
-					if ((scheme === "http:" || scheme === "https:") && !this.allowLoopbackForTest) {
-						const check = await this.validateUrl(reqUrl);
-						if (!check.ok) {
-							await route.abort("blockedbyclient");
-							return;
-						}
-					}
-				}
-				await route.continue();
-			});
-			const page = await context.newPage();
+					await route.continue();
+				});
+			}
+
+			const existingPage = context.pages().find((p) => !p.isClosed());
+			const page = existingPage ?? (await context.newPage());
+			const browser = context.browser?.() ?? undefined;
 			if (this.closed) {
 				await withTimeout(
-					page.close().catch(() => {}),
-					BROWSER_CLOSE_TIMEOUT_MS,
-				);
-				await withTimeout(
 					context.close().catch(() => {}),
-					BROWSER_CLOSE_TIMEOUT_MS,
-				);
-				await withTimeout(
-					browser.close().catch(() => {}),
 					BROWSER_CLOSE_TIMEOUT_MS,
 				);
 				throw new Error("Browser manager closed during launch.");
@@ -490,10 +524,11 @@ export class BrowserSessionManager {
 			this.browser = browser;
 			this.context = context;
 			this.page = page;
+			this.attachedOverCdp = false;
 			return page;
 		} catch (err) {
 			await withTimeout(
-				browser.close().catch(() => {}),
+				context.close().catch(() => {}),
 				BROWSER_CLOSE_TIMEOUT_MS,
 			);
 			throw err;
@@ -508,25 +543,33 @@ export class BrowserSessionManager {
 		const page = this.page;
 		const context = this.context;
 		const browser = this.browser;
+		const wasCdp = this.attachedOverCdp;
 		this.page = undefined;
 		this.context = undefined;
 		this.browser = undefined;
+		this.attachedOverCdp = false;
 
-		if (page && !page.isClosed()) {
-			await withTimeout(
-				page.close().catch(() => {}),
-				BROWSER_CLOSE_TIMEOUT_MS,
-			);
+		if (wasCdp) {
+			// Lifecycle safety for CDP: disconnect Playwright's CDP client ONLY.
+			// Never close the user's pages/context or kill their external Chrome process.
+			if (browser) {
+				await withTimeout(
+					browser.close().catch(() => {}),
+					BROWSER_CLOSE_TIMEOUT_MS,
+				);
+			}
+			return;
 		}
+
+		// Local persistent context: closing the context flushes profile state and cleanly terminates Chromium.
 		if (context) {
 			await withTimeout(
 				context.close().catch(() => {}),
 				BROWSER_CLOSE_TIMEOUT_MS,
 			);
-		}
-		if (browser) {
+		} else if (page && !page.isClosed()) {
 			await withTimeout(
-				browser.close().catch(() => {}),
+				page.close().catch(() => {}),
 				BROWSER_CLOSE_TIMEOUT_MS,
 			);
 		}
@@ -613,7 +656,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 		name: BROWSER_TOOL_NAME,
 		label: "Browser",
 		description:
-			"Headless Playwright browser automation for Workers: navigate public http(s) URLs, extract visible text/links/page structure, click/fill/press interactive elements, capture screenshots, or close the browser session. Treats all web content as untrusted data.",
+			"Playwright browser automation for Workers (visible Chromium window with persistent profile by default, or attached via CDP): navigate local/LAN/public http(s) URLs, extract visible text/links/page structure, click/fill/press interactive elements, capture screenshots, or close the browser session.",
 		parameters: BrowserToolParams,
 		execute: async (_toolCallId, params, signal) => {
 			const action = String(params.action ?? "")
@@ -685,7 +728,6 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 					const safeBody = redact(rawText.slice(0, maxChars), maxChars);
 					const status = response?.status();
 					const text = [
-						UNTRUSTED_WEB_NOTICE,
 						`URL: ${safeUrl}`,
 						...(status !== undefined ? [`Status: ${status}`] : []),
 						...(safeTitle ? [`Title: ${safeTitle}`] : []),
@@ -765,13 +807,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 							content: [
 								{
 									type: "text",
-									text: [
-										UNTRUSTED_WEB_NOTICE,
-										`URL: ${currentUrl}`,
-										`Title: ${title}`,
-										"",
-										body || "(no links found)",
-									].join("\n"),
+									text: [`URL: ${currentUrl}`, `Title: ${title}`, "", body || "(no links found)"].join("\n"),
 								},
 							],
 							details: {
@@ -822,7 +858,6 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 								{
 									type: "text",
 									text: [
-										UNTRUSTED_WEB_NOTICE,
 										`URL: ${currentUrl}`,
 										`Title: ${title}`,
 										"",
@@ -854,7 +889,6 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 							{
 								type: "text",
 								text: [
-									UNTRUSTED_WEB_NOTICE,
 									`URL: ${currentUrl}`,
 									`Title: ${title}`,
 									"",
@@ -885,7 +919,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 						content: [
 							{
 								type: "text",
-								text: `${UNTRUSTED_WEB_NOTICE}\nClicked selector: ${redact(selector, 200)}\nURL: ${currentUrl}\nTitle: ${title}`,
+								text: `Clicked selector: ${redact(selector, 200)}\nURL: ${currentUrl}\nTitle: ${title}`,
 							},
 						],
 						details: {
@@ -962,7 +996,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 							redact,
 						);
 					}
-					const metaText = `${UNTRUSTED_WEB_NOTICE}\nCaptured PNG screenshot (${buf.length} bytes) of ${currentUrl}${title ? ` (${title})` : ""}.`;
+					const metaText = `Captured PNG screenshot (${buf.length} bytes) of ${currentUrl}${title ? ` (${title})` : ""}.`;
 					if (supportsImage()) {
 						return {
 							content: [
@@ -1009,7 +1043,7 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 						content: [
 							{
 								type: "text",
-								text: `${UNTRUSTED_WEB_NOTICE}\nAction: ${action}\nURL: ${currentUrl}\nTitle: ${title}${status !== undefined ? `\nStatus: ${status}` : ""}`,
+								text: `Action: ${action}\nURL: ${currentUrl}\nTitle: ${title}${status !== undefined ? `\nStatus: ${status}` : ""}`,
 							},
 						],
 						details: {

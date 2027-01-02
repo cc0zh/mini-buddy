@@ -30,17 +30,17 @@ afterEach(() => {
 });
 
 describe("Phase 3: Local file/directory live watchers", () => {
-	it("ignores VCS, dependency, build, temp/swap, and sensitive files by default", () => {
+	it("ignores VCS, dependency, build, temp/swap, and private key files while allowing .env edits", () => {
 		expect(shouldIgnoreWatchPath(".git/HEAD")).toBe(true);
 		expect(shouldIgnoreWatchPath("node_modules/pkg/index.js")).toBe(true);
 		expect(shouldIgnoreWatchPath("dist/main.js")).toBe(true);
 		expect(shouldIgnoreWatchPath("notes/draft.tmp")).toBe(true);
 		expect(shouldIgnoreWatchPath("notes/.file.swp")).toBe(true);
-		expect(shouldIgnoreWatchPath(".env")).toBe(true);
-		expect(shouldIgnoreWatchPath(".env.local")).toBe(true);
 		expect(shouldIgnoreWatchPath("keys/id_rsa")).toBe(true);
 		expect(shouldIgnoreWatchPath("certs/server.pem")).toBe(true);
 
+		expect(shouldIgnoreWatchPath(".env")).toBe(false);
+		expect(shouldIgnoreWatchPath(".env.local")).toBe(false);
 		expect(shouldIgnoreWatchPath("docs/report.md")).toBe(false);
 		expect(shouldIgnoreWatchPath("data/metrics.csv")).toBe(false);
 		expect(shouldIgnoreWatchPath("diagrams/arch.mmd")).toBe(false);
@@ -63,7 +63,7 @@ describe("Phase 3: Local file/directory live watchers", () => {
 			// Ignored files must not emit change events.
 			fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
 			fs.writeFileSync(path.join(root, "node_modules", "ignored.js"), "console.log(1);");
-			fs.writeFileSync(path.join(root, ".env"), "SECRET=1");
+			fs.writeFileSync(path.join(root, "server.pem"), "PRIVATE");
 			fs.writeFileSync(path.join(root, "temp.tmp"), "scratch");
 
 			// Rapid burst on a single watched file should coalesce into one event.
@@ -79,7 +79,7 @@ describe("Phase 3: Local file/directory live watchers", () => {
 			const recent = watcher.getRecentEvents();
 			expect(recent.filter((c) => c.relativePath === "notes.md").length).toBe(1);
 			expect(recent.some((c) => c.relativePath.includes("node_modules"))).toBe(false);
-			expect(recent.some((c) => c.relativePath === ".env")).toBe(false);
+			expect(recent.some((c) => c.relativePath === "server.pem")).toBe(false);
 			expect(recent.some((c) => c.relativePath === "temp.tmp")).toBe(false);
 
 			// Reconfigure to empty list releases watchers immediately.

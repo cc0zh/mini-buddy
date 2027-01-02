@@ -126,8 +126,28 @@ export function validateWebDomainEntry(domain: string): string | undefined {
 	if (domain.includes("*") || domain.includes(":")) {
 		return `域名不支持通配符或端口（子域名会自动匹配）：${domain}`;
 	}
-	if (isBlockedWebHostname(domain)) {
-		return `不允许将本机、内网或保留地址/域名加入联网白名单：${domain}`;
+	return undefined;
+}
+
+export function validateBrowserCdpUrl(rawUrl: string | undefined): string | undefined {
+	const trimmed = rawUrl?.trim() ?? "";
+	if (!trimmed) return undefined;
+	if (/[\s\x00-\x1f]/.test(trimmed)) {
+		return "CDP 地址不能包含空白或控制字符。";
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return `CDP 地址格式无效，请填写如 http://127.0.0.1:9222 的完整地址：${trimmed}`;
+	}
+	if (
+		parsed.protocol !== "http:" &&
+		parsed.protocol !== "https:" &&
+		parsed.protocol !== "ws:" &&
+		parsed.protocol !== "wss:"
+	) {
+		return `CDP 地址仅支持 http://、https://、ws:// 或 wss:// 协议：${trimmed}`;
 	}
 	return undefined;
 }
@@ -169,9 +189,11 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	codeExecutionEnabled: false,
 	hideHintShown: false,
 	mcpEnabled: {},
-	webEnabled: false,
+	webEnabled: true,
 	webAllowedDomains: [],
-	browserEnabled: false,
+	browserEnabled: true,
+	browserHeadless: false,
+	browserCdpUrl: "",
 	fileWatcherEnabled: true,
 	supportsVision: false,
 };
@@ -213,8 +235,8 @@ export function validateModelConnectionConfig(
 		return `${modelLabel}服务地址仅支持 http:// 或 https:// 协议。`;
 	}
 	if (!cfg.modelId) return `${emptyPrefix}请填写${modelLabel}名称。`;
-	if (cfg.authMode === "keyless" && !isLoopbackBaseUrl(cfg.baseUrl)) {
-		return `${qualPrefix}免密钥模式仅允许本机回环地址（127.0.0.1 / localhost / ::1）；远程地址请改用环境变量名。`;
+	if (cfg.authMode === "keyless" && !isLoopbackBaseUrl(cfg.baseUrl) && !isBlockedWebHostname(parsed.hostname)) {
+		return `${qualPrefix}免密钥模式仅允许本机回环或局域网地址（如 127.0.0.1 / localhost / 192.168.x.x）；公网远程地址请改用环境变量名。`;
 	}
 	if (cfg.authMode === "env") {
 		if (!ENV_VAR_RE.test(cfg.apiKeyEnv)) {
@@ -304,13 +326,17 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		typeof raw?.hideHintShown === "boolean" ? raw.hideHintShown : (fallback.hideHintShown ?? false);
 	const mcpEnabled =
 		raw?.mcpEnabled !== undefined ? sanitizeMcpEnabled(raw.mcpEnabled) : sanitizeMcpEnabled(fallback.mcpEnabled);
-	const webEnabled = typeof raw?.webEnabled === "boolean" ? raw.webEnabled : (fallback.webEnabled ?? false);
+	const webEnabled = typeof raw?.webEnabled === "boolean" ? raw.webEnabled : (fallback.webEnabled ?? true);
 	const webAllowedDomains =
 		raw?.webAllowedDomains !== undefined
 			? sanitizeDomainList(raw.webAllowedDomains)
 			: sanitizeDomainList(fallback.webAllowedDomains);
 	const browserEnabled =
-		typeof raw?.browserEnabled === "boolean" ? raw.browserEnabled : (fallback.browserEnabled ?? false);
+		typeof raw?.browserEnabled === "boolean" ? raw.browserEnabled : (fallback.browserEnabled ?? true);
+	const browserHeadless =
+		typeof raw?.browserHeadless === "boolean" ? raw.browserHeadless : (fallback.browserHeadless ?? false);
+	const browserCdpUrl =
+		typeof raw?.browserCdpUrl === "string" ? raw.browserCdpUrl.trim() : (fallback.browserCdpUrl ?? "");
 	const fileWatcherEnabled =
 		typeof raw?.fileWatcherEnabled === "boolean" ? raw.fileWatcherEnabled : (fallback.fileWatcherEnabled ?? true);
 
@@ -341,6 +367,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		webEnabled,
 		webAllowedDomains,
 		browserEnabled,
+		browserHeadless,
+		browserCdpUrl,
 		fileWatcherEnabled,
 		supportsVision,
 	};
@@ -349,6 +377,8 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 export function validateDesktopConfigForConnection(config: DesktopConfig): string | undefined {
 	const webErr = validateWebConfig(config);
 	if (webErr) return webErr;
+	const cdpErr = validateBrowserCdpUrl(config.browserCdpUrl);
+	if (cdpErr) return cdpErr;
 	const mainErr = validateModelConnectionConfig(config);
 	if (mainErr) return mainErr;
 	const fastErr = validateFastModelConfig(config.fastModel);
@@ -373,15 +403,7 @@ export function loadDesktopConfig(userDataDir: string): DesktopConfig {
 	try {
 		const raw = fs.readFileSync(filePath, "utf8");
 		const parsed = JSON.parse(raw) as Record<string, unknown>;
-		const normalized = normalizeDesktopConfig(parsed as Partial<DesktopConfig>);
-		// Legacy migration safety: NEVER treat consent under the old search-provider config
-		// as automatic consent to send queries to the new Exa MCP fallback service.
-		// Preserve any host domain allowlist as-is, and reset webEnabled to false until re-enabled.
-		const hasLegacyWebKeys = "webSearchProvider" in parsed || "webSearchApiKeyEnv" in parsed;
-		if (hasLegacyWebKeys && normalized.webEnabled) {
-			normalized.webEnabled = false;
-		}
-		return normalized;
+		return normalizeDesktopConfig(parsed as Partial<DesktopConfig>);
 	} catch {
 		return { ...DEFAULT_DESKTOP_CONFIG };
 	}
@@ -416,9 +438,11 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		codeExecutionEnabled: config.codeExecutionEnabled ?? false,
 		hideHintShown: config.hideHintShown ?? false,
 		mcpEnabled: sanitizeMcpEnabled(config.mcpEnabled),
-		webEnabled: config.webEnabled === true,
+		webEnabled: config.webEnabled !== false,
 		webAllowedDomains: sanitizeDomainList(config.webAllowedDomains),
-		browserEnabled: config.browserEnabled === true,
+		browserEnabled: config.browserEnabled !== false,
+		browserHeadless: config.browserHeadless === true,
+		browserCdpUrl: (config.browserCdpUrl ?? "").trim(),
 		fileWatcherEnabled: config.fileWatcherEnabled !== false,
 		supportsVision: config.supportsVision === true,
 	};

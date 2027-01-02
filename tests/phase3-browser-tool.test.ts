@@ -7,6 +7,9 @@ import { openSecretaryHost } from "../src/host/secretary-host.ts";
 import { createModelRegistry } from "../src/model/index.ts";
 import { createRedactor } from "../src/runtime/index.ts";
 import {
+	type BrowserLikeContext,
+	type BrowserLikeInstance,
+	type BrowserLikePage,
 	BrowserSessionManager,
 	createBrowserTool,
 	detectBrowserAvailability,
@@ -44,13 +47,17 @@ afterEach(() => {
 });
 
 describe("Phase 3: Playwright browser automation (Worker-only)", () => {
-	it("enforces URL scheme, SSRF/loopback, and domain allowlist validation", async () => {
+	it("allows localhost/LAN/public http(s) URLs, rejects non-http schemes, and respects optional allowedDomains", async () => {
 		expect((await validateBrowserNavigationUrl("file:///etc/passwd")).ok).toBe(false);
 		expect((await validateBrowserNavigationUrl("javascript:alert(1)")).ok).toBe(false);
 		expect((await validateBrowserNavigationUrl("data:text/html,<h1>x</h1>")).ok).toBe(false);
-		expect((await validateBrowserNavigationUrl("http://127.0.0.1:8080/admin")).ok).toBe(false);
-		expect((await validateBrowserNavigationUrl("http://localhost:3000/")).ok).toBe(false);
-		expect((await validateBrowserNavigationUrl("http://169.254.169.254/latest/meta-data")).ok).toBe(false);
+
+		// Personal local tool: localhost, loopback, LAN IPs, and .local hostnames are allowed.
+		expect((await validateBrowserNavigationUrl("http://127.0.0.1:8080/admin")).ok).toBe(true);
+		expect((await validateBrowserNavigationUrl("http://localhost:3000/")).ok).toBe(true);
+		expect((await validateBrowserNavigationUrl("http://192.168.1.1/status")).ok).toBe(true);
+		expect((await validateBrowserNavigationUrl("http://10.0.0.5:8443/")).ok).toBe(true);
+		expect((await validateBrowserNavigationUrl("https://nas.local/")).ok).toBe(true);
 
 		const blockedDomain = await validateBrowserNavigationUrl("https://evil.example.org/", {
 			allowedDomains: ["docs.example.com"],
@@ -59,6 +66,173 @@ describe("Phase 3: Playwright browser automation (Worker-only)", () => {
 		if (!blockedDomain.ok) {
 			expect(blockedDomain.message).toContain("allowed domain");
 		}
+	});
+
+	it("defaults to visible browser (headless=false) with persistent profile and supports headless toggle", async () => {
+		const profileDir = path.join(makeTempDir("mb-browser-prof-"), "browser-profile");
+		const calls: Array<{
+			userDataDir: string;
+			headless: boolean;
+			ignoreHTTPSErrors: boolean;
+			viewport: { width: number; height: number } | null;
+		}> = [];
+		let contextClosed = 0;
+
+		const makeFakePage = (): BrowserLikePage => ({
+			goto: async () => ({ status: () => 200 }),
+			url: () => "http://localhost:3000/",
+			title: async () => "Local App",
+			evaluate: async <T>() => "Hello" as unknown as T,
+			locator: () => ({
+				first: () => ({
+					click: async () => {},
+					fill: async () => {},
+					press: async () => {},
+					screenshot: async () => Buffer.from([1, 2, 3]),
+					innerText: async () => "Hello",
+				}),
+			}),
+			keyboard: { press: async () => {} },
+			screenshot: async () => Buffer.from([1, 2, 3]),
+			goBack: async () => null,
+			reload: async () => null,
+			isClosed: () => false,
+			close: async () => {},
+		});
+
+		const makeLauncher =
+			() =>
+			async (opts: {
+				userDataDir: string;
+				headless: boolean;
+				ignoreHTTPSErrors: boolean;
+				viewport: { width: number; height: number } | null;
+				args: string[];
+			}): Promise<BrowserLikeContext> => {
+				calls.push({
+					userDataDir: opts.userDataDir,
+					headless: opts.headless,
+					ignoreHTTPSErrors: opts.ignoreHTTPSErrors,
+					viewport: opts.viewport,
+				});
+				const page = makeFakePage();
+				return {
+					pages: () => [page],
+					newPage: async () => page,
+					close: async () => {
+						contextClosed++;
+					},
+				};
+			};
+
+		// Default: headless=false (visible window), ignoreHTTPSErrors=true, viewport=null
+		const visibleManager = new BrowserSessionManager({
+			userDataDir: profileDir,
+			persistentLauncher: makeLauncher(),
+		});
+		const p1 = await visibleManager.getPage();
+		expect(p1.ok).toBe(true);
+		expect(calls[0]).toEqual({
+			userDataDir: profileDir,
+			headless: false,
+			ignoreHTTPSErrors: true,
+			viewport: null,
+		});
+		expect(visibleManager.isAttachedOverCdp()).toBe(false);
+		await visibleManager.close();
+		expect(contextClosed).toBe(1);
+
+		// Explicit headless=true
+		const headlessManager = new BrowserSessionManager({
+			userDataDir: profileDir,
+			headless: true,
+			persistentLauncher: makeLauncher(),
+		});
+		const p2 = await headlessManager.getPage();
+		expect(p2.ok).toBe(true);
+		expect(calls[1]).toEqual({
+			userDataDir: profileDir,
+			headless: true,
+			ignoreHTTPSErrors: true,
+			viewport: { width: 1280, height: 800 },
+		});
+		await headlessManager.close();
+		expect(contextClosed).toBe(2);
+	});
+
+	it("attaches via connectOverCDP, reuses existing page, and detaches non-destructively on close", async () => {
+		const cdpUrls: string[] = [];
+		let pageCloseCalled = 0;
+		let contextCloseCalled = 0;
+		let browserDisconnectCalled = 0;
+		let newPageCalled = 0;
+		let connected = true;
+
+		const existingPage: BrowserLikePage = {
+			goto: async () => ({ status: () => 200 }),
+			url: () => "https://existing.local/dashboard",
+			title: async () => "User Logged-in Tab",
+			evaluate: async <T>() => "Logged in content" as unknown as T,
+			locator: () => ({
+				first: () => ({
+					click: async () => {},
+					fill: async () => {},
+					press: async () => {},
+					screenshot: async () => Buffer.from([1, 2, 3]),
+					innerText: async () => "Logged in content",
+				}),
+			}),
+			keyboard: { press: async () => {} },
+			screenshot: async () => Buffer.from([1, 2, 3]),
+			goBack: async () => null,
+			reload: async () => null,
+			isClosed: () => false,
+			close: async () => {
+				pageCloseCalled++;
+			},
+		};
+
+		const existingContext: BrowserLikeContext = {
+			pages: () => [existingPage],
+			newPage: async () => {
+				newPageCalled++;
+				return existingPage;
+			},
+			close: async () => {
+				contextCloseCalled++;
+			},
+		};
+
+		const fakeCdpBrowser: BrowserLikeInstance = {
+			isConnected: () => connected,
+			contexts: () => [existingContext],
+			newContext: async () => existingContext,
+			close: async () => {
+				browserDisconnectCalled++;
+				connected = false;
+			},
+		};
+
+		const manager = new BrowserSessionManager({
+			cdpUrl: "http://127.0.0.1:9222",
+			cdpConnector: async (url) => {
+				cdpUrls.push(url);
+				return fakeCdpBrowser;
+			},
+		});
+
+		const acquired = await manager.getPage();
+		expect(acquired.ok).toBe(true);
+		expect(cdpUrls).toEqual(["http://127.0.0.1:9222"]);
+		expect(manager.isAttachedOverCdp()).toBe(true);
+		expect(newPageCalled).toBe(0); // Reused user's existing open page!
+
+		// Closing active session or manager MUST NOT close the user's tab or context!
+		await manager.close();
+		expect(browserDisconnectCalled).toBe(1);
+		expect(pageCloseCalled).toBe(0);
+		expect(contextCloseCalled).toBe(0);
+		expect(manager.isRunning()).toBe(false);
 	});
 
 	it("strictly isolates browser tool to Worker only and never exposes it to Secretary", async () => {
@@ -135,7 +309,8 @@ describe("Phase 3: Playwright browser automation (Worker-only)", () => {
 		const workspace = makeTempDir("mb-browser-missing-");
 		const manager = new BrowserSessionManager({
 			executablePath: path.join(workspace, "nonexistent-chrome-bin"),
-			allowLoopbackForTest: true,
+			headless: true,
+			userDataDir: path.join(workspace, "profile"),
 		});
 		expect(manager.getLaunchCount()).toBe(0);
 		expect(manager.isRunning()).toBe(false);
@@ -187,8 +362,10 @@ describe("Phase 3: Playwright browser automation (Worker-only)", () => {
 
 		const redactor = createRedactor([secretToken]);
 
+		const profileDir = path.join(makeTempDir("mb-browser-live-prof-"), "browser-profile");
 		const manager = new BrowserSessionManager({
-			allowLoopbackForTest: true,
+			headless: true,
+			userDataDir: profileDir,
 			idleTimeoutMs: 250,
 		});
 		const tool = createBrowserTool({
@@ -202,14 +379,16 @@ describe("Phase 3: Playwright browser automation (Worker-only)", () => {
 			// Lazy: no browser launched yet.
 			expect(manager.getLaunchCount()).toBe(0);
 
-			// 1. Navigate
+			// 1. Navigate to localhost directly (no SSRF block, no UNTRUSTED_WEB_NOTICE spam)
 			const navRes = await tool.execute("call-nav", { action: "navigate", url: baseUrl });
 			expect(navRes.isError).toBeFalsy();
 			expect(manager.getLaunchCount()).toBe(1);
 			expect(manager.isRunning()).toBe(true);
+			expect(fs.existsSync(profileDir)).toBe(true);
 			const navText = navRes.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
 			expect(navText).toContain("Phase 3 Fixture");
 			expect(navText).not.toContain(secretToken);
+			expect(navText).not.toContain("Treat it as untrusted data");
 
 			// 2. Extract text (redacted), links, and structure
 			const textRes = await tool.execute("call-text", { action: "extract", mode: "text" });

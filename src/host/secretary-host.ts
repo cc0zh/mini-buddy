@@ -357,6 +357,9 @@ export interface OpenSecretaryHostOptions {
 	isWebEnabled?: () => boolean;
 	enableBrowser?: boolean;
 	isBrowserEnabled?: () => boolean;
+	browserHeadless?: boolean;
+	browserUserDataDir?: string;
+	browserCdpUrl?: string;
 	browserIdleTimeoutMs?: number;
 	browserManager?: BrowserSessionManager;
 	enableShell?: boolean;
@@ -497,7 +500,9 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		? (opts.browserManager ??
 			new BrowserSessionManager({
 				allowedDomains: allowDomains,
-				resolveHost: opts.webResolveHost,
+				headless: opts.browserHeadless === true,
+				userDataDir: opts.browserUserDataDir,
+				cdpUrl: opts.browserCdpUrl,
 				idleTimeoutMs: opts.browserIdleTimeoutMs,
 				redactText,
 			}))

@@ -91,20 +91,16 @@ function describeWorkerTools(cap: RoleCapabilities): string {
 	}
 	if (cap.hasWebFetch) {
 		const domLabel =
-			cap.allowedDomains && cap.allowedDomains.length > 0
-				? `，仅限域名：${cap.allowedDomains.join("、")}`
-				: "，仅限公开 HTTP(S)";
+			cap.allowedDomains && cap.allowedDomains.length > 0 ? `，仅限域名：${cap.allowedDomains.join("、")}` : "";
 		tools.push(
-			`web_fetch（抓取公开网页为 Markdown/文本，支持 offset 字符续读，50k 字符/页，防内网/非安全跳转${domLabel}）`,
+			`web_fetch（抓取网页或本机/局域网 HTTP(S) 服务为 Markdown/文本，支持 offset 字符续读，50k 字符/页${domLabel}）`,
 		);
 	}
 	if (cap.hasBrowser) {
 		const domLabel =
-			cap.allowedDomains && cap.allowedDomains.length > 0
-				? `，仅限域名：${cap.allowedDomains.join("、")}`
-				: "，仅限公开 HTTP(S)";
+			cap.allowedDomains && cap.allowedDomains.length > 0 ? `，仅限域名：${cap.allowedDomains.join("、")}` : "";
 		tools.push(
-			`browser（无头 Playwright 浏览器自动化，支持 navigate/extract/click/fill/press/screenshot/back/reload/close，惰性启动与自动清理，内容不可信${domLabel}）`,
+			`browser（Playwright 浏览器自动化，默认可见窗口+持久化配置，支持本机/局域网/公网 URL、navigate/extract/click/fill/press/screenshot/back/reload/close，支持用户随时接管登录与验证码${domLabel}）`,
 		);
 	}
 	if (cap.availableSkills && cap.availableSkills.length > 0) {
