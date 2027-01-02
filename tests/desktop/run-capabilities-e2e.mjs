@@ -582,9 +582,10 @@ try {
 	assert.ok(stats.runCodeOutput.includes('"subBlocked":true'), "run_code must block subagent");
 	assert.equal(stats.subagentExploreOk, true, "explore subagent failed to read PDF in built Electron");
 	assert.equal(stats.subagentVerifierOk, true, "verifier subagent failed to grep in built Electron");
-	// Secretary has zero execution tools
+	// Secretary has zero write/shell/code/web/subagent/search execution tools
+	// (Phase 1 intentionally exposes strictly bounded small-file read-only fast-path `file_read`, `file_list`, `calculate`)
 	for (const tools of stats.secretaryToolsSeen) {
-		for (const forbidden of ["shell", "run_code", "subagent", "glob", "grep", "file_read", "file_write", "web_fetch"]) {
+		for (const forbidden of ["shell", "run_code", "subagent", "glob", "grep", "file_write", "file_patch", "web_fetch"]) {
 			assert.ok(!tools.includes(forbidden), `Secretary leaked tool: ${forbidden}`);
 		}
 	}

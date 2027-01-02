@@ -1,0 +1,408 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Bm25fIndex, type Bm25fOptions } from "./bm25f.ts";
+import {
+	isMemoryCategory,
+	normalizeMemoryRelativePath,
+	parseStructuredMemoryMarkdown,
+	serializeStructuredMemory,
+	slugifyMemoryName,
+} from "./frontmatter.ts";
+import { detectPromptInjection, sanitizeMemoryField } from "./safety.ts";
+import { clipCodePoints } from "./text.ts";
+import { tokenizeBilingual } from "./tokenizer.ts";
+import {
+	type Bm25fSearchHit,
+	MEMORY_CATEGORIES,
+	type MemoryCategory,
+	type MemoryRecord,
+	type StructuredMemoryEntry,
+	type StructuredMemoryFrontmatter,
+	type StructuredMemoryPointer,
+	type StructuredMemoryWriteInput,
+} from "./types.ts";
+
+const MAX_TITLE_CHARS = 120;
+const MAX_ABSTRACT_CHARS = 240;
+const MAX_BODY_CHARS = 8_000;
+const MAX_KEYWORDS = 24;
+const MAX_ALIASES = 16;
+
+export interface StructuredMemoryVaultOptions {
+	memoryDir: string;
+	readOnly?: boolean;
+	now?: () => number;
+	redactText?: (text: string, maxChars?: number) => string;
+	bm25f?: Bm25fOptions;
+}
+
+export type StructuredUpsertResult =
+	| { ok: true; entry: StructuredMemoryEntry; action: "created" | "updated"; redacted: boolean }
+	| { ok: false; code: "INVALID_INPUT" | "PROMPT_INJECTION_REJECTED" | "EMPTY_SECRET_REJECTED"; error: string };
+
+export function inferCategoryFromLegacyRecord(
+	record: Pick<MemoryRecord, "key" | "kind" | "title" | "content">,
+): MemoryCategory {
+	const keyLower = record.key.toLowerCase();
+	if (keyLower.startsWith("profile/") || keyLower.startsWith("bio/") || keyLower.startsWith("user/")) {
+		return "profile";
+	}
+	if (keyLower.startsWith("pref/") || keyLower.startsWith("preferences/") || record.kind === "preference") {
+		return "preferences";
+	}
+	if (keyLower.startsWith("decision/") || keyLower.startsWith("decisions/") || keyLower.startsWith("rule/")) {
+		return "decisions";
+	}
+	if (
+		keyLower.startsWith("exp/") ||
+		keyLower.startsWith("experience/") ||
+		keyLower.startsWith("experiences/") ||
+		keyLower.startsWith("lesson/")
+	) {
+		return "experiences";
+	}
+	return "context";
+}
+
+function extractAutoKeywords(title: string, body: string, existing: readonly string[] | undefined): string[] {
+	const base = Array.from(new Set((existing ?? []).map((s) => s.trim()).filter(Boolean)));
+	if (base.length >= 3) return base.slice(0, MAX_KEYWORDS);
+	const tokens = Array.from(new Set([...tokenizeBilingual(title), ...tokenizeBilingual(body.slice(0, 300))]));
+	for (const tok of tokens) {
+		if (base.length >= 10) break;
+		if (!base.includes(tok)) base.push(tok);
+	}
+	return base.slice(0, MAX_KEYWORDS);
+}
+
+/**
+ * EnsoCode-style structured Markdown + YAML frontmatter memory vault organized across
+ * 5 categories (`profile`, `preferences`, `decisions`, `experiences`, `context`) with
+ * an in-memory BM25F index over `title`, `keywords`, and `aliases`.
+ */
+export class StructuredMemoryVault {
+	public readonly memoryDir: string;
+	private readonly readOnly: boolean;
+	private readonly now: () => number;
+	private readonly redactText: (text: string, maxChars?: number) => string;
+	private readonly index: Bm25fIndex;
+	private readonly entriesByPath = new Map<string, StructuredMemoryEntry>();
+	private readonly pathByKey = new Map<string, string>();
+
+	constructor(options: StructuredMemoryVaultOptions) {
+		this.memoryDir = path.resolve(options.memoryDir);
+		this.readOnly = options.readOnly === true;
+		this.now = options.now ?? Date.now;
+		this.redactText =
+			options.redactText ??
+			((text, maxChars) => (maxChars !== undefined && text.length > maxChars ? text.slice(0, maxChars) : text));
+		this.index = new Bm25fIndex(options.bm25f);
+		if (!this.readOnly) {
+			this.ensureCategoryDirs();
+		}
+		this.reloadFromDisk();
+	}
+
+	private ensureCategoryDirs(): void {
+		for (const cat of MEMORY_CATEGORIES) {
+			fs.mkdirSync(path.join(this.memoryDir, cat), { recursive: true });
+		}
+	}
+
+	private resolveDiskPath(relativePath: string): string | undefined {
+		const norm = normalizeMemoryRelativePath(relativePath);
+		if (!norm) return undefined;
+		const full = path.resolve(this.memoryDir, norm);
+		if (!full.startsWith(`${this.memoryDir}${path.sep}`)) return undefined;
+		return full;
+	}
+
+	reloadFromDisk(): void {
+		this.entriesByPath.clear();
+		this.pathByKey.clear();
+		for (const category of MEMORY_CATEGORIES) {
+			const catDir = path.join(this.memoryDir, category);
+			let files: string[];
+			try {
+				files = fs.readdirSync(catDir).filter((f) => f.endsWith(".md"));
+			} catch {
+				continue;
+			}
+			files.sort();
+			for (const file of files) {
+				const rel = `${category}/${file}`;
+				const full = this.resolveDiskPath(rel);
+				if (!full) continue;
+				let raw: string;
+				try {
+					raw = fs.readFileSync(full, "utf8");
+				} catch {
+					continue;
+				}
+				const parsed = parseStructuredMemoryMarkdown(raw, rel);
+				if (!parsed) continue;
+				this.entriesByPath.set(parsed.relativePath, parsed);
+				if (parsed.frontmatter.key) {
+					this.pathByKey.set(parsed.frontmatter.key, parsed.relativePath);
+				}
+			}
+		}
+		this.index.rebuild(Array.from(this.entriesByPath.values()));
+	}
+
+	private writeEntryToDisk(entry: StructuredMemoryEntry): void {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		this.ensureCategoryDirs();
+		const full = this.resolveDiskPath(entry.relativePath);
+		if (!full) throw new Error(`Invalid memory path: ${entry.relativePath}`);
+		const markdown = serializeStructuredMemory(entry.frontmatter, entry.body);
+		const tmp = `${full}.${process.pid}.tmp`;
+		fs.writeFileSync(tmp, markdown, "utf8");
+		fs.renameSync(tmp, full);
+	}
+
+	upsertEntry(input: StructuredMemoryWriteInput): StructuredUpsertResult {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		if (!isMemoryCategory(input.category)) {
+			return { ok: false, code: "INVALID_INPUT", error: `Unsupported memory category: ${String(input.category)}` };
+		}
+
+		const titleCheck = sanitizeMemoryField(input.title, MAX_TITLE_CHARS, this.redactText);
+		const bodyCheck = sanitizeMemoryField(input.body, MAX_BODY_CHARS, this.redactText);
+		const abstractRaw =
+			input.abstract?.trim() ||
+			clipCodePoints(bodyCheck.value, 140, { normalizeWhitespace: true, countEllipsis: true }).text;
+		const abstractCheck = sanitizeMemoryField(abstractRaw, MAX_ABSTRACT_CHARS, this.redactText);
+
+		if (!titleCheck.value || !bodyCheck.value) {
+			return { ok: false, code: "INVALID_INPUT", error: "Both title and body must be non-empty." };
+		}
+		if (titleCheck.emptyAfterRedaction || bodyCheck.emptyAfterRedaction) {
+			return {
+				ok: false,
+				code: "EMPTY_SECRET_REJECTED",
+				error: "Refused to store memory containing only redacted secret/credential material.",
+			};
+		}
+
+		const combinedForScan = [
+			titleCheck.value,
+			abstractCheck.value,
+			bodyCheck.value,
+			...(input.keywords ?? []),
+			...(input.aliases ?? []),
+		].join("\n");
+		const scan = detectPromptInjection(combinedForScan);
+		if (!scan.safe) {
+			return {
+				ok: false,
+				code: "PROMPT_INJECTION_REJECTED",
+				error: `Refused to store memory matching prompt-injection guard (${scan.matchedRule}).`,
+			};
+		}
+
+		const keywords = extractAutoKeywords(titleCheck.value, bodyCheck.value, input.keywords)
+			.map((k) =>
+				this.redactText(k, 60)
+					.replace(/\[REDACTED\]/g, "")
+					.trim(),
+			)
+			.filter(Boolean)
+			.slice(0, MAX_KEYWORDS);
+		const aliases = Array.from(
+			new Set(
+				(input.aliases ?? [])
+					.map((a) =>
+						this.redactText(a.trim(), 80)
+							.replace(/\[REDACTED\]/g, "")
+							.trim(),
+					)
+					.filter(Boolean),
+			),
+		).slice(0, MAX_ALIASES);
+
+		const existingPathByKey = input.key ? this.pathByKey.get(input.key) : undefined;
+		const slug = slugifyMemoryName(input.slug ?? input.key?.split("/").pop() ?? titleCheck.value);
+		const targetRelativePath = existingPathByKey ?? `${input.category}/${slug}.md`;
+		const normalizedPath = normalizeMemoryRelativePath(targetRelativePath);
+		if (!normalizedPath) {
+			return { ok: false, code: "INVALID_INPUT", error: `Invalid target memory path: ${targetRelativePath}` };
+		}
+
+		const existing = this.entriesByPath.get(normalizedPath);
+		const nowIso = new Date(this.now()).toISOString();
+		const frontmatter: StructuredMemoryFrontmatter = {
+			title: titleCheck.value,
+			abstract: abstractCheck.value || titleCheck.value,
+			keywords,
+			aliases,
+			source: input.source.trim() || "unknown",
+			status: input.status ?? "active",
+			...(input.supersededBy ? { supersededBy: input.supersededBy } : {}),
+			verifiedAt: input.verifiedAt ?? nowIso,
+			createdAt: existing?.frontmatter.createdAt ?? nowIso,
+			updatedAt: nowIso,
+			...(input.key ? { key: input.key } : existing?.frontmatter.key ? { key: existing.frontmatter.key } : {}),
+			...(input.pinned !== undefined
+				? { pinned: input.pinned }
+				: existing?.frontmatter.pinned !== undefined
+					? { pinned: existing.frontmatter.pinned }
+					: {}),
+			version: input.version ?? (existing?.frontmatter.version ? existing.frontmatter.version + 1 : 1),
+		};
+
+		const [cat, filename] = normalizedPath.split("/") as [MemoryCategory, string];
+		const entry: StructuredMemoryEntry = {
+			relativePath: normalizedPath,
+			category: cat,
+			slug: filename.slice(0, -3),
+			frontmatter,
+			body: bodyCheck.value,
+		};
+
+		this.writeEntryToDisk(entry);
+		this.entriesByPath.set(entry.relativePath, entry);
+		if (entry.frontmatter.key) {
+			this.pathByKey.set(entry.frontmatter.key, entry.relativePath);
+		}
+		this.index.upsert(entry);
+
+		return {
+			ok: true,
+			entry,
+			action: existing ? "updated" : "created",
+			redacted: titleCheck.redacted || bodyCheck.redacted || abstractCheck.redacted,
+		};
+	}
+
+	deprecateEntry(relativePathOrKey: string, supersededBy?: string): StructuredMemoryEntry | undefined {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		const target = this.readByPathOrKey(relativePathOrKey);
+		if (!target) return undefined;
+		const nowIso = new Date(this.now()).toISOString();
+		const updated: StructuredMemoryEntry = {
+			...target,
+			frontmatter: {
+				...target.frontmatter,
+				status: "deprecated",
+				...(supersededBy ? { supersededBy } : {}),
+				updatedAt: nowIso,
+			},
+		};
+		this.writeEntryToDisk(updated);
+		this.entriesByPath.set(updated.relativePath, updated);
+		this.index.remove(updated.relativePath);
+		return updated;
+	}
+
+	deleteByKey(key: string): boolean {
+		if (this.readOnly) throw new Error("StructuredMemoryVault is read-only.");
+		const rel = this.pathByKey.get(key);
+		if (!rel) return false;
+		const full = this.resolveDiskPath(rel);
+		if (full) {
+			try {
+				fs.unlinkSync(full);
+			} catch {
+				// already gone
+			}
+		}
+		this.entriesByPath.delete(rel);
+		this.pathByKey.delete(key);
+		this.index.remove(rel);
+		return true;
+	}
+
+	readByPath(relativePath: string): StructuredMemoryEntry | undefined {
+		const norm = normalizeMemoryRelativePath(relativePath);
+		if (!norm) return undefined;
+		return this.entriesByPath.get(norm);
+	}
+
+	readByKey(key: string): StructuredMemoryEntry | undefined {
+		const rel = this.pathByKey.get(key);
+		return rel ? this.entriesByPath.get(rel) : undefined;
+	}
+
+	readByPathOrKey(pathOrKey: string): StructuredMemoryEntry | undefined {
+		return this.readByPath(pathOrKey) ?? this.readByKey(pathOrKey);
+	}
+
+	listEntries(options?: {
+		category?: MemoryCategory;
+		includeDeprecated?: boolean;
+		limit?: number;
+	}): StructuredMemoryEntry[] {
+		const includeDeprecated = options?.includeDeprecated === true;
+		const out = Array.from(this.entriesByPath.values()).filter((e) => {
+			if (!includeDeprecated && e.frontmatter.status !== "active") return false;
+			if (options?.category && e.category !== options.category) return false;
+			return true;
+		});
+		out.sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt));
+		return options?.limit ? out.slice(0, options.limit) : out;
+	}
+
+	searchBm25f(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; minScore?: number; skipFillers?: boolean },
+	): Bm25fSearchHit[] {
+		return this.index.search(query, options);
+	}
+
+	recallPointers(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; skipFillers?: boolean },
+	): StructuredMemoryPointer[] {
+		const hits = this.index.search(query, {
+			category: options?.category,
+			limit: options?.limit ?? 6,
+			skipFillers: options?.skipFillers ?? true,
+		});
+		return hits.map((h) => ({
+			relativePath: h.relativePath,
+			category: h.category,
+			title: h.title,
+			abstract: h.abstract,
+			score: h.score,
+			...(h.key ? { key: h.key } : {}),
+			updatedAt: h.updatedAt,
+		}));
+	}
+
+	/**
+	 * Idempotently migrate active legacy flat KV records into 5-category Markdown files.
+	 */
+	migrateFromLegacyRecords(records: readonly MemoryRecord[]): number {
+		if (this.readOnly) return 0;
+		let migrated = 0;
+		for (const rec of records) {
+			if (this.pathByKey.has(rec.key)) continue;
+			const category = inferCategoryFromLegacyRecord(rec);
+			const kwList = rec.keywords
+				? rec.keywords
+						.split(/[,，\s]+/)
+						.map((s) => s.trim())
+						.filter(Boolean)
+				: [];
+			const res = this.upsertEntry({
+				category,
+				key: rec.key,
+				slug: slugifyMemoryName(rec.key.replace(/\//g, "-")),
+				title: rec.title,
+				body: rec.content,
+				keywords: kwList,
+				aliases: [rec.key],
+				source: rec.sourceSessionId
+					? `migrated_kv:${rec.sourceSessionId}${rec.sourceRunId ? `:${rec.sourceRunId}` : ""}`
+					: "migrated_kv",
+				status: "active",
+				verifiedAt: new Date(rec.updatedAt).toISOString(),
+				pinned: rec.pinned,
+				version: rec.version,
+			});
+			if (res.ok) migrated++;
+		}
+		return migrated;
+	}
+}

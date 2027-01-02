@@ -1,7 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
+import { slugifyMemoryName } from "./frontmatter.ts";
 import { clipCodePoints, getEffectiveMemoryText, getEffectiveMemoryTitle } from "./text.ts";
 import { buildSafeFtsQuery, tokenizeForIndex, uniqueQueryTokens } from "./tokenizer.ts";
 import type {
+	Bm25fSearchHit,
+	MemoryCategory,
 	MemoryConflictInfo,
 	MemoryDeleteInput,
 	MemoryDeleteResult,
@@ -13,7 +16,11 @@ import type {
 	MemorySummaryItem,
 	MemoryWriteInput,
 	MemoryWriteResult,
+	StructuredMemoryEntry,
+	StructuredMemoryPointer,
+	StructuredMemoryWriteInput,
 } from "./types.ts";
+import { inferCategoryFromLegacyRecord, StructuredMemoryVault, type StructuredUpsertResult } from "./vault.ts";
 
 const MEMORY_SCHEMA_VERSION = 1;
 const MAX_KEY_LENGTH = 80;
@@ -171,6 +178,7 @@ export class MemoryStore {
 	private readonly readOnly: boolean;
 	private readonly now: () => number;
 	private readonly redactText: (text: string, maxChars?: number) => string;
+	private readonly vault?: StructuredMemoryVault;
 	private txDepth = 0;
 
 	constructor(db: DatabaseSync, options: MemoryStoreOptions = {}) {
@@ -183,6 +191,62 @@ export class MemoryStore {
 		if (!this.readOnly) {
 			this.migrate();
 		}
+		if (options.memoryDir) {
+			this.vault = new StructuredMemoryVault({
+				memoryDir: options.memoryDir,
+				readOnly: this.readOnly,
+				now: this.now,
+				redactText: this.redactText,
+			});
+			if (!this.readOnly) {
+				this.vault.migrateFromLegacyRecords(this.listActive());
+			}
+		}
+	}
+
+	getVault(): StructuredMemoryVault | undefined {
+		return this.vault;
+	}
+
+	hasStructuredVault(): boolean {
+		return this.vault !== undefined;
+	}
+
+	readStructuredMemory(pathOrKey: string): StructuredMemoryEntry | undefined {
+		return this.vault?.readByPathOrKey(pathOrKey);
+	}
+
+	listStructured(options?: {
+		category?: MemoryCategory;
+		includeDeprecated?: boolean;
+		limit?: number;
+	}): StructuredMemoryEntry[] {
+		return this.vault ? this.vault.listEntries(options) : [];
+	}
+
+	searchBm25f(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; minScore?: number; skipFillers?: boolean },
+	): Bm25fSearchHit[] {
+		return this.vault ? this.vault.searchBm25f(query, options) : [];
+	}
+
+	recallPointers(
+		query: string,
+		options?: { category?: MemoryCategory; limit?: number; skipFillers?: boolean },
+	): StructuredMemoryPointer[] {
+		return this.vault ? this.vault.recallPointers(query, options) : [];
+	}
+
+	upsertStructured(input: StructuredMemoryWriteInput): StructuredUpsertResult {
+		if (!this.vault) {
+			return { ok: false, code: "INVALID_INPUT", error: "Structured memory vault is not configured." };
+		}
+		return this.vault.upsertEntry(input);
+	}
+
+	deprecateStructured(pathOrKey: string, supersededBy?: string): StructuredMemoryEntry | undefined {
+		return this.vault?.deprecateEntry(pathOrKey, supersededBy);
 	}
 
 	private hasTable(): boolean {
@@ -504,10 +568,35 @@ export class MemoryStore {
 			this.syncFtsIndex(key, indexText);
 
 			const saved = this.getRawRow(key)!;
+			const mapped = mapActiveRecord(saved);
+			if (this.vault) {
+				const kwList = mapped.keywords
+					? mapped.keywords
+							.split(/[,，\s]+/)
+							.map((s) => s.trim())
+							.filter(Boolean)
+					: [];
+				this.vault.upsertEntry({
+					category: inferCategoryFromLegacyRecord(mapped),
+					key: mapped.key,
+					slug: slugifyMemoryName(mapped.key.replace(/\//g, "-")),
+					title: mapped.title,
+					body: mapped.content,
+					keywords: kwList,
+					aliases: [mapped.key],
+					source: mapped.sourceSessionId
+						? `user_direct:${mapped.sourceSessionId}${mapped.sourceRunId ? `:${mapped.sourceRunId}` : ""}`
+						: "user_direct",
+					status: "active",
+					verifiedAt: new Date(mapped.updatedAt).toISOString(),
+					pinned: mapped.pinned,
+					version: mapped.version,
+				});
+			}
 			return {
 				ok: true,
 				action,
-				record: mapActiveRecord(saved),
+				record: mapped,
 				redacted,
 				...(similarExisting.length > 0 ? { similarExisting } : {}),
 			};
@@ -605,6 +694,7 @@ export class MemoryStore {
 					key,
 				);
 			this.db.prepare("DELETE FROM memories_fts WHERE key = ?").run(key);
+			this.vault?.deleteByKey(key);
 			return { ok: true, status: "deleted", key, version: nextVersion };
 		});
 	}

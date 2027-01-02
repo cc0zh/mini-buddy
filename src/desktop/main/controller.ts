@@ -38,6 +38,7 @@ import type {
 	WorkerDetailView,
 } from "../shared/contracts.ts";
 import {
+	isFastModelConfigured,
 	loadDesktopConfig,
 	normalizeDesktopConfig,
 	saveDesktopConfig,
@@ -158,14 +159,31 @@ export class DesktopController {
 				noApiKey: this.config.authMode === "keyless",
 				supportsVision: this.config.supportsVision === true,
 			});
+			const fastModelCfg = this.config.fastModel;
+			const fastModelBundle =
+				fastModelCfg && isFastModelConfigured(fastModelCfg)
+					? await buildHostModelBundle({
+							baseUrl: fastModelCfg.baseUrl,
+							modelId: fastModelCfg.modelId,
+							api: fastModelCfg.api,
+							apiKeyEnv: fastModelCfg.apiKeyEnv,
+							noApiKey: fastModelCfg.authMode === "keyless",
+							supportsVision: false,
+							providerId: "custom-fast",
+						})
+					: undefined;
 			const builtinSkillsDir = resolveBuiltinSkillsDir();
 			const mcpDefs = this.getTrustedMcpDefinitions();
 			const webEnabled = this.config.webEnabled === true;
 			this.webEnabledLive = webEnabled;
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
+				memoryDir: path.join(this.userDataDir, "memory"),
 				sessionId: this.activeSessionId,
 				modelBundle,
+				...(fastModelBundle ? { fastModelBundle } : {}),
+				enableReadOnlyFastPath: true,
+				enableTurnStateView: true,
 				allowDirs: this.config.readDirs,
 				allowWriteDirs: this.config.writeDirs,
 				skillDirs: builtinSkillsDir ? [builtinSkillsDir] : [],
@@ -729,6 +747,7 @@ export class DesktopController {
 			next.authMode !== this.config.authMode ||
 			next.apiKeyEnv !== this.config.apiKeyEnv ||
 			next.supportsVision !== this.config.supportsVision ||
+			JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
 			next.memoryEnabled !== this.config.memoryEnabled ||
 			next.shellEnabled !== this.config.shellEnabled ||
 			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||

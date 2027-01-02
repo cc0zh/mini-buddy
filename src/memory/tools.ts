@@ -2,6 +2,7 @@ import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema"
 import type { AgentToolResult } from "../engine/index.ts";
 import { getToolExecutionContext, type RuntimeToolSpec } from "../runtime/index.ts";
 import { hasSubstantiveEvidenceOverlap, hasSubstantiveTargetContent, resolveMemoryEvidence } from "./evidence.ts";
+import { detectPromptInjection } from "./safety.ts";
 import { clipCodePoints, getEffectiveMemoryText } from "./text.ts";
 import type { MemoryToolOptions, MemoryUserEvidence } from "./types.ts";
 
@@ -76,6 +77,50 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 		},
 	};
 
+	const readSpec: RuntimeToolSpec = {
+		replay: "safe",
+		tool: {
+			name: "memory_read",
+			label: "Read Personal Memory Detail",
+			description: "按 relativePath（如 preferences/quote-display.md）或 key 按需读取单条个人记忆完整正文与元数据。",
+			parameters: obj({
+				path: opt(
+					str({ minLength: 1, maxLength: 160, description: "记忆相对路径，如 preferences/quote-display.md" }),
+				),
+				key: opt(str({ minLength: 1, maxLength: 80, description: "记忆稳定键，如 pref/quote_display" })),
+			}),
+			execute: async (_toolCallId, params) => {
+				const target = params.path?.trim() || params.key?.trim();
+				if (!target) {
+					return jsonResult({ ok: false, code: "INVALID_INPUT", error: "请提供 path 或 key。" }, true);
+				}
+				const structured = options.store.readStructuredMemory(target);
+				if (structured) {
+					return jsonResult({
+						ok: true,
+						relativePath: structured.relativePath,
+						category: structured.category,
+						frontmatter: structured.frontmatter,
+						body: structured.body,
+					});
+				}
+				const legacy = options.store.getByKey(target);
+				if (legacy) {
+					return jsonResult({
+						ok: true,
+						key: legacy.key,
+						kind: legacy.kind,
+						title: legacy.title,
+						body: getEffectiveMemoryText(legacy),
+						version: legacy.version,
+						updatedAt: legacy.updatedAt,
+					});
+				}
+				return jsonResult({ ok: false, code: "NOT_FOUND", error: `未找到记忆条目：${target}` }, true);
+			},
+		},
+	};
+
 	const writeSpec: RuntimeToolSpec = {
 		replay: "never",
 		tool: {
@@ -99,6 +144,17 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 			execute: async (_toolCallId, params) => {
 				const check = checkWriteEvidence(options, "write", params.userQuote);
 				if (!check.ok) return check.result;
+				const injectionScan = detectPromptInjection(check.groundedText);
+				if (!injectionScan.safe) {
+					return jsonResult(
+						{
+							ok: false,
+							code: "PROMPT_INJECTION_REJECTED",
+							error: `Refused to store memory matching prompt-injection guard (${injectionScan.matchedRule}).`,
+						},
+						true,
+					);
+				}
 				if (!hasSubstantiveTargetContent(check.groundedText)) {
 					return jsonResult(
 						{
@@ -190,5 +246,5 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 		},
 	};
 
-	return [searchSpec, writeSpec, deleteSpec];
+	return [searchSpec, readSpec, writeSpec, deleteSpec];
 }

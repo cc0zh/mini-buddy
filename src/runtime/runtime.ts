@@ -110,6 +110,7 @@ export const OUTPUT_TRUNCATED_ERROR =
 interface ResolvedBinding {
 	tools: RuntimeToolSpec[];
 	limits?: RuntimeExecutionLimits;
+	models?: Models;
 	model: Model<Api>;
 	authSource: string;
 	streamFn?: StreamFn;
@@ -1040,6 +1041,7 @@ export class Runtime {
 		this.bindings.set(session.id, {
 			tools,
 			limits: options.limits ?? this.defaultLimits,
+			models: options.models,
 			model,
 			authSource: options.authSource ?? this.defaultAuthSource,
 			streamFn: options.streamFn ?? this.defaultStreamFn,
@@ -1067,6 +1069,7 @@ export class Runtime {
 		this.bindings.set(sessionId, {
 			tools: binding.tools !== undefined ? normalizeTools(binding.tools) : prev.tools,
 			limits: binding.limits ?? prev.limits,
+			models: binding.models ?? prev.models,
 			model: binding.model ?? prev.model,
 			authSource: binding.authSource ?? prev.authSource,
 			streamFn: binding.streamFn ?? prev.streamFn,
@@ -3262,6 +3265,7 @@ export class Runtime {
 		const wrappedTools = this.buildWrappedTools(ctx, binding);
 		const approvalTools = new Set(binding.tools.filter((s) => s.requiresApproval).map((s) => s.tool.name));
 		const models =
+			binding.models ??
 			this.models ??
 			({
 				streamSimple: () => {

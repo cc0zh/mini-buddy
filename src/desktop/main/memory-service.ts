@@ -1,9 +1,9 @@
-import type { MemoryRecord, MemoryStore } from "../../memory/index.ts";
+import type { MemoryRecord, MemoryStore, StructuredMemoryEntry } from "../../memory/index.ts";
 import type { Runtime } from "../../runtime/index.ts";
 import { deletePersonalMemory } from "../../secretary/index.ts";
 import type { MemoryItemView, MemoryListView } from "../shared/contracts.ts";
 
-function toView(runtime: Runtime, rec: MemoryRecord): MemoryItemView {
+function toView(runtime: Runtime, rec: MemoryRecord, structured?: StructuredMemoryEntry): MemoryItemView {
 	return {
 		key: rec.key,
 		kind: rec.kind,
@@ -12,7 +12,26 @@ function toView(runtime: Runtime, rec: MemoryRecord): MemoryItemView {
 		pinned: rec.pinned,
 		version: rec.version,
 		updatedAt: rec.updatedAt,
+		...(structured
+			? {
+					category: structured.category,
+					relativePath: structured.relativePath,
+					abstract: runtime.getRedactor().text(structured.frontmatter.abstract, 240),
+				}
+			: {}),
 	};
+}
+
+function indexStructuredByKey(store: MemoryStore): Map<string, StructuredMemoryEntry> {
+	const map = new Map<string, StructuredMemoryEntry>();
+	if (!store.hasStructuredVault()) return map;
+	for (const entry of store.listStructured({ includeDeprecated: false, limit: 200 })) {
+		for (const alias of entry.frontmatter.aliases) {
+			if (alias) map.set(alias, entry);
+		}
+		map.set(entry.relativePath, entry);
+	}
+	return map;
 }
 
 export function listActiveMemoriesView(
@@ -22,8 +41,9 @@ export function listActiveMemoriesView(
 	query?: string,
 ): MemoryListView {
 	const trimmed = query?.trim() ?? "";
+	const structuredByKey = indexStructuredByKey(store);
 	if (!trimmed) {
-		const items = store.listActive({ limit: 100 }).map((r) => toView(runtime, r));
+		const items = store.listActive({ limit: 100 }).map((r) => toView(runtime, r, structuredByKey.get(r.key)));
 		return { enabled, items, query: "" };
 	}
 	const hits = store.search(trimmed, { limit: 50 });
@@ -31,7 +51,7 @@ export function listActiveMemoriesView(
 	const items: MemoryItemView[] = [];
 	for (const h of hits) {
 		const full = activeByKey.get(h.key);
-		if (full) items.push(toView(runtime, full));
+		if (full) items.push(toView(runtime, full, structuredByKey.get(full.key)));
 	}
 	return { enabled, items, query: trimmed };
 }

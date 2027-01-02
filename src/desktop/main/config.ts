@@ -3,7 +3,7 @@ import path from "node:path";
 import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
 import { isBlockedWebHostname } from "../../tools/index.ts";
-import type { AuthMode, DesktopConfig, DesktopConfigView, ThemeMode } from "../shared/contracts.ts";
+import type { AuthMode, DesktopConfig, DesktopConfigView, FastModelConfig, ThemeMode } from "../shared/contracts.ts";
 
 const CONFIG_FILENAME = "desktop-config.json";
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{0,63}$/i;
@@ -60,12 +60,22 @@ function sanitizeMcpEnabled(input: unknown, fallback?: Record<string, boolean>):
 	return out;
 }
 
+export const DEFAULT_FAST_MODEL_CONFIG: FastModelConfig = {
+	enabled: false,
+	baseUrl: "",
+	modelId: "",
+	api: "openai-responses",
+	authMode: "keyless",
+	apiKeyEnv: "OPENAI_API_KEY",
+};
+
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	baseUrl: "",
 	modelId: "",
 	api: "openai-responses",
 	authMode: "keyless",
 	apiKeyEnv: "OPENAI_API_KEY",
+	fastModel: { ...DEFAULT_FAST_MODEL_CONFIG },
 	readDirs: [],
 	writeDirs: [],
 	theme: "system",
@@ -78,6 +88,62 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	webAllowedDomains: [],
 	supportsVision: false,
 };
+
+export function normalizeFastModelConfig(
+	raw: Partial<FastModelConfig> | undefined,
+	base?: FastModelConfig,
+): FastModelConfig {
+	const fallback = base ?? DEFAULT_FAST_MODEL_CONFIG;
+	const enabled = typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled;
+	const api: SupportedCustomApi =
+		raw?.api === "openai-completions" || raw?.api === "openai-responses" ? raw.api : fallback.api;
+	const authMode: AuthMode = raw?.authMode === "env" || raw?.authMode === "keyless" ? raw.authMode : fallback.authMode;
+	const apiKeyEnvRaw = typeof raw?.apiKeyEnv === "string" ? raw.apiKeyEnv.trim() : fallback.apiKeyEnv;
+	const apiKeyEnv = ENV_VAR_RE.test(apiKeyEnvRaw) ? apiKeyEnvRaw : "OPENAI_API_KEY";
+	return {
+		enabled,
+		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
+		modelId: typeof raw?.modelId === "string" ? raw.modelId.trim() : fallback.modelId,
+		api,
+		authMode,
+		apiKeyEnv,
+	};
+}
+
+export function isFastModelConfigured(fastModel: FastModelConfig | undefined): boolean {
+	if (!fastModel || !fastModel.enabled) return false;
+	return (
+		Boolean(fastModel.baseUrl.trim() && fastModel.modelId.trim()) && validateFastModelConfig(fastModel) === undefined
+	);
+}
+
+export function validateFastModelConfig(fastModel: FastModelConfig | undefined): string | undefined {
+	// Zero mandatory configuration friction: disabled or empty fast model seamlessly falls back to the main model.
+	if (!fastModel || !fastModel.enabled) return undefined;
+	if (!fastModel.baseUrl) return "已启用轻量模型，请填写轻量模型服务地址（例如 http://127.0.0.1:8080/v1）。";
+	let parsed: URL;
+	try {
+		parsed = new URL(fastModel.baseUrl);
+	} catch {
+		return "轻量模型服务地址格式无效，请填写完整的 http:// 或 https:// 地址。";
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return "轻量模型服务地址仅支持 http:// 或 https:// 协议。";
+	}
+	if (!fastModel.modelId) return "已启用轻量模型，请填写轻量模型名称。";
+	if (fastModel.authMode === "keyless" && !isLoopbackBaseUrl(fastModel.baseUrl)) {
+		return "轻量模型免密钥模式仅允许本机回环地址（127.0.0.1 / localhost / ::1）；远程地址请改用环境变量名。";
+	}
+	if (fastModel.authMode === "env") {
+		if (!ENV_VAR_RE.test(fastModel.apiKeyEnv)) {
+			return "轻量模型环境变量名格式无效（仅允许字母、数字和下划线，且不接受直接填入密钥值）。";
+		}
+		if (!process.env[fastModel.apiKeyEnv]?.trim()) {
+			return `当前进程环境中未检测到轻量模型变量 ${fastModel.apiKeyEnv}，请先在启动前设置后再连接。`;
+		}
+	}
+	return undefined;
+}
 
 function sanitizeDirList(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
@@ -130,6 +196,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 
 	const supportsVision =
 		typeof raw?.supportsVision === "boolean" ? raw.supportsVision : (fallback.supportsVision ?? false);
+	const fastModel =
+		raw?.fastModel !== undefined
+			? normalizeFastModelConfig(raw.fastModel, fallback.fastModel)
+			: normalizeFastModelConfig(undefined, fallback.fastModel);
 
 	return {
 		baseUrl: typeof raw?.baseUrl === "string" ? raw.baseUrl.trim() : fallback.baseUrl,
@@ -137,6 +207,7 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		api,
 		authMode,
 		apiKeyEnv,
+		fastModel,
 		readDirs: raw?.readDirs !== undefined ? sanitizeDirList(raw.readDirs) : [...fallback.readDirs],
 		writeDirs: raw?.writeDirs !== undefined ? sanitizeDirList(raw.writeDirs) : [...fallback.writeDirs],
 		theme,
@@ -177,6 +248,8 @@ export function validateDesktopConfigForConnection(config: DesktopConfig): strin
 			return `当前进程环境中未检测到变量 ${config.apiKeyEnv}，请先在启动前设置后再连接。`;
 		}
 	}
+	const fastErr = validateFastModelConfig(config.fastModel);
+	if (fastErr) return fastErr;
 	for (const dir of [...config.readDirs, ...config.writeDirs]) {
 		try {
 			const st = fs.statSync(dir);
@@ -221,6 +294,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		api: config.api,
 		authMode: config.authMode,
 		apiKeyEnv: config.apiKeyEnv,
+		fastModel: normalizeFastModelConfig(config.fastModel),
 		readDirs: config.readDirs,
 		writeDirs: config.writeDirs,
 		theme: config.theme,
@@ -243,10 +317,18 @@ export function toConfigView(config: DesktopConfig, dbPath: string, error?: stri
 	const envVarPresent = Boolean(config.apiKeyEnv && process.env[config.apiKeyEnv]?.trim());
 	const isLoopback = config.baseUrl ? isLoopbackBaseUrl(config.baseUrl) : false;
 	const configured = validateDesktopConfigForConnection(config) === undefined;
+	const fast = normalizeFastModelConfig(config.fastModel);
+	const fastModelConfigured = isFastModelConfigured(fast);
+	const fastModelEnvVarPresent = Boolean(fast.apiKeyEnv && process.env[fast.apiKeyEnv]?.trim());
+	const fastModelIsLoopback = fast.baseUrl ? isLoopbackBaseUrl(fast.baseUrl) : false;
 	return {
 		...config,
+		fastModel: fast,
 		configured,
 		envVarPresent,
+		fastModelConfigured,
+		fastModelEnvVarPresent,
+		fastModelIsLoopback,
 		dbPath,
 		isLoopback,
 		...(error ? { error } : {}),

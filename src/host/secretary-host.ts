@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import type { AgentTool } from "../engine/index.ts";
 import { McpManager, type TrustedMcpServerDefinition } from "../mcp/manager.ts";
-import { MemoryStore } from "../memory/index.ts";
+import { MemoryDistiller, MemoryStore } from "../memory/index.ts";
 import {
 	createCustomOpenAIProvider,
 	createModelRegistry,
@@ -20,7 +20,14 @@ import {
 	type SubagentHostBridge,
 } from "../runtime/index.ts";
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
-import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
+import {
+	DEFAULT_MAX_AUTO_ROUNDS,
+	type DirectApprovalEvent,
+	filterSkillsByScope,
+	isGroupAllowedByScope,
+	SecretaryCoordinator,
+	type WorkerToolScope,
+} from "../secretary/index.ts";
 import {
 	createCalculateTool,
 	createFileListTool,
@@ -63,6 +70,8 @@ export { isLoopbackBaseUrl };
 
 export interface HostModelOptions {
 	provider?: string;
+	/** Optional custom provider ID when building multiple custom model bundles (e.g. "custom-fast"). */
+	providerId?: string;
 	modelId?: string;
 	baseUrl?: string;
 	api: SupportedCustomApi;
@@ -77,6 +86,23 @@ export interface HostModelBundle {
 	models: Models;
 	model: Model<Api>;
 	authSource: string;
+}
+
+export type ModelTierRole = "secretary" | "worker" | "summarizer" | "memory_distillation" | "scheduled_check";
+
+/**
+ * Route each runtime role to the appropriate model tier:
+ * - Complex execution (`worker`) always stays on the primary `mainBundle`.
+ * - Lightweight roles (`secretary`, `summarizer`, `memory_distillation`, `scheduled_check`)
+ *   use `fastBundle` when configured, seamlessly falling back to `mainBundle` otherwise.
+ */
+export function resolveModelForRole(
+	role: ModelTierRole,
+	mainBundle: HostModelBundle,
+	fastBundle?: HostModelBundle,
+): HostModelBundle {
+	if (role === "worker") return mainBundle;
+	return fastBundle ?? mainBundle;
 }
 
 export async function buildHostModelBundle(opts: HostModelOptions): Promise<HostModelBundle> {
@@ -94,9 +120,10 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 			keyEnv = "__MINI_BUDDY_LOCAL_KEYLESS__";
 			env[keyEnv] = "local-keyless-placeholder";
 		}
+		const customProviderId = opts.providerId?.trim() || "custom";
 		providers.push(
 			createCustomOpenAIProvider({
-				id: "custom",
+				id: customProviderId,
 				baseUrl: opts.baseUrl.trim(),
 				modelId,
 				api: opts.api,
@@ -104,7 +131,7 @@ export async function buildHostModelBundle(opts: HostModelOptions): Promise<Host
 				...(opts.supportsVision ? { input: ["text", "image"] } : {}),
 			}),
 		);
-		provider = "custom";
+		provider = customProviderId;
 	}
 
 	const models = createModelRegistry({ env, providers });
@@ -135,6 +162,7 @@ export interface WorkerBindingFactoryOptions {
 	getSearchCandidates?: () => readonly WebSearchModel[] | undefined;
 	skillCatalog: readonly SkillEntry[];
 	extraTools?: readonly AgentTool<any, any>[] | (() => readonly AgentTool<any, any>[]);
+	models?: Models;
 	model: Model<Api>;
 	authSource: string;
 	maxTurns: number;
@@ -147,7 +175,9 @@ export interface WorkerBindingFactoryOptions {
 	maxNestedToolCalls?: number;
 }
 
-export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
+export function createWorkerBindingFactory(
+	opts: WorkerBindingFactoryOptions,
+): (scope?: WorkerToolScope) => SessionExecutionBinding {
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
 	const shellEnabledFn = opts.isShellEnabled ?? (() => Boolean(opts.enableShell));
 	const runCodeEnabledFn = opts.isRunCodeEnabled ?? (() => Boolean(opts.enableRunCode));
@@ -155,9 +185,9 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 	const sharedSubagentSemaphore = new SubagentSemaphore(
 		opts.maxConcurrentSubagents ?? DEFAULT_SUBAGENT_LIMITS.maxConcurrentSubagents,
 	);
-	return (): SessionExecutionBinding => {
+	return (scope?: WorkerToolScope): SessionExecutionBinding => {
 		const tools: ToolBindingEntry[] = [];
-		if (allReadRoots.length > 0) {
+		if (allReadRoots.length > 0 && isGroupAllowedByScope("files_read", scope)) {
 			tools.push(createFileListTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(createGlobTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(createGrepTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
@@ -168,7 +198,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}),
 			);
 		}
-		if (opts.allowWriteDirs.length > 0) {
+		if (opts.allowWriteDirs.length > 0 && isGroupAllowedByScope("files_write", scope)) {
 			tools.push({
 				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs }),
 				replay: "never" as const,
@@ -183,10 +213,10 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
 			});
 		}
-		if (opts.enableCalculate) {
+		if (opts.enableCalculate && isGroupAllowedByScope("calculate", scope)) {
 			tools.push(createCalculateTool());
 		}
-		if (opts.enableWeb) {
+		if (opts.enableWeb && isGroupAllowedByScope("web", scope)) {
 			const sessionUnsupported = new Set<string>();
 			const searchModel: WebSearchModel = {
 				provider: opts.model.provider,
@@ -218,10 +248,11 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}),
 			);
 		}
-		if (opts.skillCatalog.length > 0) {
-			tools.push(createSkillReadTool(opts.skillCatalog));
+		const scopedSkills = filterSkillsByScope(opts.skillCatalog, scope);
+		if (scopedSkills.length > 0 && isGroupAllowedByScope("skills", scope)) {
+			tools.push(createSkillReadTool(scopedSkills));
 		}
-		if (opts.extraTools) {
+		if (opts.extraTools && isGroupAllowedByScope("mcp", scope)) {
 			const extras = typeof opts.extraTools === "function" ? opts.extraTools() : opts.extraTools;
 			const usedNames = new Set(tools.map((t) => (typeof t === "object" && "tool" in t ? t.tool.name : t.name)));
 			for (const ext of extras) {
@@ -239,7 +270,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			),
 		);
 		const getCandidateSpecs = () => candidateSpecs;
-		if (opts.enableShell && allReadRoots.length > 0) {
+		if (opts.enableShell && allReadRoots.length > 0 && isGroupAllowedByScope("shell", scope)) {
 			tools.push(
 				createShellToolSpec({
 					allowedRoots: allReadRoots,
@@ -248,7 +279,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}),
 			);
 		}
-		if (opts.enableRunCode) {
+		if (opts.enableRunCode && isGroupAllowedByScope("code", scope)) {
 			const perScriptCap =
 				opts.maxNestedToolCalls !== undefined
 					? Math.max(1, Math.min(DEFAULT_RUN_CODE_LIMITS.maxToolCalls, opts.maxNestedToolCalls))
@@ -262,7 +293,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				}),
 			);
 		}
-		if (opts.enableSubagent !== false && opts.subagentBridge) {
+		if (opts.enableSubagent !== false && opts.subagentBridge && isGroupAllowedByScope("subagent", scope)) {
 			const eligibleReadOnly = resolveEligibleSubagentTools(getCandidateSpecs());
 			if (eligibleReadOnly.size > 0) {
 				tools.push(
@@ -286,6 +317,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 		}
 		return {
 			tools,
+			...(opts.models ? { models: opts.models } : {}),
 			model: opts.model,
 			authSource: opts.authSource,
 			limits: {
@@ -299,14 +331,24 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 
 export interface OpenSecretaryHostOptions {
 	dbPath: string;
+	/** Optional directory for structured Markdown+YAML memory files. Defaults to sibling `memory/` next to `dbPath`. */
+	memoryDir?: string;
 	sessionId: string;
 	modelBundle: HostModelBundle;
+	/** Optional lightweight/fast model bundle used for Secretary triage, summarization, and background memory distillation. */
+	fastModelBundle?: HostModelBundle;
 	allowDirs: readonly string[];
 	allowWriteDirs: readonly string[];
 	skillDirs?: readonly string[];
 	mcpDefinitions?: readonly TrustedMcpServerDefinition[];
 	mcpEnabledOverrides?: Record<string, boolean>;
 	enableCalculate?: boolean;
+	/** Enable Secretary's bounded read-only fast-path tools (file_list, small file_read, calculate). */
+	enableReadOnlyFastPath?: boolean;
+	/** Enable trailing turn-state view (active workers / schedules) before the latest boundary. */
+	enableTurnStateView?: boolean;
+	/** Short sibling-Worker aggregation window in ms (default 120). */
+	siblingCoalesceWindowMs?: number;
 	enableWeb?: boolean;
 	isWebEnabled?: () => boolean;
 	enableShell?: boolean;
@@ -352,6 +394,7 @@ export interface SecretaryHostHandle {
 	skillCatalog: SkillEntry[];
 	readRoots: string[];
 	writeRoots: string[];
+	fastModelActive: boolean;
 	close(): Promise<void>;
 }
 
@@ -433,6 +476,8 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	await mcpManager.startAll();
 	const resolveSearchAuth = (target: WebSearchModel): Promise<WebSearchAuth> =>
 		resolveModelSearchAuth(opts.modelBundle, target);
+	const secretaryBundle = resolveModelForRole("secretary", opts.modelBundle, opts.fastModelBundle);
+	const distillerBundle = resolveModelForRole("memory_distillation", opts.modelBundle, opts.fastModelBundle);
 	const createWorkerBinding = createWorkerBindingFactory({
 		allowDirs,
 		allowWriteDirs,
@@ -455,6 +500,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		resolveSearchAuth,
 		skillCatalog,
 		extraTools: () => mcpManager.getToolBindings().map((b) => b.agentTool),
+		models: opts.modelBundle.models,
 		model: opts.modelBundle.model,
 		authSource: opts.modelBundle.authSource,
 		maxTurns,
@@ -462,10 +508,26 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		...(opts.maxNestedToolCalls !== undefined ? { maxNestedToolCalls: opts.maxNestedToolCalls } : {}),
 	});
 
+	const resolvedMemoryDir =
+		opts.memoryDir ??
+		(opts.dbPath && opts.dbPath !== ":memory:"
+			? path.join(path.dirname(path.resolve(opts.dbPath)), "memory")
+			: undefined);
 	const memoryStore = new MemoryStore(runtime.getDatabase(), {
 		readOnly: disableMemory,
 		redactText: (t, max) => runtime.getRedactor().text(t, max),
+		...(resolvedMemoryDir ? { memoryDir: resolvedMemoryDir } : {}),
 	});
+	const vault = memoryStore.getVault();
+	const memoryDistiller =
+		!disableMemory && vault
+			? new MemoryDistiller({
+					vault,
+					model: distillerBundle.model,
+					models: distillerBundle.models,
+					redactText: (t, max) => runtime.getRedactor().text(t, max),
+				})
+			: undefined;
 	const scheduler = new Scheduler(runtime.getDatabase(), {
 		...(opts.now ? { now: opts.now } : {}),
 		onNotify: (event) => (opts.onNotify ? opts.onNotify(event) : true),
@@ -532,13 +594,30 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		},
 		createWorkerBinding,
 		secretaryBinding: {
-			model: opts.modelBundle.model,
-			authSource: opts.modelBundle.authSource,
+			models: secretaryBundle.models,
+			model: secretaryBundle.model,
+			authSource: secretaryBundle.authSource,
 			limits: { maxTurns, maxToolCalls },
 		},
-		memory: { store: memoryStore, enabled: !disableMemory },
+		...(opts.enableReadOnlyFastPath
+			? {
+					readOnlyFastPath: {
+						readRoots: allowDirs,
+						writeRoots: allowWriteDirs,
+						enableCalculate,
+					},
+				}
+			: {}),
+		...(opts.enableTurnStateView ? { enableTurnStateView: true } : {}),
+		memory: {
+			store: memoryStore,
+			enabled: !disableMemory,
+			pointerRecall: memoryStore.hasStructuredVault(),
+			...(memoryDistiller ? { distiller: memoryDistiller } : {}),
+		},
 		scheduler,
 		maxAutoRounds,
+		siblingCoalesceWindowMs: opts.siblingCoalesceWindowMs ?? 120,
 		onDelivery: (summary) => opts.onDelivery?.(summary),
 		...(opts.onDirectApproval ? { onDirectApproval: opts.onDirectApproval } : {}),
 	});
@@ -561,6 +640,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		skillCatalog,
 		readRoots: allowDirs,
 		writeRoots: allowWriteDirs,
+		fastModelActive: Boolean(opts.fastModelBundle),
 		async close() {
 			if (closed) return;
 			closed = true;

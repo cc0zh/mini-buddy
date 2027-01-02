@@ -1,4 +1,5 @@
 export { ASK_USER_TOOL_NAME, canonicalJson, createAskUserTool, sha256Hex } from "./ask-gate.ts";
+export { isTrailingTurnView, markTrailingTurnView } from "./context-hook.ts";
 export {
 	createPlanUpdateTool,
 	formatExecutionPlanView,

@@ -1,8 +1,18 @@
+import type { MemoryCategory } from "../../memory/index.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
 import type { RunStatus } from "../../runtime/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type AuthMode = "keyless" | "env";
+
+export interface FastModelConfig {
+	enabled: boolean;
+	baseUrl: string;
+	modelId: string;
+	api: SupportedCustomApi;
+	authMode: AuthMode;
+	apiKeyEnv: string;
+}
 
 export interface DesktopConfig {
 	baseUrl: string;
@@ -10,6 +20,8 @@ export interface DesktopConfig {
 	api: SupportedCustomApi;
 	authMode: AuthMode;
 	apiKeyEnv: string;
+	/** Optional lightweight/fast model for triage, summaries, distillation, and quiet checks. */
+	fastModel?: FastModelConfig;
 	readDirs: string[];
 	writeDirs: string[];
 	theme: ThemeMode;
@@ -128,6 +140,9 @@ export interface ScheduleItemView {
 export interface MemoryItemView {
 	key: string;
 	kind: "preference" | "fact";
+	category?: MemoryCategory;
+	relativePath?: string;
+	abstract?: string;
 	title: string;
 	content: string;
 	pinned: boolean;
@@ -162,6 +177,9 @@ export interface ConversationSummaryView {
 export interface DesktopConfigView extends DesktopConfig {
 	configured: boolean;
 	envVarPresent: boolean;
+	fastModelConfigured?: boolean;
+	fastModelEnvVarPresent?: boolean;
+	fastModelIsLoopback?: boolean;
 	dbPath: string;
 	isLoopback: boolean;
 	error?: string;
