@@ -2,6 +2,9 @@ import { ArrowDown02Icon, Copy01Icon, TextWrapIcon, Tick01Icon, UnfoldLessIcon }
 import { type ReactNode, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Badge } from "@/components/ui/badge.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { cn } from "@/lib/utils.ts";
 import { AppIcon } from "./Icon.tsx";
 import { MermaidPreview } from "./MermaidPreview.tsx";
 import { useCopyFeedback } from "./useCopyFeedback.ts";
@@ -23,23 +26,32 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 
 	const remainingLines = Math.max(0, lines.length - FOLD_THRESHOLD_LINES);
 	const displayedText = isLong && folded ? lines.slice(0, FOLD_THRESHOLD_LINES).join("\n") : raw;
+	const actionBtnBase =
+		"h-[21px] gap-1 rounded-[4px] border-0 px-1.5 font-sans text-[11px] font-medium text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]";
 
 	return (
 		<div
-			className={`k-code-block${wrapped ? " is-wrapped" : ""}${isLong && folded ? " is-folded" : ""}`}
+			className="relative my-2.5 rounded-[var(--radius-md)] border-[0.5px] border-border bg-[var(--code-bg)]"
 			data-testid="md-code-block"
 			data-wrapped={wrapped ? "true" : "false"}
 			data-folded={isLong && folded ? "true" : "false"}
 		>
-			<div className="k-code-head" data-testid="code-sticky-head">
-				<div className="k-code-head-left">
-					<span className="k-code-lang">{lang || "代码"}</span>
-					<span className="k-code-lines k-tabular">{lines.length} 行</span>
+			<div
+				className="sticky -top-[18px] z-[3] flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-md)-0.5px)] border-b-[0.5px] border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground"
+				data-testid="code-sticky-head"
+			>
+				<div className="inline-flex min-w-0 items-center gap-[7px]">
+					<span className="font-mono font-medium lowercase text-[var(--text-secondary)]">{lang || "代码"}</span>
+					<span className="text-[10.5px] tabular-nums text-muted-foreground">{lines.length} 行</span>
 				</div>
-				<div className="k-code-head-actions">
-					<button
-						type="button"
-						className={`k-code-action${wrapped ? " is-active" : ""}`}
+				<div className="inline-flex shrink-0 items-center gap-[3px]">
+					<Button
+						variant="ghost"
+						size="xs"
+						className={cn(
+							actionBtnBase,
+							wrapped && "bg-control-soft text-control hover:bg-control-soft hover:text-control",
+						)}
 						data-testid="code-btn-wrap"
 						aria-pressed={wrapped}
 						title={wrapped ? "关闭自动换行" : "开启自动换行"}
@@ -47,11 +59,15 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 					>
 						<AppIcon icon={TextWrapIcon} size={12} />
 						<span>换行</span>
-					</button>
+					</Button>
 					{isLong && (
-						<button
-							type="button"
-							className={`k-code-action${folded ? " is-active" : ""}`}
+						<Button
+							variant="ghost"
+							size="xs"
+							className={cn(
+								actionBtnBase,
+								folded && "bg-control-soft text-control hover:bg-control-soft hover:text-control",
+							)}
 							data-testid="code-btn-fold"
 							aria-expanded={!folded}
 							title={folded ? "展开全部代码" : "折叠长代码块"}
@@ -59,35 +75,43 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 						>
 							<AppIcon icon={folded ? ArrowDown02Icon : UnfoldLessIcon} size={12} />
 							<span>{folded ? "展开" : "折叠"}</span>
-						</button>
+						</Button>
 					)}
-					<button
-						type="button"
-						className="k-code-action k-code-copy"
+					<Button
+						variant="ghost"
+						size="xs"
+						className={actionBtnBase}
 						data-testid="code-btn-copy"
 						onClick={() => copy(raw)}
 						aria-label="复制代码"
 					>
 						<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={12.5} />
 						<span>{copied ? "已复制" : "复制"}</span>
-					</button>
+					</Button>
 				</div>
 			</div>
-			<div className="k-code-body">
-				<pre>
+			<div className="relative overflow-hidden rounded-b-[calc(var(--radius-md)-0.5px)]">
+				<pre
+					className={cn(
+						"m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.55]",
+						wrapped && "overflow-x-hidden whitespace-pre-wrap break-words",
+						isLong && folded && "pb-[38px]",
+					)}
+				>
 					<code className={className}>{displayedText}</code>
 				</pre>
 				{isLong && folded && (
-					<div className="k-code-fade-bar">
-						<button
-							type="button"
-							className="k-code-expand-btn"
+					<div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[52px] items-end justify-center bg-[linear-gradient(to_bottom,transparent_0%,var(--code-fade-bg)_62%,var(--code-bg)_100%)] pb-2">
+						<Button
+							variant="outline"
+							size="xs"
+							className="pointer-events-auto h-6 gap-[5px] rounded-full border-[0.5px] border-border-strong bg-popover px-2.5 font-sans text-[11px] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 							data-testid="code-btn-expand-more"
 							onClick={() => setFolded(false)}
 						>
 							<AppIcon icon={ArrowDown02Icon} size={12.5} />
-							<span className="k-tabular">展开剩余 {remainingLines} 行</span>
-						</button>
+							<span className="tabular-nums">展开剩余 {remainingLines} 行</span>
+						</Button>
 					</div>
 				)}
 			</div>
@@ -108,7 +132,7 @@ export function SafeMarkdown({ text }: { text: string }) {
 							{children}
 						</span>
 					),
-					img: ({ alt }) => <span className="k-badge is-neutral">[图片：{alt || "未加载"}]</span>,
+					img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
 					table: ({ children }) => (
 						<div className="k-table-wrap is-md" data-testid="md-table-wrap">
 							<table>{children}</table>
