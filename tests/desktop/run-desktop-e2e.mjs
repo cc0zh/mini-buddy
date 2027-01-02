@@ -433,7 +433,8 @@ async function run() {
 		await win.getByTestId("input-base-url").waitFor({ state: "visible" });
 		await win.getByTestId("settings-nav-folders").click();
 		await win.waitForFunction(() => document.body.innerText.includes("只读资料目录"));
-		await win.getByTestId("nav-chat").click();
+		await win.getByTestId("settings-close-btn").click();
+		await win.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 		assert.equal(await win.getByTestId("composer-input").isEnabled(), true);
 		console.log("SETTINGS_NAV_ROUNDTRIP_OK");
 
@@ -650,6 +651,8 @@ async function run() {
 
 		// 7. Automation-only regressions (after review screenshots are already captured):
 		//    (a) Narrow viewport + spaced/parenthesized long filename: reachable same-row buttons, zero overflow, denied file_write writes NO file
+		await win2.keyboard.press("Escape");
+		await win2.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 		await win2.getByTestId("nav-chat").click();
 		await win2.setViewportSize({ width: 820, height: 560 });
 		await win2.getByTestId("btn-new-chat").click();

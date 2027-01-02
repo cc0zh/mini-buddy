@@ -17,10 +17,11 @@ interface SidebarProps {
 	mode: SidebarMode;
 	explorerOpen: boolean;
 	route: AppRoute;
+	settingsOpen: boolean;
 	conversations: ConversationSummaryView[];
 	activeSessionId: string;
-	totalPendingCount: number;
 	onNavigate: (route: AppRoute) => void;
+	onOpenSettings: () => void;
 	onSelectConversation: (sessionId: string) => void;
 	onNewChat: () => void;
 	onToggleMode: () => void;
@@ -31,7 +32,6 @@ const NAV_ITEMS: Array<{ id: AppRoute; label: string; icon: typeof Message01Icon
 	{ id: "chat", label: "对话", icon: Message01Icon },
 	{ id: "schedules", label: "日程", icon: Calendar03Icon },
 	{ id: "library", label: "成果库", icon: Folder01Icon },
-	{ id: "settings", label: "设置", icon: Settings01Icon },
 ];
 
 function groupConversations(conversations: ConversationSummaryView[]) {
@@ -112,10 +112,11 @@ export function Sidebar({
 	mode,
 	explorerOpen,
 	route,
+	settingsOpen,
 	conversations,
 	activeSessionId,
-	totalPendingCount,
 	onNavigate,
+	onOpenSettings,
 	onSelectConversation,
 	onNewChat,
 	onToggleMode,
@@ -127,7 +128,7 @@ export function Sidebar({
 				<nav className="k-activity-bar" aria-label="活动栏">
 					<div className="k-activity-group">
 						{NAV_ITEMS.map((item) => {
-							const active = route === item.id;
+							const active = !settingsOpen && route === item.id;
 							return (
 								<button
 									key={item.id}
@@ -140,12 +141,20 @@ export function Sidebar({
 									onClick={() => onNavigate(item.id)}
 								>
 									<AppIcon icon={item.icon} size={16} />
-									{item.id === "chat" && totalPendingCount > 0 && (
-										<span className="k-activity-dot" aria-hidden="true" />
-									)}
 								</button>
 							);
 						})}
+						<button
+							type="button"
+							data-testid="nav-settings"
+							className={`k-activity-btn${settingsOpen ? " is-active" : ""}`}
+							title="设置"
+							aria-label="设置"
+							aria-haspopup="dialog"
+							onClick={onOpenSettings}
+						>
+							<AppIcon icon={Settings01Icon} size={16} />
+						</button>
 					</div>
 					<div className="k-activity-group">
 						<button
@@ -200,25 +209,9 @@ export function Sidebar({
 	return (
 		<div className="k-sidebar-sheet" data-testid="sidebar" data-sidebar-mode="classic">
 			<div className="k-sidebar-classic">
-				<div className="k-sidebar-head">
-					<span className="k-sidebar-brand">Mini Buddy</span>
-					<div className="k-sidebar-head-actions">
-						<button
-							type="button"
-							className="k-icon-btn"
-							data-testid="btn-sidebar-mode"
-							title="切换为活动栏模式"
-							aria-label="切换为活动栏模式"
-							onClick={onToggleMode}
-						>
-							<AppIcon icon={LayoutLeftIcon} size={14.5} />
-						</button>
-					</div>
-				</div>
-
 				<nav className="k-sidebar-nav" aria-label="主导航">
 					{NAV_ITEMS.map((item) => {
-						const active = route === item.id;
+						const active = !settingsOpen && route === item.id;
 						return (
 							<button
 								key={item.id}
@@ -230,13 +223,6 @@ export function Sidebar({
 							>
 								<AppIcon icon={item.icon} size={15} />
 								<span className="k-nav-item-label">{item.label}</span>
-								{item.id === "chat" && totalPendingCount > 0 && (
-									<span
-										className="k-dot is-attention"
-										title={`${totalPendingCount} 项待确认`}
-										aria-hidden="true"
-									/>
-								)}
 							</button>
 						);
 					})}
@@ -247,6 +233,29 @@ export function Sidebar({
 					activeSessionId={activeSessionId}
 					onSelectConversation={onSelectConversation}
 				/>
+
+				<div className="k-sidebar-foot">
+					<button
+						type="button"
+						data-testid="nav-settings"
+						className={`k-nav-item${settingsOpen ? " is-active" : ""}`}
+						aria-haspopup="dialog"
+						onClick={onOpenSettings}
+					>
+						<AppIcon icon={Settings01Icon} size={15} />
+						<span className="k-nav-item-label">设置</span>
+					</button>
+					<button
+						type="button"
+						className="k-icon-btn"
+						data-testid="btn-sidebar-mode"
+						title="切换为活动栏模式"
+						aria-label="切换为活动栏模式"
+						onClick={onToggleMode}
+					>
+						<AppIcon icon={LayoutLeftIcon} size={14.5} />
+					</button>
+				</div>
 			</div>
 		</div>
 	);

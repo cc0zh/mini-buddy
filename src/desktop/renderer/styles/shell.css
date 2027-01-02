@@ -88,27 +88,8 @@
 }
 
 .k-status-capsule.is-pending {
-	border-color: rgba(242, 88, 27, 0.35);
-	color: var(--text-strong);
-}
-
-.k-cmd-trigger {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: 26px;
-	padding: 0 9px;
-	border-radius: var(--radius-sm);
-	border: var(--border-width) solid var(--border-hairline);
-	background: var(--bg-surface);
-	color: var(--text-muted);
-	font-size: calc(var(--ui-px) - 1px);
-	white-space: nowrap;
-}
-
-.k-cmd-trigger:hover {
-	color: var(--text-primary);
 	border-color: var(--border-strong);
+	color: var(--text-strong);
 }
 
 .k-kbd {
@@ -346,10 +327,15 @@
 .k-sidebar-foot {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	padding: 6px 8px;
+	gap: 4px;
+	padding: 6px;
 	border-top: var(--border-width) solid var(--border-hairline);
 	flex-shrink: 0;
+}
+
+.k-sidebar-foot .k-nav-item {
+	flex: 1;
+	min-width: 0;
 }
 
 /* Activity Bar (36px) + Explorer Mode */
@@ -453,10 +439,6 @@
 }
 
 @media (max-width: 760px) {
-	.k-cmd-trigger-label,
-	.k-cmd-trigger .k-kbd {
-		display: none;
-	}
 	.k-topbar-title {
 		max-width: 150px;
 	}

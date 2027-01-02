@@ -1,5 +1,17 @@
-import { Brain02Icon, CpuIcon, Settings02Icon, Shield01Icon, Wrench01Icon } from "@hugeicons/core-free-icons";
-import { useCallback, useEffect, useState } from "react";
+import {
+	Brain02Icon,
+	Cancel01Icon,
+	CommandLineIcon,
+	ComputerIcon,
+	CpuIcon,
+	Folder01Icon,
+	Globe02Icon,
+	InformationCircleIcon,
+	PaintBoardIcon,
+	Search01Icon,
+	Wrench01Icon,
+} from "@hugeicons/core-free-icons";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
 	ActionResult,
 	AuthMode,
@@ -13,6 +25,7 @@ import type {
 } from "../../../shared/contracts.ts";
 import type { SettingsPageId, UiScaleId } from "../../app/useWorkbenchState.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 import { AboutSection, AppearanceSection, TraySection } from "./GeneralSections.tsx";
 import { MemorySection, ToolsSection } from "./MemoryAndToolsSections.tsx";
 import {
@@ -30,6 +43,8 @@ interface SettingsViewProps {
 	initialPage?: SettingsPageId;
 	uiScale: UiScaleId;
 	restartImpact?: HostRestartImpact;
+	fallbackFocusRef?: RefObject<HTMLElement | null>;
+	onClose: () => void;
 	onUiScaleChange: (scale: UiScaleId) => void;
 	onSaveConfig: (patch: Partial<DesktopConfig>, restartConfirm?: RestartConfirmToken) => Promise<ActionResult>;
 	onSetTheme: (theme: ThemeMode) => Promise<void>;
@@ -38,47 +53,41 @@ interface SettingsViewProps {
 const NAV_GROUPS: Array<{
 	id: string;
 	label: string;
-	icon: typeof Settings02Icon;
-	pages: Array<{ id: SettingsPageId; label: string }>;
+	pages: Array<{ id: SettingsPageId; label: string; icon: typeof PaintBoardIcon; keywords: string }>;
 }> = [
 	{
 		id: "general",
 		label: "通用",
-		icon: Settings02Icon,
 		pages: [
-			{ id: "appearance", label: "外观与界面" },
-			{ id: "tray", label: "托盘与后台" },
+			{ id: "appearance", label: "外观与界面", icon: PaintBoardIcon, keywords: "主题 浅色 深色 缩放 theme scale" },
+			{ id: "tray", label: "托盘与后台", icon: ComputerIcon, keywords: "系统托盘 退出 后台 tray quit" },
 		],
 	},
 	{
 		id: "model",
 		label: "模型",
-		icon: CpuIcon,
-		pages: [{ id: "model", label: "模型连接" }],
+		pages: [{ id: "model", label: "模型连接", icon: CpuIcon, keywords: "base url api key 视觉 网关 openai" }],
 	},
 	{
 		id: "permissions",
 		label: "权限与安全",
-		icon: Shield01Icon,
 		pages: [
-			{ id: "folders", label: "文件目录权限" },
-			{ id: "web", label: "联网与域名" },
-			{ id: "execution", label: "命令与脚本" },
+			{ id: "folders", label: "文件目录权限", icon: Folder01Icon, keywords: "只读 可写 授权 目录 folders" },
+			{ id: "web", label: "联网与域名", icon: Globe02Icon, keywords: "搜索 抓取 白名单 web exa" },
+			{ id: "execution", label: "命令与脚本", icon: CommandLineIcon, keywords: "shell quickjs 命令行 沙箱" },
 		],
 	},
 	{
 		id: "memory",
 		label: "记忆",
-		icon: Brain02Icon,
-		pages: [{ id: "memory", label: "个人记忆" }],
+		pages: [{ id: "memory", label: "个人记忆", icon: Brain02Icon, keywords: "偏好 记忆 背景 memory" }],
 	},
 	{
 		id: "tools",
 		label: "工具与技能",
-		icon: Wrench01Icon,
 		pages: [
-			{ id: "tools", label: "技能与扩展" },
-			{ id: "about", label: "关于" },
+			{ id: "tools", label: "技能与扩展", icon: Wrench01Icon, keywords: "mcp skills 扩展 服务" },
+			{ id: "about", label: "关于", icon: InformationCircleIcon, keywords: "版本 数据库 路径 about" },
 		],
 	},
 ];
@@ -136,11 +145,15 @@ export function SettingsView({
 	initialPage = "appearance",
 	uiScale,
 	restartImpact,
+	fallbackFocusRef,
+	onClose,
 	onUiScaleChange,
 	onSaveConfig,
 	onSetTheme,
 }: SettingsViewProps) {
 	const [page, setPage] = useState<SettingsPageId>(initialPage);
+	const [navQuery, setNavQuery] = useState("");
+	const dialogRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
 		setPage(initialPage);
@@ -336,179 +349,255 @@ export function SettingsView({
 				.join("、")
 		: "";
 
+	useOverlayFocus({
+		active: true,
+		containerRef: dialogRef,
+		onClose,
+		trapFocus: true,
+		fallbackFocusRef,
+		closeOnEscape: !saving,
+	});
+
+	const filteredGroups = useMemo(() => {
+		const q = navQuery.trim().toLowerCase();
+		if (!q) return NAV_GROUPS;
+		return NAV_GROUPS.map((g) => ({
+			...g,
+			pages: g.pages.filter((p) => {
+				const meta = PAGE_META[p.id];
+				return `${g.label} ${p.label} ${p.keywords} ${meta.subtitle}`.toLowerCase().includes(q);
+			}),
+		})).filter((g) => g.pages.length > 0);
+	}, [navQuery]);
+
 	const meta = PAGE_META[page];
 
 	return (
-		<div className="k-settings-shell" data-testid="settings-view">
-			<nav className="k-settings-nav" aria-label="设置分组">
-				{NAV_GROUPS.map((g) => (
-					<div key={g.id} className="k-settings-group">
-						<div className="k-settings-group-label">
-							<AppIcon icon={g.icon} size={13} />
-							<span>{g.label}</span>
-						</div>
-						{g.pages.map((p) => (
+		<div className="k-modal-scrim is-centered">
+			<button type="button" className="k-modal-backdrop" aria-label="关闭设置" tabIndex={-1} onClick={onClose} />
+			<div
+				ref={dialogRef}
+				tabIndex={-1}
+				className="k-settings-modal"
+				role="dialog"
+				aria-modal="true"
+				aria-label="设置"
+				data-testid="settings-view"
+			>
+				<nav className="k-settings-nav" aria-label="设置分组">
+					<div className="k-settings-search">
+						<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted k-shrink-0" />
+						<input
+							type="text"
+							placeholder="搜索设置…"
+							aria-label="搜索设置"
+							value={navQuery}
+							onChange={(e) => setNavQuery(e.target.value)}
+						/>
+						{navQuery && (
 							<button
-								key={p.id}
 								type="button"
-								data-testid={`settings-nav-${p.id}`}
-								className={`k-settings-page-btn${page === p.id ? " is-active" : ""}`}
-								onClick={() => setPage(p.id)}
+								className="k-settings-search-clear"
+								aria-label="清空搜索"
+								onClick={() => setNavQuery("")}
 							>
-								{p.label}
+								<AppIcon icon={Cancel01Icon} size={11.5} />
 							</button>
-						))}
-					</div>
-				))}
-			</nav>
-
-			<div className="k-settings-content">
-				<div className="k-settings-inner">
-					<div className="k-breadcrumb">
-						<span>{meta.group}</span>
-						<span aria-hidden="true">/</span>
-						<span>{meta.title}</span>
-					</div>
-					<h1 className="k-settings-title">{meta.title}</h1>
-					<p className="k-settings-subtitle">{meta.subtitle}</p>
-
-					{feedback && (
-						<div className={`k-alert-strip${feedback.kind === "error" ? " is-danger" : " is-ok"}`} role="alert">
-							<span>{feedback.text}</span>
-						</div>
-					)}
-
-					{!pendingRestart &&
-						(restartImpact?.totalAffected ?? 0) > 0 &&
-						(page === "model" ||
-							page === "folders" ||
-							page === "web" ||
-							page === "execution" ||
-							page === "tools" ||
-							page === "memory") && (
-							<output className="k-alert-strip is-warn">
-								<span>当前有未完成工作（{impactParts}），修改需重启共享运行时的设置前会先请你确认。</span>
-							</output>
 						)}
+					</div>
 
-					{pendingRestart && (
-						<div
-							className="k-alert-strip is-warn"
-							role="alertdialog"
-							aria-label="确认重启运行时"
-							data-testid="restart-confirm-dialog"
-						>
-							<span style={{ flex: 1 }}>{pendingRestart.message}</span>
-							<button type="button" className="k-btn is-sm" disabled={saving} onClick={cancelPendingRestart}>
-								取消
-							</button>
-							<button
-								type="button"
-								className="k-btn is-sm is-primary"
-								disabled={saving}
-								data-testid="restart-confirm-btn"
-								onClick={() => void confirmPendingRestart()}
-							>
-								确认重启并应用
-							</button>
+					<div className="k-settings-nav-list">
+						{filteredGroups.length === 0 ? (
+							<div className="k-empty-inline">无匹配设置项</div>
+						) : (
+							filteredGroups.map((g) => (
+								<div key={g.id} className="k-settings-group">
+									<div className="k-settings-group-label">{g.label}</div>
+									{g.pages.map((p) => (
+										<button
+											key={p.id}
+											type="button"
+											data-testid={`settings-nav-${p.id}`}
+											className={`k-settings-page-btn${page === p.id ? " is-active" : ""}`}
+											onClick={() => setPage(p.id)}
+										>
+											<AppIcon icon={p.icon} size={14.5} className="k-shrink-0" />
+											<span>{p.label}</span>
+										</button>
+									))}
+								</div>
+							))
+						)}
+					</div>
+				</nav>
+
+				<div className="k-settings-pane">
+					<div className="k-settings-modal-head">
+						<div className="k-settings-head-copy">
+							<h1 className="k-settings-title">{meta.title}</h1>
+							<p className="k-settings-subtitle">{meta.subtitle}</p>
 						</div>
-					)}
+						<button
+							type="button"
+							className="k-icon-btn"
+							data-testid="settings-close-btn"
+							title="关闭设置 (Esc)"
+							aria-label="关闭设置"
+							onClick={onClose}
+						>
+							<AppIcon icon={Cancel01Icon} size={15} />
+						</button>
+					</div>
 
-					{page === "appearance" && (
-						<AppearanceSection
-							theme={config.theme}
-							uiScale={uiScale}
-							onSetTheme={onSetTheme}
-							onUiScaleChange={onUiScaleChange}
-						/>
-					)}
+					<div className="k-settings-content">
+						<div className="k-settings-inner">
+							{feedback && (
+								<div
+									className={`k-alert-strip${feedback.kind === "error" ? " is-danger" : " is-ok"}`}
+									role="alert"
+								>
+									<span>{feedback.text}</span>
+								</div>
+							)}
 
-					{page === "tray" && <TraySection trayAvailable={trayAvailable} />}
+							{!pendingRestart &&
+								(restartImpact?.totalAffected ?? 0) > 0 &&
+								(page === "model" ||
+									page === "folders" ||
+									page === "web" ||
+									page === "execution" ||
+									page === "tools" ||
+									page === "memory") && (
+									<output className="k-alert-strip is-warn">
+										<span>当前有未完成工作（{impactParts}），修改需重启共享运行时的设置前会先请你确认。</span>
+									</output>
+								)}
 
-					{page === "model" && (
-						<ModelSection
-							config={config}
-							baseUrl={baseUrl}
-							modelId={modelId}
-							api={api}
-							authMode={authMode}
-							apiKeyEnv={apiKeyEnv}
-							supportsVision={supportsVision}
-							saving={saving}
-							onBaseUrlChange={setBaseUrl}
-							onModelIdChange={setModelId}
-							onApiChange={setApi}
-							onAuthModeChange={setAuthMode}
-							onApiKeyEnvChange={setApiKeyEnv}
-							onSupportsVisionChange={setSupportsVision}
-							onSave={saveModel}
-						/>
-					)}
+							{pendingRestart && (
+								<div
+									className="k-alert-strip is-warn"
+									role="alertdialog"
+									aria-label="确认重启运行时"
+									data-testid="restart-confirm-dialog"
+								>
+									<span style={{ flex: 1 }}>{pendingRestart.message}</span>
+									<button
+										type="button"
+										className="k-btn is-sm"
+										disabled={saving}
+										onClick={cancelPendingRestart}
+									>
+										取消
+									</button>
+									<button
+										type="button"
+										className="k-btn is-sm is-primary"
+										disabled={saving}
+										data-testid="restart-confirm-btn"
+										onClick={() => void confirmPendingRestart()}
+									>
+										确认重启并应用
+									</button>
+								</div>
+							)}
 
-					{page === "folders" && (
-						<FoldersSection
-							configured={config.configured}
-							readDirs={readDirs}
-							writeDirs={writeDirs}
-							onPickDir={pickDir}
-							onRemoveReadDir={(dir) => {
-								const next = readDirs.filter((d) => d !== dir);
-								if (config.configured) void saveFolders(next, writeDirs);
-								else setReadDirs(next);
-							}}
-							onRemoveWriteDir={(dir) => {
-								const next = writeDirs.filter((d) => d !== dir);
-								if (config.configured) void saveFolders(readDirs, next);
-								else setWriteDirs(next);
-							}}
-						/>
-					)}
+							{page === "appearance" && (
+								<AppearanceSection
+									theme={config.theme}
+									uiScale={uiScale}
+									onSetTheme={onSetTheme}
+									onUiScaleChange={onUiScaleChange}
+								/>
+							)}
 
-					{page === "web" && (
-						<WebSection
-							webEnabled={webEnabled}
-							domainsText={domainsText}
-							caps={caps}
-							saving={saving}
-							onDomainsTextChange={setDomainsText}
-							onSaveWeb={saveWeb}
-						/>
-					)}
+							{page === "tray" && <TraySection trayAvailable={trayAvailable} />}
 
-					{page === "execution" && (
-						<ExecutionSection
-							config={config}
-							caps={caps}
-							capBusyId={capBusyId}
-							onSetCapBusyId={setCapBusyId}
-							onExecuteHostAction={executeHostAction}
-							onReloadCaps={loadCaps}
-						/>
-					)}
+							{page === "model" && (
+								<ModelSection
+									config={config}
+									baseUrl={baseUrl}
+									modelId={modelId}
+									api={api}
+									authMode={authMode}
+									apiKeyEnv={apiKeyEnv}
+									supportsVision={supportsVision}
+									saving={saving}
+									onBaseUrlChange={setBaseUrl}
+									onModelIdChange={setModelId}
+									onApiChange={setApi}
+									onAuthModeChange={setAuthMode}
+									onApiKeyEnvChange={setApiKeyEnv}
+									onSupportsVisionChange={setSupportsVision}
+									onSave={saveModel}
+								/>
+							)}
 
-					{page === "memory" && (
-						<MemorySection
-							config={config}
-							memoryView={memoryView}
-							memQuery={memQuery}
-							saving={saving}
-							onMemQueryChange={setMemQuery}
-							onReloadMemories={loadMemories}
-							onExecuteHostAction={executeHostAction}
-						/>
-					)}
+							{page === "folders" && (
+								<FoldersSection
+									configured={config.configured}
+									readDirs={readDirs}
+									writeDirs={writeDirs}
+									onPickDir={pickDir}
+									onRemoveReadDir={(dir) => {
+										const next = readDirs.filter((d) => d !== dir);
+										if (config.configured) void saveFolders(next, writeDirs);
+										else setReadDirs(next);
+									}}
+									onRemoveWriteDir={(dir) => {
+										const next = writeDirs.filter((d) => d !== dir);
+										if (config.configured) void saveFolders(readDirs, next);
+										else setWriteDirs(next);
+									}}
+								/>
+							)}
 
-					{page === "tools" && (
-						<ToolsSection
-							caps={caps}
-							capBusyId={capBusyId}
-							onSetCapBusyId={setCapBusyId}
-							onReloadCaps={loadCaps}
-							onExecuteHostAction={executeHostAction}
-						/>
-					)}
+							{page === "web" && (
+								<WebSection
+									webEnabled={webEnabled}
+									domainsText={domainsText}
+									caps={caps}
+									saving={saving}
+									onDomainsTextChange={setDomainsText}
+									onSaveWeb={saveWeb}
+								/>
+							)}
 
-					{page === "about" && <AboutSection config={config} />}
+							{page === "execution" && (
+								<ExecutionSection
+									config={config}
+									caps={caps}
+									capBusyId={capBusyId}
+									onSetCapBusyId={setCapBusyId}
+									onExecuteHostAction={executeHostAction}
+									onReloadCaps={loadCaps}
+								/>
+							)}
+
+							{page === "memory" && (
+								<MemorySection
+									config={config}
+									memoryView={memoryView}
+									memQuery={memQuery}
+									saving={saving}
+									onMemQueryChange={setMemQuery}
+									onReloadMemories={loadMemories}
+									onExecuteHostAction={executeHostAction}
+								/>
+							)}
+
+							{page === "tools" && (
+								<ToolsSection
+									caps={caps}
+									capBusyId={capBusyId}
+									onSetCapBusyId={setCapBusyId}
+									onReloadCaps={loadCaps}
+									onExecuteHostAction={executeHostAction}
+								/>
+							)}
+
+							{page === "about" && <AboutSection config={config} />}
+						</div>
+					</div>
 				</div>
 			</div>
 		</div>

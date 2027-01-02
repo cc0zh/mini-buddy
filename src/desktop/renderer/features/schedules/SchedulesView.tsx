@@ -10,12 +10,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationSummaryView, ScheduleItemView } from "../../../shared/contracts.ts";
-import {
-	describeScheduleTiming,
-	formatCountdown,
-	formatFriendlyScheduleTime,
-	formatShortTime,
-} from "../../lib/format.ts";
+import { describeScheduleTiming, formatCountdown, formatFriendlyScheduleTime } from "../../lib/format.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { Switch } from "../../ui/Switch.tsx";
 import { ScheduleFormDialog, type ScheduleTemplate } from "./ScheduleFormDialog.tsx";
@@ -85,7 +80,6 @@ export function SchedulesView({
 	const [endedExpanded, setEndedExpanded] = useState(false);
 	const [error, setError] = useState<string | undefined>();
 	const [busyId, setBusyId] = useState<string | null>(null);
-	const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
 
 	const [modalOpen, setModalOpen] = useState(false);
 	const [editing, setEditing] = useState<ScheduleItemView | null>(null);
@@ -96,7 +90,6 @@ export function SchedulesView({
 		const res = await window.miniBuddy.listSchedules();
 		setDefaultTz(res.defaultTimezone);
 		setItems(res.items);
-		setSyncedAtMs(Date.now());
 		for (const s of res.items) {
 			if (s.id === selectedScheduleId) onUpdateScheduleTab(s);
 		}
@@ -232,31 +225,63 @@ export function SchedulesView({
 	return (
 		<div className="k-page-scroll" data-testid="schedules-view">
 			<div className="k-page-container">
-				<div className="k-page-header">
-					<div>
-						<h1 className="k-page-title">日程</h1>
-						<p className="k-page-subtitle">让 Mini Buddy 按时提醒你，或定期在后台巡检汇报。</p>
+				<div className="k-page-toolbar">
+					<div className="k-toolbar-left">
+						{items.length > 1 && (
+							<>
+								<div className="k-segmented">
+									{(
+										[
+											["all", "全部", items.length],
+											["active", "进行中", activeList.length],
+											["paused", "已暂停", pausedList.length],
+											["ended", "已结束", endedList.length],
+										] as const
+									)
+										.filter(([key, , count]) => key === "all" || filter === key || count > 0)
+										.map(([key, label, count]) => (
+											<button
+												key={key}
+												type="button"
+												className={`k-seg-btn${filter === key ? " is-active" : ""}`}
+												onClick={() => setFilter(key)}
+											>
+												{label}
+												<span className="k-seg-count">{count}</span>
+											</button>
+										))}
+								</div>
+								<div className="k-filter-search">
+									<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
+									<input
+										type="text"
+										placeholder="筛选日程…"
+										value={query}
+										onChange={(e) => setQuery(e.target.value)}
+									/>
+								</div>
+							</>
+						)}
 					</div>
 					<div className="k-page-actions">
 						<button
 							type="button"
-							className="k-sync-pill"
+							className="k-icon-btn"
 							onClick={() => void load()}
 							aria-label="刷新日程状态"
-							title="同步日程状态"
+							title="刷新日程状态"
 						>
-							<AppIcon icon={RefreshIcon} size={13} />
-							<span>已同步 {formatShortTime(syncedAtMs)}</span>
+							<AppIcon icon={RefreshIcon} size={14} />
 						</button>
 						<button
 							ref={newBtnRef}
 							type="button"
-							className="k-btn is-primary"
+							className="k-btn is-sm is-primary"
 							data-testid="btn-new-schedule"
 							disabled={!configured}
 							onClick={() => openCreate()}
 						>
-							<AppIcon icon={Add01Icon} size={14.5} />
+							<AppIcon icon={Add01Icon} size={13.5} />
 							<span>新建日程</span>
 						</button>
 					</div>
@@ -296,42 +321,6 @@ export function SchedulesView({
 						<span className="k-upnext-name">{nextUpcoming.name}</span>
 						<AppIcon icon={ArrowRight01Icon} size={14} className="k-tone-muted" />
 					</button>
-				)}
-
-				{items.length > 1 && (
-					<div className="k-filter-bar">
-						<div className="k-segmented">
-							{(
-								[
-									["all", "全部", items.length],
-									["active", "进行中", activeList.length],
-									["paused", "已暂停", pausedList.length],
-									["ended", "已结束", endedList.length],
-								] as const
-							)
-								.filter(([key, , count]) => key === "all" || filter === key || count > 0)
-								.map(([key, label, count]) => (
-									<button
-										key={key}
-										type="button"
-										className={`k-seg-btn${filter === key ? " is-active" : ""}`}
-										onClick={() => setFilter(key)}
-									>
-										{label}
-										<span className="k-seg-count">{count}</span>
-									</button>
-								))}
-						</div>
-						<div className="k-filter-search">
-							<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
-							<input
-								type="text"
-								placeholder="筛选标题、内容或归属对话…"
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-							/>
-						</div>
-					</div>
 				)}
 
 				{!configured ? (

@@ -728,11 +728,40 @@
 }
 
 .k-approval-preview-wrap {
-	border: var(--border-width) solid var(--border-hairline);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-sm);
 	background: var(--bg-subtle);
-	max-height: 240px;
+	max-height: 200px;
 	overflow: auto;
+}
+
+.k-approval-card .k-diff-box {
+	border: none;
+	border-radius: var(--radius-sm);
+	background: var(--bg-subtle);
+}
+
+.k-approval-card .k-diff-scroll {
+	max-height: 200px;
+}
+
+@media (max-height: 580px), (max-width: 760px) {
+	.k-chat-scroll {
+		padding: 10px 14px 8px;
+	}
+	.k-approval-main {
+		padding: 10px 12px;
+		gap: 8px;
+	}
+	.k-approval-preview-wrap,
+	.k-approval-card .k-diff-scroll {
+		max-height: 120px;
+	}
+	.k-approval-bar {
+		padding: 6px 10px;
+	}
+	.k-composer-area {
+		padding: 4px 14px 10px;
+	}
 }
 
 .k-approval-preview {
@@ -985,6 +1014,15 @@
 	margin: 0 0 8px;
 	padding-left: 20px;
 }
+.k-md ul.contains-task-list {
+	list-style: none;
+	padding-left: 0;
+}
+.k-md li.task-list-item {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+}
 .k-md li {
 	margin: 3px 0;
 }
@@ -1005,10 +1043,16 @@
 	border: var(--border-width) solid var(--border-hairline);
 	padding: 5px 8px;
 	text-align: left;
+	vertical-align: top;
 }
 .k-md th {
 	background: var(--bg-subtle);
 	font-weight: 600;
+	white-space: nowrap;
+}
+.k-md td {
+	word-break: keep-all;
+	overflow-wrap: break-word;
 }
 .k-inline-code {
 	font-family: var(--font-mono);
@@ -1188,18 +1232,56 @@
 .k-composer-meta {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 4px;
 	min-width: 0;
 	overflow: hidden;
 }
 
-.k-composer-status {
+.k-composer-sep {
+	width: var(--border-width);
+	height: 13px;
+	background: var(--border-hairline);
+	margin: 0 2px;
+	flex-shrink: 0;
+}
+
+.k-composer-ctx-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding: 0 6px;
+	border-radius: 5px;
 	font-size: 11px;
 	color: var(--text-muted);
+	min-width: 0;
+	max-width: 160px;
+	font-variant-numeric: tabular-nums;
+	transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.k-composer-ctx-btn:hover {
+	background: var(--bg-hover);
+	color: var(--text-primary);
+}
+
+.k-composer-ctx-label {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+.k-composer-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 22px;
+	padding: 0 6px;
+	font-size: 11px;
+	color: var(--text-secondary);
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
+	flex-shrink: 0;
 }
 
 .k-send-btn {

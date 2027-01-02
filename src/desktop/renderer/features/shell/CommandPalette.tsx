@@ -29,6 +29,7 @@ interface CommandPaletteProps {
 	onLocateMessage?: (sessionId: string, messageId: string) => void;
 	onNewConversation: () => void;
 	onNavigate: (route: AppRoute) => void;
+	onOpenSettings: () => void;
 	onToggleSidebarMode: () => void;
 	onSetTheme: (theme: ThemeMode) => void;
 }
@@ -53,6 +54,7 @@ export function CommandPalette({
 	onLocateMessage,
 	onNewConversation,
 	onNavigate,
+	onOpenSettings,
 	onToggleSidebarMode,
 	onSetTheme,
 }: CommandPaletteProps) {
@@ -146,10 +148,10 @@ export function CommandPalette({
 			},
 			{
 				id: "nav-settings",
-				label: "前往设置",
+				label: "打开设置",
 				keywords: "settings 设置 偏好",
 				icon: Settings01Icon,
-				run: () => onNavigate("settings"),
+				run: () => onOpenSettings(),
 			},
 			{
 				id: "act-sidebar",
@@ -169,7 +171,7 @@ export function CommandPalette({
 		const q = query.trim().toLowerCase();
 		if (!q) return list;
 		return list.filter((a) => `${a.label} ${a.keywords}`.toLowerCase().includes(q));
-	}, [configured, theme, query, onNewConversation, onNavigate, onToggleSidebarMode, onSetTheme]);
+	}, [configured, theme, query, onNewConversation, onNavigate, onOpenSettings, onToggleSidebarMode, onSetTheme]);
 
 	return (
 		<div className="k-modal-scrim">

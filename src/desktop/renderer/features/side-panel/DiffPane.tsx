@@ -10,18 +10,13 @@ interface DiffPaneProps {
 export function DiffPane({ title, targetPath, diffLines }: DiffPaneProps) {
 	return (
 		<section className="k-pane" data-testid="diff-pane" aria-label={`变更对比 ${title}`}>
-			<div className="k-pane-head">
-				<div className="k-pane-head-text">
-					<div className="k-pane-title" title={title}>
-						{title}
+			{targetPath && (
+				<div className="k-pane-meta-bar">
+					<div className="k-pane-meta" title={targetPath}>
+						{targetPath}
 					</div>
-					{targetPath && (
-						<div className="k-pane-meta" title={targetPath}>
-							{targetPath}
-						</div>
-					)}
 				</div>
-			</div>
+			)}
 			<div className="k-pane-body">
 				<DiffView lines={diffLines} defaultExpanded />
 			</div>

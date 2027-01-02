@@ -311,6 +311,8 @@ async function run() {
 		const settingsText = await win.getByTestId("settings-view").innerText();
 		assert.equal(settingsText.includes("界面默认浅色中性灰白"), false, "Settings MUST NOT repeat palette self-description");
 		await win.screenshot({ path: path.join(SHOT_DIR, "06-settings-light.png") });
+		await win.keyboard.press("Escape");
+		await win.waitForFunction(() => !document.querySelector('[data-testid="settings-view"]'));
 
 		// 8. Check dark theme delivery shot & reduced-motion
 		await win.evaluate(() => window.miniBuddy.setTheme("dark"));

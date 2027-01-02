@@ -31,7 +31,6 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
 	chat: "对话",
 	schedules: "日程",
 	library: "成果库",
-	settings: "设置",
 };
 
 export function TopBar({
@@ -101,13 +100,7 @@ export function TopBar({
 				>
 					<span
 						className={`k-dot ${
-							totalPendingCount > 0
-								? "is-attention"
-								: hasRunning
-									? "is-live"
-									: snapshot.configured
-										? "is-accent"
-										: ""
+							totalPendingCount > 0 ? "is-warn" : hasRunning ? "is-live" : snapshot.configured ? "is-accent" : ""
 						}`}
 						aria-hidden="true"
 					/>
@@ -128,15 +121,13 @@ export function TopBar({
 				</button>
 				<button
 					type="button"
-					className="k-cmd-trigger"
+					className="k-icon-btn"
 					data-testid="btn-open-palette"
-					title="命令与搜索 (Ctrl+K)"
+					title="搜索或跳转 (Ctrl+K)"
 					aria-label="命令与搜索"
 					onClick={() => onOpenPalette("sessions")}
 				>
-					<AppIcon icon={Search01Icon} size={13.5} />
-					<span className="k-cmd-trigger-label">搜索或跳转</span>
-					<span className="k-kbd">⌘K</span>
+					<AppIcon icon={Search01Icon} size={14.5} />
 				</button>
 				{sideTabCount > 0 && (
 					<button

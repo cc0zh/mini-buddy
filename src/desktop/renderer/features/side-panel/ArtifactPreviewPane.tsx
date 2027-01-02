@@ -1,4 +1,4 @@
-import { Copy01Icon, Folder01Icon, QuoteDownIcon, Tick01Icon } from "@hugeicons/core-free-icons";
+import { Copy01Icon, Folder01Icon, PencilEdit02Icon, Tick01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import type { ArtifactPreviewResult, ArtifactRef } from "../../../shared/contracts.ts";
 import { formatFileSize } from "../../lib/format.ts";
@@ -43,6 +43,16 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 
 	const displayPath = artifact.fullPath ?? artifact.path;
 	const rootText = artifact.displayRoot || (result?.ok ? result.rootLabel : artifact.rootLabel);
+	const normalizedPath = artifact.path.replace(/\\/g, "/");
+	const lastSlash = normalizedPath.lastIndexOf("/");
+	const relDir = lastSlash > 0 ? normalizedPath.slice(0, lastSlash) : "";
+	const locationParts = [rootText, relDir].filter(Boolean);
+	const metaText = [
+		locationParts.length > 0 ? locationParts.join(" / ") : artifact.path,
+		result?.ok ? formatFileSize(result.bytes) : "",
+	]
+		.filter(Boolean)
+		.join(" · ");
 
 	const handleCopyPath = () => {
 		void navigator.clipboard?.writeText(displayPath).then(() => {
@@ -53,18 +63,29 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 
 	return (
 		<section className="k-pane" data-testid="artifact-preview-pane" aria-label={`预览 ${artifact.label}`}>
-			<div className="k-pane-head">
-				<div className="k-pane-head-text">
-					<div className="k-pane-title" title={artifact.label}>
-						{artifact.label}
-					</div>
-					<div className="k-pane-meta k-preview-sub" title={displayPath}>
-						{rootText ? `${rootText} · ` : ""}
-						{artifact.path}
-						{result?.ok ? ` · ${formatFileSize(result.bytes)}` : ""}
-					</div>
+			<div className="k-pane-meta-bar">
+				<div className="k-pane-meta k-preview-sub" title={displayPath}>
+					{metaText}
 				</div>
 				<div className="k-pane-head-actions">
+					{artifact.diffText && (
+						<div className="k-segmented is-compact">
+							<button
+								type="button"
+								className={`k-seg-btn${tab === "content" ? " is-active" : ""}`}
+								onClick={() => setTab("content")}
+							>
+								内容
+							</button>
+							<button
+								type="button"
+								className={`k-seg-btn${tab === "diff" ? " is-active" : ""}`}
+								onClick={() => setTab("diff")}
+							>
+								差异
+							</button>
+						</div>
+					)}
 					<button
 						type="button"
 						className="k-icon-btn"
@@ -72,40 +93,10 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 						aria-label="复制路径"
 						onClick={handleCopyPath}
 					>
-						<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={14.5} />
-					</button>
-					<button
-						type="button"
-						className="k-icon-btn"
-						title="在文件夹中定位"
-						aria-label="在文件夹中定位"
-						onClick={() => onReveal(artifact)}
-					>
-						<AppIcon icon={Folder01Icon} size={14.5} />
+						<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={14} />
 					</button>
 				</div>
 			</div>
-
-			{artifact.diffText && (
-				<div className="k-pane-subbar">
-					<div className="k-segmented">
-						<button
-							type="button"
-							className={`k-seg-btn${tab === "content" ? " is-active" : ""}`}
-							onClick={() => setTab("content")}
-						>
-							文件内容
-						</button>
-						<button
-							type="button"
-							className={`k-seg-btn${tab === "diff" ? " is-active" : ""}`}
-							onClick={() => setTab("diff")}
-						>
-							变更对比
-						</button>
-					</div>
-				</div>
-			)}
 
 			<div className="k-pane-body">
 				{loading ? (
@@ -128,7 +119,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 					<span>在文件夹中显示</span>
 				</button>
 				<button type="button" className="k-btn is-sm is-primary" onClick={() => onContinueEdit(artifact)}>
-					<AppIcon icon={QuoteDownIcon} size={13.5} />
+					<AppIcon icon={PencilEdit02Icon} size={13.5} />
 					<span>继续修改</span>
 				</button>
 			</div>
