@@ -10,6 +10,9 @@ import {
 	ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Textarea } from "@/components/ui/textarea.tsx";
 import type { ArtifactRef, WorkerDetailView } from "../../../shared/contracts.ts";
 import { formatFileSize, resolveToolLabel, WORKER_STATUS_LABEL } from "../../lib/format.ts";
 import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
@@ -42,8 +45,10 @@ export function WorkerPane({
 
 	if (!detail) {
 		return (
-			<div className="k-pane" data-testid="worker-pane">
-				<div className="k-empty-inline">正在加载任务详情…</div>
+			<div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="worker-pane">
+				<div className="px-4 py-6 text-center text-[calc(var(--ui-px)-0.5px)] text-muted-foreground">
+					正在加载任务详情…
+				</div>
 			</div>
 		);
 	}
@@ -66,50 +71,51 @@ export function WorkerPane({
 	};
 
 	return (
-		<section className="k-pane" data-testid="worker-pane" aria-label="任务详情">
-			<div className="k-pane-meta-bar">
-				<div className="k-pane-meta">
-					<span className="k-pane-meta-title" title={detail.title}>
+		<section className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="worker-pane" aria-label="任务详情">
+			<div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-b-[length:var(--border-width)] border-border bg-card py-[5px] pr-2.5 pl-3">
+				<div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden text-[11.5px] tabular-nums text-muted-foreground">
+					<span className="min-w-0 truncate font-semibold text-[var(--text-strong)]" title={detail.title}>
 						{detail.title}
 					</span>
-					<span
-						className={`k-badge ${
+					<Badge
+						variant={
 							isWaiting
-								? "is-warn"
+								? "warning"
 								: detail.status === "completed"
-									? "is-success"
+									? "success"
 									: detail.status === "failed" || detail.status === "interrupted"
-										? "is-danger"
-										: "is-neutral"
-						}`}
+										? "destructive"
+										: "secondary"
+						}
 					>
 						{WORKER_STATUS_LABEL[detail.status]}
-					</span>
-					<span>{detail.tools.length} 步调用</span>
+					</Badge>
+					<span className="shrink-0">{detail.tools.length} 步调用</span>
 				</div>
 				{activeRun && (
-					<div className="k-pane-head-actions">
-						<button
-							type="button"
-							className="k-icon-btn"
+					<div className="inline-flex shrink-0 items-center gap-[3px]">
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 							title="停止该后台任务"
 							aria-label="停止该后台任务"
 							onClick={() => void onStopRun(detail.sessionId, activeRun.runId)}
 						>
 							<AppIcon icon={StopIcon} size={13.5} />
-						</button>
+						</Button>
 					</div>
 				)}
 			</div>
 
-			<div className="k-pane-body">
+			<div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3">
 				{detail.pendingDecisions.length > 0 && (
-					<div className="k-alert-strip is-warn">
-						<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
-						<span style={{ flex: 1 }}>有 {detail.pendingDecisions.length} 项待你在主对话中确认</span>
+					<div className="flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]">
+						<AppIcon icon={Alert02Icon} size={14} className="shrink-0" />
+						<span className="flex-1">有 {detail.pendingDecisions.length} 项待你在主对话中确认</span>
 						<button
 							type="button"
-							className="k-link-btn"
+							className="inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 							onClick={() =>
 								onJumpToDecision(detail.pendingDecisions[0].sessionId, detail.pendingDecisions[0].askId)
 							}
@@ -120,43 +126,56 @@ export function WorkerPane({
 				)}
 
 				{detail.artifacts.length > 0 && (
-					<section className="k-pane-section">
-						<div className="k-pane-section-title">产出文件（{detail.artifacts.length}）</div>
-						<div className="k-pane-artifacts">
+					<section className="flex flex-col gap-[7px]">
+						<div className="text-[11.5px] font-semibold text-muted-foreground">
+							产出文件（{detail.artifacts.length}）
+						</div>
+						<div className="flex flex-col gap-1.5">
 							{detail.artifacts.map((art) => (
-								<div key={art.id} className="k-file-card">
-									<span className="k-deliverable-icon" aria-hidden="true">
+								<div
+									key={art.id}
+									className="k-file-card flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-secondary px-[9px] py-[7px]"
+								>
+									<span
+										className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card text-[var(--text-secondary)]"
+										aria-hidden="true"
+									>
 										<AppIcon icon={fileIconForName(art.label)} size={14.5} />
 									</span>
-									<div className="k-file-card-meta">
-										<div className="k-file-card-name" title={art.fullPath ?? art.path}>
+									<div className="min-w-0 flex-1">
+										<div
+											className="truncate font-medium text-[var(--text-strong)]"
+											title={art.fullPath ?? art.path}
+										>
 											{art.label}
 										</div>
-										<div className="k-file-card-sub">
+										<div className="truncate text-[11px] tabular-nums text-muted-foreground">
 											{art.displayRoot || art.rootLabel ? `${art.displayRoot ?? art.rootLabel} · ` : ""}
 											{art.kind === "created" ? "新建" : "已修订"}
 											{art.bytes !== undefined ? ` · ${formatFileSize(art.bytes)}` : ""}
 										</div>
 									</div>
-									<div className="k-file-card-actions">
-										<button
-											type="button"
-											className="k-icon-btn"
+									<div className="inline-flex shrink-0 items-center gap-0.5">
+										<Button
+											variant="ghost"
+											size="icon-sm"
+											className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 											title="预览文件"
 											aria-label={`预览 ${art.label}`}
 											onClick={() => onPreviewArtifact(art)}
 										>
 											<AppIcon icon={ViewIcon} size={14} />
-										</button>
-										<button
-											type="button"
-											className="k-icon-btn"
+										</Button>
+										<Button
+											variant="ghost"
+											size="icon-sm"
+											className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 											title="在文件夹中定位"
 											aria-label={`定位 ${art.label}`}
 											onClick={() => onRevealArtifact(art)}
 										>
 											<AppIcon icon={Folder01Icon} size={14} />
-										</button>
+										</Button>
 									</div>
 								</div>
 							))}
@@ -165,19 +184,19 @@ export function WorkerPane({
 				)}
 
 				{detail.latestResultText && (
-					<section className="k-pane-section">
-						<div className="k-pane-section-title">最新结论</div>
-						<div className="k-drawer-result">
+					<section className="flex flex-col gap-[7px]">
+						<div className="text-[11.5px] font-semibold text-muted-foreground">最新结论</div>
+						<div className="k-drawer-result rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-secondary px-3 py-2.5">
 							<SafeMarkdown text={detail.latestResultText} />
 						</div>
 					</section>
 				)}
 
 				{detail.tools.length > 0 && (
-					<section className="k-pane-section">
+					<section className="flex flex-col gap-[7px]">
 						<button
 							type="button"
-							className="k-collapse-head"
+							className="inline-flex items-center gap-[5px] self-start text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-strong)]"
 							aria-expanded={showSteps}
 							onClick={() => setShowSteps((v) => !v)}
 						>
@@ -185,25 +204,37 @@ export function WorkerPane({
 							<span>处理过程（{detail.tools.length} 步）</span>
 						</button>
 						{showSteps && (
-							<div className="k-pane-steps">
+							<div className="flex flex-col gap-[5px]">
 								<div>
-									<button type="button" className="k-link-btn" onClick={() => setShowTech((v) => !v)}>
+									<button
+										type="button"
+										className="inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+										onClick={() => setShowTech((v) => !v)}
+									>
 										{showTech ? "隐藏技术参数" : "展开技术细节"}
 									</button>
 								</div>
 								{detail.tools.map((t) => (
-									<div key={`${t.runId}-${t.toolCallId}`} className="k-step-row">
+									<div
+										key={`${t.runId}-${t.toolCallId}`}
+										className="flex items-center gap-1.5 rounded-[5px] bg-secondary px-1.5 py-1 text-xs text-[var(--text-secondary)]"
+									>
 										<AppIcon
 											icon={t.isError ? CancelCircleIcon : CheckmarkCircle02Icon}
 											size={13}
-											className={t.isError ? "k-tone-danger k-shrink-0" : "k-tone-success k-shrink-0"}
+											className={t.isError ? "shrink-0 text-destructive" : "shrink-0 text-success"}
 										/>
-										<span className="k-step-label">{resolveToolLabel(t.toolName, t.isError)}</span>
-										<span className="k-step-path" title={t.targetPath ?? t.errorSummary ?? ""}>
+										<span className="shrink-0 font-medium text-foreground">
+											{resolveToolLabel(t.toolName, t.isError)}
+										</span>
+										<span
+											className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+											title={t.targetPath ?? t.errorSummary ?? ""}
+										>
 											{t.targetPath ?? t.errorSummary ?? ""}
 										</span>
 										{showTech && (
-											<span className="k-step-tech">
+											<span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
 												{t.toolName}
 												{t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
 											</span>
@@ -216,13 +247,16 @@ export function WorkerPane({
 				)}
 
 				{detail.resolvedDecisions.length > 0 && (
-					<section className="k-pane-section">
-						<div className="k-pane-section-title">历史确认</div>
-						<div className="k-pane-steps">
+					<section className="flex flex-col gap-[7px]">
+						<div className="text-[11.5px] font-semibold text-muted-foreground">历史确认</div>
+						<div className="flex flex-col gap-[5px]">
 							{detail.resolvedDecisions.map((d) => (
-								<div key={d.askId} className="k-step-row">
-									<span
-										className={`k-badge ${d.status === "approved" || d.status === "answered" ? "is-success" : "is-neutral"}`}
+								<div
+									key={d.askId}
+									className="flex items-center gap-1.5 rounded-[5px] bg-secondary px-1.5 py-1 text-xs text-[var(--text-secondary)]"
+								>
+									<Badge
+										variant={d.status === "approved" || d.status === "answered" ? "success" : "secondary"}
 									>
 										{d.status === "approved"
 											? "已允许"
@@ -231,8 +265,11 @@ export function WorkerPane({
 												: d.status === "answered"
 													? "已回答"
 													: d.status}
-									</span>
-									<span className="k-step-path" title={d.targetPath ?? d.summary}>
+									</Badge>
+									<span
+										className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+										title={d.targetPath ?? d.summary}
+									>
 										{d.targetPath ?? d.summary}
 									</span>
 								</div>
@@ -242,12 +279,14 @@ export function WorkerPane({
 				)}
 			</div>
 
-			<div className="k-pane-footer">
-				<div className="k-pane-section-title">{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}</div>
-				<div className="k-drawer-input-row">
-					<textarea
+			<div className="flex shrink-0 flex-col gap-1.5 border-t-[length:var(--border-width)] border-border bg-secondary px-3 py-2.5">
+				<div className="text-[11.5px] font-semibold text-muted-foreground">
+					{canSteer ? "向进行中的任务补充说明：" : "继续修改此任务："}
+				</div>
+				<div className="flex items-end gap-1.5">
+					<Textarea
 						rows={2}
-						className="k-textarea"
+						className="min-h-[54px] resize-y rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border-strong bg-card px-[9px] py-1.5 text-[length:var(--ui-px)] leading-[1.45] focus-visible:border-control focus-visible:ring-0"
 						placeholder={canSteer ? "补充要求或修正方向…" : "例如：把重点行动项再精简为 3 条"}
 						value={followText}
 						disabled={sending}
@@ -261,7 +300,7 @@ export function WorkerPane({
 					/>
 					<button
 						type="button"
-						className="k-send-btn"
+						className="k-send-btn inline-flex size-7 shrink-0 items-center justify-center rounded-[9px] bg-send text-white transition-colors hover:enabled:bg-send-hover disabled:bg-[var(--bg-active)] disabled:text-muted-foreground disabled:opacity-100"
 						aria-label={canSteer ? "补充说明" : "继续修改"}
 						disabled={sending || !followText.trim()}
 						onClick={() => void submitFollow()}

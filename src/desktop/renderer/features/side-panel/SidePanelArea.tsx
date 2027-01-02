@@ -7,6 +7,8 @@ import {
 	Globe02Icon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { cn } from "@/lib/utils.ts";
 import type {
 	ArtifactRef,
 	EmbeddedBrowserStateView,
@@ -169,7 +171,11 @@ export function SidePanelArea({
 		<aside
 			ref={panelRef}
 			tabIndex={-1}
-			className={`k-side-panel-wrap${isOverlay ? " is-overlay" : ""}`}
+			className={cn(
+				"relative flex h-full min-w-0 shrink-0",
+				isOverlay &&
+					"absolute top-0 right-[var(--desk-gap)] bottom-[var(--desk-gap)] z-[32] max-w-[calc(100%-16px)]",
+			)}
 			style={{ width: `${width}px` }}
 			data-testid="side-panel"
 			aria-label="侧边检查面板"
@@ -177,35 +183,51 @@ export function SidePanelArea({
 			{!isOverlay && (
 				<button
 					type="button"
-					className={`k-side-panel-resizer${dragging ? " is-dragging" : ""}`}
+					className={cn(
+						"group/resizer absolute top-0 bottom-0 -left-1 z-[15] w-2 cursor-col-resize after:absolute after:top-3 after:bottom-3 after:left-[3px] after:w-[2px] after:rounded-[2px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-control",
+						dragging && "after:bg-control",
+					)}
 					aria-label="调整右侧面板宽度"
 					onPointerDown={startResize}
 				/>
 			)}
-			<div className="k-side-panel">
-				<div className="k-side-tabs" role="tablist" aria-label="右侧面板标签页">
+			<div
+				className={cn(
+					"flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border bg-card shadow-[var(--shadow-sheet)]",
+					isOverlay && "shadow-[var(--shadow-popover)]",
+				)}
+			>
+				<div
+					className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b-[length:var(--border-width)] border-border bg-secondary px-1.5 py-1"
+					role="tablist"
+					aria-label="右侧面板标签页"
+				>
 					{tabs.map((tab) => {
 						const active = tab.id === activeTab.id;
 						return (
 							<div
 								key={tab.id}
 								ref={active ? activeTabElRef : undefined}
-								className={`k-side-tab${active ? " is-active" : ""}`}
+								className={cn(
+									"inline-flex h-[26px] max-w-[160px] shrink-0 items-center gap-[5px] rounded-[var(--radius-sm)] px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
+									active &&
+										"border-[length:var(--border-width)] border-border bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)] hover:bg-card",
+								)}
 							>
 								<button
 									type="button"
 									role="tab"
 									aria-selected={active}
-									style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}
+									className="inline-flex min-w-0 items-center gap-[5px]"
 									onClick={() => onSelectTab(tab.id)}
 									title={tab.title}
 								>
-									<AppIcon icon={tabIcon(tab)} size={13} className="k-shrink-0" />
-									<span className="k-side-tab-label">{tab.title}</span>
+									<AppIcon icon={tabIcon(tab)} size={13} className="shrink-0" />
+									<span className="truncate">{tab.title}</span>
 								</button>
 								<button
 									type="button"
-									className="k-side-tab-close"
+									className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
 									aria-label={`关闭 ${tab.title}`}
 									onClick={() => onCloseTab(tab.id)}
 								>
@@ -214,16 +236,17 @@ export function SidePanelArea({
 							</div>
 						);
 					})}
-					<div className="k-side-tabs-spacer" />
-					<button
-						type="button"
-						className="k-icon-btn"
+					<div className="flex-1" />
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						title="关闭右侧面板"
 						aria-label="关闭任务详情"
 						onClick={onCloseAll}
 					>
 						<AppIcon icon={Cancel01Icon} size={14} />
-					</button>
+					</Button>
 				</div>
 
 				{activeTab.kind === "worker" && (

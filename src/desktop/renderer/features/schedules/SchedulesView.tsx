@@ -9,10 +9,13 @@ import {
 	Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Switch } from "@/components/ui/switch.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { ConversationSummaryView, ScheduleItemView } from "../../../shared/contracts.ts";
 import { describeScheduleTiming, formatCountdown, formatFriendlyScheduleTime } from "../../lib/format.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
-import { Switch } from "../../ui/Switch.tsx";
 import { ScheduleFormDialog, type ScheduleTemplate } from "./ScheduleFormDialog.tsx";
 
 interface SchedulesViewProps {
@@ -164,35 +167,49 @@ export function SchedulesView({
 		const isActive = s.state === "active";
 		const isPaused = s.state === "paused";
 		const isEnded = s.state === "completed" || s.state === "cancelled";
-		const dotCls = isActive ? "is-accent" : isPaused ? "is-warn" : "";
 		const hasFailedLatest = s.latestRun?.status === "failed";
+		const dotColor = hasFailedLatest
+			? "bg-destructive"
+			: isActive
+				? "bg-success"
+				: isPaused
+					? "bg-warning"
+					: "bg-muted-foreground";
 		return (
 			<article
 				key={s.id}
-				className={`k-schedule-card${selectedScheduleId === s.id ? " is-selected" : ""}${isEnded ? " is-ended" : ""}`}
+				className={cn(
+					"k-schedule-card flex items-center gap-2.5 border-b-[length:var(--border-width)] border-border px-[11px] py-2 transition-colors last:border-b-0 hover:bg-secondary",
+					selectedScheduleId === s.id && "bg-accent hover:bg-accent",
+					isEnded && "opacity-70",
+				)}
 				data-testid={`schedule-card-${s.id}`}
 			>
-				<button type="button" className="k-schedule-main" onClick={() => onSelectSchedule(s)}>
-					<div className="k-schedule-head">
-						<span className={`k-dot ${hasFailedLatest ? "is-danger" : dotCls}`} aria-hidden="true" />
-						<span className="k-schedule-title">{s.name}</span>
-						<span className="k-schedule-rule-pill">
+				<button
+					type="button"
+					className="k-schedule-main flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+					onClick={() => onSelectSchedule(s)}
+				>
+					<div className="flex flex-wrap items-center gap-[7px]">
+						<span className={cn("inline-block size-1.5 shrink-0 rounded-full", dotColor)} aria-hidden="true" />
+						<span className="font-semibold text-[var(--text-strong)]">{s.name}</span>
+						<span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[var(--text-secondary)]">
 							<AppIcon icon={s.kind === "once" ? Calendar03Icon : RepeatIcon} size={11.5} />
 							<span>{describeScheduleTiming(s)}</span>
 						</span>
-						<span className="k-badge is-neutral">{s.action === "run" ? "自动检查" : "仅提醒"}</span>
-						{hasFailedLatest && <span className="k-badge is-danger">上次失败</span>}
+						<Badge variant="secondary">{s.action === "run" ? "自动检查" : "仅提醒"}</Badge>
+						{hasFailedLatest && <Badge variant="destructive">上次失败</Badge>}
 					</div>
-					<p className="k-schedule-desc">{s.message}</p>
-					<div className="k-schedule-foot">
+					<p className="m-0 truncate text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">{s.message}</p>
+					<div className="flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] tabular-nums text-muted-foreground">
 						<span title={isActive && s.nextRunAtLocal ? `${s.nextRunAtLocal}（${s.timezone}）` : undefined}>
 							{isActive && s.nextRunAtLocal ? (
 								<>
-									<span className="k-tone-muted">下次运行 · </span>
-									<strong className="k-schedule-next-val">
+									<span className="text-muted-foreground">下次运行 · </span>
+									<strong className="font-medium text-foreground">
 										{formatFriendlyScheduleTime(s.nextRunAtMs, s.nextRunAtLocal)}
 									</strong>
-									<span className="k-tone-accent"> · {formatCountdown(s.nextRunAtMs)}</span>
+									<span className="text-control"> · {formatCountdown(s.nextRunAtMs)}</span>
 								</>
 							) : isPaused ? (
 								"已暂停"
@@ -209,12 +226,14 @@ export function SchedulesView({
 					</div>
 				</button>
 				{!isEnded && (
-					<div className="k-schedule-toggle">
+					<div className="shrink-0">
 						<Switch
+							className="k-switch"
 							checked={isActive}
 							disabled={busyId === s.id}
-							label={isActive ? `暂停 ${s.name}` : `启用 ${s.name}`}
-							onChange={(next) => void handleToggle(s, next)}
+							aria-label={isActive ? `暂停 ${s.name}` : `启用 ${s.name}`}
+							onClick={(e) => e.stopPropagation()}
+							onCheckedChange={(next) => void handleToggle(s, next)}
 						/>
 					</div>
 				)}
@@ -223,13 +242,13 @@ export function SchedulesView({
 	};
 
 	return (
-		<div className="k-page-scroll" data-testid="schedules-view">
-			<div className="k-page-container">
-				<div className="k-page-toolbar">
-					<div className="k-toolbar-left">
+		<div className="min-h-0 flex-1 overflow-y-auto px-5 pt-3.5 pb-6" data-testid="schedules-view">
+			<div className="k-page-container mx-auto flex w-full max-w-[var(--page-max-w)] flex-col gap-3">
+				<div className="flex min-h-7 flex-wrap items-center justify-between gap-2.5">
+					<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
 						{items.length > 1 && (
 							<>
-								<div className="k-segmented">
+								<div className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-secondary p-0.5">
 									{(
 										[
 											["all", "全部", items.length],
@@ -243,18 +262,25 @@ export function SchedulesView({
 											<button
 												key={key}
 												type="button"
-												className={`k-seg-btn${filter === key ? " is-active" : ""}`}
+												className={cn(
+													"inline-flex h-6 items-center gap-[5px] rounded-[6px] px-[9px] text-[calc(var(--ui-px)-1px)] font-medium whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:text-[var(--text-strong)]",
+													filter === key &&
+														"border-[length:var(--border-width)] border-border bg-card text-[var(--text-strong)] shadow-[0_1px_2px_rgba(0,0,0,0.05)]",
+												)}
 												onClick={() => setFilter(key)}
 											>
 												{label}
-												<span className="k-seg-count">{count}</span>
+												<span className="text-[calc(var(--ui-px)-2px)] tabular-nums text-muted-foreground">
+													{count}
+												</span>
 											</button>
 										))}
 								</div>
-								<div className="k-filter-search">
-									<AppIcon icon={Search01Icon} size={13.5} className="k-tone-muted" />
+								<div className="flex h-7 min-w-[210px] items-center gap-1.5 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-secondary px-[9px]">
+									<AppIcon icon={Search01Icon} size={13.5} className="shrink-0 text-muted-foreground" />
 									<input
 										type="text"
+										className="min-w-0 flex-1 border-none bg-transparent text-[calc(var(--ui-px)-0.5px)] outline-none placeholder:text-muted-foreground"
 										placeholder="筛选日程…"
 										value={query}
 										onChange={(e) => setQuery(e.target.value)}
@@ -263,48 +289,53 @@ export function SchedulesView({
 							</>
 						)}
 					</div>
-					<div className="k-page-actions">
-						<button
-							type="button"
-							className="k-icon-btn"
+					<div className="flex items-center gap-2">
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 							onClick={() => void load()}
 							aria-label="刷新日程状态"
 							title="刷新日程状态"
 						>
 							<AppIcon icon={RefreshIcon} size={14} />
-						</button>
-						<button
+						</Button>
+						<Button
 							ref={newBtnRef}
-							type="button"
-							className="k-btn is-sm is-primary"
+							variant="default"
+							size="sm"
 							data-testid="btn-new-schedule"
 							disabled={!configured}
 							onClick={() => openCreate()}
 						>
 							<AppIcon icon={Add01Icon} size={13.5} />
 							<span>新建日程</span>
-						</button>
+						</Button>
 					</div>
 				</div>
 
 				{error && (
-					<div className="k-banner-error" role="alert">
-						<span>{error}</span>
-						<button
-							type="button"
-							className="k-icon-btn"
+					<div
+						className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-destructive/25 bg-danger-soft px-2.5 py-[7px] text-[calc(var(--ui-px)-0.5px)] text-destructive"
+						role="alert"
+					>
+						<span className="min-w-0 flex-1">{error}</span>
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="text-destructive hover:bg-danger-soft hover:text-destructive"
 							onClick={() => setError(undefined)}
 							aria-label="关闭提示"
 						>
 							<AppIcon icon={Cancel01Icon} size={13} />
-						</button>
+						</Button>
 					</div>
 				)}
 
 				{nextUpcoming && activeList.length > 3 && (
 					<button
 						type="button"
-						className="k-upnext-bar"
+						className="flex w-full items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-secondary px-3 py-2 text-left tabular-nums transition-colors hover:bg-accent"
 						title={
 							nextUpcoming.nextRunAtLocal
 								? `${nextUpcoming.nextRunAtLocal}（${nextUpcoming.timezone}）`
@@ -312,128 +343,170 @@ export function SchedulesView({
 						}
 						onClick={() => onSelectSchedule(nextUpcoming)}
 					>
-						<span className="k-dot is-accent" aria-hidden="true" />
-						<span className="k-upnext-label">下次运行</span>
-						<span className="k-upnext-time">
+						<span className="inline-block size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+						<span className="text-[11.5px] text-muted-foreground">下次运行</span>
+						<span className="font-medium text-[var(--text-strong)]">
 							{formatFriendlyScheduleTime(nextUpcoming.nextRunAtMs, nextUpcoming.nextRunAtLocal)} ·{" "}
 							{formatCountdown(nextUpcoming.nextRunAtMs)}
 						</span>
-						<span className="k-upnext-name">{nextUpcoming.name}</span>
-						<AppIcon icon={ArrowRight01Icon} size={14} className="k-tone-muted" />
+						<span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">{nextUpcoming.name}</span>
+						<AppIcon icon={ArrowRight01Icon} size={14} className="shrink-0 text-muted-foreground" />
 					</button>
 				)}
 
 				{!configured ? (
-					<div className="k-empty-surface">
-						<span className="k-empty-icon" aria-hidden="true">
+					<div className="flex flex-col items-center gap-2.5 rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border bg-secondary px-6 py-9 text-center">
+						<span
+							className="inline-flex size-9 items-center justify-center rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card text-[var(--text-secondary)]"
+							aria-hidden="true"
+						>
 							<AppIcon icon={Calendar03Icon} size={18} />
 						</span>
-						<h2 className="k-empty-title">连接模型后即可安排日程</h2>
-						<p className="k-empty-desc">先完成模型连接设置，再创建和管理定时提醒与检查计划。</p>
-						<button type="button" className="k-btn is-primary" onClick={onOpenSettings}>
+						<h2 className="m-0 text-[calc(var(--ui-px)+2px)] font-semibold text-[var(--text-strong)]">
+							连接模型后即可安排日程
+						</h2>
+						<p className="m-0 max-w-[440px] text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">
+							先完成模型连接设置，再创建和管理定时提醒与检查计划。
+						</p>
+						<Button variant="default" onClick={onOpenSettings}>
 							前往设置
-						</button>
+						</Button>
 					</div>
 				) : filtered.length === 0 ? (
 					items.length === 0 ? (
-						<div className="k-empty-surface">
-							<span className="k-empty-icon" aria-hidden="true">
+						<div className="flex flex-col items-center gap-2.5 rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border bg-secondary px-6 py-9 text-center">
+							<span
+								className="inline-flex size-9 items-center justify-center rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card text-[var(--text-secondary)]"
+								aria-hidden="true"
+							>
 								<AppIcon icon={Calendar03Icon} size={18} />
 							</span>
-							<h2 className="k-empty-title">还没有日程安排</h2>
-							<p className="k-empty-desc">
+							<h2 className="m-0 text-[calc(var(--ui-px)+2px)] font-semibold text-[var(--text-strong)]">
+								还没有日程安排
+							</h2>
+							<p className="m-0 max-w-[440px] text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">
 								把周期性汇报、提醒或资料核对交给 Mini Buddy，也可以直接从下方常用模板开始。
 							</p>
-							<button type="button" className="k-btn is-primary" onClick={() => openCreate()}>
+							<Button variant="default" onClick={() => openCreate()}>
 								<AppIcon icon={Add01Icon} size={14} />
 								<span>新建日程</span>
-							</button>
-							<div className="k-sched-templates">
-								<div className="k-sched-templates-head">常用模板</div>
-								<div className="k-sched-template-grid">
+							</Button>
+							<div className="mt-3 flex w-full flex-col gap-2 text-left">
+								<div className="text-[11.5px] font-semibold text-muted-foreground">常用模板</div>
+								<div className="grid grid-cols-3 gap-2 max-[720px]:grid-cols-1">
 									{QUICK_TEMPLATES.map((tpl) => (
 										<button
 											key={tpl.id}
 											type="button"
-											className="k-sched-template-card"
+											className="flex flex-col gap-[5px] rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card px-3 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-accent"
 											onClick={() => openCreate(tpl)}
 										>
-											<span className="k-sched-template-title">{tpl.title}</span>
-											<span className="k-sched-template-pill">{tpl.ruleBadge}</span>
-											<p className="k-sched-template-desc">{tpl.desc}</p>
+											<span className="font-semibold text-[var(--text-strong)]">{tpl.title}</span>
+											<span className="text-[11px] tabular-nums text-muted-foreground">{tpl.ruleBadge}</span>
+											<p className="m-0 text-xs leading-[1.45] text-[var(--text-secondary)]">{tpl.desc}</p>
 										</button>
 									))}
 								</div>
 							</div>
 						</div>
 					) : (
-						<div className="k-empty-surface">
-							<span className="k-empty-icon" aria-hidden="true">
+						<div className="flex flex-col items-center gap-2.5 rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border bg-secondary px-6 py-9 text-center">
+							<span
+								className="inline-flex size-9 items-center justify-center rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card text-[var(--text-secondary)]"
+								aria-hidden="true"
+							>
 								<AppIcon icon={Calendar03Icon} size={18} />
 							</span>
-							<p className="k-empty-desc">没有匹配的日程。</p>
-							<button
-								type="button"
-								className="k-btn is-sm"
+							<p className="m-0 max-w-[440px] text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">
+								没有匹配的日程。
+							</p>
+							<Button
+								variant="outline"
+								size="sm"
 								onClick={() => {
 									setFilter("all");
 									setQuery("");
 								}}
 							>
 								重置筛选
-							</button>
+							</Button>
 						</div>
 					)
 				) : (
-					<div className="k-schedule-groups">
+					<div className="flex flex-col gap-4">
 						{filter === "all" ? (
 							<>
 								{runningVisible.length > 0 && (
-									<div className="k-sched-group">
-										<div className="k-sched-group-head">
-											<span className="k-dot is-accent" aria-hidden="true" />
+									<div className="flex flex-col gap-1.5">
+										<div className="flex items-center gap-[7px] py-0.5 text-xs font-semibold text-[var(--text-secondary)]">
+											<span
+												className="inline-block size-1.5 shrink-0 rounded-full bg-success"
+												aria-hidden="true"
+											/>
 											<span>进行中</span>
-											<span className="k-seg-count">{runningVisible.length}</span>
-											<span className="k-sched-group-line" aria-hidden="true" />
+											<span className="text-[calc(var(--ui-px)-2px)] tabular-nums text-muted-foreground">
+												{runningVisible.length}
+											</span>
+											<span className="h-[var(--border-width)] flex-1 bg-border" aria-hidden="true" />
 										</div>
-										<div className="k-schedule-list">{runningVisible.map(renderRow)}</div>
+										<div className="overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card">
+											{runningVisible.map(renderRow)}
+										</div>
 									</div>
 								)}
 								{pausedVisible.length > 0 && (
-									<div className="k-sched-group">
-										<div className="k-sched-group-head">
-											<span className="k-dot is-warn" aria-hidden="true" />
+									<div className="flex flex-col gap-1.5">
+										<div className="flex items-center gap-[7px] py-0.5 text-xs font-semibold text-[var(--text-secondary)]">
+											<span
+												className="inline-block size-1.5 shrink-0 rounded-full bg-warning"
+												aria-hidden="true"
+											/>
 											<span>已暂停</span>
-											<span className="k-seg-count">{pausedVisible.length}</span>
-											<span className="k-sched-group-line" aria-hidden="true" />
+											<span className="text-[calc(var(--ui-px)-2px)] tabular-nums text-muted-foreground">
+												{pausedVisible.length}
+											</span>
+											<span className="h-[var(--border-width)] flex-1 bg-border" aria-hidden="true" />
 										</div>
-										<div className="k-schedule-list">{pausedVisible.map(renderRow)}</div>
+										<div className="overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card">
+											{pausedVisible.map(renderRow)}
+										</div>
 									</div>
 								)}
 							</>
 						) : (
-							liveVisible.length > 0 && <div className="k-schedule-list">{liveVisible.map(renderRow)}</div>
+							liveVisible.length > 0 && (
+								<div className="overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card">
+									{liveVisible.map(renderRow)}
+								</div>
+							)
 						)}
 
 						{endedVisible.length > 0 && (
-							<div className="k-sched-group">
+							<div className="flex flex-col gap-1.5">
 								<button
 									type="button"
-									className="k-ended-toggle"
+									className="flex items-center gap-[7px] py-0.5 text-xs font-semibold text-[var(--text-secondary)]"
 									aria-expanded={filter === "ended" || endedExpanded}
 									onClick={() => setEndedExpanded((v) => !v)}
 								>
-									<span className="k-dot" aria-hidden="true" />
+									<span
+										className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground"
+										aria-hidden="true"
+									/>
 									<span>已结束日程</span>
-									<span className="k-seg-count">{endedVisible.length}</span>
-									<span className="k-sched-group-line" aria-hidden="true" />
+									<span className="text-[calc(var(--ui-px)-2px)] tabular-nums text-muted-foreground">
+										{endedVisible.length}
+									</span>
+									<span className="h-[var(--border-width)] flex-1 bg-border" aria-hidden="true" />
 									<AppIcon
 										icon={filter === "ended" || endedExpanded ? ArrowDown01Icon : ArrowRight01Icon}
 										size={14}
 									/>
 								</button>
 								{(filter === "ended" || endedExpanded) && (
-									<div className="k-schedule-list">{endedVisible.map(renderRow)}</div>
+									<div className="overflow-hidden rounded-[var(--radius-md)] border-[length:var(--border-width)] border-border bg-card">
+										{endedVisible.map(renderRow)}
+									</div>
 								)}
 							</div>
 						)}
