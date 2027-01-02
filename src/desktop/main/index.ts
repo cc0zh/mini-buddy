@@ -486,7 +486,10 @@ async function main(): Promise<void> {
 			closeWindow: () => {
 				if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 			},
-			quitApp: () => requestFullQuit(),
+			quitApp: () => {
+				setTimeout(() => requestFullQuit(), 0);
+				return true;
+			},
 			getActiveSessionId: () => controller?.getActiveSessionId() ?? "",
 			getEmbeddedBrowserDebug: () => embeddedBrowser?.getDebugInfo() ?? null,
 			ensureEmbeddedBrowserWorkerTarget: async () => {
@@ -563,7 +566,10 @@ app.on("before-quit", (event) => {
 		app.exit(0);
 		return;
 	}
+	const forceExit = setTimeout(() => app.exit(0), 10_000);
+	forceExit.unref?.();
 	void ctrl.dispose().finally(() => {
+		clearTimeout(forceExit);
 		app.exit(0);
 	});
 });

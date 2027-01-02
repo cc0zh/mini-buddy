@@ -62,7 +62,6 @@ export interface ToolResultRecallView {
 	source: ToolResultSourceMeta["fields"];
 	originalTruncated?: boolean;
 	persistedTruncated: boolean;
-	legacyTruncatedJson?: boolean;
 	mode: ToolResultRecallMode;
 	/** Total stored text length in Unicode code points (post-redaction). */
 	totalChars: number;
@@ -214,7 +213,6 @@ export function buildToolResultRecallView(
 			source: meta.fields,
 			...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
 			persistedTruncated: Boolean(meta.persistedTruncated),
-			...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 			mode: "outline",
 			totalChars: outline.totalCodePoints,
 			totalUtf16Chars: metrics.chars,
@@ -249,7 +247,6 @@ export function buildToolResultRecallView(
 		source: meta.fields,
 		...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
 		persistedTruncated: Boolean(meta.persistedTruncated),
-		...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 		mode: "page",
 		totalChars: slice.totalChars,
 		totalUtf16Chars: metrics.chars,
@@ -277,7 +274,6 @@ function formatHistoryReadText(view: ToolResultRecallView): string {
 		`trust=${view.contentTrust}`,
 		...(view.originalTruncated !== undefined ? [`originalTruncated=${view.originalTruncated}`] : []),
 		`persistedTruncated=${view.persistedTruncated}`,
-		...(view.legacyTruncatedJson ? ["legacyTruncatedJson=true"] : []),
 	];
 	const sourcePairs = Object.entries(view.source).map(([k, v]) =>
 		typeof v === "string" ? `${k}=${JSON.stringify(v)}` : `${k}=${v}`,
@@ -385,7 +381,6 @@ export function createHistoryReadTool(options: {
 						source: v.source,
 						...(v.originalTruncated !== undefined ? { originalTruncated: v.originalTruncated } : {}),
 						persistedTruncated: v.persistedTruncated,
-						...(v.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 						totalChars: v.totalChars,
 						offset: v.offset,
 						returnedChars: v.returnedChars,

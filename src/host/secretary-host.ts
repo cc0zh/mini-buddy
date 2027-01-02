@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import path from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import type { AgentTool } from "../engine/index.ts";
@@ -20,7 +21,12 @@ import {
 	type SubagentHostBridge,
 } from "../runtime/index.ts";
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
-import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
+import {
+	DEFAULT_MAX_AUTO_ROUNDS,
+	type DirectApprovalEvent,
+	type RoleCapabilities,
+	SecretaryCoordinator,
+} from "../secretary/index.ts";
 import {
 	type BrowserEmbeddedCdpProvider,
 	BrowserSessionManager,
@@ -50,6 +56,7 @@ import {
 	describeFileWriteApproval,
 	type FileCheckpointRestoreDetails,
 	FileCheckpointStore,
+	getReservedBuiltinToolNames,
 	type HostResolver,
 	isLoopbackBaseUrl,
 	loadTrustedSkillCatalog,
@@ -57,12 +64,70 @@ import {
 	resolveEligibleSubagentTools,
 	resolveShellExecutable,
 	restoreFileCheckpoint,
+	SHELL_SPILL_DIR,
 	type SkillEntry,
 	SubagentSemaphore,
 	type WebFetchFn,
 	type WebSearchAuth,
 	type WebSearchModel,
 } from "../tools/index.ts";
+
+export interface BuildRoleCapabilitiesInput {
+	allowDirs: readonly string[];
+	allowWriteDirs: readonly string[];
+	enableCalculate: boolean;
+	enableWeb: boolean;
+	enableBrowser?: boolean;
+	enableShell?: boolean;
+	enableRunCode?: boolean;
+	enableSubagent?: boolean;
+	allowDomains?: readonly string[];
+	model: Model<Api>;
+	skillCatalog: readonly SkillEntry[];
+	extraTools?: readonly { name: string; label?: string; description: string }[];
+	schedulerEnabled?: boolean;
+}
+
+export function buildRoleCapabilities(input: BuildRoleCapabilitiesInput): RoleCapabilities {
+	const allReadRoots = [...input.allowDirs, ...input.allowWriteDirs];
+	const enableShell = input.enableShell === true;
+	const enableBrowser = input.enableBrowser === true;
+	const enableRunCode = input.enableRunCode === true;
+	const enableSubagent = input.enableSubagent !== false;
+	const extraTools = input.extraTools ?? [];
+	const hasSubagent =
+		enableSubagent &&
+		(allReadRoots.length > 0 ||
+			input.enableCalculate ||
+			input.enableWeb ||
+			input.skillCatalog.length > 0 ||
+			extraTools.length > 0);
+	return {
+		hasFileList: allReadRoots.length > 0,
+		hasGlob: allReadRoots.length > 0,
+		hasGrep: allReadRoots.length > 0,
+		hasFileRead: allReadRoots.length > 0,
+		hasFileWrite: input.allowWriteDirs.length > 0,
+		hasFilePatch: input.allowWriteDirs.length > 0,
+		hasGit: allReadRoots.length > 0,
+		hasCheckpointRestore: input.allowWriteDirs.length > 0,
+		hasCalculate: input.enableCalculate,
+		hasShell: enableShell && allReadRoots.length > 0,
+		shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
+		hasRunCode: enableRunCode,
+		hasSubagent,
+		hasWebSearch: input.enableWeb,
+		hasWebFetch: input.enableWeb,
+		hasBrowser: enableBrowser,
+		nativeSearchKind: input.enableWeb ? nativeSearchKindFor(input.model.api, input.model.baseUrl) : undefined,
+		allowedDomains: [...(input.allowDomains ?? [])],
+		allowedRootLabels: input.allowDirs.map((d) => path.basename(d)),
+		writableRootLabels: input.allowWriteDirs.map((d) => path.basename(d)),
+		availableSkills: input.skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+		...(extraTools.length > 0 ? { extraTools: [...extraTools] } : {}),
+		schedulerEnabled: input.schedulerEnabled ?? true,
+	};
+}
 
 export const DEFAULT_SECRETARY_MAX_CONCURRENT = 3;
 
@@ -182,11 +247,20 @@ export interface WorkerBindingFactoryOptions {
 	 * When set, outer `maxToolCalls` counts model-emitted calls while nested calls use this cap.
 	 */
 	maxNestedToolCalls?: number;
-	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string }) => boolean;
+	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string; args?: unknown }) => boolean;
 }
 
 export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
 	const allReadRoots = [...opts.allowDirs, ...opts.allowWriteDirs];
+	const fileReadRoots = [...allReadRoots];
+	if (opts.enableShell && allReadRoots.length > 0) {
+		try {
+			fsSync.mkdirSync(SHELL_SPILL_DIR, { recursive: true });
+			fileReadRoots.push(SHELL_SPILL_DIR);
+		} catch {
+			// Best-effort: if spill dir cannot be created, skip whitelisting it.
+		}
+	}
 	const shellEnabledFn = opts.isShellEnabled ?? (() => Boolean(opts.enableShell));
 	const runCodeEnabledFn = opts.isRunCodeEnabled ?? (() => Boolean(opts.enableRunCode));
 	const subagentEnabledFn = opts.isSubagentEnabled ?? (() => opts.enableSubagent !== false);
@@ -201,7 +275,7 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools.push(createGrepTool({ readRoots: opts.allowDirs, writeRoots: opts.allowWriteDirs }));
 			tools.push(
 				createFileReadTool({
-					allowedRoots: allReadRoots,
+					allowedRoots: fileReadRoots,
 					supportsImage: () => Array.isArray(opts.model.input) && opts.model.input.includes("image"),
 				}),
 			);
@@ -215,7 +289,8 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
 				requiresApproval: opts.shouldRequireApproval
-					? (ctx) => opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName })
+					? (ctx) =>
+							opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName, args: ctx.args })
 					: true,
 				describeApproval: describeFileWriteApproval,
 			});
@@ -223,7 +298,8 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
 				requiresApproval: opts.shouldRequireApproval
-					? (ctx) => opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName })
+					? (ctx) =>
+							opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName, args: ctx.args })
 					: true,
 				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
 				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
@@ -311,7 +387,11 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 					? {
 							...shellSpec,
 							requiresApproval: (ctx) =>
-								opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName }),
+								opts.shouldRequireApproval!({
+									sessionId: ctx.sessionId,
+									toolName: ctx.toolName,
+									args: ctx.args,
+								}),
 						}
 					: shellSpec,
 			);
@@ -426,8 +506,10 @@ export interface OpenSecretaryHostOptions {
 	redactSecrets?: readonly string[];
 	/** Optional host-side direct approval consumer (return true to skip redundant Secretary wake-up). */
 	onDirectApproval?: (event: DirectApprovalEvent) => boolean;
+	/** Optional directory for disk-backed file checkpoints so `/undo` survives restarts. */
+	checkpointPersistDir?: string;
 	/** Optional dynamic approval policy predicate for Worker tools (`file_write`, `file_patch`, `shell`). */
-	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string }) => boolean;
+	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string; args?: unknown }) => boolean;
 }
 
 export interface SecretaryHostHandle {
@@ -498,12 +580,22 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 	const enableSubagent = opts.enableSubagent ?? true;
 	const disableMemory = opts.disableMemory ?? false;
 
+	const summarizerBundle = resolveModelForRole("summarizer", opts.modelBundle, opts.fastModelBundle);
+	const scheduledCheckBundle = resolveModelForRole("scheduled_check", opts.modelBundle, opts.fastModelBundle);
 	const maxChildConcurrentRuns = resolveChildConcurrencyCap(maxConcurrentRuns);
 	const { runtime, recovery } = openRuntime({
 		dbPath: opts.dbPath,
 		models: opts.modelBundle.models,
 		defaultModel: opts.modelBundle.model,
 		defaultAuthSource: opts.modelBundle.authSource,
+		...(opts.fastModelBundle
+			? {
+					summarizerModel: summarizerBundle.model,
+					summarizerModels: summarizerBundle.models,
+					scheduledCheckModel: scheduledCheckBundle.model,
+					scheduledCheckModels: scheduledCheckBundle.models,
+				}
+			: {}),
 		defaultLimits: { maxTurns, maxToolCalls },
 		maxConcurrentRuns,
 		maxChildConcurrentRuns,
@@ -511,7 +603,6 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		...(opts.now ? { now: opts.now } : {}),
 	});
 
-	const allReadRoots = [...allowDirs, ...allowWriteDirs];
 	let mcpManager: McpManager | undefined;
 	let browserManager: BrowserSessionManager | undefined;
 	let ownsBrowserManager = false;
@@ -520,28 +611,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 
 	try {
 		const skillCatalog = skillDirs.length > 0 ? await loadTrustedSkillCatalog(skillDirs) : [];
-		const reservedToolNames = [
-			"file_list",
-			"glob",
-			"grep",
-			"file_read",
-			"file_write",
-			"file_patch",
-			"file_checkpoint_restore",
-			"git_status",
-			"git_diff",
-			"git_log",
-			"calculate",
-			"shell",
-			"run_code",
-			"subagent",
-			"web_search",
-			"web_fetch",
-			"browser",
-			"skill_read",
-			"ask_user",
-			"history_read",
-		];
+		const reservedToolNames = [...getReservedBuiltinToolNames()];
 		const redactText = (t: string, max?: number) => runtime.getRedactor().text(t, max);
 		mcpManager = new McpManager({
 			definitions: opts.mcpDefinitions ?? [],
@@ -568,7 +638,9 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 					redactText,
 				}))
 			: undefined;
-		const checkpointStore = new FileCheckpointStore();
+		const checkpointStore = new FileCheckpointStore(
+			opts.checkpointPersistDir ? { persistDir: opts.checkpointPersistDir } : undefined,
+		);
 		const createWorkerBinding = createWorkerBindingFactory({
 			allowDirs,
 			allowWriteDirs,
@@ -653,44 +725,27 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			},
 		});
 
-		const hasExtraReadOnlyTools = activeMcpManager.getToolBindings().length > 0;
-		const hasSubagent =
-			enableSubagent &&
-			(allReadRoots.length > 0 || enableCalculate || enableWeb || skillCatalog.length > 0 || hasExtraReadOnlyTools);
-
 		coordinator = new SecretaryCoordinator({
 			runtime,
-			capabilities: {
-				hasFileList: allReadRoots.length > 0,
-				hasGlob: allReadRoots.length > 0,
-				hasGrep: allReadRoots.length > 0,
-				hasFileRead: allReadRoots.length > 0,
-				hasFileWrite: allowWriteDirs.length > 0,
-				hasFilePatch: allowWriteDirs.length > 0,
-				hasGit: allReadRoots.length > 0,
-				hasCheckpointRestore: allowWriteDirs.length > 0,
-				hasCalculate: enableCalculate,
-				hasShell: enableShell && allReadRoots.length > 0,
-				shellDialectLabel: enableShell ? resolveShellExecutable().dialectLabel : undefined,
-				hasRunCode: enableRunCode,
-				hasSubagent,
-				hasWebSearch: enableWeb,
-				hasWebFetch: enableWeb,
-				hasBrowser: enableBrowser,
-				nativeSearchKind: enableWeb
-					? nativeSearchKindFor(opts.modelBundle.model.api, opts.modelBundle.model.baseUrl)
-					: undefined,
-				allowedDomains: allowDomains,
-				allowedRootLabels: allowDirs.map((d) => path.basename(d)),
-				writableRootLabels: allowWriteDirs.map((d) => path.basename(d)),
-				availableSkills: skillCatalog.map((s) => ({ name: s.name, description: s.description })),
+			capabilities: buildRoleCapabilities({
+				allowDirs,
+				allowWriteDirs,
+				enableCalculate,
+				enableWeb,
+				enableBrowser,
+				enableShell,
+				enableRunCode,
+				enableSubagent,
+				allowDomains,
+				model: opts.modelBundle.model,
+				skillCatalog,
 				extraTools: activeMcpManager.getToolBindings().map((b) => ({
 					name: b.toolName,
 					label: b.label,
 					description: b.description,
 				})),
 				schedulerEnabled: true,
-			},
+			}),
 			createWorkerBinding,
 			secretaryBinding: {
 				models: secretaryBundle.models,
@@ -721,7 +776,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 		const activeScheduler = scheduler;
 		const activeCoordinator = coordinator;
 		const activeBrowserManager = browserManager;
-		let closed = false;
+		let closePromise: Promise<void> | undefined;
 		return {
 			runtime,
 			recovery,
@@ -760,31 +815,32 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 					text,
 				};
 			},
-			async close() {
-				if (closed) return;
-				closed = true;
-				activeScheduler.stop();
-				const stopTimer = setTimeout(() => {}, 5_000);
-				stopTimer.unref?.();
-				try {
-					await Promise.race([
-						activeCoordinator.stop(),
-						new Promise<void>((resolve) => {
-							const t = setTimeout(resolve, 5_000);
-							t.unref?.();
-						}),
-					]);
-				} finally {
-					clearTimeout(stopTimer);
-				}
-				await runtime.close();
-				if (ownsBrowserManager && activeBrowserManager) {
-					await activeBrowserManager.close();
-				} else if (opts.browserManager) {
-					await opts.browserManager.closeActiveSession();
-				}
-				await activeMcpManager.closeAll();
-				await cleanupShellSpillFiles().catch(() => {});
+			close() {
+				if (closePromise) return closePromise;
+				closePromise = (async () => {
+					activeScheduler.stop();
+					let raceTimer: ReturnType<typeof setTimeout> | undefined;
+					try {
+						await Promise.race([
+							activeCoordinator.stop(),
+							new Promise<void>((resolve) => {
+								raceTimer = setTimeout(resolve, 5_000);
+								raceTimer.unref?.();
+							}),
+						]);
+					} finally {
+						if (raceTimer) clearTimeout(raceTimer);
+					}
+					await runtime.close();
+					if (ownsBrowserManager && activeBrowserManager) {
+						await activeBrowserManager.close();
+					} else if (opts.browserManager) {
+						await opts.browserManager.closeActiveSession();
+					}
+					await activeMcpManager.closeAll();
+					await cleanupShellSpillFiles().catch(() => {});
+				})();
+				return closePromise;
 			},
 		};
 	} catch (error) {

@@ -13,6 +13,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 
@@ -523,8 +524,7 @@ async function run() {
 		assert.equal(await win.locator('[data-testid^="question-card-"]').isVisible(), true);
 		console.log("NARROW_720_MULTIPENDING_JUMP_OK");
 
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
+		await quitAppCleanly(app);
 		app = undefined;
 		console.log("NAV_REGRESSION_E2E_PASSED");
 	} finally {

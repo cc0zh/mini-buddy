@@ -68,6 +68,9 @@ export interface ContextHookDeps {
 	chargeBudgetTurn: () => void;
 	emit: (type: RuntimeEventType, payload: Record<string, unknown>) => void;
 	maxCompactionCallsPerRun?: number;
+	/** Optional lightweight model & streamFn used specifically for compaction summarization calls. */
+	summarizerModel?: Model<any>;
+	summarizerStreamFn?: StreamFn;
 }
 
 function serializedSize(msgs: readonly AgentMessage[]) {
@@ -226,13 +229,11 @@ export function insertEventTimeViews(
 	},
 ): { messages: AgentMessage[]; injectedViews: AgentMessage[]; prefixInjectedViews: AgentMessage[] } {
 	const trailingViews = options?.trailingViews ?? [];
-	const origLastBoundaryIdx = findLastTrustedBoundaryIndex(messages, resolveMessageSource);
 	const firstNonSystemIdx = messages[0]?.role === "system" ? 1 : 0;
 	const appendTrailingAtEnd =
 		options?.appendSingleBoundaryTrailingAtEnd !== false &&
 		trailingViews.length > 0 &&
-		origLastBoundaryIdx === firstNonSystemIdx &&
-		messages.length > origLastBoundaryIdx + 1;
+		messages.length > firstNonSystemIdx;
 	const applyTrailing = (baseMsgs: AgentMessage[]): AgentMessage[] => {
 		if (trailingViews.length === 0) return baseMsgs;
 		if (appendTrailingAtEnd) {
@@ -654,14 +655,24 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		if (!canChargeBudgetTurn()) {
 			return { compacted: false, reason: "turn_budget_exhausted" };
 		}
+		const sumModel = deps.summarizerModel ?? model;
+		const sumStreamFn = deps.summarizerStreamFn ?? baseStreamFn;
 		const prev = getSummary();
+		const sumMaxTokens =
+			typeof sumModel.maxTokens === "number" && sumModel.maxTokens > 0
+				? sumModel.maxTokens
+				: modelBudgetInfo.maxTokens;
+		const sumContextWindow =
+			typeof sumModel.contextWindow === "number" && sumModel.contextWindow > 0
+				? sumModel.contextWindow
+				: modelBudgetInfo.contextWindow;
 		const outputReserve =
-			typeof modelBudgetInfo.maxTokens === "number" && modelBudgetInfo.maxTokens > 0
-				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, modelBudgetInfo.maxTokens)
+			typeof sumMaxTokens === "number" && sumMaxTokens > 0
+				? Math.min(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS, sumMaxTokens)
 				: DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS;
 		const maxChunkInputChars =
-			typeof modelBudgetInfo.contextWindow === "number" && modelBudgetInfo.contextWindow > 0
-				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(modelBudgetInfo.contextWindow * 1.5)))
+			typeof sumContextWindow === "number" && sumContextWindow > 0
+				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(sumContextWindow * 1.5)))
 				: DEFAULT_MAX_CHUNK_INPUT_CHARS;
 
 		const {
@@ -699,7 +710,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		let summaryContext = normalizeContext({
 			messages: [{ role: "user", content: [{ type: "text", text: plan.summaryPrompt }], timestamp: now() }],
 		});
-		let effectiveOutputTokens = clampMaxTokensToContext(model, summaryContext, outputReserve);
+		let effectiveOutputTokens = clampMaxTokensToContext(sumModel, summaryContext, outputReserve);
 		if (effectiveOutputTokens < MIN_COMPACTION_OUTPUT_TOKENS && maxChunkInputChars > 1_000) {
 			const shrunkChunkChars = Math.max(1_000, Math.floor(maxChunkInputChars * 0.5));
 			const shrunkPlan = planIncrementalCompaction({
@@ -717,7 +728,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 						{ role: "user", content: [{ type: "text", text: shrunkPlan.summaryPrompt }], timestamp: now() },
 					],
 				});
-				const shrunkOutputTokens = clampMaxTokensToContext(model, shrunkContext, outputReserve);
+				const shrunkOutputTokens = clampMaxTokensToContext(sumModel, shrunkContext, outputReserve);
 				if (shrunkOutputTokens >= MIN_COMPACTION_OUTPUT_TOKENS) {
 					plan = shrunkPlan;
 					summaryContext = shrunkContext;
@@ -740,7 +751,7 @@ export function attachContextHooks(deps: ContextHookDeps): void {
 		compactionCallsUsed++;
 		let resultMsg: AssistantMessage;
 		try {
-			const stream = await baseStreamFn(model, summaryContext, {
+			const stream = await sumStreamFn(sumModel, summaryContext, {
 				maxTokens: outputReserve,
 				signal,
 			});

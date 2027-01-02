@@ -159,6 +159,15 @@ export {
 	sha256BufferHex,
 } from "./path-security.ts";
 export {
+	BUILTIN_TOOL_REGISTRY,
+	type BuiltinToolMeta,
+	getBuiltinToolLabels,
+	getFoldEligibleToolNames,
+	getReservedBuiltinToolNames,
+	getRunCodeAllowedToolNames,
+	getSubagentAllowedToolNames,
+} from "./registry.ts";
+export {
 	countRawToolEnvelopes,
 	createRunCodeTool,
 	createRunCodeToolSpec,
@@ -201,6 +210,7 @@ export {
 	type ResolvedShellExecutable,
 	resolveAndAuthorizeShellCwd,
 	resolveShellExecutable,
+	SHELL_SPILL_DIR,
 	SHELL_TOOL_NAME,
 	type ShellToolDetails,
 	type ShellToolOptions,

@@ -114,6 +114,87 @@ export interface DesktopControllerOptions {
 	browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 }
 
+const SHELL_CHAIN_OR_REDIRECT_RE = /(&&|\|\||[;|`<>]|\$\(|\r|\n)/;
+const MULTI_WORD_SHELL_CLIS = new Set([
+	"git",
+	"pnpm",
+	"npm",
+	"yarn",
+	"npx",
+	"cargo",
+	"go",
+	"docker",
+	"kubectl",
+	"pytest",
+	"vitest",
+	"node",
+	"python",
+	"python3",
+]);
+const SAFE_AUTO_EDIT_SHELL_SINGLE = new Set(["ls", "pwd", "wc", "rg", "which", "vitest", "pytest", "tsc"]);
+const SAFE_AUTO_EDIT_SHELL_TWO_WORD = new Set([
+	"git status",
+	"git diff",
+	"git log",
+	"git branch",
+	"git show",
+	"git rev-parse",
+	"pnpm test",
+	"npm test",
+	"cargo test",
+	"cargo check",
+	"go test",
+]);
+const SAFE_AUTO_EDIT_SHELL_RUN_SCRIPTS = new Set(["test", "lint", "typecheck", "build", "check"]);
+
+export function extractShellCommandPrefix(command: string): string | undefined {
+	const trimmed = command.trim();
+	if (!trimmed || SHELL_CHAIN_OR_REDIRECT_RE.test(trimmed)) return undefined;
+	const tokens = trimmed.split(/\s+/);
+	const first = tokens[0]?.toLowerCase();
+	if (!first) return undefined;
+	if (MULTI_WORD_SHELL_CLIS.has(first) && tokens.length >= 2 && !tokens[1]!.startsWith("-")) {
+		const second = tokens[1]!.toLowerCase();
+		if (
+			(first === "pnpm" || first === "npm" || first === "yarn") &&
+			second === "run" &&
+			tokens[2] &&
+			!tokens[2].startsWith("-")
+		) {
+			return `${first} run ${tokens[2].toLowerCase()}`;
+		}
+		return `${first} ${second}`;
+	}
+	return first;
+}
+
+export function isSafeAutoEditShellCommand(command: string): boolean {
+	const trimmed = command.trim();
+	if (!trimmed || SHELL_CHAIN_OR_REDIRECT_RE.test(trimmed)) return false;
+	const tokens = trimmed.split(/\s+/);
+	const first = tokens[0]?.toLowerCase();
+	if (!first) return false;
+	if (SAFE_AUTO_EDIT_SHELL_SINGLE.has(first)) return true;
+	const second = tokens[1]?.toLowerCase();
+	if (!second) return false;
+	if (SAFE_AUTO_EDIT_SHELL_TWO_WORD.has(`${first} ${second}`)) return true;
+	if (
+		(first === "pnpm" || first === "npm" || first === "yarn") &&
+		second === "run" &&
+		tokens[2] &&
+		SAFE_AUTO_EDIT_SHELL_RUN_SCRIPTS.has(tokens[2].toLowerCase())
+	) {
+		return true;
+	}
+	return false;
+}
+
+function extractShellCommandArg(args: unknown): string | undefined {
+	if (!args || typeof args !== "object") return undefined;
+	const cmd = (args as { command?: unknown }).command;
+	return typeof cmd === "string" && cmd.trim().length > 0 ? cmd : undefined;
+}
+
 export class DesktopController {
 	private readonly userDataDir: string;
 	private readonly dbPath: string;
@@ -153,6 +234,7 @@ export class DesktopController {
 	private disposed = false;
 	private snapshotSeq = 0;
 	private cachedRestartImpact?: HostRestartImpact;
+	private workspacePathsCache?: { key: string; paths: string[] };
 	private configMutationChain: Promise<unknown> = Promise.resolve();
 	private sessionAllowedTools = new Map<string, Set<string>>();
 
@@ -184,8 +266,11 @@ export class DesktopController {
 		this.fileWatcher = new WorkspaceFileWatcher({
 			debounceMs: opts.fileWatcherDebounceMs,
 			redactText: (t, max) => (this.host ? this.host.runtime.getRedactor().text(t, max) : max ? t.slice(0, max) : t),
-			onBatch: () => {
+			onBatch: (batch) => {
 				if (this.disposed) return;
+				if (batch.events.some((e) => e.kind === "created" || e.kind === "deleted")) {
+					this.workspacePathsCache = undefined;
+				}
 				this.pushFileWatchState();
 			},
 			onStatusChange: () => {
@@ -535,6 +620,7 @@ export class DesktopController {
 			const handle = await openSecretaryHost({
 				dbPath: this.dbPath,
 				memoryDir: path.join(this.userDataDir, "memory"),
+				checkpointPersistDir: path.join(this.userDataDir, "checkpoints"),
 				sessionId: this.activeSessionId,
 				modelBundle,
 				...(fastModelBundle ? { fastModelBundle } : {}),
@@ -562,14 +648,26 @@ export class DesktopController {
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				redactSecrets: this.getResolvedTelegramSecrets(),
-				shouldRequireApproval: ({ sessionId, toolName }) => {
+				shouldRequireApproval: ({ sessionId, toolName, args }) => {
 					const mode = this.config.approvalMode ?? "ask";
 					if (mode === "auto-edit" && (toolName === "file_write" || toolName === "file_patch")) {
 						return false;
 					}
 					const sess = this.host?.runtime.getSession(sessionId);
 					const rootId = sess?.parentSessionId ?? sessionId;
-					if (this.sessionAllowedTools.get(rootId)?.has(toolName)) {
+					const allowedSet = this.sessionAllowedTools.get(rootId);
+					if (toolName === "shell") {
+						const cmd = extractShellCommandArg(args);
+						if (mode === "auto-edit" && cmd && isSafeAutoEditShellCommand(cmd)) {
+							return false;
+						}
+						const prefix = cmd ? extractShellCommandPrefix(cmd) : undefined;
+						if (prefix && allowedSet?.has(`shell:${prefix}`)) {
+							return false;
+						}
+						return true;
+					}
+					if (allowedSet?.has(toolName)) {
 						return false;
 					}
 					return true;
@@ -906,53 +1004,20 @@ export class DesktopController {
 		if (this.cachedRestartImpact) {
 			return this.cachedRestartImpact;
 		}
-		const runtime = this.host.runtime;
-		const sessions = runtime.listSessions({});
-		let runningCount = 0;
-		let queuedCount = 0;
-		let pendingCount = 0;
-		let interruptedCount = 0;
-		const affectedIds = new Set<string>();
-		const sigParts: string[] = [];
-
-		for (const sess of sessions) {
-			const ownerConversationId = sess.parentSessionId ?? sess.id;
-			const runs = runtime.listRuns(sess.id);
-			for (const r of runs) {
-				if (r.status === "running" || r.status === "ready") {
-					runningCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`r:${sess.id}:${r.id}:${r.status}`);
-				} else if (r.status === "queued") {
-					queuedCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`q:${sess.id}:${r.id}`);
-				} else if (r.status === "interrupted") {
-					interruptedCount++;
-					affectedIds.add(ownerConversationId);
-					sigParts.push(`i:${sess.id}:${r.id}`);
-				}
-			}
-			const pending = runtime.getPendingRequests(sess.id, false);
-			for (const p of pending) {
-				pendingCount++;
-				affectedIds.add(ownerConversationId);
-				sigParts.push(`p:${sess.id}:${p.id}:${p.kind}`);
-			}
-		}
-		sigParts.sort();
-		const totalAffected = runningCount + queuedCount + pendingCount + interruptedCount;
+		const summary = this.host.runtime.getActiveWorkloadSummary();
+		const totalAffected =
+			summary.runningCount + summary.queuedCount + summary.pendingCount + summary.interruptedCount;
 		const signature =
 			totalAffected === 0
 				? "idle"
-				: createHash("sha256").update(sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
+				: createHash("sha256").update(summary.sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
 		const impact: HostRestartImpact = {
 			totalAffected,
-			affectedSessions: affectedIds.size,
-			runningCount,
-			queuedCount,
-			pendingCount,
-			interruptedCount,
+			affectedSessions: summary.affectedSessionIds.length,
+			runningCount: summary.runningCount,
+			queuedCount: summary.queuedCount,
+			pendingCount: summary.pendingCount,
+			interruptedCount: summary.interruptedCount,
 			signature,
 		};
 		this.cachedRestartImpact = impact;
@@ -993,12 +1058,6 @@ export class DesktopController {
 		const prevConfig = this.config;
 		const prevWebLive = this.webEnabledLive;
 		const prevBrowserLive = this.browserEnabledLive;
-		if (nextConfig.webEnabled === false) {
-			this.webEnabledLive = false;
-		}
-		if (nextConfig.browserEnabled === false) {
-			this.browserEnabledLive = false;
-		}
 		this.config = nextConfig;
 		this.webEnabledLive = nextConfig.webEnabled !== false;
 		this.browserEnabledLive = nextConfig.browserEnabled !== false;
@@ -1219,13 +1278,13 @@ export class DesktopController {
 		return { ok: true };
 	}
 
-	deleteConversation(sessionId: string): ActionResult {
+	async deleteConversation(sessionId: string): Promise<ActionResult> {
 		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
 		const target = this.host.runtime.getSession(sessionId);
 		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
 			return { ok: false, error: "目标对话不存在。" };
 		}
-		const deleted = this.host.runtime.deleteSession(sessionId);
+		const deleted = await this.host.runtime.deleteSession(sessionId);
 		if (!deleted) return { ok: false, error: "删除对话失败。" };
 		this.notificationsBySession.delete(sessionId);
 		this.chatLimitBySession.delete(sessionId);
@@ -1293,8 +1352,14 @@ export class DesktopController {
 		return res;
 	}
 
-	async listWorkspacePaths(limit = 1500): Promise<string[]> {
-		return listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
+	async listWorkspacePaths(limit = 5000): Promise<string[]> {
+		const cacheKey = `${limit}|${this.config.readDirs.join("\0")}|${this.config.writeDirs.join("\0")}`;
+		if (this.workspacePathsCache && this.workspacePathsCache.key === cacheKey) {
+			return [...this.workspacePathsCache.paths];
+		}
+		const paths = await listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
+		this.workspacePathsCache = { key: cacheKey, paths };
+		return [...paths];
 	}
 
 	async completeComposerGhostText(req: ComposerGhostCompleteRequest): Promise<ComposerGhostCompleteResult> {
@@ -1564,7 +1629,15 @@ export class DesktopController {
 				allowed = new Set();
 				this.sessionAllowedTools.set(rootId, allowed);
 			}
-			allowed.add(pending.toolName);
+			if (pending.toolName === "shell") {
+				const cmd = extractShellCommandArg(pending.argsSummary);
+				const prefix = cmd ? extractShellCommandPrefix(cmd) : undefined;
+				if (prefix) {
+					allowed.add(`shell:${prefix}`);
+				}
+			} else {
+				allowed.add(pending.toolName);
+			}
 		}
 		const safeNote = note?.trim() ? note.trim().slice(0, 500) : undefined;
 		const res = this.host.runtime.decideApproval(sessionId, askId, { approved, note: safeNote });

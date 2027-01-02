@@ -8,6 +8,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { MemoryStore } from "../../src/memory/index.ts";
 import { openRuntime } from "../../src/runtime/index.ts";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 
 const SHOT_DIR = process.env.DESKTOP_E2E_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-m8-shots-v4-9fc185b1");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -516,10 +517,8 @@ async function run() {
 		console.log("BG_REMINDER_NAV_OK");
 
 		// Reopen persistence check: full quit & restart while approval is STILL pending!
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
+		await quitAppCleanly(app);
 		app = undefined;
-		await new Promise((r) => setTimeout(r, 300));
 		assert.equal(fs.existsSync(lockPath), false, "Owner lock must be released on quit");
 
 		app = await electron.launch({
@@ -689,10 +688,8 @@ async function run() {
 		console.log("STREAM_REDACT_NO_DUP_OK");
 
 		// Clean full quit releases lock
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
+		await quitAppCleanly(app);
 		app = undefined;
-		await new Promise((r) => setTimeout(r, 300));
 		assert.equal(fs.existsSync(lockPath), false, "Owner lock must be released on explicit quit");
 
 		for (const s of fs.readdirSync(SHOT_DIR).filter((f) => f.endsWith(".png"))) {

@@ -159,11 +159,24 @@ function extractWorkerArtifacts(
 	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath).latest;
 }
 
+const MAX_WORKER_ARTIFACT_CACHE = 256;
+const workerArtifactCache = new Map<string, { latest: ArtifactRef[]; byRunId: Map<string, ArtifactRef[]> }>();
+
 function extractWorkerArtifactsByRun(
 	runtime: Runtime,
 	workerSessionId: string,
 	displayRootByPath?: ReadonlyMap<string, string>,
+	cacheHint?: { latestRunId?: string; isTerminal?: boolean; rootKey?: string },
 ): { latest: ArtifactRef[]; byRunId: Map<string, ArtifactRef[]> } {
+	let cacheKey: string | undefined;
+	if (cacheHint?.isTerminal && cacheHint.latestRunId) {
+		const msgCount = runtime.countMessages(workerSessionId);
+		cacheKey = `${workerSessionId}::${cacheHint.latestRunId}::${msgCount}::${cacheHint.rootKey ?? ""}`;
+		const cached = workerArtifactCache.get(cacheKey);
+		if (cached) {
+			return cached;
+		}
+	}
 	const history = runtime.getHistory(workerSessionId);
 	const byPath = new Map<string, ArtifactRef>();
 	const byRunPath = new Map<string, Map<string, ArtifactRef>>();
@@ -242,7 +255,15 @@ function extractWorkerArtifactsByRun(
 	for (const [rid, map] of byRunPath) {
 		byRunId.set(rid, [...map.values()]);
 	}
-	return { latest: [...byPath.values()], byRunId };
+	const result = { latest: [...byPath.values()], byRunId };
+	if (cacheKey) {
+		if (workerArtifactCache.size >= MAX_WORKER_ARTIFACT_CACHE) {
+			const oldest = workerArtifactCache.keys().next().value;
+			if (oldest !== undefined) workerArtifactCache.delete(oldest);
+		}
+		workerArtifactCache.set(cacheKey, result);
+	}
+	return result;
 }
 
 function normalizeFsKey(p: string): string {
@@ -442,8 +463,11 @@ export function listSecretaryConversations(
 	runtime: Runtime,
 	streamingSessionIds?: ReadonlySet<string>,
 ): ConversationSummaryView[] {
-	// Fetch all sessions in one query and index workers by parentSessionId to avoid N+1 session queries.
+	// Fetch all sessions in one query, then batch runs & pending requests across all sessions (eliminating N+1).
 	const allSessions = runtime.listSessions({});
+	const allSessionIds = allSessions.map((s) => s.id);
+	const runsBySessionId = runtime.listRunsBySessionIds(allSessionIds);
+	const pendingBySessionId = runtime.getPendingRequestsBySessionIds(allSessionIds, false);
 	const secretaries = allSessions.filter((s) => s.role === "secretary" && s.parentSessionId === undefined);
 	const workersByParent = new Map<string, typeof allSessions>();
 	for (const s of allSessions) {
@@ -455,7 +479,7 @@ export function listSecretaryConversations(
 	}
 	const out: ConversationSummaryView[] = [];
 	for (const sec of secretaries) {
-		const runs = runtime.listRuns(sec.id);
+		const runs = runsBySessionId.get(sec.id) ?? [];
 		const trimmedTitle = sec.title?.trim();
 		const customTitle = trimmedTitle && !DEFAULT_SECRETARY_TITLES.has(trimmedTitle) ? trimmedTitle : undefined;
 		const firstUserRun = customTitle
@@ -464,7 +488,7 @@ export function listSecretaryConversations(
 		const rawTitle = customTitle || firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
 		const title = redactTitle(runtime, rawTitle, 32);
 
-		const secPending = runtime.getPendingRequests(sec.id, false);
+		const secPending = pendingBySessionId.get(sec.id) ?? [];
 		const workers = workersByParent.get(sec.id) ?? [];
 		const headBlocking = findHeadBlockingRun(runs);
 		let pendingCount = secPending.length;
@@ -475,11 +499,12 @@ export function listSecretaryConversations(
 		let latestAt = Math.max(sec.updatedAt, runs[runs.length - 1]?.updatedAt ?? 0);
 
 		for (const w of workers) {
-			const wp = runtime.getPendingRequests(w.id, false);
+			const wp = pendingBySessionId.get(w.id) ?? [];
 			pendingCount += wp.length;
 			if (wp.some((p) => p.kind === "approval")) waitingApproval = true;
 			if (wp.some((p) => p.kind === "question")) waitingInput = true;
-			const latestWorkerRun = runtime.getLatestRun(w.id);
+			const workerRuns = runsBySessionId.get(w.id) ?? [];
+			const latestWorkerRun = workerRuns[workerRuns.length - 1];
 			if (latestWorkerRun && (latestWorkerRun.status === "running" || latestWorkerRun.status === "ready")) {
 				running = true;
 			}
@@ -520,16 +545,15 @@ function buildExpectedDispatchedTokenList(
 	runtime: Runtime,
 	secretarySessionId: string,
 	runId: string,
-	secHistory?: readonly StoredMessageRecord[],
+	toolResultByRunAndCallId?: ReadonlyMap<string, StoredMessageRecord>,
 ): string[] | null {
 	const execs = runtime.getToolExecutions(secretarySessionId, runId);
 	if (execs.length === 0) return null;
-	const history = secHistory ?? runtime.getHistory(secretarySessionId);
 	const dispatched: string[] = [];
 	for (const ex of execs) {
 		if (ex.toolName !== "session_create" && ex.toolName !== "session_send") return null;
 		if (ex.status !== "completed" || ex.isError) return null;
-		const trRow = history.find((r) => r.role === "toolResult" && r.toolCallId === ex.toolCallId && r.runId === runId);
+		const trRow = toolResultByRunAndCallId?.get(`${runId}::${ex.toolCallId}`);
 		if (!trRow) return null;
 		const tr = trRow.message as ToolResultMessage;
 		const det = tr.details && typeof tr.details === "object" ? (tr.details as Record<string, unknown>) : undefined;
@@ -553,11 +577,11 @@ function matchKernelAutoAcceptanceReceipt(
 	secretarySessionId: string,
 	row: StoredMessageRecord,
 	text: string,
-	secHistory?: readonly StoredMessageRecord[],
+	toolResultByRunAndCallId?: ReadonlyMap<string, StoredMessageRecord>,
 ): { dispatchedSessionIds: string[]; humanFallback: string } | null {
 	if (row.role !== "assistant" || !row.runId) return null;
 	if (!isZeroUsageSynthesizedAssistant(row.message)) return null;
-	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId, secHistory);
+	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId, toolResultByRunAndCallId);
 	if (!tokens || tokens.length === 0) return null;
 	const exact = `已受理并交办后台执行（${tokens.join("、")}），完成后汇报；当前尚未交付。`;
 	if (text.trim() !== exact) return null;
@@ -731,6 +755,7 @@ export function buildDesktopSnapshot(opts: {
 		pendingByRunId: Map<string, PendingRequestRecord[]>;
 		reqsByRunId: Map<string, PendingRequestRecord[]>;
 		toolExecs: ReturnType<Runtime["getToolExecutions"]>;
+		toolExecsByRunId: Map<string, ReturnType<Runtime["getToolExecutions"]>>;
 		toolCountByRunId: Map<string, number>;
 		artifactsByRunId: Map<string, ArtifactRef[]>;
 		status: WorkerBadgeStatus;
@@ -748,10 +773,18 @@ export function buildDesktopSnapshot(opts: {
 		secSettledDecisions.push(buildSettledItem(runtime, p, "secretary"));
 	}
 
+	const workerIds = workersRaw.map((w) => w.id);
+	const workerRunsById = runtime.listRunsBySessionIds(workerIds);
+	const workerReqsById = runtime.getPendingRequestsBySessionIds(workerIds, true);
+	const rootCacheKey = [...displayRootByPath.entries()]
+		.map(([k, v]) => `${k}=${v}`)
+		.sort()
+		.join("|");
+
 	for (const w of workersRaw) {
-		const runs = runtime.listRuns(w.id);
+		const runs = workerRunsById.get(w.id) ?? [];
 		const latest = runs[runs.length - 1];
-		const allReqs = runtime.getPendingRequests(w.id, true);
+		const allReqs = workerReqsById.get(w.id) ?? [];
 		const pending = allReqs.filter((p) => p.status === "pending");
 		const resolved = allReqs.filter((p) => p.status !== "pending");
 		const isScheduledOnly =
@@ -760,10 +793,17 @@ export function buildDesktopSnapshot(opts: {
 		if (isScheduledOnly && !hasFailure) continue;
 
 		const safeTitle = redactTitle(runtime, w.title || "后台任务", 80);
+		const isLatestTerminal =
+			latest !== undefined &&
+			(latest.status === "completed" ||
+				latest.status === "failed" ||
+				latest.status === "cancelled" ||
+				latest.status === "interrupted");
 		const { latest: artifacts, byRunId: artifactsByRunId } = extractWorkerArtifactsByRun(
 			runtime,
 			w.id,
 			displayRootByPath,
+			{ latestRunId: latest?.id, isTerminal: isLatestTerminal, rootKey: rootCacheKey },
 		);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const toolCountByRunId = new Map<string, number>();
@@ -814,6 +854,7 @@ export function buildDesktopSnapshot(opts: {
 			pendingByRunId,
 			reqsByRunId,
 			toolExecs,
+			toolExecsByRunId,
 			toolCountByRunId,
 			artifactsByRunId,
 			status,
@@ -878,6 +919,7 @@ export function buildDesktopSnapshot(opts: {
 			runtime,
 			wid,
 			allRoots,
+			meta.toolExecsByRunId,
 		);
 	};
 
@@ -896,6 +938,14 @@ export function buildDesktopSnapshot(opts: {
 	}
 	const stagedAssistants: StagedAssistantEntry[] = [];
 	const deliveredRunKeys = new Set<string>();
+	const toolResultByRunAndCallId = new Map<string, StoredMessageRecord>();
+	for (const row of secHistory) {
+		if (row.role === "toolResult" && row.runId && row.toolCallId) {
+			toolResultByRunAndCallId.set(`${row.runId}::${row.toolCallId}`, row);
+		}
+	}
+	const timelineUserRunIds = new Set<string>();
+	const timelineAssistantRunIds = new Set<string>();
 
 	// Strictly project ONLY user-facing Secretary conversation (no system, no notice, no quiet scheduled runs, no toolResult/thinking).
 	for (const row of secHistory) {
@@ -912,6 +962,7 @@ export function buildDesktopSnapshot(opts: {
 				run && (run.status === "queued" || run.status === "interrupted" || run.status === "cancelled")
 					? run.status
 					: undefined;
+			if (row.runId) timelineUserRunIds.add(row.runId);
 			timeline.push({
 				sortAt: row.createdAt,
 				seq: row.id,
@@ -925,7 +976,13 @@ export function buildDesktopSnapshot(opts: {
 				},
 			});
 		} else if (row.role === "assistant") {
-			const autoReceipt = matchKernelAutoAcceptanceReceipt(runtime, secretarySessionId, row, text, secHistory);
+			const autoReceipt = matchKernelAutoAcceptanceReceipt(
+				runtime,
+				secretarySessionId,
+				row,
+				text,
+				toolResultByRunAndCallId,
+			);
 			if (autoReceipt) {
 				const supersededByWorkerCard = autoReceipt.dispatchedSessionIds.every((id) => visibleWorkerIds.has(id));
 				if (supersededByWorkerCard) continue;
@@ -1102,6 +1159,7 @@ export function buildDesktopSnapshot(opts: {
 			}
 			if (deliveries.length === 0) deliveries = undefined;
 		}
+		if (sa.runId) timelineAssistantRunIds.add(sa.runId);
 		timeline.push({
 			sortAt: sa.sortAt,
 			seq: sa.seq,
@@ -1121,8 +1179,8 @@ export function buildDesktopSnapshot(opts: {
 		if (run.triggerChainId !== undefined) continue;
 		if (run.inputKind !== "user") continue;
 		if (run.status !== "queued" && run.status !== "interrupted" && run.status !== "cancelled") continue;
-		const alreadyShown = timeline.some((t) => t.item.kind === "user" && t.item.runId === run.id);
-		if (!alreadyShown && run.promptText.trim()) {
+		if (!timelineUserRunIds.has(run.id) && run.promptText.trim()) {
+			timelineUserRunIds.add(run.id);
 			timeline.push({
 				sortAt: run.createdAt,
 				seq: 900_000_000 + run.createdAt,
@@ -1141,8 +1199,8 @@ export function buildDesktopSnapshot(opts: {
 	for (const run of secRuns) {
 		if (run.triggerChainId !== undefined) continue;
 		if (run.status !== "failed") continue;
-		const hasAssistant = timeline.some((t) => t.item.kind === "assistant" && t.item.runId === run.id);
-		if (!hasAssistant && run.errorSummary) {
+		if (!timelineAssistantRunIds.has(run.id) && run.errorSummary) {
+			timelineAssistantRunIds.add(run.id);
 			timeline.push({
 				sortAt: run.finishedAt ?? run.updatedAt,
 				seq: 1_000_000_000 + (run.finishedAt ?? run.updatedAt),

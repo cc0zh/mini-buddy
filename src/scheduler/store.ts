@@ -222,73 +222,7 @@ export class SchedulerStore {
 		return this.hasTablesCache;
 	}
 
-	private getTableSql(table: string): string | undefined {
-		const row = this.db
-			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-			.get(table) as { sql: string } | undefined;
-		return row?.sql;
-	}
-
 	private migrate(): void {
-		const schedSql = this.getTableSql("schedules");
-		const runsSql = this.getTableSql("schedule_runs");
-		const needsV2Rebuild =
-			(schedSql !== undefined && !schedSql.includes("'run'")) ||
-			(runsSql !== undefined && !runsSql.includes("'dispatched'"));
-
-		if (needsV2Rebuild) {
-			// PRAGMA foreign_keys cannot change inside a transaction; disable temporarily to rebuild CHECK constraints.
-			this.db.exec("PRAGMA foreign_keys = OFF;");
-			try {
-				this.transaction(() => {
-					if (schedSql !== undefined && !schedSql.includes("'run'")) {
-						this.db.exec(`
-							ALTER TABLE schedules RENAME TO schedules_v1_bak;
-							${SCHEDULES_TABLE_SQL}
-							INSERT INTO schedules (
-								id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
-								enabled, revision, state_epoch, last_state_json, next_run_at_ms, last_scheduled_for_ms,
-								last_wall_clock_key, last_delivered_at_ms, missed_count, last_missed_at_ms,
-								create_mutation_id, created_at, updated_at, completed_at, cancelled_at
-							)
-							SELECT
-								id, owner_session_id, name, kind, action, at_ms, cron_expr, timezone, message,
-								enabled, revision, 1, NULL, next_run_at_ms, last_scheduled_for_ms,
-								last_wall_clock_key, last_delivered_at_ms, missed_count, last_missed_at_ms,
-								create_mutation_id, created_at, updated_at, completed_at, cancelled_at
-							FROM schedules_v1_bak;
-							DROP TABLE schedules_v1_bak;
-						`);
-					}
-					if (runsSql !== undefined && !runsSql.includes("'dispatched'")) {
-						this.db.exec(`
-							ALTER TABLE schedule_runs RENAME TO schedule_runs_v1_bak;
-							${SCHEDULE_RUNS_TABLE_SQL}
-							INSERT INTO schedule_runs (
-								id, schedule_id, owner_session_id, revision, state_epoch, action, runtime_run_id,
-								scheduled_for_ms, wall_clock_key, status, delayed, missed_count, missed_from_ms,
-								missed_to_ms, attempt_at_ms, delivered_at_ms, detail, created_at, updated_at
-							)
-							SELECT
-								id, schedule_id, owner_session_id, revision, 1, 'notify', NULL,
-								scheduled_for_ms, wall_clock_key, status, delayed, missed_count, missed_from_ms,
-								missed_to_ms, attempt_at_ms, delivered_at_ms, detail, created_at, updated_at
-							FROM schedule_runs_v1_bak;
-							DROP TABLE schedule_runs_v1_bak;
-						`);
-					}
-					this.db.exec(SCHEDULER_SCHEMA_SQL);
-					this.db
-						.prepare("INSERT OR REPLACE INTO scheduler_schema_meta (key, value) VALUES ('schema_version', ?)")
-						.run(String(SCHEDULER_SCHEMA_VERSION));
-					this.hasTablesCache = true;
-				});
-			} finally {
-				this.db.exec("PRAGMA foreign_keys = ON;");
-			}
-			return;
-		}
-
 		this.transaction(() => {
 			this.db.exec(SCHEDULER_SCHEMA_SQL);
 			this.db

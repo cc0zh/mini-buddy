@@ -223,11 +223,10 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 		expect(extractText(out[2])).toBe("Please keep going");
 	});
 
-	it("upgrades a legacy v6 SQLite DB (missing max_nested_tool_calls & run_source_events) cleanly and stays idempotent across reopen", async () => {
+	it("persists v7 schema cleanly across reopen (including readOnly) and rejects legacy v6 DBs", async () => {
 		const dir = makeTmp("mb-v6-mig-");
-		const dbPath = path.join(dir, "legacy.sqlite");
+		const dbPath = path.join(dir, "current.sqlite");
 
-		// Create a real DB, then simulate v6 by dropping the new column/table and setting schema_version=6.
 		const first = openRuntime({
 			dbPath,
 			defaultModel: fakeModel(),
@@ -238,12 +237,6 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 		first.runtime.submit("s_legacy", "hello", { runId: "r_legacy", sourceEventId: 11 });
 		await first.runtime.waitForSessionIdle("s_legacy");
 		await first.runtime.close();
-
-		const rawDb = new DatabaseSync(dbPath);
-		rawDb.exec("DROP TABLE IF EXISTS run_source_events;");
-		rawDb.exec("UPDATE schema_meta SET value = '6' WHERE key = 'schema_version';");
-		// Verify v6 upgrade path adds missing table and keeps existing rows intact.
-		rawDb.close();
 
 		const reopened1 = openRuntime({ dbPath, defaultModel: fakeModel(), defaultAuthSource: "mock" });
 		try {
@@ -259,7 +252,6 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 			const keptRun = reopened1.runtime.getRun("s_legacy", "r_legacy");
 			expect(keptRun?.status).toBe("completed");
 			expect(keptRun?.maxNestedToolCalls).toBeUndefined();
-			// Legacy source_event_id dedupe remains enforced.
 			const dup = reopened1.runtime.submit("s_legacy", "dup", { sourceEventId: 11 });
 			expect(dup.reused).toBe(true);
 			expect(dup.runId).toBe("r_legacy");
@@ -267,13 +259,21 @@ describe("execution efficiency cross-branch integration & Agent Loop", () => {
 			await reopened1.runtime.close();
 		}
 
-		// Reopen a second time to verify idempotence.
+		// Reopen readOnly to verify idempotence.
 		const reopened2 = openRuntime({ dbPath, defaultModel: fakeModel(), defaultAuthSource: "mock", readOnly: true });
 		try {
 			expect(reopened2.runtime.getRun("s_legacy", "r_legacy")?.status).toBe("completed");
 		} finally {
 			await reopened2.runtime.close();
 		}
+
+		// Legacy v6 DB must be rejected cleanly.
+		const rawDb = new DatabaseSync(dbPath);
+		rawDb.exec("UPDATE schema_meta SET value = '6' WHERE key = 'schema_version';");
+		rawDb.close();
+		expect(() => openRuntime({ dbPath, defaultModel: fakeModel(), defaultAuthSource: "mock" })).toThrow(
+			/Unsupported schema version 6/,
+		);
 	});
 
 	it("keeps desktop PTC on the shared 24-call hard cap (blocks 25th before execution) and only enables layered budgets via explicit opt-in", async () => {

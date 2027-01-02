@@ -22,17 +22,6 @@ const PATCH_OPERATION = /^\*\*\* (?:Add|Update|Delete) File: .+$/;
 const EOF_DECORATED = `${EOF} ***`;
 const UNIFIED_HUNK_HEADER = /^@@[ \t]+-\d+(?:,\d+)?[ \t]+\+\d+(?:,\d+)?[ \t]*@@/;
 
-export function looksLikeApplyPatchDocument(value: string): boolean {
-	const lines = rustLines(value.trim());
-	if (lines.length < 3) return false;
-	const first = lines[0].trim();
-	const last = lines.at(-1)?.trim();
-	if ((first !== BEGIN && first !== BEGIN_DECORATED) || (last !== END && last !== END_DECORATED)) {
-		return false;
-	}
-	return lines.slice(1, -1).some((line) => PATCH_OPERATION.test(line));
-}
-
 function rustLines(value: string): string[] {
 	const lines: string[] = [];
 	let start = 0;
@@ -367,33 +356,6 @@ function processLine(
 	invalidPatch("The last line of the patch must be '*** End Patch'");
 }
 
-export function normalizeApplyPatchArguments(params: unknown): unknown {
-	if (typeof params !== "string") return params;
-	const trimmed = params.trim();
-	if (trimmed.startsWith("{") || trimmed.startsWith('"')) {
-		try {
-			const parsed: unknown = JSON.parse(params);
-			return typeof parsed === "string" ? { input: parsed } : parsed;
-		} catch {
-			// 非法 JSON 仍作为 raw patch 交给严格 parser 报错。
-		}
-	}
-	return { input: params };
-}
-
-export function requireApplyPatchInput(params: unknown): string {
-	const normalized = normalizeApplyPatchArguments(params);
-	if (!normalized || typeof normalized !== "object" || Array.isArray(normalized)) {
-		throw new Error("apply_patch arguments must be an object with only input");
-	}
-	const args = normalized as Record<string, unknown>;
-	const keys = Object.keys(args);
-	if (keys.length !== 1 || keys[0] !== "input" || typeof args.input !== "string") {
-		throw new Error("apply_patch accepts exactly one string property: input");
-	}
-	return args.input;
-}
-
 export function parseApplyPatch(input: string): ApplyPatchOperation[] {
 	const patchLines = stripHeredoc(rustLines(input.trim()));
 	const operations: ApplyPatchOperation[] = [];
@@ -410,10 +372,4 @@ export function parseApplyPatch(input: string): ApplyPatchOperation[] {
 	}
 	if (mode !== "ended") invalidPatch("The last line of the patch must be '*** End Patch'");
 	return operations;
-}
-
-export function getApplyPatchPaths(params: unknown): string[] {
-	return parseApplyPatch(requireApplyPatchInput(params)).flatMap((operation) =>
-		operation.type === "update" && operation.movePath ? [operation.path, operation.movePath] : [operation.path],
-	);
 }

@@ -681,6 +681,12 @@ export interface RuntimeOptions {
 	models?: Models;
 	defaultModel: Model<Api>;
 	defaultAuthSource?: string;
+	/** Optional lightweight model/registry for context compaction summarization (`summarizer` role). */
+	summarizerModel?: Model<Api>;
+	summarizerModels?: Models;
+	/** Optional lightweight model/registry for scheduled check trigger runs (`scheduled_check` role). */
+	scheduledCheckModel?: Model<Api>;
+	scheduledCheckModels?: Models;
 	streamFn?: StreamFn;
 	fetch?: FetchFunction;
 	defaultLimits?: RuntimeExecutionLimits;

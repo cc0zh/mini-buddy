@@ -1,5 +1,6 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "../engine/index.ts";
+import { getFoldEligibleToolNames } from "../tools/registry.ts";
 import {
 	estimateRequestBudget,
 	estimateTextTokensConservative,
@@ -114,18 +115,7 @@ function isFileReadResultTruncated(text: string, details: unknown): boolean {
 	return match ? match[1] === "true" : false;
 }
 
-export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = [
-	"web_fetch",
-	"web_search",
-	"file_read",
-	"file_list",
-	"glob",
-	"grep",
-	"skill_read",
-	"session_read",
-	"session_list",
-	"history_read",
-];
+export const DEFAULT_FOLD_ELIGIBLE_TOOLS: readonly string[] = getFoldEligibleToolNames();
 
 const MSG_REF_RE = /^msg:([1-9]\d*)$/;
 const PERSISTED_TRUNCATED_RE = /…\[truncated:(\d+)chars\]$/;
@@ -242,7 +232,6 @@ export function extractToolResultMeta(toolName: string, text: string, details: u
 			? "untrusted_external_web"
 			: "tool_output";
 	let originalTruncated = pickBool(det, "truncated");
-	let legacyTruncatedJson = false;
 
 	const firstLine = text.split("\n", 1)[0] ?? "";
 
@@ -376,13 +365,6 @@ export function extractToolResultMeta(toolName: string, text: string, details: u
 			if (Array.isArray(parsed.approvalOutcomes)) fields.approvalOutcomeCount = parsed.approvalOutcomes.length;
 			const omissions = asRecord(parsed.omissions);
 			if (omissions?.truncated === true) originalTruncated = true;
-		} else if (persistedTruncated || text.trimStart().startsWith("{")) {
-			legacyTruncatedJson = true;
-			const sidMatch = /"sessionId"\s*:\s*"([^"]{1,80})"/.exec(text);
-			const runMatch = /"latestRunId"\s*:\s*"([^"]{1,80})"/.exec(text);
-			if (sidMatch) fields.sessionId = sidMatch[1]!;
-			if (runMatch) fields.latestRunId = runMatch[1]!;
-			fields.degraded = "legacy_truncated_json";
 		}
 	}
 
@@ -390,7 +372,6 @@ export function extractToolResultMeta(toolName: string, text: string, details: u
 		contentTrust,
 		...(originalTruncated !== undefined ? { originalTruncated } : {}),
 		...(persistedTruncated ? { persistedTruncated: true } : {}),
-		...(legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 		fields,
 	};
 }
@@ -451,22 +432,15 @@ function buildFoldPlaceholder(
 		...(options?.recallBudgetPressure ? ["recallFoldedUnderPressure=true"] : []),
 		...(meta.originalTruncated !== undefined ? [`originalTruncated=${meta.originalTruncated}`] : []),
 		...(meta.persistedTruncated ? ["persistedTruncated=true"] : []),
-		...(meta.legacyTruncatedJson ? ["legacyTruncatedJson=true"] : []),
 	];
 	const header = `${headerParts.join(" ")}]`;
 	const metaLine = formatMetaInline(meta);
 	let recallHint: string;
 	if (toolMsg.toolName === "session_read") {
 		const sid = typeof meta.fields.sessionId === "string" ? meta.fields.sessionId : undefined;
-		if (meta.legacyTruncatedJson) {
-			recallHint = sid
-				? `（旧版快照已截断损坏，请重新调用 session_read(sessionId=${JSON.stringify(sid)})。）`
-				: "（旧版快照已截断损坏，请按目标 Worker 重新调用 session_read。）";
-		} else {
-			recallHint = sid
-				? `（历史快照已折叠${options?.supersededBy ? "且已有更新快照" : ""}；如需核对最新状态或明细请调用 session_read(sessionId=${JSON.stringify(sid)})。）`
-				: "（历史快照已折叠；如需最新状态请重新调用 session_read。）";
-		}
+		recallHint = sid
+			? `（历史快照已折叠${options?.supersededBy ? "且已有更新快照" : ""}；如需核对最新状态或明细请调用 session_read(sessionId=${JSON.stringify(sid)})。）`
+			: "（历史快照已折叠；如需最新状态请重新调用 session_read。）";
 	} else if (toolMsg.toolName === "session_list") {
 		recallHint = `（历史列表快照已折叠${options?.supersededBy ? "且已有更新快照" : ""}；如需最新列表请调用 session_list()。）`;
 	} else if (options?.recallBudgetPressure) {
@@ -771,7 +745,6 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			recallFoldedUnderPressureCount: 0,
 			protectedCount: 0,
 			missingRefCount: 0,
-			legacyTruncatedJsonCount: 0,
 			originalChars: 0,
 			transformedChars: 0,
 			originalUtf8Bytes: 0,
@@ -931,13 +904,21 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 					continue;
 				}
 				// Cache-aware deferral on default `normal` tier: avoid sliding-window in-place
-				// folding of `session_read` / `session_list` while comfortably below pressure.
+				// folding of lightweight workspace/session inspection tools while comfortably below pressure
+				// (`file_read` is handled separately by bounded `retainBoundedWorkerFiles`).
 				// Once total estimated input crosses high-water (0.85), `pressure` tier folds
 				// oldest items in one batch down to `lowWaterTokens` (0.65).
 				if (
 					tier.level === "normal" &&
 					enableWorkerFileRetention &&
-					(msg.toolName === "session_read" || msg.toolName === "session_list")
+					(msg.toolName === "session_read" ||
+						msg.toolName === "session_list" ||
+						msg.toolName === "file_list" ||
+						msg.toolName === "glob" ||
+						msg.toolName === "grep" ||
+						msg.toolName === "git_diff" ||
+						msg.toolName === "git_log" ||
+						msg.toolName === "skill_read")
 				) {
 					keepOriginal("cache_stable_normal");
 					continue;
@@ -955,17 +936,10 @@ export function createReadOnlyFoldStrategy(policy: ContextFoldPolicy = {}): Cont
 			}
 
 			const meta = extractToolResultMeta(msg.toolName, text, msg.details);
-			if (meta.legacyTruncatedJson) {
-				stats.legacyTruncatedJsonCount++;
-			}
 			const isLatestRecallUnderPressure =
 				tier.level === "tight" && msg.toolName === "history_read" && latestTurnSet.has(i);
 			const outlineSnippet =
-				tier.allowOutlineExcerpt &&
-				!supersededBy &&
-				!isLatestRecallUnderPressure &&
-				!meta.legacyTruncatedJson &&
-				input.role !== "secretary"
+				tier.allowOutlineExcerpt && !supersededBy && !isLatestRecallUnderPressure && input.role !== "secretary"
 					? buildCompactOutlineSnippet(msg.toolName, text, meta.contentTrust)
 					: undefined;
 			const placeholder = buildFoldPlaceholder(msg, refInfo, origMetrics, meta, input.role, {

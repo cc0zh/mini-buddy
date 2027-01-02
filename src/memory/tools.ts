@@ -376,15 +376,28 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 								true,
 							);
 						}
+						const linkedKey = vaultEntry.frontmatter.key?.trim();
+						if (linkedKey) {
+							const sqlRow = options.store.getByKey(linkedKey);
+							if (sqlRow) {
+								const sqlRes = options.store.delete(
+									{ key: linkedKey, expectedVersion: params.expectedVersion },
+									check.evidence,
+								);
+								if (!sqlRes.ok) {
+									return jsonResult(sqlRes, true);
+								}
+							}
+						}
 						const deleted = options.store.deleteStructured(vaultEntry.relativePath);
-						if (deleted) {
+						if (deleted || linkedKey) {
 							return jsonResult({
 								ok: true,
 								status: "deleted",
 								deleted: true,
 								source: "vault",
 								relativePath: vaultEntry.relativePath,
-								...(vaultEntry.frontmatter.key ? { key: vaultEntry.frontmatter.key } : {}),
+								...(linkedKey ? { key: linkedKey } : {}),
 							});
 						}
 					}

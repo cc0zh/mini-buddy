@@ -14,7 +14,6 @@ export {
 export {
 	checkMemoryActionIntent,
 	extractVerbatimUserSlice,
-	hasDirectUserEvidence,
 	hasSubstantiveEvidenceOverlap,
 	hasSubstantiveTargetContent,
 	isNegatedMemoryIntent,

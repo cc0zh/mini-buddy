@@ -838,7 +838,7 @@ describe("Phase 1 Area 3 — Unified BM25F Markdown Vault & SQLite Memory", () =
 
 	it("StructuredMemoryVault disambiguates colliding slugs and reloads external edits via mtime check", () => {
 		const dir = makeTempDir("mb-vault-");
-		const vault = new StructuredMemoryVault({ memoryDir: dir });
+		const vault = new StructuredMemoryVault({ memoryDir: dir, syncCheckTtlMs: 0 });
 
 		const e1 = vault.upsertEntry({
 			category: "decisions",

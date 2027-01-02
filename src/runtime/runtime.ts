@@ -260,6 +260,10 @@ export class Runtime {
 	private readonly models?: Models;
 	private readonly defaultModel: Model<Api>;
 	private readonly defaultAuthSource: string;
+	private readonly summarizerModel?: Model<Api>;
+	private readonly summarizerModels?: Models;
+	private readonly scheduledCheckModel?: Model<Api>;
+	private readonly scheduledCheckModels?: Models;
 	private readonly defaultStreamFn?: StreamFn;
 	private readonly defaultFetch?: FetchFunction;
 	private readonly defaultLimits?: RuntimeExecutionLimits;
@@ -277,9 +281,11 @@ export class Runtime {
 	private readonly maxTrackedFoldedSessions = 256;
 	private readonly activeOperations = new Set<Promise<unknown>>();
 	private readonly compactingSessions = new Map<string, AbortController>();
+	private readonly compactingPromises = new Map<string, Promise<unknown>>();
 	private readonly recoveryControllers = new Map<string, AbortController>();
 	private readonly recoveringRuns = new Set<string>();
 	private readonly recoveringSessions = new Set<string>();
+	private readonly recoveringPromises = new Map<string, Promise<unknown>>();
 	private readonly activeSubagentControllers = new Set<AbortController>();
 	private readonly listeners = new Set<RuntimeEventListener>();
 	private readonly streamListeners = new Set<RuntimeStreamListener>();
@@ -304,6 +310,10 @@ export class Runtime {
 		this.models = options.models;
 		this.defaultModel = options.defaultModel;
 		this.defaultAuthSource = options.defaultAuthSource ?? "local";
+		this.summarizerModel = options.summarizerModel;
+		this.summarizerModels = options.summarizerModels;
+		this.scheduledCheckModel = options.scheduledCheckModel;
+		this.scheduledCheckModels = options.scheduledCheckModels;
 		this.defaultStreamFn = options.streamFn;
 		this.defaultFetch = options.fetch;
 		this.defaultLimits = options.defaultLimits;
@@ -1136,13 +1146,23 @@ export class Runtime {
 		return this.store.updateSessionTitle(sessionId, title);
 	}
 
-	deleteSession(sessionId: string): boolean {
-		this.assertOpen();
+	async deleteSession(sessionId: string): Promise<boolean> {
+		this.assertWritable();
 		const session = this.store.getSession(sessionId);
 		if (!session) return false;
 		const children = this.store.listSessions({ parentSessionId: sessionId });
 		const targetIds = [...children.map((c) => c.id), sessionId];
+		const targetSet = new Set(targetIds);
+
+		const settlePromises: Promise<unknown>[] = [];
 		for (const sid of targetIds) {
+			const compactCtrl = this.compactingSessions.get(sid);
+			if (compactCtrl) compactCtrl.abort("session_deleted");
+			const compactPromise = this.compactingPromises.get(sid);
+			if (compactPromise) settlePromises.push(compactPromise);
+			const recoverPromise = this.recoveringPromises.get(sid);
+			if (recoverPromise) settlePromises.push(recoverPromise);
+
 			const runs = this.store.listRuns(sid);
 			for (const r of runs) {
 				if (
@@ -1156,7 +1176,29 @@ export class Runtime {
 					this.stopRun(sid, r.id);
 				}
 			}
+		}
+		for (const ctx of this.activeByRun.values()) {
+			if (!targetSet.has(ctx.sessionId)) continue;
+			ctx.cancelled = true;
+			ctx.abortController.abort("session_deleted");
+			if (ctx.agent.hasQueuedMessages()) ctx.agent.clearAllQueues();
+			ctx.agent.abort();
+			settlePromises.push(ctx.promise);
+		}
+		if (settlePromises.length > 0) {
+			await Promise.allSettled(settlePromises);
+		}
+
+		for (const [runId, state] of Array.from(this.streamStates.entries())) {
+			if (targetSet.has(state.sessionId)) {
+				if (state.timer) clearTimeout(state.timer);
+				this.streamStates.delete(runId);
+			}
+		}
+		for (const sid of targetIds) {
+			this.foldedRefsBySession.delete(sid);
 			this.bindings.delete(sid);
+			this.activatedSessions.delete(sid);
 		}
 		return this.store.deleteSession(sessionId);
 	}
@@ -1209,6 +1251,21 @@ export class Runtime {
 	getHistory(sessionId: string): StoredMessageRecord[] {
 		this.assertOpen();
 		return this.store.listMessages(sessionId);
+	}
+
+	getRecentHistory(sessionId: string, limit: number): StoredMessageRecord[] {
+		this.assertOpen();
+		return this.store.listRecentMessages(sessionId, limit);
+	}
+
+	countMessages(sessionId: string): number {
+		this.assertOpen();
+		return this.store.countMessages(sessionId);
+	}
+
+	getMessagesByIds(ids: readonly number[]): Map<number, StoredMessageRecord> {
+		this.assertOpen();
+		return this.store.getMessagesByIds(ids);
 	}
 
 	getMessageById(messageId: number): StoredMessageRecord | undefined {
@@ -1278,7 +1335,8 @@ export class Runtime {
 			return msg;
 		});
 		const prev = this.store.getSessionSummary(sessionId);
-		const model = binding.model;
+		const useFastSummarizer = !binding.streamFn && this.summarizerModel !== undefined;
+		const model = useFastSummarizer ? this.summarizerModel! : binding.model;
 		const maxChunkInputChars =
 			typeof model.contextWindow === "number" && model.contextWindow > 0
 				? Math.max(1_000, Math.min(DEFAULT_MAX_CHUNK_INPUT_CHARS, Math.floor(model.contextWindow * 1.5)))
@@ -1304,7 +1362,9 @@ export class Runtime {
 		if (effectiveOutputTokens < 128) {
 			return { ok: false, error: "当前模型上下文预算不足以生成摘要。" };
 		}
-		const models = binding.models ?? this.models;
+		const models = useFastSummarizer
+			? (this.summarizerModels ?? binding.models ?? this.models)
+			: (binding.models ?? this.models);
 		const streamFn: StreamFn | undefined =
 			binding.streamFn ??
 			(models
@@ -1325,6 +1385,7 @@ export class Runtime {
 			finishOp = resolve;
 		});
 		this.compactingSessions.set(sessionId, controller);
+		this.compactingPromises.set(sessionId, opPromise);
 		this.activeOperations.add(opPromise);
 		try {
 			let resultMsg: AssistantMessage;
@@ -1391,6 +1452,7 @@ export class Runtime {
 			};
 		} finally {
 			this.compactingSessions.delete(sessionId);
+			this.compactingPromises.delete(sessionId);
 			this.activeOperations.delete(opPromise);
 			finishOp();
 			if (!this.closed && !this.closing) {
@@ -1640,6 +1702,26 @@ export class Runtime {
 		return this.store.listRuns(sessionId);
 	}
 
+	listRunsBySessionIds(sessionIds: readonly string[]): Map<string, RunRecord[]> {
+		this.assertOpen();
+		return this.store.listRunsBySessionIds(sessionIds);
+	}
+
+	getActiveWorkloadSummary(): {
+		runningCount: number;
+		queuedCount: number;
+		pendingCount: number;
+		interruptedCount: number;
+		affectedSessionIds: string[];
+		sigParts: string[];
+	} {
+		this.assertOpen();
+		if (!this.readOnly) {
+			this.expireDueRequests();
+		}
+		return this.store.getActiveWorkloadSummary();
+	}
+
 	listInputs(sessionId: string, runId?: string): RunInputRecord[] {
 		this.assertOpen();
 		return this.store.listInputs(sessionId, runId);
@@ -1651,6 +1733,17 @@ export class Runtime {
 			this.expireDueRequests();
 		}
 		return this.store.listPendingRequests(sessionId, includeResolved);
+	}
+
+	getPendingRequestsBySessionIds(
+		sessionIds: readonly string[],
+		includeResolved = false,
+	): Map<string, PendingRequestRecord[]> {
+		this.assertOpen();
+		if (!this.readOnly) {
+			this.expireDueRequests();
+		}
+		return this.store.listPendingRequestsBySessionIds(sessionIds, includeResolved);
 	}
 
 	getToolExecutions(sessionId: string, runId?: string): ToolExecutionRecord[] {
@@ -2078,12 +2171,16 @@ export class Runtime {
 		const opPromise = new Promise<void>((r) => {
 			finishOp = r;
 		});
+		this.recoveringPromises.set(sessionId, opPromise);
 		this.activeOperations.add(opPromise);
 		try {
 			return await this.resumeRunInternal(sessionId, runId);
 		} finally {
 			this.recoveringRuns.delete(runId);
 			this.recoveringSessions.delete(sessionId);
+			if (this.recoveringPromises.get(sessionId) === opPromise) {
+				this.recoveringPromises.delete(sessionId);
+			}
 			this.activeOperations.delete(opPromise);
 			finishOp();
 			if (!this.closing && !this.closed) {
@@ -3569,7 +3666,14 @@ export class Runtime {
 				? s.requiresApproval({ sessionId: ctx.sessionId, runId: ctx.runId, toolName: name, args })
 				: Boolean(s.requiresApproval);
 		};
+		const useScheduledCheckModel =
+			run.triggerChainId !== undefined &&
+			session.role === "secretary" &&
+			!binding.streamFn &&
+			this.scheduledCheckModel !== undefined;
+		const runModel = useScheduledCheckModel ? this.scheduledCheckModel! : binding.model;
 		const models =
+			(useScheduledCheckModel ? this.scheduledCheckModels : undefined) ??
 			binding.models ??
 			this.models ??
 			({
@@ -3599,7 +3703,7 @@ export class Runtime {
 
 		const agent = createConversationAgent({
 			models,
-			model: binding.model,
+			model: runModel,
 			systemPrompt: history.length === 0 ? session.systemPrompt : undefined,
 			tools: wrappedTools,
 			streamFn: countedStreamFn,
@@ -3679,15 +3783,32 @@ export class Runtime {
 					this.foldedRefsBySession.set(ctx.sessionId, sessionFoldedRefs);
 				}
 			}
+			const useFastSummarizer = !binding.streamFn && this.summarizerModel !== undefined;
+			const summarizerModels = useFastSummarizer ? (this.summarizerModels ?? models) : undefined;
+			const summarizerStreamFn: StreamFn | undefined =
+				useFastSummarizer && summarizerModels
+					? (model, context, streamOptions) => {
+							if (!streamOptions?.signal?.aborted && !ctx.cancelled && this.isCurrentEpoch(ctx)) {
+								this.store.incrementRunBudget(ctx.sessionId, ctx.runId, ctx.epoch, "provider_requests_used");
+								ctx.providerRequestsUsed++;
+							}
+							return summarizerModels.streamSimple(
+								model,
+								context,
+								binding.fetch ? { ...streamOptions, fetch: binding.fetch } : streamOptions,
+							);
+						}
+					: undefined;
 			attachContextHooks({
 				agent,
 				sessionId: ctx.sessionId,
 				runId: ctx.runId,
 				role: session.role,
 				modelBudgetInfo: {
-					contextWindow: binding.model.contextWindow,
-					maxTokens: binding.model.maxTokens,
+					contextWindow: runModel.contextWindow,
+					maxTokens: runModel.maxTokens,
 				},
+				...(useFastSummarizer ? { summarizerModel: this.summarizerModel, summarizerStreamFn } : {}),
 				contextStrategy,
 				canRecall,
 				resolveRef: (msg) => refByMessageObj.get(msg),

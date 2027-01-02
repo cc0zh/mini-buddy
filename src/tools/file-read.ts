@@ -34,8 +34,8 @@ export {
 	DEFAULT_MAX_PDF_OUTPUT_BYTES,
 };
 
-export const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
-export const DEFAULT_MAX_LINES = 200;
+export const DEFAULT_MAX_OUTPUT_BYTES = 48_000;
+export const DEFAULT_MAX_LINES = 600;
 export const DEFAULT_MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const READ_CHUNK_BYTES = 16_384;
 

@@ -219,7 +219,13 @@ export class McpManager {
 		return this.connectServer(serverId);
 	}
 
-	private async disconnectServer(serverId: string): Promise<void> {
+	private async disconnectServer(serverId: string, awaitInFlight = true): Promise<void> {
+		if (awaitInFlight) {
+			const inFlight = this.connectInFlight.get(serverId);
+			if (inFlight) {
+				await inFlight.catch(() => {});
+			}
+		}
 		const conn = this.active.get(serverId);
 		if (!conn) return;
 		this.active.delete(serverId);
@@ -259,7 +265,7 @@ export class McpManager {
 		const def = this.defs.get(serverId);
 		if (!def) return { ok: false, error: "未注册的受信服务标识。" };
 		if (this.closed) return { ok: false, error: "管理器已关闭。" };
-		await this.disconnectServer(serverId);
+		await this.disconnectServer(serverId, false);
 
 		const validated = validateMcpServerConfig(def.id, {
 			command: def.command,
@@ -318,11 +324,23 @@ export class McpManager {
 			});
 
 			const init = await client.connect(transport);
+			if (this.closed || !this.enabled.get(serverId)) {
+				conn.closedByUs = true;
+				await client.close().catch(() => {});
+				await transport.close().catch(() => {});
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			conn.serverInfo = init.serverInfo
 				? { name: init.serverInfo.name, version: init.serverInfo.version }
 				: undefined;
 
 			const listed = await client.listTools({ timeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS });
+			if (this.closed || !this.enabled.get(serverId)) {
+				conn.closedByUs = true;
+				await client.close().catch(() => {});
+				await transport.close().catch(() => {});
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			const allowSet = new Set(def.allowedTools);
 			const takenNames = new Set(this.reservedNames);
 			for (const other of this.active.values()) {
@@ -572,7 +590,10 @@ export class McpManager {
 		this.closed = true;
 		this.cachedTools.clear();
 		this.reconnectState.clear();
+		if (this.connectInFlight.size > 0) {
+			await Promise.allSettled(this.connectInFlight.values());
+		}
 		const ids = [...this.active.keys()];
-		await Promise.all(ids.map((id) => this.disconnectServer(id)));
+		await Promise.all(ids.map((id) => this.disconnectServer(id, false)));
 	}
 }

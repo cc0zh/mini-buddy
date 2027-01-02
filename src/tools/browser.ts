@@ -830,6 +830,9 @@ export class BrowserSessionManager {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		if (this.launching) {
+			await this.launching.catch(() => {});
+		}
 		await this.closeActiveSession();
 	}
 }
@@ -987,12 +990,12 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 					if (!check.ok) {
 						return browserError("navigate", check.code, check.message, redact);
 					}
-					const acquired = await opts.manager.getPage();
-					if (!acquired.ok) {
-						return browserError("navigate", acquired.code, acquired.message, redact);
-					}
 					opts.manager.beginActivity();
 					try {
+						const acquired = await opts.manager.getPage();
+						if (!acquired.ok) {
+							return browserError("navigate", acquired.code, acquired.message, redact);
+						}
 						const response = await acquired.page.goto(check.url.toString(), {
 							waitUntil,
 							timeout: timeoutMs,
@@ -1062,14 +1065,14 @@ export function createBrowserTool(opts: BrowserToolOptions): AgentTool<typeof Br
 					);
 				}
 
-				const acquired = await opts.manager.getPage();
-				if (!acquired.ok) {
-					return browserError(action || "unknown", acquired.code, acquired.message, redact);
-				}
-				const page = acquired.page;
-
 				opts.manager.beginActivity();
 				try {
+					const acquired = await opts.manager.getPage();
+					if (!acquired.ok) {
+						return browserError(action || "unknown", acquired.code, acquired.message, redact);
+					}
+					const page = acquired.page;
+
 					if (action === "extract") {
 						const mode: BrowserExtractMode =
 							params.mode === "links" || params.mode === "structure" ? params.mode : "text";

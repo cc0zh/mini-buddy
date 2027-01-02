@@ -930,7 +930,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 							...(params.forceReread ? { forcedReread: true } : {}),
 							...(v.originalTruncated !== undefined ? { originalTruncated: v.originalTruncated } : {}),
 							persistedTruncated: v.persistedTruncated,
-							...(v.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 							totalChars: v.totalChars,
 							totalUtf16Chars: v.totalUtf16Chars,
 							totalUtf8Bytes: v.totalUtf8Bytes,
@@ -989,7 +988,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 					contentTrust?: "untrusted_external_web" | "tool_output";
 					originalTruncated?: boolean;
 					persistedTruncated?: boolean;
-					legacyTruncatedJson?: boolean;
 					sourceMeta?: Record<string, string | number | boolean>;
 				} => {
 					if (resultMessageId === undefined) return { found: false };
@@ -1015,7 +1013,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 						contentTrust: meta.contentTrust,
 						...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
 						...(meta.persistedTruncated ? { persistedTruncated: true } : {}),
-						...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 						...(Object.keys(meta.fields).length > 0 ? { sourceMeta: meta.fields } : {}),
 					};
 				};
@@ -1050,7 +1047,6 @@ export function createSecretaryTools(opts: SecretaryToolsOptions): RuntimeToolSp
 						...(meta.contentTrust ? { contentTrust: meta.contentTrust } : {}),
 						...(meta.originalTruncated !== undefined ? { originalTruncated: meta.originalTruncated } : {}),
 						...(meta.persistedTruncated ? { persistedTruncated: true } : {}),
-						...(meta.legacyTruncatedJson ? { legacyTruncatedJson: true } : {}),
 						...(meta.sourceMeta ? { sourceMeta: meta.sourceMeta } : {}),
 						argsSummary: compactArgsSummary(t.argsSummary, 220),
 						...(includeShortSummary && meta.summary ? { resultSummary: meta.summary } : {}),

@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { MemoryStore } from "../src/memory/index.ts";
 import { openRuntime } from "../src/runtime/index.ts";
@@ -455,40 +454,9 @@ describe("M7 Increment 2: Cron/Once × Run, independent trigger chains, quiet re
 		}
 	});
 
-	it("handles crash windows A/B, missed once run skip, overlap skip, unsettled -> uncertain, pause cancels queued run, and v1->v2 DB migration", async () => {
+	it("handles crash windows A/B, missed once run skip, overlap skip, unsettled -> uncertain, and pause cancels queued run", async () => {
 		const dir = makeTempDir("mini-buddy-m7-handoff-");
 		const dbPath = path.join(dir, "mig.sqlite");
-
-		// 1) Seed an Increment 1 schema DB (CHECK action IN ('notify')) with an existing reminder
-		const rawV1 = new DatabaseSync(dbPath);
-		rawV1.exec(`
-			CREATE TABLE scheduler_schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-			INSERT INTO scheduler_schema_meta VALUES ('schema_version', '1');
-			CREATE TABLE schedules (
-				id TEXT PRIMARY KEY, owner_session_id TEXT NOT NULL, name TEXT NOT NULL,
-				kind TEXT NOT NULL CHECK (kind IN ('once', 'cron')),
-				action TEXT NOT NULL CHECK (action IN ('notify')),
-				at_ms INTEGER, cron_expr TEXT, timezone TEXT NOT NULL, message TEXT NOT NULL,
-				enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
-				next_run_at_ms INTEGER, last_scheduled_for_ms INTEGER, last_wall_clock_key TEXT,
-				last_delivered_at_ms INTEGER, missed_count INTEGER NOT NULL DEFAULT 0,
-				last_missed_at_ms INTEGER, create_mutation_id TEXT UNIQUE,
-				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-				completed_at INTEGER, cancelled_at INTEGER
-			);
-			INSERT INTO schedules (id, owner_session_id, name, kind, action, at_ms, timezone, message, enabled, revision, next_run_at_ms, missed_count, created_at, updated_at)
-			VALUES ('sch_v1', 'sec-main', 'old', 'once', 'notify', 9999999999999, 'UTC', 'keep me', 1, 1, 9999999999999, 0, 1, 1);
-			CREATE TABLE schedule_runs (
-				id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
-				owner_session_id TEXT NOT NULL, revision INTEGER NOT NULL, scheduled_for_ms INTEGER NOT NULL,
-				wall_clock_key TEXT,
-				status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'uncertain', 'skipped_missed', 'skipped_paused', 'cancelled')),
-				delayed INTEGER NOT NULL DEFAULT 0, missed_count INTEGER, missed_from_ms INTEGER, missed_to_ms INTEGER,
-				attempt_at_ms INTEGER NOT NULL, delivered_at_ms INTEGER, detail TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-				UNIQUE(schedule_id, scheduled_for_ms)
-			);
-		`);
-		rawV1.close();
 
 		let now = Date.parse("2026-12-29T09:00:00Z");
 		const emitted: ScheduleNotificationEvent[] = [];
@@ -518,9 +486,6 @@ describe("M7 Increment 2: Cron/Once × Run, independent trigger chains, quiet re
 			},
 		});
 		try {
-			// Migrated v1 row preserved!
-			expect(sched.get("sec-main", "sch_v1")?.message).toBe("keep me");
-
 			// Missed once `run` is skipped (never blindly replayed)
 			const onceRun = sched.create(
 				"sec-main",

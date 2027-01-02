@@ -346,7 +346,7 @@ describe("M5 concurrent controls, reservation proof, and independent origin deli
 		const s2 = runtime.submit(wSame.id, "same-2", { originMessageId: 200 });
 		await runtime.waitForRun(wSame.id, s2.runId);
 
-		// Untagged legacy runs -> older superseded run stays skipped as stale!
+		// Untagged runs are also delivered (legacy bothUntagged stale-skip branch removed)
 		const wLegacy = runtime.createSession({ id: "w_leg", role: "worker", parentSessionId: sec.id });
 		const l1 = runtime.submit(wLegacy.id, "leg-1");
 		await runtime.waitForRun(wLegacy.id, l1.runId);
@@ -358,7 +358,7 @@ describe("M5 concurrent controls, reservation proof, and independent origin deli
 		expect(d.delivered.some((x) => x.childRunId === r2.runId)).toBe(true);
 		expect(d.delivered.some((x) => x.childRunId === s1.runId)).toBe(true);
 		expect(d.delivered.some((x) => x.childRunId === s2.runId)).toBe(true);
-		expect(d.skippedStale.some((x) => x.childRunId === l1.runId)).toBe(true);
+		expect(d.delivered.some((x) => x.childRunId === l1.runId)).toBe(true);
 		expect(d.delivered.some((x) => x.childRunId === l2.runId)).toBe(true);
 
 		const r1Notice = runtime.listRuns(sec.id).find((r) => r.promptText.includes(r1.runId));

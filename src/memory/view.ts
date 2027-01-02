@@ -264,11 +264,65 @@ export function projectMemorySearchToolResult(
 		if (!rawHit || typeof rawHit !== "object") return rawHit;
 		const hit = rawHit as Record<string, unknown>;
 		const key = typeof hit.key === "string" ? hit.key : undefined;
+		const relativePath = typeof hit.relativePath === "string" ? hit.relativePath : undefined;
 		const version = typeof hit.version === "number" ? hit.version : undefined;
 		if (!key || version === undefined) return rawHit;
 		if (mode === "disabled") {
 			changed = true;
-			return { key, version, withheld: true, reason: "memory_disabled" };
+			return {
+				key,
+				...(relativePath ? { relativePath } : {}),
+				version,
+				withheld: true,
+				reason: "memory_disabled",
+			};
+		}
+		if (hit.source === "vault" && store.hasStructuredVault()) {
+			const live = store.readStructuredMemory(relativePath ?? key);
+			if (!live) {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "deleted",
+				};
+			}
+			if (live.frontmatter.status === "deprecated") {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "deprecated",
+					...(live.frontmatter.supersededBy ? { supersededBy: live.frontmatter.supersededBy } : {}),
+				};
+			}
+			if (typeof live.frontmatter.version === "number" && live.frontmatter.version > version) {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					stale: true,
+					reason: "superseded",
+					currentVersion: live.frontmatter.version,
+				};
+			}
+			if (mode === "compaction") {
+				changed = true;
+				return {
+					key,
+					...(relativePath ? { relativePath } : {}),
+					version,
+					...(typeof hit.kind === "string" ? { kind: hit.kind } : {}),
+					ephemeral: true,
+					note: "历史记忆检索（可变正文未写入摘要；如需现行值请查 memory_search）",
+				};
+			}
+			return rawHit;
 		}
 		const current = store.getKeyState(key);
 		if (!current || current.status === "deleted") {

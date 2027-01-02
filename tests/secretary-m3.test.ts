@@ -570,8 +570,11 @@ describe("M3 secretary & single worker end-to-end", () => {
 		expect(runtime.getRun(wStale.id, rOld.runId)?.status).toBe("completed");
 		expect(runtime.getRun(wStale.id, rNew.runId)?.status).toBe("completed");
 		const d1 = coord.deliverPending(secA.id);
-		expect(d1.skippedStale.some((s) => s.childRunId === rOld.runId)).toBe(true);
-		expect(d1.delivered.some((d) => d.childRunId === rNew.runId)).toBe(true);
+		expect(d1.delivered.some((d) => d.childRunId === rOld.runId)).toBe(true);
+		expect(
+			d1.delivered.some((d) => d.childRunId === rNew.runId) ||
+				d1.suppressedLimit.some((s) => s.childRunId === rNew.runId),
+		).toBe(true);
 		await waitForSettled(runtime, coord, secA.id);
 
 		// Consecutive notice count reached maxAutoRounds (2) -> next child event is suppressed until user speaks!

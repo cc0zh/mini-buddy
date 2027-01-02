@@ -13,16 +13,18 @@ import { isPathInsideOrEqualRoot, resolveAllowedRoots } from "./path-security.ts
 export const SHELL_TOOL_NAME = "shell";
 export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 export const MIN_SHELL_TIMEOUT_MS = 500;
-export const MAX_SHELL_TIMEOUT_MS = 120_000;
+export const MAX_SHELL_TIMEOUT_MS = 600_000;
 export const DEFAULT_MAX_SHELL_OUTPUT_BYTES = 32 * 1024;
 export const MAX_SHELL_COMMAND_LENGTH = 16 * 1024;
 export const DEFAULT_EXIT_CLOSE_GRACE_MS = 2_000;
 const MAX_SPILL_BYTES = 16 * 1024 * 1024;
 const TASKKILL_TIMEOUT_MS = 5_000;
-const SHELL_SPILL_DIR = path.join(os.tmpdir(), "mini-buddy-shell-spills");
+export const SHELL_SPILL_DIR = path.join(os.tmpdir(), "mini-buddy-shell-spills");
 const MAX_TRACKED_SPILL_FILES = 64;
 const SPILL_STALE_TTL_MS = 60 * 60 * 1000;
 const MAX_REDACT_LINE_BUFFER_CHARS = 64 * 1024;
+const REDACT_OVERLAP_CHARS = 256;
+const SHELL_UPDATE_THROTTLE_MS = 500;
 
 const trackedSpillFiles = new Map<string, number>();
 let spillStartupSweepStarted = false;
@@ -491,25 +493,59 @@ class BoundedStreamCollector {
 
 	private writeSpill(chunk: Buffer): boolean {
 		if (!this.spillStream || this.spillFailed || this.spilledBytes >= MAX_SPILL_BYTES) return true;
-		if (!this.redactText) {
-			return this.writeRawToSpill(chunk);
+		// When redactText is configured, chunks arriving at push() are already redacted with rolling overlap.
+		return this.writeRawToSpill(chunk);
+	}
+
+	private redactStreamChunk(chunk: Buffer, flushAll: boolean): Buffer {
+		if (!this.redactText) return chunk;
+		if (!this.spillDecoder) this.spillDecoder = new StringDecoder("utf8");
+		const decoder = this.spillDecoder;
+		this.spillLineBuf += flushAll ? decoder.end() : decoder.write(chunk);
+		if (flushAll) {
+			const remainder = this.spillLineBuf;
+			this.spillLineBuf = "";
+			if (!remainder) return Buffer.alloc(0);
+			const redacted = this.redactText(remainder, Math.max(remainder.length + 1024, 4096));
+			return Buffer.from(redacted, "utf8");
 		}
-		const decoded = (this.spillDecoder ?? new StringDecoder("utf8")).write(chunk);
-		this.spillLineBuf += decoded;
 		const lastNl = this.spillLineBuf.lastIndexOf("\n");
 		if (lastNl >= 0) {
 			const toEmit = this.spillLineBuf.slice(0, lastNl + 1);
 			this.spillLineBuf = this.spillLineBuf.slice(lastNl + 1);
 			const redacted = this.redactText(toEmit, Math.max(toEmit.length + 1024, 4096));
-			return this.writeRawToSpill(redacted);
+			return Buffer.from(redacted, "utf8");
 		}
 		if (this.spillLineBuf.length >= MAX_REDACT_LINE_BUFFER_CHARS) {
-			const toEmit = this.spillLineBuf;
-			this.spillLineBuf = "";
+			// Retain a 256-char rolling overlap so secrets straddling forced 64KiB flushes are redacted intact.
+			const cutIdx = Math.max(1, this.spillLineBuf.length - REDACT_OVERLAP_CHARS);
+			const toEmit = this.spillLineBuf.slice(0, cutIdx);
+			this.spillLineBuf = this.spillLineBuf.slice(cutIdx);
 			const redacted = this.redactText(toEmit, Math.max(toEmit.length + 1024, 4096));
-			return this.writeRawToSpill(redacted);
+			return Buffer.from(redacted, "utf8");
 		}
-		return true;
+		return Buffer.alloc(0);
+	}
+
+	private ingestBuffer(chunk: Buffer): boolean {
+		if (chunk.length === 0) return true;
+		this.totalBytes += chunk.length;
+		if (!this.truncated) {
+			if (this.totalBytes <= this.maxBytes) {
+				this.preSpillChunks.push(chunk);
+				return true;
+			}
+			// Transition to head+tail + full log spill mode.
+			this.truncated = true;
+			const combined = Buffer.concat([...this.preSpillChunks, chunk], this.totalBytes);
+			this.preSpillChunks = [];
+			this.headBuf = Buffer.from(combined.subarray(0, this.headBudget));
+			const tailStart = Math.max(this.headBudget, combined.length - this.tailBudget);
+			this.appendTail(Buffer.from(combined.subarray(tailStart)));
+			return this.openSpill(combined);
+		}
+		this.appendTail(chunk);
+		return this.writeSpill(chunk);
 	}
 
 	private appendTail(chunk: Buffer): void {
@@ -535,38 +571,33 @@ class BoundedStreamCollector {
 
 	push(chunk: Buffer): boolean {
 		if (chunk.length === 0) return true;
-		this.totalBytes += chunk.length;
+		const safeChunk = this.redactText ? this.redactStreamChunk(chunk, false) : chunk;
+		if (safeChunk.length === 0) return true;
+		return this.ingestBuffer(safeChunk);
+	}
+
+	getRecentTailText(maxChars = 1_200): string {
 		if (!this.truncated) {
-			if (this.totalBytes <= this.maxBytes) {
-				this.preSpillChunks.push(chunk);
-				return true;
-			}
-			// Transition to head+tail + full log spill mode.
-			this.truncated = true;
-			const combined = Buffer.concat([...this.preSpillChunks, chunk], this.totalBytes);
-			this.preSpillChunks = [];
-			this.headBuf = Buffer.from(combined.subarray(0, this.headBudget));
-			const tailStart = Math.max(this.headBudget, combined.length - this.tailBudget);
-			this.appendTail(Buffer.from(combined.subarray(tailStart)));
-			return this.openSpill(combined);
+			if (this.preSpillChunks.length === 0) return "";
+			const txt = Buffer.concat(this.preSpillChunks, this.totalBytes).toString("utf8");
+			return txt.length > maxChars ? txt.slice(-maxChars) : txt;
 		}
-		this.appendTail(chunk);
-		return this.writeSpill(chunk);
+		const rawTail = this.tailBytes > 0 ? Buffer.concat(this.tailChunks, this.tailBytes) : Buffer.alloc(0);
+		if (rawTail.length === 0) return "";
+		const txt = trimIncompleteUtf8Tail(trimIncompleteUtf8Head(rawTail)).toString("utf8");
+		return txt.length > maxChars ? txt.slice(-maxChars) : txt;
 	}
 
 	async finalize(): Promise<void> {
+		if (this.redactText) {
+			const tailBuf = this.redactStreamChunk(Buffer.alloc(0), true);
+			if (tailBuf.length > 0) {
+				this.ingestBuffer(tailBuf);
+			}
+		}
 		this.flushDrainCallbacks();
 		const ws = this.spillStream;
 		if (!ws) return;
-		if (this.redactText && !this.spillFailed) {
-			const tailDecoded = this.spillDecoder ? this.spillDecoder.end() : "";
-			const remainder = this.spillLineBuf + tailDecoded;
-			this.spillLineBuf = "";
-			if (remainder.length > 0) {
-				const redacted = this.redactText(remainder, Math.max(remainder.length + 1024, 4096));
-				this.writeRawToSpill(redacted);
-			}
-		}
 		this.spillStream = undefined;
 		await new Promise<void>((resolve) => {
 			let done = false;
@@ -835,7 +866,7 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 			resolvedShellInfo.note,
 		].join(" "),
 		parameters: shellParameters,
-		execute: async (_toolCallId, params, signal) => {
+		execute: async (_toolCallId, params, signal, onUpdate) => {
 			if (!opts.isEnabled()) {
 				return errorResult("SHELL_DISABLED", "Local shell execution is disabled in settings.");
 			}
@@ -890,8 +921,9 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 					await Promise.all([stdoutCol.finalize(), stderrCol.finalize()]);
 					const durationMs = Math.round(performance.now() - startedAt);
 					if (spawnError) {
+						const safeSpawnMsg = opts.redactText ? opts.redactText(spawnError.message) : spawnError.message;
 						resolve(
-							errorResult("SPAWN_ERROR", `Failed to start ${shellExec.dialectLabel}: ${spawnError.message}`, {
+							errorResult("SPAWN_ERROR", `Failed to start ${shellExec.dialectLabel}: ${safeSpawnMsg}`, {
 								shell: shellExec.dialectLabel,
 								cwd: authCwd.cwd,
 								durationMs,
@@ -985,17 +1017,47 @@ export function createShellTool(opts: ShellToolOptions): AgentTool<typeof shellP
 					onAbort();
 				}
 
+				let lastUpdateEmitAt = 0;
+				const emitProgressUpdate = () => {
+					if (!onUpdate || settled) return;
+					const nowMs = performance.now();
+					if (nowMs - lastUpdateEmitAt < SHELL_UPDATE_THROTTLE_MS) return;
+					lastUpdateEmitAt = nowMs;
+					const tailOut = stdoutCol.getRecentTailText(800);
+					const tailErr = stderrCol.getRecentTailText(400);
+					const previewParts: string[] = [];
+					if (tailOut) previewParts.push(tailOut);
+					if (tailErr) previewParts.push(`[stderr]\n${tailErr}`);
+					if (previewParts.length === 0) return;
+					onUpdate({
+						content: [{ type: "text", text: previewParts.join("\n") }],
+						details: {
+							ok: true,
+							shell: shellExec.dialectLabel,
+							cwd: authCwd.cwd,
+							durationMs: Math.round(nowMs - startedAt),
+							stdoutBytes: stdoutCol.totalBytes,
+							stderrBytes: stderrCol.totalBytes,
+							stdoutTruncated: stdoutCol.truncated,
+							stderrTruncated: stderrCol.truncated,
+							sandboxed: false,
+						},
+					});
+				};
+
 				child.stdout?.on("data", (chunk: Buffer) => {
 					if (!stdoutCol.push(chunk)) {
 						child.stdout?.pause();
 						stdoutCol.onDrain(() => child.stdout?.resume());
 					}
+					emitProgressUpdate();
 				});
 				child.stderr?.on("data", (chunk: Buffer) => {
 					if (!stderrCol.push(chunk)) {
 						child.stderr?.pause();
 						stderrCol.onDrain(() => child.stderr?.resume());
 					}
+					emitProgressUpdate();
 				});
 				child.once("error", (err) => {
 					spawnError = err;

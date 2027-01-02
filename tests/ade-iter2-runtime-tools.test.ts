@@ -264,9 +264,9 @@ describe("Macro Iteration 2 — Wave 2A: Core Runtime, Prompt-Cache, SQLite & MC
 			trailingViews: [feedback1],
 			appendSingleBoundaryTrailingAtEnd: true,
 		});
-		// On initial turn (only [sys, user1]), trailingView is placed before user1
-		expect(turn1.messages[1]).toBe(feedback1);
-		expect(turn1.messages[2]).toBe(user1);
+		// On initial turn ([sys, user1]), trailingView is also appended at the tail so prefix stays immutable
+		expect(turn1.messages[1]).toBe(user1);
+		expect(turn1.messages[2]).toBe(feedback1);
 
 		const mid1 = insertEventTimeViews([sys, user1, asst1, tr1], [], [], undefined, {
 			trailingViews: [feedback1],

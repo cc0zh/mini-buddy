@@ -153,15 +153,57 @@ async function authorizeGitFilePath(
 	return { ok: true, pathspec: rel || "." };
 }
 
+function extractDiffSectionPaths(section: string): string[] {
+	const paths: string[] = [];
+	const lines = section.split(/\r?\n/, 10);
+	const headerLine = lines[0] ?? "";
+	// Prefer explicit `--- a/...` / `+++ b/...` and `rename from`/`rename to` lines which unambiguously delimit paths even when names contain ` b/`.
+	for (let i = 1; i < lines.length; i++) {
+		const line = lines[i]!;
+		if (line.startsWith("--- ")) {
+			const raw = line.slice(4).trim().replace(/^"|"$/g, "");
+			if (raw !== "/dev/null") paths.push(raw.startsWith("a/") ? raw.slice(2) : raw);
+		} else if (line.startsWith("+++ ")) {
+			const raw = line.slice(4).trim().replace(/^"|"$/g, "");
+			if (raw !== "/dev/null") paths.push(raw.startsWith("b/") ? raw.slice(2) : raw);
+		} else if (line.startsWith("rename from ")) {
+			paths.push(line.slice(12).trim().replace(/^"|"$/g, ""));
+		} else if (line.startsWith("rename to ")) {
+			paths.push(line.slice(10).trim().replace(/^"|"$/g, ""));
+		} else if (line.startsWith("@@ ")) {
+			break;
+		}
+	}
+	if (paths.length > 0) return paths;
+	// Fallback: parse `diff --git "a/..." "b/..."` or `diff --git a/... b/...`.
+	const quoted = /^diff --git "a\/(.+?)" "b\/(.+?)"$/.exec(headerLine);
+	if (quoted) return [quoted[1]!, quoted[2]!];
+	// When unquoted, check if it's a symmetric path `a/<P> b/<P>` (handles filenames containing ` b/`).
+	if (headerLine.startsWith("diff --git a/")) {
+		const rest = headerLine.slice("diff --git a/".length);
+		const mid = Math.floor((rest.length - 3) / 2);
+		if (
+			(rest.length - 3) % 2 === 0 &&
+			mid > 0 &&
+			rest.slice(mid, mid + 3) === " b/" &&
+			rest.slice(0, mid) === rest.slice(mid + 3)
+		) {
+			return [rest.slice(0, mid)];
+		}
+		const m = /^(.+?) b\/(.+)$/.exec(rest);
+		if (m) return [m[1]!, m[2]!];
+	}
+	return paths;
+}
+
 function filterSensitiveDiffSections(rawDiff: string): string {
 	if (!rawDiff) return rawDiff;
 	const sections = rawDiff.split(/(?=^diff --git )/m);
 	const kept: string[] = [];
 	for (const sec of sections) {
 		if (!sec) continue;
-		const headerLine = sec.split(/\r?\n/, 1)[0] ?? "";
-		const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(headerLine);
-		if (m && (isSensitiveRelativePath(m[1]!) || isSensitiveRelativePath(m[2]!))) {
+		const paths = extractDiffSectionPaths(sec);
+		if (paths.some((p) => isSensitiveRelativePath(p))) {
 			continue;
 		}
 		kept.push(sec);
@@ -584,15 +626,15 @@ export function createGitStatusTool(options: GitToolOptions): AgentTool<any, Git
 			return {
 				content: [{ type: "text", text }],
 				details: {
-					cwd: auth.cwd,
-					branch,
-					...(upstream ? { upstream } : {}),
+					cwd: applyRedact(auth.cwd, options.redactText),
+					branch: applyRedact(branch, options.redactText),
+					...(upstream ? { upstream: applyRedact(upstream, options.redactText) } : {}),
 					ahead,
 					behind,
-					staged,
-					unstaged,
-					untracked,
-					unmerged,
+					staged: staged.map((p) => applyRedact(p, options.redactText)),
+					unstaged: unstaged.map((p) => applyRedact(p, options.redactText)),
+					untracked: untracked.map((p) => applyRedact(p, options.redactText)),
+					unmerged: unmerged.map((p) => applyRedact(p, options.redactText)),
 					clean,
 					truncated: res.truncated,
 				},
@@ -718,10 +760,10 @@ export function createGitDiffTool(options: GitToolOptions): AgentTool<any, GitDi
 			return {
 				content: [{ type: "text", text }],
 				details: {
-					cwd: auth.cwd,
+					cwd: applyRedact(auth.cwd, options.redactText),
 					staged,
-					...(safeRef ? { ref: safeRef } : {}),
-					...(safeFile ? { file: safeFile } : {}),
+					...(safeRef ? { ref: applyRedact(safeRef, options.redactText) } : {}),
+					...(safeFile ? { file: applyRedact(safeFile, options.redactText) } : {}),
 					contextLines,
 					bytes: res.totalStdoutBytes,
 					truncated: res.truncated,
@@ -867,7 +909,9 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 				const rest = stat && rawRest ? filterSensitiveStatLines(rawRest) : rawRest;
 				const fields = headerLine.split("\x1f");
 				if (fields.length >= 5) {
-					const [hash, shortHash, date, author, subject] = fields;
+					const [hash, shortHash, date, rawAuthor, rawSubject] = fields;
+					const author = applyRedact(rawAuthor, options.redactText);
+					const subject = applyRedact(rawSubject, options.redactText);
 					commits.push({ hash, shortHash, date, author, subject });
 					const summary = `${shortHash} ${date} ${author} - ${subject}`;
 					formattedBlocks.push(rest ? `${summary}\n${rest}` : summary);
@@ -887,10 +931,10 @@ export function createGitLogTool(options: GitToolOptions): AgentTool<any, GitLog
 			return {
 				content: [{ type: "text", text }],
 				details: {
-					cwd: auth.cwd,
+					cwd: applyRedact(auth.cwd, options.redactText),
 					limit,
-					...(safeRef ? { ref: safeRef } : {}),
-					...(safeFile ? { file: safeFile } : {}),
+					...(safeRef ? { ref: applyRedact(safeRef, options.redactText) } : {}),
+					...(safeFile ? { file: applyRedact(safeFile, options.redactText) } : {}),
 					stat,
 					commits,
 					truncated: res.truncated,

@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import { type Dirent, constants as fsConstants } from "node:fs";
+import fsSync, { type Dirent, constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { bool, int, map, obj, opt, str } from "@earendil-works/pi-schema";
@@ -31,9 +31,9 @@ export const DEFAULT_LIST_MAX_ENTRIES = 100;
 export const MAX_LIST_ENTRIES = 200;
 const MAX_PATCH_COMPARISONS = 200_000;
 const MAX_DIFF_PREVIEW_CHARS = 4_000;
-const MAX_APPROVAL_PREVIEW_CHARS = 1_600;
+const MAX_APPROVAL_PREVIEW_CHARS = 6_000;
 const DEFAULT_MAX_CHECKPOINTS = 50;
-const DEFAULT_MAX_CHECKPOINT_BYTES = 20 * 1024 * 1024;
+const DEFAULT_MAX_CHECKPOINT_BYTES = 50 * 1024 * 1024;
 const DEFAULT_CREATE_FILE_MODE = 0o644;
 
 export interface CheckpointFileEntry {
@@ -64,16 +64,38 @@ export interface FileCheckpointRestoreDetails {
 	conflictPaths?: string[];
 }
 
+interface PersistedCheckpointFile {
+	id: string;
+	createdAt: number;
+	tool: "file_write" | "file_patch";
+	totalBytes: number;
+	entries: Array<{
+		realPath: string;
+		displayPath: string;
+		root: string;
+		existed: boolean;
+		contentBase64?: string;
+		mode?: number;
+		postWriteVersion?: string;
+	}>;
+}
+
 export class FileCheckpointStore {
 	private readonly checkpoints: FileCheckpoint[] = [];
 	private readonly byId = new Map<string, FileCheckpoint>();
+	private readonly fileById = new Map<string, string>();
 	private totalBytes = 0;
 	private readonly maxCheckpoints: number;
 	private readonly maxTotalBytes: number;
+	private readonly persistDir?: string;
 
-	constructor(opts?: { maxCheckpoints?: number; maxTotalBytes?: number }) {
+	constructor(opts?: { maxCheckpoints?: number; maxTotalBytes?: number; persistDir?: string }) {
 		this.maxCheckpoints = Math.max(1, opts?.maxCheckpoints ?? DEFAULT_MAX_CHECKPOINTS);
 		this.maxTotalBytes = Math.max(64 * 1024, opts?.maxTotalBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES);
+		this.persistDir = opts?.persistDir?.trim() ? path.resolve(opts.persistDir) : undefined;
+		if (this.persistDir) {
+			this.loadFromDisk();
+		}
 	}
 
 	record(tool: "file_write" | "file_patch", entries: CheckpointFileEntry[]): string | undefined {
@@ -96,6 +118,7 @@ export class FileCheckpointStore {
 		this.checkpoints.push(cp);
 		this.byId.set(id, cp);
 		this.totalBytes += entryBytes;
+		this.persistCheckpoint(cp);
 		this.evictIfNeeded();
 		return id;
 	}
@@ -112,6 +135,89 @@ export class FileCheckpointStore {
 		return this.checkpoints;
 	}
 
+	private loadFromDisk(): void {
+		if (!this.persistDir) return;
+		try {
+			fsSync.mkdirSync(this.persistDir, { recursive: true });
+			const files = fsSync
+				.readdirSync(this.persistDir)
+				.filter((f) => f.endsWith(".json") && !f.endsWith(".tmp.json"))
+				.sort();
+			for (const file of files) {
+				const fullPath = path.join(this.persistDir, file);
+				try {
+					const raw = fsSync.readFileSync(fullPath, "utf8");
+					const parsed = JSON.parse(raw) as PersistedCheckpointFile;
+					if (
+						!parsed ||
+						typeof parsed.id !== "string" ||
+						typeof parsed.createdAt !== "number" ||
+						(parsed.tool !== "file_write" && parsed.tool !== "file_patch") ||
+						!Array.isArray(parsed.entries)
+					) {
+						continue;
+					}
+					const entries: CheckpointFileEntry[] = parsed.entries.map((e) => ({
+						realPath: e.realPath,
+						displayPath: e.displayPath,
+						root: e.root,
+						existed: Boolean(e.existed),
+						...(typeof e.contentBase64 === "string" ? { content: Buffer.from(e.contentBase64, "base64") } : {}),
+						...(typeof e.mode === "number" ? { mode: e.mode } : {}),
+						...(typeof e.postWriteVersion === "string" ? { postWriteVersion: e.postWriteVersion } : {}),
+					}));
+					const entryBytes = entries.reduce((acc, e) => acc + (e.content?.length ?? 0), 0);
+					const cp: FileCheckpoint = {
+						id: parsed.id,
+						createdAt: parsed.createdAt,
+						tool: parsed.tool,
+						entries,
+						totalBytes: entryBytes,
+					};
+					this.checkpoints.push(cp);
+					this.byId.set(cp.id, cp);
+					this.fileById.set(cp.id, fullPath);
+					this.totalBytes += entryBytes;
+				} catch {
+					// Skip corrupted checkpoint file without crashing startup.
+				}
+			}
+			this.evictIfNeeded();
+		} catch {
+			// Best-effort disk persistence; fall back to in-memory only if dir is unavailable.
+		}
+	}
+
+	private persistCheckpoint(cp: FileCheckpoint): void {
+		if (!this.persistDir) return;
+		try {
+			fsSync.mkdirSync(this.persistDir, { recursive: true });
+			const fileName = `${String(cp.createdAt).padStart(15, "0")}_${cp.id}.json`;
+			const targetPath = path.join(this.persistDir, fileName);
+			const tmpPath = path.join(this.persistDir, `${fileName}.${process.pid}.tmp.json`);
+			const payload: PersistedCheckpointFile = {
+				id: cp.id,
+				createdAt: cp.createdAt,
+				tool: cp.tool,
+				totalBytes: cp.totalBytes,
+				entries: cp.entries.map((e) => ({
+					realPath: e.realPath,
+					displayPath: e.displayPath,
+					root: e.root,
+					existed: e.existed,
+					...(e.content ? { contentBase64: e.content.toString("base64") } : {}),
+					...(e.mode !== undefined ? { mode: e.mode } : {}),
+					...(e.postWriteVersion !== undefined ? { postWriteVersion: e.postWriteVersion } : {}),
+				})),
+			};
+			fsSync.writeFileSync(tmpPath, JSON.stringify(payload), "utf8");
+			fsSync.renameSync(tmpPath, targetPath);
+			this.fileById.set(cp.id, targetPath);
+		} catch {
+			// Non-fatal: in-memory checkpoint remains available for this process.
+		}
+	}
+
 	private evictIfNeeded(): void {
 		while (
 			this.checkpoints.length > 0 &&
@@ -121,7 +227,28 @@ export class FileCheckpointStore {
 			if (!oldest) break;
 			this.byId.delete(oldest.id);
 			this.totalBytes -= oldest.totalBytes;
+			const filePath = this.fileById.get(oldest.id);
+			if (filePath) {
+				this.fileById.delete(oldest.id);
+				try {
+					fsSync.unlinkSync(filePath);
+				} catch {
+					// Ignore already-deleted files.
+				}
+			}
 		}
+	}
+}
+
+async function assertNotSymlinkBeforeRollback(targetPath: string): Promise<void> {
+	try {
+		const st = await fs.lstat(targetPath);
+		if (st.isSymbolicLink()) {
+			throw new Error(`Refusing rollback on symlink target "${targetPath}".`);
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return;
+		throw err;
 	}
 }
 
@@ -1304,6 +1431,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 						undoStack.push({
 							path: item.displayPath,
 							undo: async () => {
+								await assertNotSymlinkBeforeRollback(item.targetPath);
 								await fs.unlink(item.targetPath).catch((e) => {
 									if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
 								});
@@ -1337,6 +1465,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 						undoStack.push({
 							path: item.displayPath,
 							undo: async () => {
+								await assertNotSymlinkBeforeRollback(item.realPath);
 								await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
 							},
 						});
@@ -1371,6 +1500,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 						undoStack.push({
 							path: item.displayPath,
 							undo: async () => {
+								await assertNotSymlinkBeforeRollback(item.realPath);
 								await atomicReplaceWithMode(item.realPath, item.origRaw, item.origMode);
 							},
 						});
@@ -1410,6 +1540,7 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							undoStack.push({
 								path: item.srcDisplayPath,
 								undo: async () => {
+									await assertNotSymlinkBeforeRollback(item.srcRealPath);
 									await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
 								},
 							});
@@ -1429,9 +1560,11 @@ export function createFilePatchTool(options: FilePatchToolOptions): AgentTool<an
 							undoStack.push({
 								path: `${item.srcDisplayPath} -> ${item.destDisplayPath}`,
 								undo: async () => {
+									await assertNotSymlinkBeforeRollback(item.destTargetPath);
 									await fs.unlink(item.destTargetPath).catch((e) => {
 										if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
 									});
+									await assertNotSymlinkBeforeRollback(item.srcRealPath);
 									await atomicReplaceWithMode(item.srcRealPath, item.origRaw, item.origMode);
 								},
 							});
@@ -1663,9 +1796,39 @@ export async function restoreFileCheckpoint(options: {
 
 	const restoredPaths: string[] = [];
 	const deletedPaths: string[] = [];
+	const restoreUndoStack: Array<{ undo: () => Promise<void> }> = [];
+	const rollbackRestore = async () => {
+		for (let i = restoreUndoStack.length - 1; i >= 0; i--) {
+			try {
+				await restoreUndoStack[i]!.undo();
+			} catch {
+				// Best-effort rollback on mid-restore failure/abort.
+			}
+		}
+	};
 	try {
 		for (const entry of cp.entries) {
-			if (options.signal?.aborted) return errorResult("Operation aborted.", "ABORTED");
+			if (options.signal?.aborted) {
+				await rollbackRestore();
+				return errorResult("Operation aborted.", "ABORTED");
+			}
+			// Snapshot current disk state right before mutating so we can roll back on mid-loop failure.
+			let prevExists = false;
+			let prevContent: Buffer | undefined;
+			let prevMode: number | undefined;
+			try {
+				const st = await fs.lstat(entry.realPath);
+				if (st.isSymbolicLink()) {
+					throw new Error(`Refusing to restore over symlink "${entry.displayPath}".`);
+				}
+				if (st.isFile()) {
+					prevExists = true;
+					prevContent = await fs.readFile(entry.realPath);
+					prevMode = st.mode & 0o777;
+				}
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+			}
 			if (entry.existed && entry.content !== undefined) {
 				await fs.mkdir(path.dirname(entry.realPath), { recursive: true });
 				await atomicReplaceWithMode(entry.realPath, entry.content, entry.mode ?? DEFAULT_CREATE_FILE_MODE);
@@ -1676,8 +1839,21 @@ export async function restoreFileCheckpoint(options: {
 				});
 				deletedPaths.push(entry.displayPath);
 			}
+			restoreUndoStack.push({
+				undo: async () => {
+					await assertNotSymlinkBeforeRollback(entry.realPath);
+					if (prevExists && prevContent !== undefined) {
+						await atomicReplaceWithMode(entry.realPath, prevContent, prevMode ?? DEFAULT_CREATE_FILE_MODE);
+					} else {
+						await fs.unlink(entry.realPath).catch((e) => {
+							if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+						});
+					}
+				},
+			});
 		}
 	} catch (err) {
+		await rollbackRestore();
 		return errorResult(
 			`Failed to restore checkpoint "${cp.id}": ${err instanceof Error ? err.message : String(err)}`,
 			"RESTORE_ERROR",
@@ -1800,9 +1976,25 @@ export function createFilePatchApprovalDescriber(
 ) {
 	const writeRoots = resolveAllowedRoots(allowedWriteRoots);
 	return async (args: unknown): Promise<string> => {
-		const a = (args ?? {}) as { path?: unknown; expectedVersion?: unknown; patch?: unknown };
-		const p = typeof a.path === "string" ? a.path : undefined;
-		const expected = typeof a.expectedVersion === "string" ? a.expectedVersion : "<missing>";
+		const a = (args ?? {}) as {
+			path?: unknown;
+			expectedVersion?: unknown;
+			expectedVersions?: unknown;
+			patch?: unknown;
+		};
+		const p = typeof a.path === "string" && a.path.trim().length > 0 ? a.path.trim() : undefined;
+		const expected =
+			typeof a.expectedVersion === "string" && a.expectedVersion.trim().length > 0
+				? a.expectedVersion.trim()
+				: undefined;
+		const expectedVersionsMap: Record<string, string> = {};
+		if (a.expectedVersions && typeof a.expectedVersions === "object" && !Array.isArray(a.expectedVersions)) {
+			for (const [k, v] of Object.entries(a.expectedVersions as Record<string, unknown>)) {
+				if (typeof v === "string" && v.trim().length > 0) {
+					expectedVersionsMap[k] = v.trim();
+				}
+			}
+		}
 		const rawPatch = typeof a.patch === "string" ? a.patch : "";
 		if (p) {
 			const auth = await resolveAndAuthorizePath(p, writeRoots);
@@ -1816,9 +2008,11 @@ export function createFilePatchApprovalDescriber(
 			const prepared = prepareSingleUpdatePatch(rawPatch, auth.target.displayPath, p, loaded.raw);
 			if (prepared.ok) {
 				const versionNote =
-					loaded.version === expected.trim().toLowerCase()
-						? `version=${loaded.version.slice(0, 12)}… (matches)`
-						: `VERSION MISMATCH expected=${expected.slice(0, 12)}… actual=${loaded.version.slice(0, 12)}…`;
+					expected === undefined
+						? `version=${loaded.version.slice(0, 12)}…`
+						: loaded.version === expected.toLowerCase()
+							? `version=${loaded.version.slice(0, 12)}… (matches)`
+							: `VERSION MISMATCH expected=${expected.slice(0, 12)}… actual=${loaded.version.slice(0, 12)}…`;
 				const diff =
 					prepared.diff.length <= MAX_APPROVAL_PREVIEW_CHARS
 						? prepared.diff
@@ -1831,16 +2025,126 @@ export function createFilePatchApprovalDescriber(
 		}
 		try {
 			const ops = parseApplyPatch(rawPatch);
-			const summary = ops
-				.map((op) =>
+			const summaryParts: string[] = [];
+			const diffParts: string[] = [];
+			const issues: string[] = [];
+			let hasVersionMismatch = false;
+			let hasBlocked = false;
+
+			for (const op of ops) {
+				summaryParts.push(
 					op.type === "update" && op.movePath ? `move ${op.path} -> ${op.movePath}` : `${op.type} ${op.path}`,
-				)
-				.join(", ");
+				);
+				if (op.type === "add") {
+					const auth = await resolveAndAuthorizeNewPath(op.path, writeRoots);
+					if (!auth.ok) {
+						hasBlocked = true;
+						issues.push(`BLOCKED ${op.path}: ${auth.code}`);
+						continue;
+					}
+					const addLines = op.content.length > 0 ? op.content.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+					diffParts.push(
+						[
+							`--- /dev/null`,
+							`+++ b/${auth.target.displayPath}`,
+							`@@ -0,0 +1,${addLines.length} @@`,
+							...addLines.map((l) => `+${l}`),
+						].join("\n"),
+					);
+				} else if (op.type === "delete") {
+					const auth = await resolveAndAuthorizePath(op.path, writeRoots);
+					if (!auth.ok) {
+						hasBlocked = true;
+						issues.push(`BLOCKED ${op.path}: ${auth.code}`);
+						continue;
+					}
+					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+					if (!loaded.ok) {
+						hasBlocked = true;
+						issues.push(`BLOCKED ${auth.target.displayPath}: ${loaded.code}`);
+						continue;
+					}
+					const expVer = expectedVersionsMap[op.path] ?? expectedVersionsMap[auth.target.displayPath];
+					if (expVer && loaded.version !== expVer.toLowerCase()) {
+						hasVersionMismatch = true;
+						issues.push(`VERSION MISMATCH ${auth.target.displayPath}`);
+					}
+					const beforeText = decodePatchText(loaded.raw, auth.target.displayPath);
+					const delLines = beforeText.length > 0 ? beforeText.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+					diffParts.push(
+						[
+							`--- a/${auth.target.displayPath}`,
+							`+++ /dev/null`,
+							`@@ -1,${delLines.length} +0,0 @@`,
+							...delLines.map((l: string) => `-${l}`),
+						].join("\n"),
+					);
+				} else {
+					const auth = await resolveAndAuthorizePath(op.path, writeRoots);
+					if (!auth.ok) {
+						hasBlocked = true;
+						issues.push(`BLOCKED ${op.path}: ${auth.code}`);
+						continue;
+					}
+					const loaded = await readRegularFileForHashOrPatch(auth.target.realPath, maxFileBytes);
+					if (!loaded.ok) {
+						hasBlocked = true;
+						issues.push(`BLOCKED ${auth.target.displayPath}: ${loaded.code}`);
+						continue;
+					}
+					const expVer = expectedVersionsMap[op.path] ?? expectedVersionsMap[auth.target.displayPath];
+					if (expVer && loaded.version !== expVer.toLowerCase()) {
+						hasVersionMismatch = true;
+						issues.push(`VERSION MISMATCH ${auth.target.displayPath}`);
+					}
+					let destDisplay = auth.target.displayPath;
+					if (op.movePath) {
+						const moveAuth = await resolveAndAuthorizeNewPath(op.movePath, writeRoots);
+						if (!moveAuth.ok) {
+							hasBlocked = true;
+							issues.push(`BLOCKED ${op.movePath}: ${moveAuth.code}`);
+							continue;
+						}
+						destDisplay = moveAuth.target.displayPath;
+					}
+					try {
+						const beforeText = decodePatchText(loaded.raw, auth.target.displayPath);
+						const applied = applyUpdateChunks(loaded.raw, auth.target.displayPath, op.chunks, {
+							remaining: MAX_PATCH_COMPARISONS,
+						});
+						const afterText = decodePatchText(applied.buffer, destDisplay);
+						const diffText = buildCompactDiff(
+							auth.target.displayPath,
+							beforeText,
+							afterText,
+							applied.replacements,
+						);
+						diffParts.push(
+							destDisplay !== auth.target.displayPath
+								? diffText.replace(`+++ b/${auth.target.displayPath}`, `+++ b/${destDisplay}`)
+								: diffText,
+						);
+					} catch (applyErr) {
+						hasBlocked = true;
+						issues.push(
+							`WILL FAIL ${auth.target.displayPath}: ${applyErr instanceof Error ? applyErr.message : String(applyErr)}`,
+						);
+					}
+				}
+			}
+
+			const summary = summaryParts.join(", ");
+			const statusTag = hasVersionMismatch
+				? ", VERSION MISMATCH"
+				: hasBlocked
+					? `, BLOCKED: ${issues.join("; ")}`
+					: "";
+			const bodySource = diffParts.length > 0 ? diffParts.join("\n") : rawPatch;
 			const preview =
-				rawPatch.length <= MAX_APPROVAL_PREVIEW_CHARS
-					? rawPatch
-					: `${rawPatch.slice(0, MAX_APPROVAL_PREVIEW_CHARS)}\n…[patch truncated]`;
-			return [`Approve file_patch (${ops.length} op(s): ${summary}):`, preview].join("\n");
+				bodySource.length <= MAX_APPROVAL_PREVIEW_CHARS
+					? bodySource
+					: `${bodySource.slice(0, MAX_APPROVAL_PREVIEW_CHARS)}\n…[diff truncated]`;
+			return [`Approve file_patch (${ops.length} op(s): ${summary}${statusTag}):`, preview].join("\n");
 		} catch (error) {
 			return `Approve file_patch (INVALID_PATCH: ${error instanceof Error ? error.message : String(error)})`;
 		}

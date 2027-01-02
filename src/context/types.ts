@@ -48,7 +48,6 @@ export interface ToolResultSourceMeta {
 	contentTrust: "untrusted_external_web" | "tool_output";
 	originalTruncated?: boolean;
 	persistedTruncated?: boolean;
-	legacyTruncatedJson?: boolean;
 	fields: Record<string, string | number | boolean>;
 }
 
@@ -214,7 +213,6 @@ export interface ContextTransformStats {
 	recallFoldedUnderPressureCount?: number;
 	protectedCount: number;
 	missingRefCount: number;
-	legacyTruncatedJsonCount: number;
 	originalChars: number;
 	transformedChars: number;
 	originalUtf8Bytes: number;

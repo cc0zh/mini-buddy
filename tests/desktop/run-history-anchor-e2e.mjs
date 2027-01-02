@@ -6,6 +6,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { openRuntime } from "../../src/runtime/index.ts";
 import { RuntimeStore } from "../../src/runtime/store.ts";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 
 const SHOT_DIR = process.env.HISTORY_SHOT_DIR || path.join(os.tmpdir(), "mini-buddy-ui-7eb088e-v5");
 fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -164,8 +165,7 @@ async function run() {
 		await win.screenshot({ path: path.join(SHOT_DIR, "03-history-anchor-after-load.png") });
 		console.log("HISTORY_ANCHOR_OK", { before, after, drift });
 
-		await app.evaluate(() => globalThis.__mbE2E.quitApp());
-		await app.close().catch(() => {});
+		await quitAppCleanly(app);
 		app = undefined;
 	} finally {
 		if (app) await app.close().catch(() => {});

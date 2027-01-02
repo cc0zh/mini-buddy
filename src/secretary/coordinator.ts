@@ -37,15 +37,31 @@ import { computeOutputVersion, createSecretaryTools } from "./tools.ts";
 
 /** Both local entry points run synchronously under the Runtime's single-writer lock. */
 export function deletePersonalMemory(runtime: Runtime, store: MemoryStore, key: string, sessionId = "cli:user") {
-	return store.delete(
-		{ key },
-		{
-			sourceSessionId: sessionId,
-			sourceRunId: "cli:memory-delete",
-			acceptEventId: runtime.getLatestEventId(),
-			originMessageId: runtime.getLatestMessageId(),
-		},
-	);
+	const authority = {
+		sourceSessionId: sessionId,
+		sourceRunId: "cli:memory-delete",
+		acceptEventId: runtime.getLatestEventId(),
+		originMessageId: runtime.getLatestMessageId(),
+	};
+	const existingSql = store.getByKey(key);
+	if (existingSql) {
+		return store.delete({ key }, authority);
+	}
+	if (store.hasStructuredVault()) {
+		const vaultEntry = store.readStructuredMemory(key);
+		if (vaultEntry) {
+			const linkedKey = vaultEntry.frontmatter.key?.trim();
+			if (linkedKey && store.getByKey(linkedKey)) {
+				const sqlRes = store.delete({ key: linkedKey }, authority);
+				if (!sqlRes.ok) return sqlRes;
+			}
+			const deleted = store.deleteStructured(vaultEntry.relativePath);
+			if (deleted || linkedKey) {
+				return { ok: true as const, status: "deleted" as const, key: linkedKey ?? vaultEntry.relativePath };
+			}
+		}
+	}
+	return store.delete({ key }, authority);
 }
 
 export const DEFAULT_MAX_AUTO_ROUNDS = 6;
@@ -628,7 +644,6 @@ export class SecretaryCoordinator {
 		this.runtime.configureSession(session.id, {
 			...this.secretaryBinding,
 			tools: secretaryTools,
-			enableHistoryRead: true,
 			getContextViewMessages: viewProvider,
 			projectMessageForView: viewProjector,
 			includeHistoryRun: historyRunFilter,
@@ -828,11 +843,27 @@ export class SecretaryCoordinator {
 				if (sess?.role === "secretary") {
 					const run = this.runtime.getRun(event.sessionId, event.runId);
 					if (run && run.inputKind === "user" && run.promptText.trim() && run.resultText?.trim()) {
+						const steerTexts = this.runtime
+							.listInputs(event.sessionId, run.id)
+							.filter(
+								(inp) =>
+									inp.status === "accepted" || inp.status === "consumed" || inp.status === "sent_to_model",
+							)
+							.map((inp) => inp.text.trim())
+							.filter(Boolean);
+						const answerTexts = this.runtime
+							.getPendingRequests(event.sessionId, true)
+							.filter((req) => req.runId === run.id && req.kind === "question" && req.status === "answered")
+							.map((req) => req.responseText?.trim() ?? "")
+							.filter(Boolean);
+						const combinedUserText = [run.promptText.trim(), ...steerTexts, ...answerTexts]
+							.filter(Boolean)
+							.join("\n\n");
 						const distillPromise = this.memory.distiller
 							.distillTurn({
 								sessionId: event.sessionId,
 								runId: run.id,
-								userText: run.promptText,
+								userText: combinedUserText,
 								assistantText: run.resultText,
 								inputKind: "user",
 								signal: this.distillAbortController.signal,
@@ -1146,26 +1177,6 @@ export class SecretaryCoordinator {
 						const isWaitingEvent = ev.type === "run.waiting_input" || ev.type === "run.waiting_approval";
 						const newerRun = latestRun && latestRun.id !== childRun.id ? latestRun : undefined;
 
-						// Do NOT swallow live pending questions/approvals just because another run was queued later.
-						// Do NOT swallow terminal results that carry an explicit originMessageId: shared originMessageId
-						// does NOT prove superseding (e.g. two independent next_run dispatches from the same user message).
-						// Only skip untagged legacy runs superseded by a newer untagged run.
-						const bothUntagged =
-							childRun.originMessageId === undefined &&
-							newerRun !== undefined &&
-							newerRun.originMessageId === undefined;
-						if (!isWaitingEvent && newerRun && bothUntagged) {
-							summary.skippedStale.push({
-								parentSessionId: parentId,
-								childSessionId: child.id,
-								childRunId: childRun.id,
-								eventId: ev.id,
-								eventType: ev.type,
-								reason: `superseded_by_${newerRun.id}`,
-							});
-							continue;
-						}
-
 						const originMessageId = childRun.originMessageId ?? child.originMessageId;
 						const originRunId = childRun.originRunId ?? child.originRunId;
 						const activeSameOrigin =
@@ -1260,9 +1271,7 @@ export class SecretaryCoordinator {
 							const rawTxt = tr ? extractToolResultText(tr) : "";
 							const meta = tr ? extractToolResultMeta(tr.toolName, rawTxt, tr.details) : undefined;
 							if (meta?.contentTrust === "untrusted_external_web") hasUntrustedWeb = true;
-							const isTruncated = Boolean(
-								meta?.persistedTruncated || meta?.originalTruncated || meta?.legacyTruncatedJson,
-							);
+							const isTruncated = Boolean(meta?.persistedTruncated || meta?.originalTruncated);
 							if (isTruncated) hasToolTruncation = true;
 							const risky =
 								Boolean(t.isError) ||

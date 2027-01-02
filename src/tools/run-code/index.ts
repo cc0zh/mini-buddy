@@ -565,7 +565,12 @@ export function createRunCodeTool(opts: RunCodeToolOptions): AgentTool<typeof ru
 									"bodyStartOffset" in detailsForBridge
 								) {
 									const clone = { ...(detailsForBridge as Record<string, unknown>) };
-									delete clone.bodyStartOffset;
+									if (text.startsWith("[file_read ")) {
+										const firstNl = text.indexOf("\n");
+										clone.bodyStartOffset = firstNl >= 0 ? firstNl + 1 : text.length;
+									} else {
+										delete clone.bodyStartOffset;
+									}
 									detailsForBridge = clone;
 								}
 							} else {

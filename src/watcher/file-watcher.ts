@@ -5,6 +5,7 @@ import { compareKey, toDisplayRelativePath } from "../tools/path-security.ts";
 export const DEFAULT_WATCH_DEBOUNCE_MS = 400;
 export const DEFAULT_WATCH_MAX_BATCH_SIZE = 50;
 export const DEFAULT_WATCH_MAX_RECENT_EVENTS = 60;
+const MAX_KNOWN_FILES = 10_000;
 
 export const DEFAULT_IGNORED_SEGMENTS: ReadonlySet<string> = new Set([
 	".git",
@@ -251,7 +252,7 @@ export class WorkspaceFileWatcher {
 					if (this.disposed || !this.enabled) return;
 					if (!filename) return;
 					const rawRel = typeof filename === "string" ? filename : String(filename);
-					this.handleRawEvent(realRoot, rootLabel, eventType, rawRel);
+					void this.handleRawEvent(realRoot, rootLabel, eventType, rawRel);
 				});
 				watcher.on("error", (err) => {
 					const msg = err instanceof Error ? err.message : String(err);
@@ -282,7 +283,12 @@ export class WorkspaceFileWatcher {
 		return status;
 	}
 
-	private handleRawEvent(rootPath: string, rootLabel: string, eventType: string, rawFilename: string): void {
+	private async handleRawEvent(
+		rootPath: string,
+		rootLabel: string,
+		eventType: string,
+		rawFilename: string,
+	): Promise<void> {
 		const relNormalized = rawFilename.replace(/\\/g, "/").replace(/^\/+/, "");
 		if (shouldIgnoreWatchPath(relNormalized, this.extraIgnoreSegments)) {
 			return;
@@ -296,14 +302,20 @@ export class WorkspaceFileWatcher {
 		const fileKey = compareKey(fullPath);
 		let kind: FileWatchEventKind;
 		try {
-			const st = fs.lstatSync(fullPath);
+			const st = await fs.promises.lstat(fullPath);
+			if (this.disposed || !this.enabled) return;
 			if (st.isDirectory() || st.isSymbolicLink()) {
 				return;
 			}
 			const existed = this.knownFiles.has(fileKey);
+			if (!existed && this.knownFiles.size >= MAX_KNOWN_FILES) {
+				const oldest = this.knownFiles.values().next().value;
+				if (oldest !== undefined) this.knownFiles.delete(oldest);
+			}
 			this.knownFiles.add(fileKey);
 			kind = eventType === "rename" && !existed ? "created" : "modified";
 		} catch {
+			if (this.disposed || !this.enabled) return;
 			this.knownFiles.delete(fileKey);
 			kind = "deleted";
 		}

@@ -100,72 +100,22 @@ describe("M3 runtime generic regressions", () => {
 		expect(completedEvents[0]?.payload.attempt).toBe(1);
 	});
 
-	it("upgrades an existing M2 (v3) database cleanly without promoting plain sessions and stays readOnly-safe", async () => {
+	it("rejects legacy M2 (v3) databases and enforces sourceEventId deduplication on v7", async () => {
 		const dir = makeTempDir("mini-buddy-rt-m3-");
-		const dbPath = path.join(dir, "legacy-v3.db");
-		// Seed a genuine M2 v3 schema DB with one plain session and one completed run.
-		const raw = new DatabaseSync(dbPath);
+		const legacyPath = path.join(dir, "legacy-v3.db");
+		const raw = new DatabaseSync(legacyPath);
 		raw.exec(`
 			CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 			INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');
-			CREATE TABLE sessions (
-				id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT,
-				model_provider TEXT NOT NULL, model_id TEXT NOT NULL, model_api TEXT NOT NULL,
-				model_base_url TEXT, active_run_id TEXT, next_seq INTEGER NOT NULL DEFAULT 1,
-				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-			);
-			CREATE TABLE runs (
-				id TEXT PRIMARY KEY, session_id TEXT NOT NULL, epoch INTEGER NOT NULL,
-				status TEXT NOT NULL, prompt_text TEXT NOT NULL, result_text TEXT, error_summary TEXT,
-				turns_used INTEGER NOT NULL DEFAULT 0, tool_calls_used INTEGER NOT NULL DEFAULT 0,
-				max_turns INTEGER NOT NULL, max_tool_calls INTEGER NOT NULL,
-				limit_kind TEXT, limit_used INTEGER, limit_max INTEGER,
-				cancel_requested INTEGER NOT NULL DEFAULT 0,
-				created_at INTEGER NOT NULL, started_at INTEGER, updated_at INTEGER NOT NULL, finished_at INTEGER
-			);
-			CREATE TABLE messages (
-				id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT,
-				seq INTEGER NOT NULL, role TEXT NOT NULL, tool_call_id TEXT,
-				payload_json TEXT NOT NULL, created_at INTEGER NOT NULL
-			);
-			CREATE TABLE run_inputs (
-				id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL,
-				kind TEXT NOT NULL, status TEXT NOT NULL, text TEXT NOT NULL,
-				created_at INTEGER NOT NULL, consumed_at INTEGER, sent_at INTEGER, discarded_at INTEGER
-			);
-			CREATE TABLE pending_requests (
-				id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, epoch INTEGER NOT NULL,
-				kind TEXT NOT NULL, status TEXT NOT NULL, prompt TEXT NOT NULL, options_json TEXT,
-				tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL, args_hash TEXT, args_summary_json TEXT,
-				resource_version TEXT, response_text TEXT, decision_note TEXT, result_message_id INTEGER,
-				expires_at INTEGER, created_at INTEGER NOT NULL, resolved_at INTEGER, consumed_at INTEGER
-			);
-			CREATE TABLE events (
-				id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT,
-				seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL
-			);
-			CREATE TABLE tool_executions (
-				id TEXT PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, tool_call_id TEXT NOT NULL,
-				tool_name TEXT NOT NULL, args_hash TEXT NOT NULL, args_summary_json TEXT,
-				replay_policy TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1,
-				is_error INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER, approval_id TEXT,
-				result_message_id INTEGER, error_summary TEXT, recovery_note TEXT,
-				retry_allowed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-			);
-			INSERT INTO sessions VALUES ('legacy_1', 'old-chat', NULL, 'mock', 'mock-model', 'openai-responses', NULL, NULL, 3, 100, 100);
-			INSERT INTO runs VALUES ('legacy_run_1', 'legacy_1', 1, 'completed', 'hi', 'hello', NULL, 1, 0, 8, 16, NULL, NULL, NULL, 0, 100, 100, 101, 101);
 		`);
 		raw.close();
 
 		const { models, model, authSource } = await startGateway((_b, res) => sendText(res, "ok", "r_1"));
+		expect(() =>
+			openRuntime({ dbPath: legacyPath, models, defaultModel: model, defaultAuthSource: authSource }),
+		).toThrow(/Unsupported schema version 3/);
 
-		// readOnly inspection of unmigrated v3 DB must succeed without mutating schema.
-		const ro = openRuntime({ dbPath, readOnly: true, defaultModel: model });
-		expect(ro.runtime.getSession("legacy_1")?.role).toBeUndefined();
-		expect(ro.runtime.getRun("legacy_1", "legacy_run_1")?.inputKind).toBe("user");
-		await ro.runtime.close();
-
-		// Writable open upgrades v3 -> v4 safely, keeping legacy session plain (no promotion!).
+		const dbPath = path.join(dir, "v7.db");
 		const { runtime } = openRuntime({
 			dbPath,
 			models,
@@ -174,12 +124,6 @@ describe("M3 runtime generic regressions", () => {
 			maxConcurrentRuns: 1,
 		});
 		onTestFinished(() => runtime.close());
-
-		const legacy = runtime.getSession("legacy_1");
-		expect(legacy?.role).toBeUndefined();
-		expect(legacy?.parentSessionId).toBeUndefined();
-		expect(runtime.getRun("legacy_1", "legacy_run_1")?.resultText).toBe("hello");
-		expect(runtime.getRun("legacy_1", "legacy_run_1")?.inputKind).toBe("user");
 
 		// sourceEventId deduplication & idempotent submit return existing run without throwing.
 		const p = runtime.createSession({ id: "parent_x", role: "secretary" });

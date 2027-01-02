@@ -114,6 +114,7 @@ export interface Bm25fFieldWeights {
 	aliases: number;
 	keywords: number;
 	abstract: number;
+	body: number;
 }
 
 export interface Bm25fFieldB {
@@ -121,6 +122,7 @@ export interface Bm25fFieldB {
 	aliases: number;
 	keywords: number;
 	abstract: number;
+	body: number;
 }
 
 export interface Bm25fOptions {
@@ -135,12 +137,14 @@ const DEFAULT_WEIGHTS: Bm25fFieldWeights = {
 	aliases: 2.5,
 	keywords: 2.0,
 	abstract: 1.0,
+	body: 0.5,
 };
 const DEFAULT_B: Bm25fFieldB = {
 	title: 0.75,
 	aliases: 0.6,
 	keywords: 0.6,
 	abstract: 0.5,
+	body: 0.75,
 };
 
 interface IndexedDoc {
@@ -149,10 +153,12 @@ interface IndexedDoc {
 	tfAliases: Map<string, number>;
 	tfKeywords: Map<string, number>;
 	tfAbstract: Map<string, number>;
+	tfBody: Map<string, number>;
 	lenTitle: number;
 	lenAliases: number;
 	lenKeywords: number;
 	lenAbstract: number;
+	lenBody: number;
 	allTerms: Set<string>;
 }
 
@@ -178,6 +184,7 @@ export class Bm25fIndex {
 	private avgLenAliases = 0;
 	private avgLenKeywords = 0;
 	private avgLenAbstract = 0;
+	private avgLenBody = 0;
 
 	constructor(options: Bm25fOptions = {}) {
 		this.k1 = options.k1 ?? DEFAULT_K1;
@@ -196,6 +203,7 @@ export class Bm25fIndex {
 		this.avgLenAliases = 0;
 		this.avgLenKeywords = 0;
 		this.avgLenAbstract = 0;
+		this.avgLenBody = 0;
 	}
 
 	rebuild(entries: readonly StructuredMemoryEntry[]): void {
@@ -231,16 +239,19 @@ export class Bm25fIndex {
 		const aliasTokens = tokenizeBilingual(entry.frontmatter.aliases.join(" "));
 		const keywordTokens = tokenizeBilingual(entry.frontmatter.keywords.join(" "));
 		const abstractTokens = tokenizeBilingual(entry.frontmatter.abstract);
+		const bodyTokens = tokenizeBilingual(entry.body);
 
 		const tfTitle = countTermFrequencies(titleTokens);
 		const tfAliases = countTermFrequencies(aliasTokens);
 		const tfKeywords = countTermFrequencies(keywordTokens);
 		const tfAbstract = countTermFrequencies(abstractTokens);
+		const tfBody = countTermFrequencies(bodyTokens);
 		const allTerms = new Set<string>([
 			...tfTitle.keys(),
 			...tfAliases.keys(),
 			...tfKeywords.keys(),
 			...tfAbstract.keys(),
+			...tfBody.keys(),
 		]);
 
 		this.docs.set(entry.relativePath, {
@@ -249,10 +260,12 @@ export class Bm25fIndex {
 			tfAliases,
 			tfKeywords,
 			tfAbstract,
+			tfBody,
 			lenTitle: titleTokens.length,
 			lenAliases: aliasTokens.length,
 			lenKeywords: keywordTokens.length,
 			lenAbstract: abstractTokens.length,
+			lenBody: bodyTokens.length,
 			allTerms,
 		});
 
@@ -268,22 +281,26 @@ export class Bm25fIndex {
 			this.avgLenAliases = 0;
 			this.avgLenKeywords = 0;
 			this.avgLenAbstract = 0;
+			this.avgLenBody = 0;
 			return;
 		}
 		let sumT = 0;
 		let sumA = 0;
 		let sumK = 0;
 		let sumAbs = 0;
+		let sumBody = 0;
 		for (const doc of this.docs.values()) {
 			sumT += doc.lenTitle;
 			sumA += doc.lenAliases;
 			sumK += doc.lenKeywords;
 			sumAbs += doc.lenAbstract;
+			sumBody += doc.lenBody;
 		}
 		this.avgLenTitle = sumT / n;
 		this.avgLenAliases = sumA / n;
 		this.avgLenKeywords = sumK / n;
 		this.avgLenAbstract = sumAbs / n;
+		this.avgLenBody = sumBody / n;
 	}
 
 	search(
@@ -315,7 +332,8 @@ export class Bm25fIndex {
 				const tfA = doc.tfAliases.get(term) ?? 0;
 				const tfK = doc.tfKeywords.get(term) ?? 0;
 				const tfAbs = doc.tfAbstract.get(term) ?? 0;
-				if (tfT === 0 && tfA === 0 && tfK === 0 && tfAbs === 0) continue;
+				const tfB = doc.tfBody.get(term) ?? 0;
+				if (tfT === 0 && tfA === 0 && tfK === 0 && tfAbs === 0 && tfB === 0) continue;
 
 				const normT =
 					tfT > 0 && this.avgLenTitle > 0
@@ -333,12 +351,17 @@ export class Bm25fIndex {
 					tfAbs > 0 && this.avgLenAbstract > 0
 						? tfAbs / (1 - this.b.abstract + this.b.abstract * (doc.lenAbstract / this.avgLenAbstract))
 						: tfAbs;
+				const normB =
+					tfB > 0 && this.avgLenBody > 0
+						? tfB / (1 - this.b.body + this.b.body * (doc.lenBody / this.avgLenBody))
+						: tfB;
 
 				const pseudoTf =
 					this.weights.title * normT +
 					this.weights.aliases * normA +
 					this.weights.keywords * normK +
-					this.weights.abstract * normAbs;
+					this.weights.abstract * normAbs +
+					this.weights.body * normB;
 				const docFreq = this.df.get(term) ?? 0;
 				const idf = Math.log(1 + (n - docFreq + 0.5) / (docFreq + 0.5));
 				score += idf * ((pseudoTf * (this.k1 + 1)) / (pseudoTf + this.k1));

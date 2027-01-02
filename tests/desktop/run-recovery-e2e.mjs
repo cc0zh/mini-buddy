@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
+import { quitAppCleanly } from "./e2e-quit-helper.mjs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -213,11 +214,7 @@ async function launchApp(userDataDir, mainEntry) {
 }
 
 async function quitRealApp(app) {
-	await app.evaluate(() => globalThis.__mbE2E.quitApp());
-	await Promise.race([
-		new Promise((r) => app.process().once("exit", r)),
-		new Promise((r) => setTimeout(r, 8_000)),
-	]);
+	await quitAppCleanly(app, 8_000);
 }
 
 async function run() {
