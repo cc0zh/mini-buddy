@@ -651,7 +651,7 @@ export function SettingsView({
 									page === "execution" ||
 									page === "tools" ||
 									page === "memory") && (
-									<output className="k-alert-strip is-warn">
+									<output className="k-alert-strip flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-warning/25 bg-warning-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-[var(--text-strong)]">
 										<span>当前有未完成工作（{impactParts}），修改需重启共享运行时的设置前会先请你确认。</span>
 									</output>
 								)}

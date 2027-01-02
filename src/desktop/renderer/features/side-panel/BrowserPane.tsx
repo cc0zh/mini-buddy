@@ -7,6 +7,8 @@ import {
 	RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { Input } from "@/components/ui/input.tsx";
 import type { EmbeddedBrowserStateView } from "../../../shared/contracts.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 
@@ -89,12 +91,16 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 	const errorText = navError || state.lastError;
 
 	return (
-		<div className="k-pane k-browser-pane" data-testid="browser-pane">
-			<form className="k-browser-toolbar" onSubmit={(e) => void handleSubmitUrl(e)}>
-				<div className="k-browser-nav-btns">
-					<button
-						type="button"
-						className="k-icon-btn"
+		<div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card" data-testid="browser-pane">
+			<form
+				className="flex shrink-0 items-center gap-1.5 border-b-[length:var(--border-width)] border-border bg-secondary px-2 py-1.5"
+				onSubmit={(e) => void handleSubmitUrl(e)}
+			>
+				<div className="inline-flex shrink-0 items-center gap-0.5">
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						data-testid="browser-btn-back"
 						title="后退"
 						aria-label="后退"
@@ -102,10 +108,11 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 						onClick={() => void window.miniBuddy.browserGoBack()}
 					>
 						<AppIcon icon={ArrowLeft01Icon} size={13.5} />
-					</button>
-					<button
-						type="button"
-						className="k-icon-btn"
+					</Button>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						data-testid="browser-btn-forward"
 						title="前进"
 						aria-label="前进"
@@ -113,10 +120,11 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 						onClick={() => void window.miniBuddy.browserGoForward()}
 					>
 						<AppIcon icon={ArrowRight01Icon} size={13.5} />
-					</button>
-					<button
-						type="button"
-						className="k-icon-btn"
+					</Button>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						data-testid="browser-btn-reload"
 						title="刷新"
 						aria-label="刷新"
@@ -124,12 +132,12 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 						onClick={() => void window.miniBuddy.browserReload()}
 					>
 						<AppIcon icon={RefreshIcon} size={13.5} />
-					</button>
+					</Button>
 				</div>
 
-				<input
+				<Input
 					type="text"
-					className="k-browser-url"
+					className="h-[26px] min-w-0 flex-1 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card px-2 py-0 font-mono text-[11.5px] focus-visible:border-control focus-visible:ring-0"
 					data-testid="browser-url-input"
 					aria-label="浏览器地址栏"
 					placeholder="输入网址并按 Enter（如 http://localhost:3000）"
@@ -139,10 +147,11 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 					onChange={(e) => setAddressInput(e.target.value)}
 				/>
 
-				<div className="k-browser-nav-btns">
-					<button
-						type="button"
-						className="k-icon-btn"
+				<div className="inline-flex shrink-0 items-center gap-0.5">
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						data-testid="browser-btn-external"
 						title="在外部浏览器中打开"
 						aria-label="在外部浏览器中打开"
@@ -150,38 +159,49 @@ export function BrowserPane({ state, hiddenByOverlay, onClose }: BrowserPaneProp
 						onClick={() => void window.miniBuddy.browserOpenExternal()}
 					>
 						<AppIcon icon={LinkSquare02Icon} size={13.5} />
-					</button>
-					<button
-						type="button"
-						className="k-icon-btn"
+					</Button>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						data-testid="browser-btn-close"
 						title="关闭内置浏览器"
 						aria-label="关闭内置浏览器"
 						onClick={onClose}
 					>
 						<AppIcon icon={Cancel01Icon} size={13.5} />
-					</button>
+					</Button>
 				</div>
 			</form>
 
 			{errorText && (
-				<div className="k-browser-error" data-testid="browser-error">
+				<div
+					className="shrink-0 border-b-[length:var(--border-width)] border-border bg-secondary px-2.5 py-[5px] text-[11.5px] break-words text-destructive"
+					data-testid="browser-error"
+				>
 					{errorText}
 				</div>
 			)}
 
-			<div ref={viewportRef} className="k-browser-viewport" data-testid="browser-viewport">
+			<div
+				ref={viewportRef}
+				className="relative flex min-h-0 flex-1 items-center justify-center bg-card"
+				data-testid="browser-viewport"
+			>
 				{!shouldShowNativeView && (
-					<div className="k-browser-placeholder" data-testid="browser-placeholder">
-						<AppIcon icon={Globe02Icon} size={22} className="k-tone-muted" />
-						<div className="k-browser-placeholder-title">
+					<div
+						className="flex max-w-[290px] flex-col items-center justify-center gap-1.5 px-5 py-6 text-center"
+						data-testid="browser-placeholder"
+					>
+						<AppIcon icon={Globe02Icon} size={22} className="text-muted-foreground" />
+						<div className="text-[calc(var(--ui-px)-0.5px)] font-semibold text-[var(--text-strong)]">
 							{!state.available
 								? "内置浏览器当前不可用"
 								: hiddenByOverlay
 									? "浏览器视图已暂时隐藏"
 									: "内置浏览器就绪"}
 						</div>
-						<div className="k-browser-placeholder-desc">
+						<div className="text-xs leading-normal text-muted-foreground">
 							{!state.available
 								? "未检测到本地 CDP 调试通道。"
 								: hiddenByOverlay

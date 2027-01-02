@@ -9,8 +9,7 @@
 
 /*
  * Semantic shadcn/ui design tokens bridged directly to mini-buddy's Light/Dark tokens
- * in `tokens.css` so existing `.k-*` styles and new Tailwind/shadcn primitives share one
- * source of truth.
+ * in `tokens.css` so Tailwind utilities and shadcn/ui primitives share one source of truth.
  */
 :root {
 	--background: var(--bg-desk);
@@ -97,6 +96,83 @@
 	--radius-xl: calc(var(--radius) + 8px);
 	--font-sans: var(--mb-font-sans);
 	--font-mono: var(--mb-font-mono);
+}
+
+/*
+ * Base reset and focus ring.
+ */
+@layer base {
+	*,
+	*::before,
+	*::after {
+		box-sizing: border-box;
+	}
+
+	html,
+	body,
+	#root {
+		height: 100%;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		background: var(--bg-desk);
+		color: var(--text-primary);
+		font-family: var(--font-ui);
+		font-size: var(--ui-px);
+		line-height: 1.5;
+		-webkit-font-smoothing: antialiased;
+		text-rendering: optimizeLegibility;
+	}
+
+	button,
+	input,
+	textarea,
+	select {
+		font-family: inherit;
+		font-size: inherit;
+		color: inherit;
+	}
+
+	button {
+		background: none;
+		border: none;
+		padding: 0;
+		cursor: pointer;
+	}
+
+	button:disabled {
+		cursor: not-allowed;
+		opacity: 0.45;
+	}
+
+	:focus-visible {
+		outline: 1.5px solid var(--control-on);
+		outline-offset: 1px;
+	}
+}
+
+/* Quiet scrollbars */
+::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+	background: transparent;
+	border-radius: 99px;
+}
+
+[data-scrolling="true"]::-webkit-scrollbar-thumb,
+*:hover::-webkit-scrollbar-thumb {
+	background: var(--scrollbar-thumb);
+}
+
+::-webkit-scrollbar-thumb:hover {
+	background: var(--scrollbar-thumb-hover);
 }
 
 /*
@@ -234,4 +310,20 @@
 	to {
 		visibility: hidden;
 	}
+}
+
+/* Locate highlight pulse (neutral, no unintended blue tint) */
+@keyframes k-locate-flash {
+	0% {
+		background-color: var(--bg-active);
+		border-radius: var(--radius-sm);
+	}
+	100% {
+		background-color: transparent;
+		border-radius: var(--radius-sm);
+	}
+}
+
+.is-locate-flash {
+	animation: k-locate-flash 0.9s ease-out;
 }

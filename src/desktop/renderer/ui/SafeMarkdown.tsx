@@ -134,7 +134,10 @@ export function SafeMarkdown({ text }: { text: string }) {
 					),
 					img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
 					table: ({ children }) => (
-						<div className="k-table-wrap is-md" data-testid="md-table-wrap">
+						<div
+							className="my-2 w-full overflow-x-auto rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card [&_table]:my-0 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[calc(var(--ui-px)-1px)] [&_table]:tabular-nums [&_tbody_tr:hover]:bg-accent [&_tbody_tr:last-child_td]:border-b-0 [&_td]:max-w-[260px] [&_td]:truncate [&_td]:border-0 [&_td]:border-r-[length:var(--border-width)] [&_td]:border-b-[length:var(--border-width)] [&_td]:border-border [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-left [&_td]:align-top [&_td:last-child]:border-r-0 [&_th]:sticky [&_th]:top-0 [&_th]:max-w-[260px] [&_th]:truncate [&_th]:border-0 [&_th]:border-r-[length:var(--border-width)] [&_th]:border-b-[length:var(--border-width)] [&_th]:border-border [&_th]:bg-secondary [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-top [&_th]:font-semibold [&_th]:text-[var(--text-strong)] [&_th:last-child]:border-r-0"
+							data-testid="md-table-wrap"
+						>
 							<table>{children}</table>
 						</div>
 					),

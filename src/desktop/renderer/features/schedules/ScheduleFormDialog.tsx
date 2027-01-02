@@ -1,8 +1,11 @@
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { Textarea } from "@/components/ui/textarea.tsx";
 import type { ConversationSummaryView, ScheduleFormInput, ScheduleItemView } from "../../../shared/contracts.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
-import { useOverlayFocus } from "../../ui/useOverlayFocus.tsx";
 
 export interface ScheduleTemplate {
 	id: string;
@@ -24,6 +27,12 @@ const PRESET_OPTIONS: Array<{ key: ScheduleFormInput["preset"]; label: string }>
 	{ key: "hourly", label: "每小时" },
 	{ key: "custom_cron", label: "高级表达式" },
 ];
+
+const SELECT_CLASS =
+	"h-8 w-full min-w-0 rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border-strong bg-card px-[9px] py-1.5 text-[length:var(--ui-px)] text-foreground outline-none transition-colors focus-visible:border-control focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50";
+
+const FIELD_CLASS = "flex min-w-0 flex-1 flex-col gap-[5px]";
+const LABEL_TEXT_CLASS = "text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-secondary)]";
 
 interface ScheduleFormDialogProps {
 	open: boolean;
@@ -48,7 +57,6 @@ export function ScheduleFormDialog({
 	onClose,
 	onSaved,
 }: ScheduleFormDialogProps) {
-	const modalRef = useRef<HTMLDivElement>(null);
 	const [ownerSessionId, setOwnerSessionId] = useState(activeSessionId);
 	const [name, setName] = useState("");
 	const [message, setMessage] = useState("");
@@ -106,17 +114,6 @@ export function ScheduleFormDialog({
 		}
 	}, [open, editing, template, activeSessionId]);
 
-	useOverlayFocus({
-		active: open,
-		containerRef: modalRef,
-		onClose,
-		trapFocus: true,
-		closeOnEscape: !saving,
-		fallbackFocusRef,
-	});
-
-	if (!open) return null;
-
 	const handleSubmit = async () => {
 		setSaving(true);
 		setFormError(undefined);
@@ -147,56 +144,62 @@ export function ScheduleFormDialog({
 		}
 	};
 
+	const title = editing ? "编辑日程" : "新建日程";
+
 	return (
-		<div className="k-modal-scrim">
-			<button
-				type="button"
-				className="k-modal-backdrop"
-				aria-label="关闭日程窗口"
-				tabIndex={-1}
-				disabled={saving}
-				onClick={onClose}
-			/>
-			<div
-				ref={modalRef}
-				tabIndex={-1}
-				className="k-form-modal"
-				role="dialog"
-				aria-modal="true"
-				aria-label={editing ? "编辑日程" : "新建日程"}
+		<Dialog
+			open={open}
+			onOpenChange={(nextOpen) => {
+				if (!nextOpen && !saving) onClose();
+			}}
+		>
+			<DialogContent
+				showCloseButton={false}
+				finalFocus={fallbackFocusRef}
+				aria-label={title}
+				className="k-form-modal flex max-h-[calc(100vh-96px)] w-full max-w-[500px] flex-col gap-0 overflow-hidden rounded-[var(--radius-lg)] border-[length:var(--border-width)] border-border-strong bg-card p-0 shadow-[var(--shadow-popover)] sm:max-w-[500px]"
 			>
-				<div className="k-modal-head">
-					<h2>{editing ? "编辑日程" : "新建日程"}</h2>
-					<button type="button" className="k-icon-btn" aria-label="关闭" onClick={onClose}>
+				<DialogHeader className="flex flex-row items-center justify-between gap-2 border-b-[length:var(--border-width)] border-border px-3.5 py-3">
+					<DialogTitle className="m-0 text-[calc(var(--ui-px)+2px)] font-semibold text-[var(--text-strong)]">
+						{title}
+					</DialogTitle>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
+						aria-label="关闭"
+						disabled={saving}
+						onClick={onClose}
+					>
 						<AppIcon icon={Cancel01Icon} size={15} />
-					</button>
-				</div>
-				<div className="k-modal-body">
-					<label className="k-field">
-						<span>名称</span>
-						<input
+					</Button>
+				</DialogHeader>
+				<div className="flex min-h-0 flex-1 flex-col gap-[11px] overflow-y-auto p-3.5">
+					<label htmlFor="schedule-form-name" className={FIELD_CLASS}>
+						<span className={LABEL_TEXT_CLASS}>名称</span>
+						<Input
+							id="schedule-form-name"
 							type="text"
-							className="k-input"
 							placeholder="例如：工作日下班前核对"
 							value={name}
 							onChange={(e) => setName(e.target.value)}
 						/>
 					</label>
-					<label className="k-field">
-						<span>内容或检查条件</span>
-						<textarea
+					<label htmlFor="schedule-form-message" className={FIELD_CLASS}>
+						<span className={LABEL_TEXT_CLASS}>内容或检查条件</span>
+						<Textarea
+							id="schedule-form-message"
 							rows={3}
-							className="k-textarea"
 							placeholder="到期提醒你做什么，或让 Mini Buddy 检查什么"
 							value={message}
 							onChange={(e) => setMessage(e.target.value)}
 						/>
 					</label>
-					<div className="k-field-row">
-						<label className="k-field">
-							<span>执行方式</span>
+					<div className="grid grid-cols-2 gap-2.5">
+						<label className={FIELD_CLASS}>
+							<span className={LABEL_TEXT_CLASS}>执行方式</span>
 							<select
-								className="k-input"
+								className={SELECT_CLASS}
 								value={action}
 								onChange={(e) => setAction(e.target.value === "run" ? "run" : "notify")}
 							>
@@ -205,10 +208,10 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 						{!editing && conversations.length > 0 && (
-							<label className="k-field">
-								<span>归属对话</span>
+							<label className={FIELD_CLASS}>
+								<span className={LABEL_TEXT_CLASS}>归属对话</span>
 								<select
-									className="k-input"
+									className={SELECT_CLASS}
 									value={ownerSessionId}
 									onChange={(e) => setOwnerSessionId(e.target.value)}
 								>
@@ -221,11 +224,11 @@ export function ScheduleFormDialog({
 							</label>
 						)}
 					</div>
-					<div className="k-field-row">
-						<label className="k-field">
-							<span>触发频率</span>
+					<div className="grid grid-cols-2 gap-2.5">
+						<label className={FIELD_CLASS}>
+							<span className={LABEL_TEXT_CLASS}>触发频率</span>
 							<select
-								className="k-input"
+								className={SELECT_CLASS}
 								value={preset}
 								onChange={(e) => setPreset(e.target.value as ScheduleFormInput["preset"])}
 							>
@@ -237,24 +240,24 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 						{preset === "once_after" && (
-							<label className="k-field">
-								<span>多少分钟后</span>
-								<input
+							<label htmlFor="schedule-form-after-minutes" className={FIELD_CLASS}>
+								<span className={LABEL_TEXT_CLASS}>多少分钟后</span>
+								<Input
+									id="schedule-form-after-minutes"
 									type="number"
 									min={1}
 									max={10080}
-									className="k-input"
 									value={afterMinutes}
 									onChange={(e) => setAfterMinutes(Number(e.target.value))}
 								/>
 							</label>
 						)}
 						{preset === "once_at" && (
-							<label className="k-field">
-								<span>本地时间</span>
-								<input
+							<label htmlFor="schedule-form-once-at" className={FIELD_CLASS}>
+								<span className={LABEL_TEXT_CLASS}>本地时间</span>
+								<Input
+									id="schedule-form-once-at"
 									type="text"
-									className="k-input"
 									placeholder="2027-01-02 09:30"
 									value={at}
 									onChange={(e) => setAt(e.target.value)}
@@ -262,22 +265,22 @@ export function ScheduleFormDialog({
 							</label>
 						)}
 						{(preset === "daily" || preset === "weekdays" || preset === "weekly") && (
-							<label className="k-field">
-								<span>时间（HH:MM）</span>
-								<input
+							<label htmlFor="schedule-form-time" className={FIELD_CLASS}>
+								<span className={LABEL_TEXT_CLASS}>时间（HH:MM）</span>
+								<Input
+									id="schedule-form-time"
 									type="time"
-									className="k-input"
 									value={timeOfDay}
 									onChange={(e) => setTimeOfDay(e.target.value)}
 								/>
 							</label>
 						)}
 						{preset === "custom_cron" && (
-							<label className="k-field">
-								<span>Cron 表达式</span>
-								<input
+							<label htmlFor="schedule-form-cron" className={FIELD_CLASS}>
+								<span className={LABEL_TEXT_CLASS}>Cron 表达式</span>
+								<Input
+									id="schedule-form-cron"
 									type="text"
-									className="k-input"
 									placeholder="0 9 * * 1-5"
 									value={cron}
 									onChange={(e) => setCron(e.target.value)}
@@ -286,10 +289,10 @@ export function ScheduleFormDialog({
 						)}
 					</div>
 					{preset === "weekly" && (
-						<label className="k-field">
-							<span>星期几</span>
+						<label className={FIELD_CLASS}>
+							<span className={LABEL_TEXT_CLASS}>星期几</span>
 							<select
-								className="k-input"
+								className={SELECT_CLASS}
 								value={dayOfWeek}
 								onChange={(e) => setDayOfWeek(Number(e.target.value))}
 							>
@@ -303,17 +306,21 @@ export function ScheduleFormDialog({
 							</select>
 						</label>
 					)}
-					{formError && <div className="k-alert-strip is-danger">{formError}</div>}
+					{formError && (
+						<div className="flex items-center gap-2 rounded-[var(--radius-md)] border-[length:var(--border-width)] border-destructive/25 bg-danger-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-destructive">
+							{formError}
+						</div>
+					)}
 				</div>
-				<div className="k-modal-foot">
-					<button type="button" className="k-btn" disabled={saving} onClick={onClose}>
+				<DialogFooter className="flex flex-row items-center justify-end gap-2 border-t-[length:var(--border-width)] border-border bg-secondary px-3.5 py-2.5">
+					<Button variant="outline" disabled={saving} onClick={onClose}>
 						取消
-					</button>
-					<button type="button" className="k-btn is-primary" disabled={saving} onClick={() => void handleSubmit()}>
+					</Button>
+					<Button variant="default" disabled={saving} onClick={() => void handleSubmit()}>
 						{saving ? "保存中…" : editing ? "保存修改" : "创建日程"}
-					</button>
-				</div>
-			</div>
-		</div>
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
 	);
 }

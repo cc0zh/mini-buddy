@@ -3,10 +3,6 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app/App.tsx";
 import "./styles/tokens.css";
 import "./styles/globals.css";
-import "./styles/base.css";
-import "./styles/side-panel.css";
-import "./styles/pages.css";
-import "./styles/dialogs.css";
 
 // Quiet scrollbars: reveal thin thumbs only while actively scrolling.
 if (typeof document !== "undefined") {
