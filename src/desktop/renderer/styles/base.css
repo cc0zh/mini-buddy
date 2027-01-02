@@ -528,12 +528,6 @@
 	color: var(--text-muted);
 }
 
-.k-divider {
-	height: var(--border-width);
-	background: var(--border-hairline);
-	margin: 12px 0;
-}
-
 .k-empty-inline {
 	padding: 24px 16px;
 	text-align: center;

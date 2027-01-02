@@ -11,6 +11,10 @@ import {
 	Tick01Icon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { DecisionCardView, DiffLine, SettledDecisionChatItem } from "../../../shared/contracts.ts";
 import { basenameOf, dirnameOf, formatActionTitle } from "../../lib/format.ts";
 import { DiffView } from "../../ui/DiffView.tsx";
@@ -60,45 +64,51 @@ export function DecisionCard({
 
 		return (
 			<section
-				className="k-decision-card is-question"
+				className="flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border-[0.5px] border-border-strong bg-card"
 				tabIndex={-1}
 				data-testid={`question-card-${card.askId}`}
 				data-session-id={card.sessionId}
 				data-ask-id={card.askId}
 				aria-label="需要你回答的问题"
 			>
-				<div className="k-decision-head">
-					<div className="k-decision-head-left">
-						<span className="k-dot is-attention" aria-hidden="true" />
-						<AppIcon icon={HelpCircleIcon} size={15} className="k-tone-secondary k-shrink-0" />
+				<div className="flex min-w-0 items-center justify-between gap-2.5 border-b-[0.5px] border-border px-3.5 py-2.5">
+					<div className="flex min-w-0 items-center gap-2 font-semibold text-[var(--text-strong)]">
+						<span
+							className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--attention-dot)]"
+							aria-hidden="true"
+						/>
+						<AppIcon icon={HelpCircleIcon} size={15} className="shrink-0 text-[var(--text-secondary)]" />
 						<span>{card.workerTitle ? `想跟你确认 · ${card.workerTitle}` : "想先跟你确认一下"}</span>
 					</div>
-					<span className="k-badge is-neutral">提问</span>
+					<Badge variant="secondary">提问</Badge>
 				</div>
-				<div className="k-decision-body">
-					<div className="k-decision-prompt">{card.prompt}</div>
+				<div className="flex flex-col gap-2.5 px-3.5 py-3">
+					<div className="leading-[1.55] break-words whitespace-pre-wrap text-foreground">{card.prompt}</div>
 					{card.options && card.options.length > 0 && (
-						<div className="k-decision-options">
+						<div className="flex flex-wrap gap-1.5">
 							{card.options.map((opt, idx) => (
 								<button
 									key={`${card.askId}-opt-${idx}`}
 									type="button"
-									className={`k-option-btn${answerText === opt ? " is-selected" : ""}`}
+									className={cn(
+										"inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border-[0.5px] border-border-strong bg-secondary px-2.5 py-[5px] text-[calc(var(--ui-px)-0.5px)] text-foreground transition-colors hover:bg-accent disabled:opacity-50",
+										answerText === opt && "border-control bg-control-soft text-control hover:bg-control-soft",
+									)}
 									onClick={() => setAnswerText(opt)}
 									disabled={busy}
 								>
-									<span className="k-option-num">{idx + 1}</span>
+									<span className="text-[11px] tabular-nums text-muted-foreground">{idx + 1}</span>
 									<span>{opt}</span>
 								</button>
 							))}
 						</div>
 					)}
 				</div>
-				<div className="k-decision-footer">
-					<div className="k-decision-actions">
-						<input
+				<div className="border-t-[0.5px] border-border bg-secondary px-3 py-2">
+					<div className="flex items-center gap-2">
+						<Input
 							type="text"
-							className="k-input k-decision-note"
+							className="min-w-0 flex-1"
 							placeholder="选择一项，或直接输入你的回答"
 							value={answerText}
 							disabled={busy}
@@ -110,15 +120,10 @@ export function DecisionCard({
 								}
 							}}
 						/>
-						<button
-							type="button"
-							className="k-btn is-primary"
-							disabled={busy || !answerText.trim()}
-							onClick={() => void submitAnswer(answerText)}
-						>
+						<Button disabled={busy || !answerText.trim()} onClick={() => void submitAnswer(answerText)}>
 							<AppIcon icon={Tick01Icon} size={14} />
 							<span>提交回答</span>
-						</button>
+						</Button>
 					</div>
 				</div>
 			</section>
@@ -156,73 +161,99 @@ export function DecisionCard({
 
 	return (
 		<section
-			className={`k-approval-card${card.blocked ? " is-blocked" : ""}`}
+			className={cn(
+				"flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border-[0.5px] border-border-strong bg-card [&_.k-diff-box]:rounded-[var(--radius-sm)] [&_.k-diff-box]:border-0 [&_.k-diff-box]:bg-secondary [&_.k-diff-scroll]:max-h-[200px] max-[760px]:[&_.k-diff-scroll]:max-h-[120px] [@media(max-height:580px)]:[&_.k-diff-scroll]:max-h-[120px]",
+				card.blocked && "border-[rgba(209,52,56,0.45)]",
+			)}
 			tabIndex={-1}
 			data-testid={`approval-card-${card.askId}`}
 			data-session-id={card.sessionId}
 			data-ask-id={card.askId}
 			aria-label={actionLabel}
 		>
-			<div className="k-approval-main">
-				<div className="k-approval-top">
-					<span className="k-deliverable-icon" aria-hidden="true">
+			<div className="flex min-w-0 flex-col gap-2.5 px-3.5 py-3 max-[760px]:gap-2 max-[760px]:px-3 max-[760px]:py-2.5 [@media(max-height:580px)]:gap-2 [@media(max-height:580px)]:px-3 [@media(max-height:580px)]:py-2.5">
+				<div className="flex min-w-0 items-start justify-between gap-2.5">
+					<span
+						className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border-[0.5px] border-border bg-card text-[var(--text-secondary)]"
+						aria-hidden="true"
+					>
 						<AppIcon icon={isShell ? CommandLineIcon : fileIconForName(targetName || "file")} size={15} />
 					</span>
-					<div className="k-approval-heading-col">
-						<div className="k-approval-heading">
-							<span className="k-dot is-attention" aria-hidden="true" />
-							<span className="k-approval-action">{actionLabel}</span>
-							<span className={`k-badge ${card.blocked || isShell ? "is-danger" : "is-warn"}`}>{riskLabel}</span>
+					<div className="flex min-w-0 flex-1 flex-col gap-[3px]">
+						<div className="flex flex-wrap items-center gap-[7px]">
+							<span
+								className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--attention-dot)]"
+								aria-hidden="true"
+							/>
+							<span className="font-semibold text-[var(--text-strong)]">{actionLabel}</span>
+							<Badge variant={card.blocked || isShell ? "destructive" : "warning"}>{riskLabel}</Badge>
 							{card.workerTitle &&
 								(card.ownerKind === "worker" && onOpenWorker ? (
 									<button
 										type="button"
-										className="k-approval-origin is-link"
+										className="k-approval-origin is-link rounded-[4px] px-1 py-px text-[calc(var(--ui-px)-1px)] text-control transition-colors hover:bg-control-soft"
 										title="查看该任务详情与步骤"
 										onClick={() => onOpenWorker(card.sessionId)}
 									>
 										{card.workerTitle}
 									</button>
 								) : (
-									<span className="k-approval-origin">{card.workerTitle}</span>
+									<span className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">
+										{card.workerTitle}
+									</span>
 								))}
 						</div>
 						{card.targetPath && (
-							<div className="k-approval-target" title={card.targetPath}>
-								<span className="k-approval-filename">{targetName || card.targetPath}</span>
-								{shortDirLabel && <span className="k-approval-dir">{shortDirLabel}</span>}
+							<div
+								className="k-approval-target flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono text-[calc(var(--ui-px)-1px)]"
+								title={card.targetPath}
+							>
+								<span className="font-medium break-all text-[var(--text-strong)]">
+									{targetName || card.targetPath}
+								</span>
+								{shortDirLabel && <span className="break-all text-muted-foreground">{shortDirLabel}</span>}
 							</div>
 						)}
 					</div>
-					<div className="k-pane-head-actions">
+					<div className="inline-flex shrink-0 items-center gap-1.5">
 						{card.diffLines && card.diffLines.length > 0 && onOpenDiff && (
-							<button
-								type="button"
-								className="k-approval-view-toggle"
+							<Button
+								variant="outline"
+								size="xs"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border-[0.5px] border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
 								title="在右侧面板查看差异"
 								onClick={() => onOpenDiff(targetName || actionLabel, card.diffLines!, card.targetPath)}
 							>
 								<AppIcon icon={LinkSquare02Icon} size={12} />
 								<span>侧栏查看</span>
-							</button>
+							</Button>
 						)}
 						{isMarkdownPreview && (
-							<button
-								type="button"
-								className="k-approval-view-toggle"
+							<Button
+								variant="outline"
+								size="xs"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border-[0.5px] border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
 								title={showRaw ? "切换为排版预览" : "查看原始源码"}
 								onClick={() => setShowRaw((v) => !v)}
 							>
 								<AppIcon icon={CodeIcon} size={12.5} />
 								<span>{showRaw ? "排版" : "源码"}</span>
-							</button>
+							</Button>
 						)}
 					</div>
 				</div>
 
 				{card.warning && (
-					<div className={`k-alert-strip${card.blocked ? " is-danger" : " is-warn"}`} role="alert">
-						<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
+					<div
+						className={cn(
+							"flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45]",
+							card.blocked
+								? "border-[rgba(209,52,56,0.25)] bg-danger-soft text-destructive"
+								: "border-[rgba(179,107,0,0.25)] bg-warning-soft text-[var(--text-strong)]",
+						)}
+						role="alert"
+					>
+						<AppIcon icon={Alert02Icon} size={14} className="shrink-0" />
 						<span>{card.warning}</span>
 					</div>
 				)}
@@ -230,28 +261,30 @@ export function DecisionCard({
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className="k-approval-preview-wrap">
+					<div className="max-h-[200px] overflow-auto rounded-[var(--radius-sm)] bg-secondary max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]">
 						{isMarkdownPreview && !showRaw ? (
-							<div className="k-approval-preview is-prose">
+							<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
 								<SafeMarkdown text={card.previewText} />
 							</div>
 						) : (
-							<pre className="k-approval-preview">{card.previewText}</pre>
+							<pre className="k-approval-preview m-0 px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.5] break-words whitespace-pre-wrap">
+								{card.previewText}
+							</pre>
 						)}
 					</div>
 				) : (
-					<div className="k-decision-prompt">{card.prompt}</div>
+					<div className="leading-[1.55] break-words whitespace-pre-wrap text-foreground">{card.prompt}</div>
 				)}
 
 				{(card.targetPath || card.isTruncated) && (
-					<details className="k-approval-tech">
-						<summary>
+					<details>
+						<summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11.5px] text-muted-foreground">
 							<AppIcon icon={ArrowRight01Icon} size={12.5} />
 							<span>技术详情{card.isTruncated ? "（已截断展示）" : ""}</span>
 						</summary>
-						<div className="k-approval-tech-body">
-							{card.targetPath && <code>{card.targetPath}</code>}
-							<p>
+						<div className="mt-1.5 rounded-[var(--radius-sm)] bg-secondary px-2.5 py-2 text-[11.5px] text-[var(--text-secondary)]">
+							{card.targetPath && <code className="mb-1 block font-mono break-all">{card.targetPath}</code>}
+							<p className="m-0">
 								{card.blocked
 									? "目标校验未通过，未执行写入或命令。请先拒绝后核对路径与权限。"
 									: isShell
@@ -262,13 +295,17 @@ export function DecisionCard({
 					</details>
 				)}
 
-				{actionError && <div className="k-alert-strip is-danger">{actionError}</div>}
+				{actionError && (
+					<div className="flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] border-[rgba(209,52,56,0.25)] bg-danger-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-destructive">
+						{actionError}
+					</div>
+				)}
 			</div>
 
-			<div className="k-approval-bar">
-				<input
+			<div className="flex flex-wrap items-center gap-2 border-t-[0.5px] border-border bg-secondary px-3 py-2 max-[760px]:px-2.5 max-[760px]:py-1.5 [@media(max-height:580px)]:px-2.5 [@media(max-height:580px)]:py-1.5">
+				<Input
 					type="text"
-					className="k-approval-note"
+					className="k-approval-note h-7 min-w-[120px] flex-[1_1_160px] border-[0.5px] border-border px-[9px] py-0 text-[calc(var(--ui-px)-0.5px)]"
 					placeholder="可选备注（如拒绝原因）…"
 					value={noteValue}
 					disabled={busy}
@@ -279,19 +316,18 @@ export function DecisionCard({
 						}
 					}}
 				/>
-				<div className="k-decision-btns">
-					<button type="button" className="k-btn is-sm" disabled={busy} onClick={() => void handleDecision(false)}>
+				<div className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+					<Button variant="outline" size="sm" disabled={busy} onClick={() => void handleDecision(false)}>
 						拒绝
-					</button>
-					<button
-						type="button"
-						className="k-btn is-sm is-primary"
+					</Button>
+					<Button
+						size="sm"
 						disabled={busy || Boolean(card.blocked)}
 						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "仅本次生效"}
 						onClick={() => void handleDecision(true)}
 					>
 						{busy ? "正在提交…" : "允许本次"}
-					</button>
+					</Button>
 				</div>
 			</div>
 		</section>
@@ -306,6 +342,9 @@ const SETTLED_LABEL: Record<string, string> = {
 	expired: "已过期",
 	cancelled: "已取消",
 };
+
+const SETTLED_PILL_CLASS =
+	"inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border-[0.5px] border-border bg-secondary px-2 py-1 text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]";
 
 export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) {
 	const failedOutcome = item.status === "approved" && item.outcome === "failed";
@@ -322,10 +361,14 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 
 	if (pendingExec) {
 		return (
-			<div className="k-settled-row is-pending" data-testid={`settled-decision-${item.askId}`} aria-live="polite">
-				<AppIcon icon={Clock01Icon} size={13.5} className="k-tone-muted k-shrink-0" />
-				<span className="k-settled-badge">正在保存…</span>
-				<span className="k-settled-text" title={fullWhat}>
+			<div
+				className={cn("k-settled-row", SETTLED_PILL_CLASS)}
+				data-testid={`settled-decision-${item.askId}`}
+				aria-live="polite"
+			>
+				<AppIcon icon={Clock01Icon} size={13.5} className="shrink-0 text-muted-foreground" />
+				<span className="shrink-0 font-medium text-[var(--text-strong)]">正在保存…</span>
+				<span className="truncate" title={fullWhat}>
 					{shortTarget || fullWhat}
 				</span>
 			</div>
@@ -344,33 +387,38 @@ export function SettledDecisionRow({ item }: { item: SettledDecisionChatItem }) 
 
 	if (compactSuccess) {
 		return (
-			<details className="k-settled-details" data-testid={`settled-decision-${item.askId}`}>
-				<summary className="k-settled-chip" title={fullWhat}>
-					<AppIcon icon={statusIcon} size={13} className="k-tone-success k-shrink-0" />
-					<span className="k-settled-badge">{label}</span>
-					<span className="k-settled-text">{compactWhat}</span>
-					{item.decisionNote && <span className="k-settled-note">备注：{item.decisionNote}</span>}
+			<details data-testid={`settled-decision-${item.askId}`}>
+				<summary className={cn("cursor-pointer list-none", SETTLED_PILL_CLASS)} title={fullWhat}>
+					<AppIcon icon={statusIcon} size={13} className="shrink-0 text-success" />
+					<span className="shrink-0 font-medium text-[var(--text-strong)]">{label}</span>
+					<span className="truncate">{compactWhat}</span>
+					{item.decisionNote && <span className="text-muted-foreground">备注：{item.decisionNote}</span>}
 				</summary>
-				{item.targetPath && <div className="k-settled-path">{item.targetPath}</div>}
+				{item.targetPath && (
+					<div className="mt-1 font-mono text-[11px] break-all text-muted-foreground">{item.targetPath}</div>
+				)}
 			</details>
 		);
 	}
 
 	return (
 		<div
-			className={`k-settled-row${failedOutcome ? " is-failed" : deniedOutcome ? " is-denied" : ""}`}
+			className={cn("k-settled-row", deniedOutcome && "is-denied", SETTLED_PILL_CLASS)}
 			data-testid={`settled-decision-${item.askId}`}
 		>
 			<AppIcon
 				icon={statusIcon}
 				size={13.5}
-				className={failedOutcome ? "k-tone-danger" : ok ? "k-tone-success" : "k-tone-muted"}
+				className={cn(
+					"shrink-0",
+					failedOutcome ? "text-destructive" : ok ? "text-success" : "text-muted-foreground",
+				)}
 			/>
-			<span className="k-settled-badge">{label}</span>
-			<span className="k-settled-text" title={fullWhat}>
+			<span className="shrink-0 font-medium text-[var(--text-strong)]">{label}</span>
+			<span className="truncate" title={fullWhat}>
 				{fullWhat}
 			</span>
-			{item.decisionNote && <span className="k-settled-note">备注：{item.decisionNote}</span>}
+			{item.decisionNote && <span className="text-muted-foreground">备注：{item.decisionNote}</span>}
 		</div>
 	);
 }

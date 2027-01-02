@@ -4,7 +4,6 @@ import { App } from "./app/App.tsx";
 import "./styles/tokens.css";
 import "./styles/globals.css";
 import "./styles/base.css";
-import "./styles/chat.css";
 import "./styles/side-panel.css";
 import "./styles/pages.css";
 import "./styles/dialogs.css";

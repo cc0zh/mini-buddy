@@ -9,6 +9,10 @@ import {
 	StopIcon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
+import { Kbd } from "@/components/ui/kbd.tsx";
+import { Separator } from "@/components/ui/separator.tsx";
+import { cn } from "@/lib/utils.ts";
 import type { ReferenceFileItem, SessionContextUsageView } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -19,6 +23,11 @@ import {
 	matchLocalGhostSuggestion,
 	shouldTriggerAiGhostText,
 } from "./ghostAutocomplete.ts";
+
+// Shared box-model and typographic metrics to guarantee pixel-exact alignment
+// between the pointer-events-none ghost-text mirror layer and the <textarea>.
+const COMPOSER_TEXT_METRICS =
+	"box-border px-1 py-0.5 font-[inherit] text-[length:inherit] tracking-[inherit] leading-[1.5] whitespace-pre-wrap break-words [overflow-wrap:break-word]";
 
 interface ComposerProps {
 	configured: boolean;
@@ -303,18 +312,18 @@ export function Composer({
 					: "";
 
 	return (
-		<div className="k-composer-card">
+		<div className="k-composer-card flex flex-col gap-1.5 rounded-[var(--composer-radius)] border-[0.5px] border-border bg-card px-[11px] pt-[9px] pb-[7px] shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:shadow-[0_2px_8px_rgba(0,0,0,0.05)]">
 			{(quote || attachments.length > 0) && (
-				<div className="k-composer-tray">
+				<div className="flex flex-wrap gap-1.5">
 					{quote && (
-						<div className="k-chip is-quote">
+						<div className="k-chip is-quote inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border-[0.5px] border-control bg-control-soft px-[7px] text-[calc(var(--ui-px)-1px)] text-control">
 							<AppIcon icon={quote.kind === "artifact" ? File02Icon : MailReply01Icon} size={12.5} />
-							<span className="k-chip-text" title={quote.snippet}>
+							<span className="max-w-[320px] truncate" title={quote.snippet}>
 								{quote.kind === "artifact" ? `续改 · ${quote.label}` : `引用 · ${quote.snippet}`}
 							</span>
 							<button
 								type="button"
-								className="k-chip-close"
+								className="inline-flex size-4 items-center justify-center rounded-[4px] text-inherit transition-colors hover:bg-black/8 dark:hover:bg-white/10"
 								aria-label="取消引用"
 								onClick={() => onSetQuote(null)}
 							>
@@ -323,14 +332,17 @@ export function Composer({
 						</div>
 					)}
 					{attachments.map((file) => (
-						<div key={file.fullPath} className="k-chip">
+						<div
+							key={file.fullPath}
+							className="inline-flex h-6 max-w-full items-center gap-[5px] rounded-[6px] border-[0.5px] border-border bg-secondary px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]"
+						>
 							<AppIcon icon={Attachment01Icon} size={12} />
-							<span className="k-chip-text" title={file.fullPath}>
+							<span className="max-w-[320px] truncate" title={file.fullPath}>
 								{file.rootLabel}/{file.displayPath}
 							</span>
 							<button
 								type="button"
-								className="k-chip-close"
+								className="inline-flex size-4 items-center justify-center rounded-[4px] text-inherit transition-colors hover:bg-black/8 dark:hover:bg-white/10"
 								aria-label={`移除附件 ${file.displayPath}`}
 								onClick={() => onRemoveAttachment(file.fullPath)}
 							>
@@ -341,18 +353,21 @@ export function Composer({
 				</div>
 			)}
 
-			<div className="k-composer-input-wrap">
+			<div className="relative w-full min-w-0">
 				<div
 					ref={ghostLayerRef}
-					className="k-composer-ghost-layer"
+					className={cn(
+						"pointer-events-none absolute inset-0 z-0 overflow-hidden select-none",
+						COMPOSER_TEXT_METRICS,
+					)}
 					aria-hidden="true"
 					data-testid="composer-ghost-overlay"
 					data-ghost-source={activeGhostSource ?? ""}
 				>
 					{activeGhostSuffix ? (
 						<>
-							<span className="k-composer-ghost-prefix">{draft}</span>
-							<span className="k-composer-ghost-suffix" data-testid="composer-ghost-suffix">
+							<span className="text-transparent">{draft}</span>
+							<span className="text-muted-foreground opacity-[0.72]" data-testid="composer-ghost-suffix">
 								{activeGhostSuffix}
 							</span>
 						</>
@@ -361,7 +376,10 @@ export function Composer({
 
 				<textarea
 					ref={composerRef}
-					className="k-composer-input"
+					className={cn(
+						"relative z-[1] block min-h-[24px] max-h-[160px] w-full resize-none border-0 bg-transparent text-[var(--text-strong)] outline-none placeholder:text-muted-foreground",
+						COMPOSER_TEXT_METRICS,
+					)}
 					rows={1}
 					data-testid="composer-input"
 					placeholder={
@@ -451,43 +469,55 @@ export function Composer({
 				/>
 			</div>
 
-			<div className="k-composer-footer">
-				<div className="k-composer-meta">
-					<button
-						type="button"
-						className="k-icon-btn"
+			<div className="flex items-center justify-between gap-2 pt-0.5">
+				<div className="flex min-w-0 flex-nowrap items-center gap-1 overflow-visible">
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
 						title="附加已授权目录中的文件引用"
 						aria-label="附加文件引用"
 						onClick={onAttachClick}
 					>
 						<AppIcon icon={Attachment01Icon} size={15} />
-					</button>
-					<span className="k-composer-sep" aria-hidden="true" />
+					</Button>
+					<Separator
+						orientation="vertical"
+						className="mx-0.5 h-[13px] w-[0.5px] self-center bg-border"
+						aria-hidden="true"
+					/>
 					<button
 						type="button"
-						className="k-composer-ctx-btn"
+						className="inline-flex h-[22px] max-w-[160px] min-w-0 items-center gap-1 rounded-[5px] px-1.5 text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 						title={configured ? `当前模型：${modelId || "本地模型"}` : "点击配置模型连接"}
 						onClick={() => onOpenSettings("model")}
 					>
-						<AppIcon icon={CpuIcon} size={12.5} className="k-shrink-0" />
-						<span className="k-composer-ctx-label">{configured ? modelId || "本地模型" : "未配置模型"}</span>
+						<AppIcon icon={CpuIcon} size={12.5} className="shrink-0" />
+						<span className="truncate">{configured ? modelId || "本地模型" : "未配置模型"}</span>
 					</button>
 					<button
 						type="button"
-						className="k-composer-ctx-btn"
+						className="inline-flex h-[22px] max-w-[160px] min-w-0 items-center gap-1 rounded-[5px] px-1.5 text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 						title={authorizedDirCount > 0 ? `已授权 ${authorizedDirCount} 个目录` : "尚未授权本地目录"}
 						onClick={() => onOpenSettings("folders")}
 					>
-						<AppIcon icon={Folder01Icon} size={12.5} className="k-shrink-0" />
-						<span className="k-composer-ctx-label">
+						<AppIcon icon={Folder01Icon} size={12.5} className="shrink-0" />
+						<span className="truncate">
 							{authorizedDirCount > 0 ? `${authorizedDirCount} 个目录` : "未授权目录"}
 						</span>
 					</button>
 					<ContextMeter usage={contextUsage} activeSessionId={activeSessionId} onCompact={onCompactSession} />
 					{runStateText && (
-						<span className="k-composer-state">
+						<span className="inline-flex h-[22px] shrink-0 items-center gap-[5px] px-1.5 text-[11px] whitespace-nowrap tabular-nums text-[var(--text-secondary)]">
 							<span
-								className={`k-dot ${isSecRunning || activeWorkerCount > 0 ? "is-live" : pendingCount > 0 ? "is-warn" : ""}`}
+								className={cn(
+									"inline-block size-1.5 shrink-0 rounded-full",
+									isSecRunning || activeWorkerCount > 0
+										? "bg-control"
+										: pendingCount > 0
+											? "bg-warning"
+											: "bg-muted-foreground",
+								)}
 								aria-hidden="true"
 							/>
 							<span>{runStateText}</span>
@@ -495,35 +525,39 @@ export function Composer({
 					)}
 				</div>
 
-				<div className="k-composer-actions">
+				<div className="inline-flex shrink-0 items-center gap-1.5">
 					{activeGhostSuffix && (
-						<span className="k-composer-tab-hint" data-testid="composer-ghost-hint" aria-hidden="true">
-							<kbd>Tab</kbd>
-						</span>
+						<Kbd
+							className="h-5 min-w-0 rounded-[5px] border-[0.5px] border-border bg-secondary px-[5px] font-mono text-[10.5px] font-normal leading-none tracking-[0.01em] text-muted-foreground"
+							data-testid="composer-ghost-hint"
+							aria-hidden="true"
+						>
+							Tab
+						</Kbd>
 					)}
 					{isSecRunning && activeSecRunId ? (
-						<button
-							type="button"
+						<Button
 							data-testid="btn-stop-secretary"
-							className="k-send-btn is-stop"
+							size="icon"
+							className="size-7 shrink-0 rounded-[9px] bg-primary text-primary-foreground hover:bg-primary/90"
 							title="停止当前回复（不影响后台任务）"
 							aria-label="停止当前回复"
 							onClick={() => void onStopSecretary(activeSessionId, activeSecRunId)}
 						>
 							<AppIcon icon={StopIcon} size={13} />
-						</button>
+						</Button>
 					) : (
-						<button
-							type="button"
+						<Button
 							data-testid="btn-send"
-							className="k-send-btn"
+							size="icon"
+							className="size-7 shrink-0 rounded-[9px] bg-send text-white hover:bg-send-hover disabled:bg-[var(--bg-active)] disabled:text-muted-foreground disabled:opacity-100"
 							title="发送（Enter）"
 							aria-label="发送"
 							disabled={sending || (configured && !canSubmit)}
 							onClick={() => void onSend()}
 						>
 							<AppIcon icon={ArrowUp02Icon} size={15.5} strokeWidth={2} />
-						</button>
+						</Button>
 					)}
 				</div>
 			</div>

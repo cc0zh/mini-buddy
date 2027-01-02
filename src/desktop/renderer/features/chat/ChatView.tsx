@@ -6,6 +6,7 @@ import {
 	LeftToRightBlockQuoteIcon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button.tsx";
 import type { ArtifactRef, ChatItem, DesktopSnapshot, DiffLine, ReferenceFileItem } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -536,16 +537,16 @@ export function ChatView({
 	};
 
 	return (
-		<div className="k-chat-page" ref={pageRef}>
+		<div className="k-chat-page relative flex min-h-0 flex-1 flex-col overflow-hidden" ref={pageRef}>
 			<div
-				className="k-chat-scroll"
+				className="k-chat-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-[18px] pb-3 max-[760px]:px-3.5 max-[760px]:pt-2.5 max-[760px]:pb-2 [@media(max-height:580px)]:px-3.5 [@media(max-height:580px)]:pt-2.5 [@media(max-height:580px)]:pb-2"
 				ref={scrollRef}
 				onScroll={() => {
 					checkScrollHints();
 					if (selectionQuote) setSelectionQuote(null);
 				}}
 			>
-				<div className="k-chat-column">
+				<div className="k-chat-column mx-auto w-full min-w-0 max-w-[var(--chat-max-w)]">
 					<ThreadView
 						snapshot={snapshot}
 						streaming={streaming}
@@ -578,9 +579,10 @@ export function ChatView({
 			</div>
 
 			{selectionQuote && (
-				<button
-					type="button"
-					className="k-quote-float-pill"
+				<Button
+					variant="outline"
+					size="xs"
+					className="absolute z-[25] h-7 -translate-x-1/2 gap-[5px] rounded-full border-[0.5px] border-border-strong bg-popover px-2.5 text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-strong)] shadow-[var(--shadow-float)] hover:border-control hover:bg-accent hover:text-control"
 					data-testid="quote-selection-pill"
 					style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
 					onMouseDown={(e) => e.preventDefault()}
@@ -588,74 +590,90 @@ export function ChatView({
 				>
 					<AppIcon icon={LeftToRightBlockQuoteIcon} size={12.5} />
 					<span>引用</span>
-				</button>
+				</Button>
 			)}
 
-			<div className="k-composer-area">
-				<div className="k-composer-column">
+			<div className="shrink-0 bg-card px-5 pt-1.5 pb-3.5 max-[760px]:px-3.5 max-[760px]:pt-1 max-[760px]:pb-2.5 [@media(max-height:580px)]:px-3.5 [@media(max-height:580px)]:pt-1 [@media(max-height:580px)]:pb-2.5">
+				<div className="relative mx-auto w-full max-w-[var(--chat-max-w)]">
 					{(pendingOffscreen && firstPending) || showScrollBottom || turnCount >= 2 ? (
-						<div className="k-float-bar">
-							<div className="k-float-bar-left">
+						<div className="mb-2 flex min-h-[26px] items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5">
 								{pendingOffscreen && firstPending && (
-									<button
-										type="button"
-										className="k-float-pill is-warn"
+									<Button
+										variant="outline"
+										size="xs"
+										className="k-float-pill h-[26px] gap-1.5 rounded-full border-[0.5px] border-[rgba(242,88,27,0.4)] bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 										onClick={() => jumpToDecision(firstPending.sessionId, firstPending.askId)}
 									>
-										<span className="k-dot is-attention" aria-hidden="true" />
-										<span className="k-tabular">{pendingDecisions.length} 项待确认</span>
-									</button>
+										<span
+											className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--attention-dot)]"
+											aria-hidden="true"
+										/>
+										<span className="tabular-nums">{pendingDecisions.length} 项待确认</span>
+									</Button>
 								)}
 							</div>
-							<div className="k-chat-nav-cluster" data-testid="chat-nav-cluster">
+							<div className="ml-auto inline-flex items-center gap-1.5" data-testid="chat-nav-cluster">
 								{turnCount >= 2 && (
-									<div className="k-nav-turn-group">
-										<button
-											type="button"
-											className="k-nav-cluster-btn"
+									<div className="inline-flex items-center gap-px rounded-full border-[0.5px] border-border bg-popover p-0.5 shadow-[var(--shadow-sheet)]">
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											className="size-[22px] rounded-full text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 											data-testid="btn-nav-prev-turn"
 											title="上一条消息 (Alt+↑)"
 											aria-label="上一条消息"
 											onClick={() => jumpTurn(-1)}
 										>
 											<AppIcon icon={ArrowUp02Icon} size={13} />
-										</button>
-										<button
-											type="button"
-											className="k-nav-cluster-btn"
+										</Button>
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											className="size-[22px] rounded-full text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 											data-testid="btn-nav-next-turn"
 											title="下一条消息 (Alt+↓)"
 											aria-label="下一条消息"
 											onClick={() => jumpTurn(1)}
 										>
 											<AppIcon icon={ArrowDown02Icon} size={13} />
-										</button>
+										</Button>
 									</div>
 								)}
 								{showScrollBottom && (
-									<button
-										type="button"
-										className="k-float-pill"
+									<Button
+										variant="outline"
+										size="xs"
+										className="k-float-pill h-[26px] gap-1.5 rounded-full border-[0.5px] border-border-strong bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 										data-testid="btn-scroll-bottom"
 										onClick={handleScrollBottom}
 									>
 										<AppIcon icon={ArrowDown02Icon} size={13} />
-										<span className="k-tabular">
+										<span className="tabular-nums">
 											{unreadNewCount > 0 ? `${unreadNewCount} 条新消息` : "回到底部"}
 										</span>
-									</button>
+									</Button>
 								)}
 							</div>
 						</div>
 					) : null}
 
 					{bannerError && (
-						<div className="k-banner-error" role="alert">
-							<AppIcon icon={Alert02Icon} size={14} className="k-shrink-0" />
-							<span>{bannerError}</span>
-							<button type="button" className="k-icon-btn" aria-label="关闭提示" onClick={onDismissError}>
+						<div
+							className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] border-[rgba(209,52,56,0.25)] bg-danger-soft px-2.5 py-[7px] text-[calc(var(--ui-px)-0.5px)] text-destructive"
+							role="alert"
+						>
+							<AppIcon icon={Alert02Icon} size={14} className="shrink-0" />
+							<span className="min-w-0 flex-1">{bannerError}</span>
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								className="text-destructive hover:bg-danger-soft hover:text-destructive"
+								aria-label="关闭提示"
+								onClick={onDismissError}
+							>
 								<AppIcon icon={Cancel01Icon} size={13} />
-							</button>
+							</Button>
 						</div>
 					)}
 
