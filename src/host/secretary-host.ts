@@ -182,6 +182,7 @@ export interface WorkerBindingFactoryOptions {
 	 * When set, outer `maxToolCalls` counts model-emitted calls while nested calls use this cap.
 	 */
 	maxNestedToolCalls?: number;
+	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string }) => boolean;
 }
 
 export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): () => SessionExecutionBinding {
@@ -213,13 +214,17 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 			tools.push({
 				tool: createFileWriteTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
-				requiresApproval: true,
+				requiresApproval: opts.shouldRequireApproval
+					? (ctx) => opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName })
+					: true,
 				describeApproval: describeFileWriteApproval,
 			});
 			tools.push({
 				tool: createFilePatchTool({ allowedWriteRoots: opts.allowWriteDirs, checkpointStore }),
 				replay: "never" as const,
-				requiresApproval: true,
+				requiresApproval: opts.shouldRequireApproval
+					? (ctx) => opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName })
+					: true,
 				describeApproval: createFilePatchApprovalDescriber(opts.allowWriteDirs),
 				getResourceVersion: createFilePatchVersionGetter(opts.allowWriteDirs),
 			});
@@ -296,12 +301,19 @@ export function createWorkerBindingFactory(opts: WorkerBindingFactoryOptions): (
 		);
 		const getCandidateSpecs = () => candidateSpecs;
 		if (opts.enableShell && allReadRoots.length > 0) {
+			const shellSpec = createShellToolSpec({
+				allowedRoots: allReadRoots,
+				isEnabled: shellEnabledFn,
+				redactText: opts.redactText,
+			});
 			tools.push(
-				createShellToolSpec({
-					allowedRoots: allReadRoots,
-					isEnabled: shellEnabledFn,
-					redactText: opts.redactText,
-				}),
+				opts.shouldRequireApproval
+					? {
+							...shellSpec,
+							requiresApproval: (ctx) =>
+								opts.shouldRequireApproval!({ sessionId: ctx.sessionId, toolName: ctx.toolName }),
+						}
+					: shellSpec,
 			);
 		}
 		if (opts.enableRunCode) {
@@ -414,6 +426,8 @@ export interface OpenSecretaryHostOptions {
 	redactSecrets?: readonly string[];
 	/** Optional host-side direct approval consumer (return true to skip redundant Secretary wake-up). */
 	onDirectApproval?: (event: DirectApprovalEvent) => boolean;
+	/** Optional dynamic approval policy predicate for Worker tools (`file_write`, `file_patch`, `shell`). */
+	shouldRequireApproval?: (ctx: { sessionId: string; toolName: string }) => boolean;
 }
 
 export interface SecretaryHostHandle {
@@ -559,6 +573,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 			allowDirs,
 			allowWriteDirs,
 			checkpointStore,
+			...(opts.shouldRequireApproval ? { shouldRequireApproval: opts.shouldRequireApproval } : {}),
 			enableCalculate,
 			enableWeb,
 			isWebEnabled: opts.isWebEnabled,

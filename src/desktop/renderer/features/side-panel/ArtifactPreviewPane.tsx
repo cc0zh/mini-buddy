@@ -129,7 +129,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 						{result?.error ?? "无法预览此文件。"}
 					</div>
 				) : result.contentKind === "diff" && result.diffLines ? (
-					<DiffView lines={result.diffLines} defaultExpanded fillHeight />
+					<DiffView lines={result.diffLines} filePath={displayPath} defaultExpanded fillHeight />
 				) : result.contentKind === "pdf" ? (
 					<PdfPreview
 						pages={result.pdfPages ?? []}
@@ -144,7 +144,7 @@ export function ArtifactPreviewPane({ artifact, onReveal, onContinueEdit }: Arti
 				) : result.contentKind === "markdown" ? (
 					<SafeMarkdown text={result.content} />
 				) : (
-					<CodeTextPreview content={result.content} />
+					<CodeTextPreview content={result.content} filePath={displayPath} />
 				)}
 				{result?.ok && result.truncated && result.contentKind !== "pdf" && (
 					<div className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">

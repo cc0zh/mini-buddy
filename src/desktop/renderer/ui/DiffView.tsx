@@ -1,8 +1,9 @@
-import { Copy01Icon, Tick01Icon } from "@hugeicons/core-free-icons";
+import { Copy01Icon, TextWrapIcon, Tick01Icon } from "@hugeicons/core-free-icons";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils.ts";
 import type { DiffLine } from "../../shared/contracts.ts";
 import { AppIcon } from "./Icon.tsx";
+import { inferLangFromPath, renderHighlightedLine } from "./syntaxHighlight.tsx";
 import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 const COLLAPSE_AFTER_LINES = 14;
@@ -71,8 +72,25 @@ function serializeDiffLines(lines: readonly DiffLine[]): string {
 		.join("\n");
 }
 
+function inferLangFromDiff(lines: readonly DiffLine[], filePath?: string): string {
+	const direct = inferLangFromPath(filePath);
+	if (direct) return direct;
+	for (const line of lines) {
+		if (line.type === "meta" && (line.text.startsWith("+++ ") || line.text.startsWith("--- "))) {
+			const candidate = line.text
+				.slice(4)
+				.trim()
+				.replace(/^[ab]\//, "");
+			const inferred = inferLangFromPath(candidate);
+			if (inferred) return inferred;
+		}
+	}
+	return "";
+}
+
 export function DiffView({
 	lines,
+	filePath,
 	hideFileMeta = false,
 	defaultExpanded = false,
 	fillHeight = false,
@@ -80,6 +98,7 @@ export function DiffView({
 	defaultViewMode = "unified",
 }: {
 	lines: DiffLine[];
+	filePath?: string;
 	hideFileMeta?: boolean;
 	defaultExpanded?: boolean;
 	fillHeight?: boolean;
@@ -93,8 +112,11 @@ export function DiffView({
 				: lines,
 		[lines, hideFileMeta],
 	);
+	const lang = useMemo(() => inferLangFromDiff(lines, filePath), [lines, filePath]);
 	const [expanded, setExpanded] = useState(defaultExpanded || fillHeight);
 	const [viewMode, setViewMode] = useState<DiffViewMode>(defaultViewMode);
+	const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+	const wordWrap = wordWrapOverride ?? viewMode === "split";
 	const { copied, copy } = useCopyFeedback();
 	const canCollapse = !fillHeight && visible.length > COLLAPSE_AFTER_LINES;
 	const shown = canCollapse && !expanded ? visible.slice(0, COLLAPSE_AFTER_LINES) : visible;
@@ -114,6 +136,7 @@ export function DiffView({
 			aria-label="文件变更对比"
 			data-testid="diff-view"
 			data-diff-mode={viewMode}
+			data-diff-wrap={wordWrap ? "true" : "false"}
 		>
 			{visible.length > 0 && (
 				<div
@@ -158,7 +181,10 @@ export function DiffView({
 								)}
 								aria-pressed={viewMode === "unified"}
 								data-testid="diff-mode-unified"
-								onClick={() => setViewMode("unified")}
+								onClick={() => {
+									setViewMode("unified");
+									setWordWrapOverride(null);
+								}}
 							>
 								统一
 							</button>
@@ -172,11 +198,28 @@ export function DiffView({
 								)}
 								aria-pressed={viewMode === "split"}
 								data-testid="diff-mode-split"
-								onClick={() => setViewMode("split")}
+								onClick={() => {
+									setViewMode("split");
+									setWordWrapOverride(null);
+								}}
 							>
 								分栏
 							</button>
 						</fieldset>
+						<button
+							type="button"
+							className={cn(
+								"inline-flex h-[21px] items-center gap-1 rounded-[4px] px-1.5 font-sans text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
+								wordWrap && "bg-control-soft text-control hover:bg-control-soft hover:text-control",
+							)}
+							data-testid="diff-btn-wrap"
+							aria-pressed={wordWrap}
+							title={wordWrap ? "关闭自动换行" : "开启自动换行"}
+							onClick={() => setWordWrapOverride(!wordWrap)}
+						>
+							<AppIcon icon={TextWrapIcon} size={12} />
+							<span>换行</span>
+						</button>
 						{canCollapse && (
 							<button
 								type="button"
@@ -201,18 +244,22 @@ export function DiffView({
 			)}
 			<div
 				className={cn(
-					"k-diff-scroll overflow-x-auto overflow-y-auto",
+					"k-diff-scroll k-scroll-visible overflow-x-auto overflow-y-auto",
 					fillHeight ? "min-h-0 flex-1" : !maxHeight && "max-h-[280px]",
 				)}
 				style={!fillHeight && maxHeight ? { maxHeight } : undefined}
 			>
-				{viewMode === "unified"
-					? shown.map((line, idx) => {
+				{viewMode === "unified" ? (
+					<div className={wordWrap ? "w-full" : "min-w-full w-max"} data-testid="diff-unified-rows">
+						{shown.map((line, idx) => {
 							if (line.type === "meta" || line.type === "hunk") {
 								return (
 									<div
 										key={`${line.type}-${idx}`}
-										className="flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] whitespace-pre text-[var(--diff-hunk-fg)]"
+										className={cn(
+											"flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] text-[var(--diff-hunk-fg)]",
+											wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+										)}
 									>
 										{line.text}
 									</div>
@@ -223,7 +270,8 @@ export function DiffView({
 								<div
 									key={`${line.type}-${idx}`}
 									className={cn(
-										"flex items-baseline px-2.5 py-px leading-[1.55] whitespace-pre",
+										"flex items-baseline px-2.5 py-px leading-[1.55]",
+										wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
 										line.type === "add" && "bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]",
 										line.type === "del" && "bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]",
 									)}
@@ -241,16 +289,22 @@ export function DiffView({
 										{line.newLine ?? ""}
 									</span>
 									<span className="w-3.5 shrink-0 select-none">{sign}</span>
-									<span className="flex-1">{line.text || " "}</span>
+									<span className="min-w-0 flex-1">{renderHighlightedLine(line.text, lang)}</span>
 								</div>
 							);
-						})
-					: splitRows.map((row) => {
+						})}
+					</div>
+				) : (
+					<div className={wordWrap ? "min-w-[520px] w-full" : "min-w-full w-max"} data-testid="diff-split-rows">
+						{splitRows.map((row) => {
 							if (row.kind === "meta" && row.metaLine) {
 								return (
 									<div
 										key={row.rowKey}
-										className="flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] whitespace-pre text-[var(--diff-hunk-fg)]"
+										className={cn(
+											"flex items-baseline bg-[var(--diff-hunk-bg)] px-2.5 py-[3px] leading-[1.55] text-[var(--diff-hunk-fg)]",
+											wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+										)}
 									>
 										{row.metaLine.text}
 									</div>
@@ -259,10 +313,11 @@ export function DiffView({
 							const left = row.left;
 							const right = row.right;
 							return (
-								<div key={row.rowKey} className="grid min-w-[520px] grid-cols-2 leading-[1.55]">
+								<div key={row.rowKey} className="grid grid-cols-2 leading-[1.55]">
 									<div
 										className={cn(
-											"flex min-w-0 items-baseline border-r border-border/60 px-2 py-px whitespace-pre",
+											"flex min-w-0 items-baseline border-r border-border/60 px-2 py-px",
+											wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
 											left?.type === "del" && "bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]",
 											!left && "bg-secondary/40",
 										)}
@@ -271,13 +326,14 @@ export function DiffView({
 											{left?.oldLine ?? ""}
 										</span>
 										<span className="w-3 shrink-0 select-none">{left?.type === "del" ? "-" : " "}</span>
-										<span className="min-w-0 flex-1 overflow-x-hidden text-ellipsis">
-											{left ? left.text || " " : " "}
+										<span className="min-w-0 flex-1">
+											{left ? renderHighlightedLine(left.text, lang) : " "}
 										</span>
 									</div>
 									<div
 										className={cn(
-											"flex min-w-0 items-baseline px-2 py-px whitespace-pre",
+											"flex min-w-0 items-baseline px-2 py-px",
+											wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
 											right?.type === "add" && "bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]",
 											!right && "bg-secondary/40",
 										)}
@@ -286,13 +342,15 @@ export function DiffView({
 											{right?.newLine ?? ""}
 										</span>
 										<span className="w-3 shrink-0 select-none">{right?.type === "add" ? "+" : " "}</span>
-										<span className="min-w-0 flex-1 overflow-x-hidden text-ellipsis">
-											{right ? right.text || " " : " "}
+										<span className="min-w-0 flex-1">
+											{right ? renderHighlightedLine(right.text, lang) : " "}
 										</span>
 									</div>
 								</div>
 							);
 						})}
+					</div>
+				)}
 			</div>
 		</section>
 	);

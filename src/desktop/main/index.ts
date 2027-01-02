@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
 import type {
+	ApprovalMode,
 	ComposerGhostCompleteRequest,
 	DesktopConfig,
 	EmbeddedBrowserBounds,
@@ -211,13 +212,16 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:answerQuestion", (_e, sessionId: string, askId: string, text: string) =>
 		ctrl.answerQuestion(String(sessionId ?? ""), String(askId ?? ""), String(text ?? "")),
 	);
-	ipcMain.handle("mb:decideApproval", (_e, sessionId: string, askId: string, approved: boolean, note?: string) =>
-		ctrl.decideApproval(
-			String(sessionId ?? ""),
-			String(askId ?? ""),
-			Boolean(approved),
-			typeof note === "string" ? note : undefined,
-		),
+	ipcMain.handle(
+		"mb:decideApproval",
+		(_e, sessionId: string, askId: string, approved: boolean, note?: string, allowForSession?: boolean) =>
+			ctrl.decideApproval(
+				String(sessionId ?? ""),
+				String(askId ?? ""),
+				Boolean(approved),
+				typeof note === "string" ? note : undefined,
+				Boolean(allowForSession),
+			),
 	);
 	ipcMain.handle(
 		"mb:sendWorkerFollowUp",
@@ -310,6 +314,14 @@ function registerIpc(ctrl: DesktopController): void {
 		),
 	);
 	ipcMain.handle("mb:selectConversation", (_e, sessionId: string) => ctrl.selectConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:renameConversation", (_e, sessionId: string, title: string) =>
+		ctrl.renameConversation(String(sessionId ?? ""), String(title ?? "")),
+	);
+	ipcMain.handle("mb:deleteConversation", (_e, sessionId: string) => ctrl.deleteConversation(String(sessionId ?? "")));
+	ipcMain.handle("mb:revertCheckpoint", (_e, checkpointId?: string, force?: boolean) =>
+		ctrl.revertCheckpoint(typeof checkpointId === "string" ? checkpointId : undefined, Boolean(force)),
+	);
+	ipcMain.handle("mb:setApprovalMode", (_e, mode: ApprovalMode) => ctrl.setApprovalMode(mode));
 	ipcMain.handle("mb:compactSession", (_e, sessionId?: string) =>
 		ctrl.compactSession(typeof sessionId === "string" ? sessionId : undefined),
 	);

@@ -7,7 +7,15 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.tsx";
-import type { ArtifactRef, ChatItem, DesktopSnapshot, DiffLine, ReferenceFileItem } from "../../../shared/contracts.ts";
+import type {
+	ApprovalMode,
+	ArtifactRef,
+	ChatItem,
+	DesktopSnapshot,
+	DiffLine,
+	ReferenceFileItem,
+} from "../../../shared/contracts.ts";
+import { subscribeStreaming } from "../../app/streamingStore.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { useHasBlockingModal } from "../../ui/useOverlayFocus.tsx";
@@ -28,7 +36,6 @@ function formatAsBlockquote(rawText: string): string {
 
 interface ChatViewProps {
 	snapshot: DesktopSnapshot;
-	streaming: { runId: string; text: string } | null;
 	draft: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
@@ -53,9 +60,15 @@ interface ChatViewProps {
 		askId: string,
 		approved: boolean,
 		note?: string,
+		allowForSession?: boolean,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker: (workerSessionId: string) => void;
 	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
+	onSetApprovalMode?: (mode: ApprovalMode) => Promise<unknown>;
+	onRevertCheckpoint?: (
+		checkpointId?: string,
+		force?: boolean,
+	) => Promise<{ ok: boolean; error?: string; text?: string }>;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
 	onRevealPath?: (targetPath: string) => void;
@@ -74,7 +87,6 @@ interface ChatViewProps {
 
 export function ChatView({
 	snapshot,
-	streaming,
 	draft,
 	onDraftChange,
 	quote,
@@ -97,6 +109,8 @@ export function ChatView({
 	onDecide,
 	onOpenWorker,
 	onStopWorker,
+	onSetApprovalMode,
+	onRevertCheckpoint,
 	onPreviewArtifact,
 	onRevealArtifact,
 	onRevealPath,
@@ -119,6 +133,7 @@ export function ChatView({
 	const [loadingOlder, setLoadingOlder] = useState(false);
 	const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null);
 	const [workspacePaths, setWorkspacePaths] = useState<string[]>([]);
+	const [composerPopupOpen, setComposerPopupOpen] = useState(false);
 	const pageRef = useRef<HTMLDivElement>(null);
 	const hasBlockingModal = useHasBlockingModal();
 	const olderAnchorRef = useRef<{
@@ -164,26 +179,40 @@ export function ChatView({
 	const authorizedDirCount = snapshot.config.readDirs.length + snapshot.config.writeDirs.length;
 	const lastWatchEventAt = snapshot.watcherStatus?.lastEventAt ?? 0;
 
+	const prevDirsKeyRef = useRef<string | null>(null);
 	useEffect(() => {
-		void authorizedDirsKey;
 		void lastWatchEventAt;
 		if (authorizedDirCount === 0) {
+			prevDirsKeyRef.current = authorizedDirsKey;
 			setWorkspacePaths([]);
 			return;
 		}
+		const dirsChanged = prevDirsKeyRef.current !== authorizedDirsKey;
+		prevDirsKeyRef.current = authorizedDirsKey;
 		let cancelled = false;
-		void window.miniBuddy
-			?.listWorkspacePaths?.(250)
-			.then((paths) => {
-				if (!cancelled && Array.isArray(paths)) {
-					setWorkspacePaths(paths);
-				}
-			})
-			.catch(() => {
-				// ignore
-			});
+		const fetchPaths = () => {
+			void window.miniBuddy
+				?.listWorkspacePaths?.(1500)
+				.then((paths) => {
+					if (!cancelled && Array.isArray(paths)) {
+						setWorkspacePaths(paths);
+					}
+				})
+				.catch(() => {
+					// ignore
+				});
+		};
+		if (dirsChanged) {
+			fetchPaths();
+			return () => {
+				cancelled = true;
+			};
+		}
+		// Debounce file_watch refreshes so rapid file writes don't trigger repeated workspace scans.
+		const timer = window.setTimeout(fetchPaths, 1500);
 		return () => {
 			cancelled = true;
+			window.clearTimeout(timer);
 		};
 	}, [authorizedDirsKey, authorizedDirCount, lastWatchEventAt]);
 
@@ -452,10 +481,9 @@ export function ChatView({
 	}, [locateTarget, snapshot.activeSessionId, snapshot.chat, scrollRef, stickToBottomRef, checkScrollHints]);
 
 	const chatCount = snapshot.chat.length;
-	const streamLen = streaming?.text.length ?? 0;
 	useEffect(() => {
 		const el = scrollRef.current;
-		if (el && stickToBottomRef.current && (chatCount >= 0 || streamLen >= 0)) {
+		if (el && stickToBottomRef.current && chatCount >= 0) {
 			el.scrollTop = el.scrollHeight;
 			setUnreadNewCount(0);
 		} else if (chatCount > prevChatLenRef.current && !olderAnchorRef.current) {
@@ -463,7 +491,21 @@ export function ChatView({
 		}
 		prevChatLenRef.current = chatCount;
 		checkScrollHints();
-	}, [chatCount, streamLen, checkScrollHints, scrollRef, stickToBottomRef]);
+	}, [chatCount, checkScrollHints, scrollRef, stickToBottomRef]);
+
+	// Keep scroll pinned to bottom during isolated streaming updates without re-rendering ChatView.
+	useEffect(() => {
+		return subscribeStreaming(() => {
+			const el = scrollRef.current;
+			if (el && stickToBottomRef.current) {
+				window.requestAnimationFrame(() => {
+					if (scrollRef.current && stickToBottomRef.current) {
+						scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+					}
+				});
+			}
+		});
+	}, [scrollRef, stickToBottomRef]);
 
 	const handleAttachClick = async () => {
 		if (!snapshot.configured) {
@@ -555,7 +597,6 @@ export function ChatView({
 				<div className="k-chat-column mx-auto w-full min-w-0 max-w-[var(--chat-max-w)]">
 					<ThreadView
 						snapshot={snapshot}
-						streaming={streaming}
 						expandedRecords={expandedRecords}
 						onToggleRecord={toggleRecord}
 						approvalNotes={approvalNotes}
@@ -602,7 +643,7 @@ export function ChatView({
 
 			<div className="shrink-0 bg-card px-5 pt-1.5 pb-3.5 max-[760px]:px-3.5 max-[760px]:pt-1 max-[760px]:pb-2.5 [@media(max-height:580px)]:px-3.5 [@media(max-height:580px)]:pt-1 [@media(max-height:580px)]:pb-2.5">
 				<div className="relative mx-auto w-full max-w-[var(--chat-max-w)]">
-					{(pendingOffscreen && firstPending) || showScrollBottom || turnCount >= 2 ? (
+					{!composerPopupOpen && ((pendingOffscreen && firstPending) || showScrollBottom || turnCount >= 2) ? (
 						<div className="mb-2 flex min-h-[26px] items-center justify-between gap-2">
 							<div className="flex items-center gap-1.5">
 								{pendingOffscreen && firstPending && (
@@ -687,10 +728,16 @@ export function ChatView({
 					<Composer
 						configured={snapshot.configured}
 						modelId={snapshot.config.modelId}
+						approvalMode={snapshot.config.approvalMode ?? "ask"}
+						onSetApprovalMode={onSetApprovalMode}
+						onRevertCheckpoint={onRevertCheckpoint}
 						authorizedDirCount={authorizedDirCount}
+						activeWorkers={snapshot.workers.filter((w) => w.status === "running" || w.status === "queued")}
 						activeWorkerCount={
 							snapshot.workers.filter((w) => w.status === "running" || w.status === "queued").length
 						}
+						onStopWorker={onStopWorker}
+						onPopupOpenChange={setComposerPopupOpen}
 						pendingCount={pendingDecisions.length}
 						contextUsage={snapshot.contextUsage}
 						onCompactSession={onCompactSession}

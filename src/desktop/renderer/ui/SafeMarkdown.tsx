@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { cn } from "@/lib/utils.ts";
 import { AppIcon } from "./Icon.tsx";
 import { MermaidPreview } from "./MermaidPreview.tsx";
+import { renderHighlightedLine } from "./syntaxHighlight.tsx";
 import { useCopyFeedback } from "./useCopyFeedback.ts";
 
 const FOLD_THRESHOLD_LINES = 24;
@@ -66,7 +67,15 @@ function SafeExternalLink({ href, children }: { href?: string; children?: ReactN
 	);
 }
 
-function CodeBlock({ children, className }: { children?: ReactNode; className?: string }) {
+function CodeBlock({
+	children,
+	className,
+	streaming = false,
+}: {
+	children?: ReactNode;
+	className?: string;
+	streaming?: boolean;
+}) {
 	const { copied, copy } = useCopyFeedback();
 	const lang = /language-([\w-]+)/.exec(className ?? "")?.[1] ?? "";
 	const raw = String(children ?? "").replace(/\n$/, "");
@@ -76,11 +85,27 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 	const [folded, setFolded] = useState(isLong);
 
 	if (lang.toLowerCase() === "mermaid") {
+		if (streaming) {
+			return (
+				<div
+					className="my-2.5 overflow-hidden rounded-[var(--radius-md)] border border-border bg-[var(--code-bg)]"
+					data-testid="mermaid-streaming-placeholder"
+				>
+					<div className="flex items-center justify-between gap-2 border-b border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground">
+						<span className="font-mono font-medium lowercase text-[var(--text-secondary)]">mermaid</span>
+						<span>正在生成图表…</span>
+					</div>
+					<pre className="k-scroll-visible m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-0.5px)] leading-[1.58] text-muted-foreground">
+						<code>{raw}</code>
+					</pre>
+				</div>
+			);
+		}
 		return <MermaidPreview source={raw} compact />;
 	}
 
 	const remainingLines = Math.max(0, lines.length - FOLD_THRESHOLD_LINES);
-	const displayedText = isLong && folded ? lines.slice(0, FOLD_THRESHOLD_LINES).join("\n") : raw;
+	const displayedLines = isLong && folded ? lines.slice(0, FOLD_THRESHOLD_LINES) : lines;
 	const actionBtnBase =
 		"h-[21px] gap-1 rounded-[4px] border-0 px-1.5 font-sans text-[11px] font-medium text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]";
 
@@ -148,12 +173,22 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 			<div className="relative overflow-hidden rounded-b-[calc(var(--radius-md)-1px)]">
 				<pre
 					className={cn(
-						"m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-0.5px)] leading-[1.58]",
+						"k-scroll-visible m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-0.5px)] leading-[1.58]",
 						wrapped && "overflow-x-hidden whitespace-pre-wrap break-words",
 						isLong && folded && "pb-[38px]",
 					)}
 				>
-					<code className={className}>{displayedText}</code>
+					<code className={className}>
+						{displayedLines.map((line, i) => {
+							const lineNumber = i + 1;
+							return (
+								<span key={`cl-${lineNumber}`}>
+									{renderHighlightedLine(line, lang)}
+									{i < displayedLines.length - 1 ? "\n" : ""}
+								</span>
+							);
+						})}
+					</code>
 				</pre>
 				{isLong && folded && (
 					<div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[52px] items-end justify-center bg-[linear-gradient(to_bottom,transparent_0%,var(--code-fade-bg)_62%,var(--code-bg)_100%)] pb-2">
@@ -174,32 +209,51 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 	);
 }
 
-const MARKDOWN_COMPONENTS: Components = {
-	a: ({ children, href }) => <SafeExternalLink href={href}>{children}</SafeExternalLink>,
-	img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
-	table: ({ children }) => (
-		<div
-			className="my-2 w-full overflow-x-auto rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card [&_table]:my-0 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[calc(var(--ui-px)-1px)] [&_table]:tabular-nums [&_tbody_tr:hover]:bg-accent [&_tbody_tr:last-child_td]:border-b-0 [&_td]:max-w-[260px] [&_td]:truncate [&_td]:border-0 [&_td]:border-r-[length:var(--border-width)] [&_td]:border-b-[length:var(--border-width)] [&_td]:border-border [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-left [&_td]:align-top [&_td:last-child]:border-r-0 [&_th]:sticky [&_th]:top-0 [&_th]:max-w-[260px] [&_th]:truncate [&_th]:border-0 [&_th]:border-r-[length:var(--border-width)] [&_th]:border-b-[length:var(--border-width)] [&_th]:border-border [&_th]:bg-secondary [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-top [&_th]:font-semibold [&_th]:text-[var(--text-strong)] [&_th:last-child]:border-r-0"
-			data-testid="md-table-wrap"
-		>
-			<table>{children}</table>
-		</div>
-	),
-	pre: ({ children }) => <>{children}</>,
-	code: ({ className, children }) => {
-		const content = String(children ?? "");
-		const isBlock = Boolean(className) || content.includes("\n");
-		if (isBlock) {
-			return <CodeBlock className={className}>{content}</CodeBlock>;
-		}
-		return <code className="k-inline-code">{children}</code>;
-	},
-};
+function createMarkdownComponents(streaming: boolean): Components {
+	return {
+		a: ({ children, href }) => <SafeExternalLink href={href}>{children}</SafeExternalLink>,
+		img: ({ alt }) => <Badge variant="secondary">[图片：{alt || "未加载"}]</Badge>,
+		table: ({ children }) => (
+			<div
+				className="k-scroll-visible my-2 w-full overflow-x-auto rounded-[var(--radius-sm)] border-[length:var(--border-width)] border-border bg-card [&_table]:my-0 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[calc(var(--ui-px)-1px)] [&_table]:tabular-nums [&_tbody_tr:hover]:bg-accent [&_tbody_tr:last-child_td]:border-b-0 [&_td]:max-w-[320px] [&_td]:whitespace-normal [&_td]:break-words [&_td]:border-0 [&_td]:border-r-[length:var(--border-width)] [&_td]:border-b-[length:var(--border-width)] [&_td]:border-border [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-left [&_td]:align-top [&_td:last-child]:border-r-0 [&_th]:sticky [&_th]:top-0 [&_th]:max-w-[260px] [&_th]:truncate [&_th]:border-0 [&_th]:border-r-[length:var(--border-width)] [&_th]:border-b-[length:var(--border-width)] [&_th]:border-border [&_th]:bg-secondary [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-top [&_th]:font-semibold [&_th]:text-[var(--text-strong)] [&_th:last-child]:border-r-0"
+				data-testid="md-table-wrap"
+			>
+				<table>{children}</table>
+			</div>
+		),
+		pre: ({ children }) => <>{children}</>,
+		code: ({ className, children }) => {
+			const content = String(children ?? "");
+			const isBlock = Boolean(className) || content.includes("\n");
+			if (isBlock) {
+				return (
+					<CodeBlock className={className} streaming={streaming}>
+						{content}
+					</CodeBlock>
+				);
+			}
+			return <code className="k-inline-code">{children}</code>;
+		},
+	};
+}
 
-export const SafeMarkdown = memo(function SafeMarkdown({ text }: { text: string }) {
+const MARKDOWN_COMPONENTS: Components = createMarkdownComponents(false);
+const STREAMING_MARKDOWN_COMPONENTS: Components = createMarkdownComponents(true);
+
+export const SafeMarkdown = memo(function SafeMarkdown({
+	text,
+	streaming = false,
+}: {
+	text: string;
+	streaming?: boolean;
+}) {
 	return (
 		<div className="k-md">
-			<ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={MARKDOWN_COMPONENTS}>
+			<ReactMarkdown
+				remarkPlugins={REMARK_PLUGINS}
+				skipHtml
+				components={streaming ? STREAMING_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
+			>
 				{text}
 			</ReactMarkdown>
 		</div>

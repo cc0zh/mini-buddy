@@ -286,6 +286,7 @@ function computeWorkerBadgeStatus(
 	runtime?: Runtime,
 	workerSessionId?: string,
 	allowedRoots?: readonly string[],
+	toolExecsByRunId?: ReadonlyMap<string, ReturnType<Runtime["getToolExecutions"]>>,
 ): WorkerBadgeStatus {
 	if (pending.some((p) => p.kind === "approval" && p.status === "pending")) return "awaiting_approval";
 	if (pending.some((p) => p.kind === "question" && p.status === "pending")) return "awaiting_input";
@@ -310,7 +311,7 @@ function computeWorkerBadgeStatus(
 		}
 		const hasUnresolvedFail = latestReqs.some((req) => {
 			if (req.status !== "approved" || !runtime || !workerSessionId) return false;
-			const execs = runtime.getToolExecutions(workerSessionId, req.runId);
+			const execs = toolExecsByRunId?.get(req.runId) ?? runtime.getToolExecutions(workerSessionId, req.runId);
 			const linked =
 				execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
 			if (!linked || linked.status === "completed") return Boolean(linked?.isError);
@@ -373,11 +374,12 @@ function buildSettledItem(
 	req: PendingRequestRecord,
 	ownerKind: "secretary" | "worker",
 	workerTitle?: string,
+	toolExecsByRunId?: ReadonlyMap<string, ReturnType<Runtime["getToolExecutions"]>>,
 ): SettledDecisionChatItem {
 	const targetPath = extractTargetPath(req);
 	let outcome: SettledDecisionChatItem["outcome"];
 	if (req.kind === "approval" && req.status === "approved") {
-		const execs = runtime.getToolExecutions(req.sessionId, req.runId);
+		const execs = toolExecsByRunId?.get(req.runId) ?? runtime.getToolExecutions(req.sessionId, req.runId);
 		const linked = execs.find((t) => t.approvalId === req.id) ?? execs.find((t) => t.toolCallId === req.toolCallId);
 		if (!linked || linked.status === "intent") {
 			outcome = "pending_exec";
@@ -434,23 +436,36 @@ export function countUnknownBlockingTools(runtime: Runtime, sessionId: string, r
 		.length;
 }
 
+const DEFAULT_SECRETARY_TITLES = new Set(["personal-secretary", "新对话", "主对话", "Desktop"]);
+
 export function listSecretaryConversations(
 	runtime: Runtime,
 	streamingSessionIds?: ReadonlySet<string>,
 ): ConversationSummaryView[] {
-	const secretaries = runtime.listSessions({ role: "secretary" });
+	// Fetch all sessions in one query and index workers by parentSessionId to avoid N+1 session queries.
+	const allSessions = runtime.listSessions({});
+	const secretaries = allSessions.filter((s) => s.role === "secretary" && s.parentSessionId === undefined);
+	const workersByParent = new Map<string, typeof allSessions>();
+	for (const s of allSessions) {
+		if (s.role === "worker" && s.parentSessionId) {
+			const bucket = workersByParent.get(s.parentSessionId);
+			if (bucket) bucket.push(s);
+			else workersByParent.set(s.parentSessionId, [s]);
+		}
+	}
 	const out: ConversationSummaryView[] = [];
 	for (const sec of secretaries) {
-		if (sec.parentSessionId !== undefined) continue;
 		const runs = runtime.listRuns(sec.id);
-		const firstUserRun = runs.find(
-			(r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim(),
-		);
-		const rawTitle = firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
+		const trimmedTitle = sec.title?.trim();
+		const customTitle = trimmedTitle && !DEFAULT_SECRETARY_TITLES.has(trimmedTitle) ? trimmedTitle : undefined;
+		const firstUserRun = customTitle
+			? undefined
+			: runs.find((r) => r.inputKind === "user" && r.triggerChainId === undefined && r.promptText.trim());
+		const rawTitle = customTitle || firstUserRun?.promptText.trim().replace(/\s+/g, " ") || "新对话";
 		const title = redactTitle(runtime, rawTitle, 32);
 
 		const secPending = runtime.getPendingRequests(sec.id, false);
-		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
+		const workers = workersByParent.get(sec.id) ?? [];
 		const headBlocking = findHeadBlockingRun(runs);
 		let pendingCount = secPending.length;
 		let waitingApproval = secPending.some((p) => p.kind === "approval");
@@ -464,9 +479,11 @@ export function listSecretaryConversations(
 			pendingCount += wp.length;
 			if (wp.some((p) => p.kind === "approval")) waitingApproval = true;
 			if (wp.some((p) => p.kind === "question")) waitingInput = true;
-			const wr = runtime.listRuns(w.id);
-			if (wr.some((r) => r.status === "running" || r.status === "ready")) running = true;
-			latestAt = Math.max(latestAt, w.updatedAt, wr[wr.length - 1]?.updatedAt ?? 0);
+			const latestWorkerRun = runtime.getLatestRun(w.id);
+			if (latestWorkerRun && (latestWorkerRun.status === "running" || latestWorkerRun.status === "ready")) {
+				running = true;
+			}
+			latestAt = Math.max(latestAt, w.updatedAt, latestWorkerRun?.updatedAt ?? 0);
 		}
 
 		const isStreaming = Boolean(streamingSessionIds?.has(sec.id));
@@ -503,10 +520,11 @@ function buildExpectedDispatchedTokenList(
 	runtime: Runtime,
 	secretarySessionId: string,
 	runId: string,
+	secHistory?: readonly StoredMessageRecord[],
 ): string[] | null {
 	const execs = runtime.getToolExecutions(secretarySessionId, runId);
 	if (execs.length === 0) return null;
-	const history = runtime.getHistory(secretarySessionId);
+	const history = secHistory ?? runtime.getHistory(secretarySessionId);
 	const dispatched: string[] = [];
 	for (const ex of execs) {
 		if (ex.toolName !== "session_create" && ex.toolName !== "session_send") return null;
@@ -535,10 +553,11 @@ function matchKernelAutoAcceptanceReceipt(
 	secretarySessionId: string,
 	row: StoredMessageRecord,
 	text: string,
+	secHistory?: readonly StoredMessageRecord[],
 ): { dispatchedSessionIds: string[]; humanFallback: string } | null {
 	if (row.role !== "assistant" || !row.runId) return null;
 	if (!isZeroUsageSynthesizedAssistant(row.message)) return null;
-	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId);
+	const tokens = buildExpectedDispatchedTokenList(runtime, secretarySessionId, row.runId, secHistory);
 	if (!tokens || tokens.length === 0) return null;
 	const exact = `已受理并交办后台执行（${tokens.join("、")}），完成后汇报；当前尚未交付。`;
 	if (text.trim() !== exact) return null;
@@ -746,12 +765,25 @@ export function buildDesktopSnapshot(opts: {
 			w.id,
 			displayRootByPath,
 		);
-		const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allRoots);
 		const toolExecs = runtime.getToolExecutions(w.id);
 		const toolCountByRunId = new Map<string, number>();
+		const toolExecsByRunId = new Map<string, typeof toolExecs>();
 		for (const tx of toolExecs) {
 			toolCountByRunId.set(tx.runId, (toolCountByRunId.get(tx.runId) ?? 0) + 1);
+			const bucket = toolExecsByRunId.get(tx.runId);
+			if (bucket) bucket.push(tx);
+			else toolExecsByRunId.set(tx.runId, [tx]);
 		}
+		const status = computeWorkerBadgeStatus(
+			runs,
+			pending,
+			allReqs,
+			artifacts,
+			runtime,
+			w.id,
+			allRoots,
+			toolExecsByRunId,
+		);
 		const pendingByRunId = new Map<string, PendingRequestRecord[]>();
 		for (const p of pending) {
 			const list = pendingByRunId.get(p.runId) ?? [];
@@ -813,7 +845,7 @@ export function buildDesktopSnapshot(opts: {
 			workerSettledEntries.push({
 				workerSessionId: w.id,
 				runId: p.runId,
-				item: buildSettledItem(runtime, p, "worker", safeTitle),
+				item: buildSettledItem(runtime, p, "worker", safeTitle, toolExecsByRunId),
 			});
 		}
 	}
@@ -893,7 +925,7 @@ export function buildDesktopSnapshot(opts: {
 				},
 			});
 		} else if (row.role === "assistant") {
-			const autoReceipt = matchKernelAutoAcceptanceReceipt(runtime, secretarySessionId, row, text);
+			const autoReceipt = matchKernelAutoAcceptanceReceipt(runtime, secretarySessionId, row, text, secHistory);
 			if (autoReceipt) {
 				const supersededByWorkerCard = autoReceipt.dispatchedSessionIds.every((id) => visibleWorkerIds.has(id));
 				if (supersededByWorkerCard) continue;
@@ -1313,6 +1345,9 @@ export function buildWorkerDetail(
 		}
 		let outputSnippet: string | undefined;
 		let exitCode: number | undefined;
+		let checkpointId: string | undefined;
+		let stdoutSpillPath: string | undefined;
+		let stderrSpillPath: string | undefined;
 		if (typeof t.resultMessageId === "number") {
 			const resultRow = runtime.getMessageById(t.resultMessageId);
 			if (resultRow && resultRow.role === "toolResult") {
@@ -1324,9 +1359,18 @@ export function buildWorkerDetail(
 				if (typeof details?.exitCode === "number" && Number.isFinite(details.exitCode)) {
 					exitCode = details.exitCode;
 				}
+				if (typeof details?.checkpointId === "string" && details.checkpointId.trim()) {
+					checkpointId = details.checkpointId.trim();
+				}
+				if (typeof details?.stdoutSpillPath === "string" && details.stdoutSpillPath.trim()) {
+					stdoutSpillPath = details.stdoutSpillPath.trim();
+				}
+				if (typeof details?.stderrSpillPath === "string" && details.stderrSpillPath.trim()) {
+					stderrSpillPath = details.stderrSpillPath.trim();
+				}
 				const visible = extractVisibleText(resultRow.message).trim();
 				if (visible) {
-					outputSnippet = redact(runtime, visible, 1_200);
+					outputSnippet = redact(runtime, visible, 2_400);
 				}
 			}
 		}
@@ -1342,6 +1386,9 @@ export function buildWorkerDetail(
 			...(inputSummary ? { inputSummary } : {}),
 			...(outputSnippet ? { outputSnippet } : {}),
 			...(exitCode !== undefined ? { exitCode } : {}),
+			...(checkpointId ? { checkpointId } : {}),
+			...(stdoutSpillPath ? { stdoutSpillPath } : {}),
+			...(stderrSpillPath ? { stderrSpillPath } : {}),
 		};
 	});
 

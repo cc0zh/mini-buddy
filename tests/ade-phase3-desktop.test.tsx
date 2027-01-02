@@ -189,7 +189,7 @@ describe("Phase 3: CommandPalette keyboard index cycling", () => {
 
 describe("Phase 3: Composer slash commands, @file fuzzy picker, and prompt history", () => {
 	it("matches slash commands when draft starts with / without spaces", () => {
-		expect(matchSlashCommands("/")).toHaveLength(5);
+		expect(matchSlashCommands("/")).toHaveLength(8);
 		expect(matchSlashCommands("/comp").map((c) => c.id)).toEqual(["compact"]);
 		expect(matchSlashCommands("/new")).toHaveLength(1);
 		expect(matchSlashCommands("/new extra")).toEqual([]);

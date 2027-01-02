@@ -61,6 +61,7 @@ interface SidePanelAreaProps {
 	browserState: EmbeddedBrowserStateView;
 	browserHiddenByOverlay: boolean;
 	onCloseBrowser: () => void;
+	onRevertCheckpoint?: (checkpointId: string) => Promise<{ ok: boolean; error?: string; text?: string }>;
 }
 
 const OVERLAY_BREAKPOINT = 1060;
@@ -94,6 +95,7 @@ export function SidePanelArea({
 	browserState,
 	browserHiddenByOverlay,
 	onCloseBrowser,
+	onRevertCheckpoint,
 }: SidePanelAreaProps) {
 	const panelRef = useRef<HTMLElement>(null);
 	const activeTabElRef = useRef<HTMLDivElement>(null);
@@ -192,148 +194,159 @@ export function SidePanelArea({
 	};
 
 	return (
-		<aside
-			ref={panelRef}
-			tabIndex={-1}
-			className={cn(
-				"relative flex h-full min-w-0 shrink-0",
-				isOverlay &&
-					"absolute top-0 right-[var(--desk-gap)] bottom-[var(--desk-gap)] z-[32] max-w-[calc(100%-16px)]",
-			)}
-			style={{ width: `${width}px` }}
-			data-testid="side-panel"
-			aria-label="侧边检查面板"
-			onKeyDown={(e) => {
-				if (!isOverlay && e.key === "Escape" && !e.defaultPrevented) {
-					e.preventDefault();
-					e.stopPropagation();
-					onCloseTab(activeTab.id);
-				}
-			}}
-		>
-			{!isOverlay && (
+		<>
+			{isOverlay && (
 				<button
 					type="button"
-					className={cn(
-						"group/resizer absolute top-0 bottom-0 -left-1 z-[15] w-2 cursor-col-resize after:absolute after:top-3 after:bottom-3 after:left-[3px] after:w-[2px] after:rounded-[2px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-control",
-						dragging && "after:bg-control",
-					)}
-					aria-label="调整右侧面板宽度"
-					onPointerDown={startResize}
+					className="fixed inset-0 top-[var(--topbar-h)] z-[31] bg-[var(--overlay-scrim)]"
+					aria-label="关闭右侧面板"
+					data-testid="side-panel-backdrop"
+					onClick={() => onCloseTab(activeTab.id)}
 				/>
 			)}
-			<div
+			<aside
+				ref={panelRef}
+				tabIndex={-1}
 				className={cn(
-					"flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border bg-card shadow-[var(--shadow-sheet)]",
-					isOverlay && "shadow-[var(--shadow-popover)]",
+					"relative flex h-full min-w-0 shrink-0",
+					isOverlay && "absolute top-0 right-[var(--desk-gap)] bottom-[var(--desk-gap)] z-[32]",
 				)}
+				style={{ width: isOverlay ? `min(${width}px, calc(100% - 48px))` : `${width}px` }}
+				data-testid="side-panel"
+				aria-label="侧边检查面板"
+				onKeyDown={(e) => {
+					if (!isOverlay && e.key === "Escape" && !e.defaultPrevented) {
+						e.preventDefault();
+						e.stopPropagation();
+						onCloseTab(activeTab.id);
+					}
+				}}
 			>
+				{!isOverlay && (
+					<button
+						type="button"
+						className={cn(
+							"group/resizer absolute top-0 bottom-0 -left-1 z-[15] w-2 cursor-col-resize after:absolute after:top-3 after:bottom-3 after:left-[3px] after:w-[2px] after:rounded-[2px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-control",
+							dragging && "after:bg-control",
+						)}
+						aria-label="调整右侧面板宽度"
+						onPointerDown={startResize}
+					/>
+				)}
 				<div
-					className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b-[length:var(--border-width)] border-border bg-secondary px-1.5 py-1"
-					role="tablist"
-					aria-label="右侧面板标签页"
+					className={cn(
+						"flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[var(--sheet-radius)] border-[length:var(--border-width)] border-border bg-card shadow-[var(--shadow-sheet)]",
+						isOverlay && "shadow-[var(--shadow-popover)]",
+					)}
 				>
-					{tabs.map((tab) => {
-						const active = tab.id === activeTab.id;
-						return (
-							<div
-								key={tab.id}
-								ref={active ? activeTabElRef : undefined}
-								className={cn(
-									"inline-flex h-[26px] max-w-[160px] shrink-0 items-center gap-[5px] rounded-[var(--radius-sm)] px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
-									active &&
-										"border-[length:var(--border-width)] border-border bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)] hover:bg-card",
-								)}
-							>
-								<button
-									type="button"
-									role="tab"
-									aria-selected={active}
-									className="inline-flex min-w-0 items-center gap-[5px]"
-									onClick={() => onSelectTab(tab.id)}
-									title={tab.title}
-								>
-									<AppIcon icon={tabIcon(tab)} size={13} className="shrink-0" />
-									<span className="truncate">{tab.title}</span>
-								</button>
-								<button
-									type="button"
-									className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
-									aria-label={`关闭 ${tab.title}`}
-									onClick={() => onCloseTab(tab.id)}
-								>
-									<AppIcon icon={Cancel01Icon} size={11.5} />
-								</button>
-							</div>
-						);
-					})}
-					<div className="flex-1" />
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
-						title="关闭右侧面板"
-						aria-label="关闭任务详情"
-						onClick={onCloseAll}
+					<div
+						className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b-[length:var(--border-width)] border-border bg-secondary px-1.5 py-1"
+						role="tablist"
+						aria-label="右侧面板标签页"
 					>
-						<AppIcon icon={Cancel01Icon} size={14} />
-					</Button>
+						{tabs.map((tab) => {
+							const active = tab.id === activeTab.id;
+							return (
+								<div
+									key={tab.id}
+									ref={active ? activeTabElRef : undefined}
+									className={cn(
+										"inline-flex h-[26px] max-w-[160px] shrink-0 items-center gap-[5px] rounded-[var(--radius-sm)] px-[7px] text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)] transition-colors hover:bg-accent hover:text-[var(--text-strong)]",
+										active &&
+											"border-[length:var(--border-width)] border-border bg-card font-medium text-[var(--text-strong)] shadow-[var(--shadow-sheet)] hover:bg-card",
+									)}
+								>
+									<button
+										type="button"
+										role="tab"
+										aria-selected={active}
+										className="inline-flex min-w-0 items-center gap-[5px]"
+										onClick={() => onSelectTab(tab.id)}
+										title={tab.title}
+									>
+										<AppIcon icon={tabIcon(tab)} size={13} className="shrink-0" />
+										<span className="truncate">{tab.title}</span>
+									</button>
+									<button
+										type="button"
+										className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+										aria-label={`关闭 ${tab.title}`}
+										onClick={() => onCloseTab(tab.id)}
+									>
+										<AppIcon icon={Cancel01Icon} size={11.5} />
+									</button>
+								</div>
+							);
+						})}
+						<div className="flex-1" />
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="text-[var(--text-secondary)] hover:text-[var(--text-strong)]"
+							title="关闭右侧面板"
+							aria-label="关闭任务详情"
+							onClick={onCloseAll}
+						>
+							<AppIcon icon={Cancel01Icon} size={14} />
+						</Button>
+					</div>
+
+					{activeTab.kind === "worker" && (
+						<WorkerPane
+							detail={workerDetailsById[activeTab.workerSessionId] ?? null}
+							followText={drawerDrafts[`${activeSessionId}:${activeTab.workerSessionId}`] ?? ""}
+							onFollowTextChange={(val) =>
+								onDrawerDraftChange(`${activeSessionId}:${activeTab.workerSessionId}`, val)
+							}
+							onStopRun={onStopRun}
+							onJumpToDecision={onJumpToDecision}
+							onPreviewArtifact={onPreviewArtifact}
+							onRevealArtifact={onRevealArtifact}
+							onFollowUp={onFollowUpWorker}
+							onRevertCheckpoint={onRevertCheckpoint}
+						/>
+					)}
+
+					{activeTab.kind === "artifact" && (
+						<ArtifactPreviewPane
+							artifact={activeTab.artifact}
+							onReveal={onRevealArtifact}
+							onContinueEdit={onContinueEditArtifact}
+						/>
+					)}
+
+					{activeTab.kind === "diff" && (
+						<DiffPane
+							title={activeTab.title}
+							targetPath={activeTab.targetPath}
+							diffLines={activeTab.diffLines}
+							onRevealPath={onRevealPath}
+						/>
+					)}
+
+					{activeTab.kind === "schedule" && (
+						<ScheduleDetailPane
+							schedule={activeTab.schedule}
+							onJumpToSession={onJumpToSession}
+							onEdit={onEditSchedule}
+							onCancel={onCancelSchedule}
+						/>
+					)}
+
+					{activeTab.kind === "activity" && (
+						<WorkspaceActivityPane
+							status={watcherStatus}
+							changes={recentFileChanges ?? []}
+							onPreviewFile={onPreviewArtifact}
+							onClear={onClearWorkspaceChanges}
+						/>
+					)}
+
+					{activeTab.kind === "browser" && (
+						<BrowserPane state={browserState} hiddenByOverlay={browserHiddenByOverlay} onClose={onCloseBrowser} />
+					)}
 				</div>
-
-				{activeTab.kind === "worker" && (
-					<WorkerPane
-						detail={workerDetailsById[activeTab.workerSessionId] ?? null}
-						followText={drawerDrafts[`${activeSessionId}:${activeTab.workerSessionId}`] ?? ""}
-						onFollowTextChange={(val) =>
-							onDrawerDraftChange(`${activeSessionId}:${activeTab.workerSessionId}`, val)
-						}
-						onStopRun={onStopRun}
-						onJumpToDecision={onJumpToDecision}
-						onPreviewArtifact={onPreviewArtifact}
-						onRevealArtifact={onRevealArtifact}
-						onFollowUp={onFollowUpWorker}
-					/>
-				)}
-
-				{activeTab.kind === "artifact" && (
-					<ArtifactPreviewPane
-						artifact={activeTab.artifact}
-						onReveal={onRevealArtifact}
-						onContinueEdit={onContinueEditArtifact}
-					/>
-				)}
-
-				{activeTab.kind === "diff" && (
-					<DiffPane
-						title={activeTab.title}
-						targetPath={activeTab.targetPath}
-						diffLines={activeTab.diffLines}
-						onRevealPath={onRevealPath}
-					/>
-				)}
-
-				{activeTab.kind === "schedule" && (
-					<ScheduleDetailPane
-						schedule={activeTab.schedule}
-						onJumpToSession={onJumpToSession}
-						onEdit={onEditSchedule}
-						onCancel={onCancelSchedule}
-					/>
-				)}
-
-				{activeTab.kind === "activity" && (
-					<WorkspaceActivityPane
-						status={watcherStatus}
-						changes={recentFileChanges ?? []}
-						onPreviewFile={onPreviewArtifact}
-						onClear={onClearWorkspaceChanges}
-					/>
-				)}
-
-				{activeTab.kind === "browser" && (
-					<BrowserPane state={browserState} hiddenByOverlay={browserHiddenByOverlay} onClose={onCloseBrowser} />
-				)}
-			</div>
-		</aside>
+			</aside>
+		</>
 	);
 }

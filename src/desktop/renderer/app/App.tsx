@@ -21,10 +21,11 @@ export function App() {
 
 	const [sending, setSending] = useState(false);
 	const [recoveryBusy, setRecoveryBusy] = useState(false);
+	const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false);
 
 	const activeSideTab = wb.sideTabs.find((t) => t.id === wb.activeSideTabId) ?? wb.sideTabs[0] ?? null;
 	const isBrowserTabActive = activeSideTab?.kind === "browser";
-	const browserHiddenByOverlay = wb.settingsOpen || wb.paletteState.open || hasBlockingModal;
+	const browserHiddenByOverlay = wb.settingsOpen || wb.paletteState.open || hasBlockingModal || sidebarOverlayOpen;
 
 	// Belt-and-suspenders guard: guarantee native WebContentsView is hidden whenever Browser tab is inactive or any modal is open.
 	useEffect(() => {
@@ -59,18 +60,32 @@ export function App() {
 		void window.miniBuddy.revealArtifactInFolder(targetPath);
 	}, []);
 
+	const handleToggleSidePanel = useCallback(() => {
+		if (wb.sideTabs.length > 0) {
+			wb.closeAllSideTabs();
+		} else if (wb.snapshot && wb.snapshot.workers.length > 0) {
+			const first = wb.snapshot.workers[0];
+			if (first) wb.openWorkerTab(first.sessionId, first.title);
+		}
+	}, [wb]);
+
 	const shortcutHandlersRef = useRef({
 		wb,
 		handleNewConversation,
+		handleToggleSidePanel,
 	});
-	shortcutHandlersRef.current = { wb, handleNewConversation };
+	shortcutHandlersRef.current = { wb, handleNewConversation, handleToggleSidePanel };
 
 	// Global keyboard shortcuts (registered once; delegates via ref to avoid churn)
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			const mod = e.ctrlKey || e.metaKey;
 			if (!mod) return;
-			const { wb: currentWb, handleNewConversation: createNew } = shortcutHandlersRef.current;
+			const {
+				wb: currentWb,
+				handleNewConversation: createNew,
+				handleToggleSidePanel: toggleSidePanel,
+			} = shortcutHandlersRef.current;
 			const key = e.key.toLowerCase();
 			if (key === "k") {
 				e.preventDefault();
@@ -85,6 +100,12 @@ export function App() {
 			} else if (key === "b") {
 				e.preventDefault();
 				currentWb.setSidebarCollapsed((prev) => !prev);
+			} else if (e.key === "\\") {
+				e.preventDefault();
+				toggleSidePanel();
+			} else if (e.shiftKey && key === "a") {
+				e.preventDefault();
+				currentWb.handleJumpPending();
 			} else if (e.key === ",") {
 				e.preventDefault();
 				currentWb.openSettings("appearance");
@@ -210,15 +231,6 @@ export function App() {
 		[wb],
 	);
 
-	const handleToggleSidePanel = useCallback(() => {
-		if (wb.sideTabs.length > 0) {
-			wb.closeAllSideTabs();
-		} else if (wb.snapshot && wb.snapshot.workers.length > 0) {
-			const first = wb.snapshot.workers[0];
-			if (first) wb.openWorkerTab(first.sessionId, first.title);
-		}
-	}, [wb]);
-
 	if (!wb.snapshot) {
 		if (wb.initError) {
 			return (
@@ -277,6 +289,8 @@ export function App() {
 						onNavigate={(next) => wb.setRoute(next)}
 						onOpenSettings={() => wb.openSettings("appearance")}
 						onSelectConversation={(sid) => void wb.handleSelectConversation(sid)}
+						onRenameConversation={(sid, title) => wb.handleRenameConversation(sid, title)}
+						onDeleteConversation={(sid) => wb.handleDeleteConversation(sid)}
 						onNewChat={() => void handleNewConversation()}
 						onToggleMode={() => wb.setSidebarMode((m) => (m === "classic" ? "activity" : "classic"))}
 						onToggleExplorer={() => wb.setExplorerOpen((v) => !v)}
@@ -284,6 +298,7 @@ export function App() {
 				}
 				sidebarCollapsed={wb.sidebarCollapsed}
 				onSetSidebarCollapsed={wb.setSidebarCollapsed}
+				onSidebarOverlayChange={setSidebarOverlayOpen}
 				sidePanel={
 					wb.sideTabs.length > 0 ? (
 						<SidePanelArea
@@ -313,6 +328,7 @@ export function App() {
 							onRevealArtifact={(art) => void wb.handleRevealArtifact(art)}
 							onRevealPath={handleRevealPath}
 							onContinueEditArtifact={(art) => void handleContinueFromArtifact(art)}
+							onRevertCheckpoint={wb.handleRevertCheckpoint}
 							onFollowUpWorker={async (wid, text, mode, runId) => {
 								const res = await window.miniBuddy.sendWorkerFollowUp(wid, text, mode, runId);
 								if (!res.ok) {
@@ -341,7 +357,6 @@ export function App() {
 				{wb.route === "chat" && (
 					<ChatView
 						snapshot={snapshot}
-						streaming={wb.streaming}
 						draft={drafts.activeSlot.text}
 						onDraftChange={drafts.setDraft}
 						quote={drafts.activeQuote}
@@ -396,12 +411,12 @@ export function App() {
 								});
 							}
 						}}
-						onDecide={async (sid, askId, approved, note) => {
+						onDecide={async (sid, askId, approved, note, allowForSession) => {
 							wb.setBannerError(undefined);
 							const activeInside =
 								document.activeElement instanceof HTMLElement &&
 								Boolean(document.activeElement.closest(`[data-ask-id="${askId}"]`));
-							const res = await window.miniBuddy.decideApproval(sid, askId, approved, note);
+							const res = await window.miniBuddy.decideApproval(sid, askId, approved, note, allowForSession);
 							if (res.ok) {
 								drafts.clearApprovalNote(`${snapshot.activeSessionId}:${sid}:${askId}`);
 								if (activeInside) {
@@ -419,6 +434,8 @@ export function App() {
 							const res = await window.miniBuddy.stopRun(wid, rid);
 							if (!res.ok && res.error) wb.setBannerError(res.error);
 						}}
+						onSetApprovalMode={wb.handleSetApprovalMode}
+						onRevertCheckpoint={wb.handleRevertCheckpoint}
 						onPreviewArtifact={wb.openArtifactTab}
 						onRevealArtifact={(art) => void wb.handleRevealArtifact(art)}
 						onRevealPath={handleRevealPath}

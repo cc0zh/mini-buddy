@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { HostModelBundle } from "../../host/secretary-host.ts";
 import { extractAssistantText } from "../../runtime/index.ts";
@@ -8,6 +10,8 @@ import { isSensitiveRelativePath, isSensitiveSegmentName } from "../../tools/pat
 import type { ComposerGhostCompleteRequest, ComposerGhostCompleteResult } from "../shared/contracts.ts";
 import { sanitizeGhostSuggestion } from "../shared/ghost-text.ts";
 import { disambiguateRootLabels } from "./projection.ts";
+
+const execFileAsync = promisify(execFile);
 
 export const GHOST_COMPLETE_MAX_TOKENS = 64;
 const GHOST_COMPLETE_TIMEOUT_MS = 8_000;
@@ -26,6 +30,8 @@ const IGNORED_DIRS = new Set([
 	".venv",
 	"__pycache__",
 	"target",
+	"coverage",
+	".turbo",
 ]);
 
 const GHOST_SYSTEM_PROMPT = [
@@ -161,15 +167,84 @@ export class ComposerGhostCompleter {
 	}
 }
 
+function parseGitignoreMatchers(gitignoreContent: string): Array<(relPath: string, isDir: boolean) => boolean> {
+	const matchers: Array<(relPath: string, isDir: boolean) => boolean> = [];
+	for (const rawLine of gitignoreContent.split(/\r?\n/)) {
+		const trimmed = rawLine.trim();
+		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!")) continue;
+		const dirOnly = trimmed.endsWith("/");
+		let pattern = dirOnly ? trimmed.slice(0, -1) : trimmed;
+		const anchored = pattern.startsWith("/");
+		if (anchored) pattern = pattern.slice(1);
+		if (!pattern) continue;
+		const hasSlash = pattern.includes("/");
+		const escaped = pattern
+			.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+			.replace(/\*\*/g, "__GLOBSTAR__")
+			.replace(/\*/g, "[^/]*")
+			.replace(/\?/g, "[^/]")
+			.replace(/__GLOBSTAR__/g, ".*");
+		const regex =
+			anchored || hasSlash ? new RegExp(`^${escaped}(?:/.*)?$`) : new RegExp(`(?:^|/)${escaped}(?:/.*)?$`);
+		matchers.push((relPath, isDir) => {
+			if (dirOnly && !isDir) {
+				// Also ignore files inside ignored directory
+				return regex.test(relPath) && relPath.includes("/");
+			}
+			return regex.test(relPath);
+		});
+	}
+	return matchers;
+}
+
+function isSafeWorkspaceRelPath(relPath: string, maxDepth: number): boolean {
+	if (!relPath || relPath.startsWith("..") || relPath.startsWith("/")) return false;
+	if (isSensitiveRelativePath(relPath)) return false;
+	const segments = relPath.split("/");
+	if (segments.length - 1 > maxDepth) return false;
+	for (let i = 0; i < segments.length; i++) {
+		const seg = segments[i]!;
+		const isDir = i < segments.length - 1;
+		if (isDir && IGNORED_DIRS.has(seg)) return false;
+		if (isSensitiveSegmentName(seg, isDir)) return false;
+	}
+	return true;
+}
+
+async function listGitWorkspacePaths(root: string, maxItems: number, maxDepth: number): Promise<string[] | null> {
+	try {
+		const { stdout } = await execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+			cwd: root,
+			timeout: 2_500,
+			maxBuffer: 16 * 1024 * 1024,
+			encoding: "utf8",
+		});
+		const rawEntries = stdout.split("\0");
+		const files: string[] = [];
+		for (const raw of rawEntries) {
+			if (files.length >= maxItems) break;
+			if (!raw) continue;
+			const relPath = raw.replace(/\\/g, "/");
+			if (!isSafeWorkspaceRelPath(relPath, maxDepth)) continue;
+			files.push(relPath);
+		}
+		files.sort((a, b) => a.localeCompare(b));
+		return files;
+	} catch {
+		return null;
+	}
+}
+
 /**
- * Bounded BFS file listing across authorized read/write directories for instant `@` path completion.
- * Skips sensitive paths/segments and common heavy build/dependency directories.
+ * Bounded workspace file listing across authorized read/write directories for instant `@` path completion.
+ * Prefers `git ls-files --cached --others --exclude-standard` when inside a Git repository,
+ * falling back to a `.gitignore`-aware BFS walker. Skips sensitive paths/segments and heavy build directories.
  */
 export async function listAuthorizedWorkspacePaths(
 	readDirs: readonly string[],
 	writeDirs: readonly string[],
-	limit = 250,
-	maxDepth = 4,
+	limit = 1500,
+	maxDepth = 10,
 ): Promise<string[]> {
 	const normKey = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
 	const uniqueRoots: string[] = [];
@@ -186,11 +261,31 @@ export async function listAuthorizedWorkspacePaths(
 	const multiRoot = uniqueRoots.length > 1;
 	const labelMap = disambiguateRootLabels(uniqueRoots);
 	const results: string[] = [];
-	const maxItems = Math.max(1, Math.min(limit, 500));
+	const maxItems = Math.max(1, Math.min(limit, 2000));
 
 	for (const root of uniqueRoots) {
 		if (results.length >= maxItems) break;
 		const rootLabel = labelMap.get(normKey(root)) ?? path.basename(root);
+		const remaining = maxItems - results.length;
+
+		const gitFiles = await listGitWorkspacePaths(root, remaining, maxDepth);
+		if (gitFiles !== null) {
+			for (const relPath of gitFiles) {
+				if (results.length >= maxItems) break;
+				results.push(multiRoot ? `${rootLabel}/${relPath}` : relPath);
+			}
+			continue;
+		}
+
+		// Fallback: .gitignore-aware BFS walker for non-git directories.
+		let ignoreMatchers: Array<(relPath: string, isDir: boolean) => boolean> = [];
+		try {
+			const gi = await fs.readFile(path.join(root, ".gitignore"), "utf8");
+			ignoreMatchers = parseGitignoreMatchers(gi);
+		} catch {
+			// No .gitignore in root
+		}
+
 		const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
 
 		while (queue.length > 0 && results.length < maxItems) {
@@ -213,6 +308,7 @@ export async function listAuthorizedWorkspacePaths(
 				const fullPath = path.join(current.dir, entry.name);
 				const relPath = path.relative(root, fullPath).split(path.sep).join("/");
 				if (!relPath || relPath.startsWith("..") || isSensitiveRelativePath(relPath)) continue;
+				if (ignoreMatchers.some((m) => m(relPath, isDir))) continue;
 
 				if (isDir) {
 					if (current.depth < maxDepth) {

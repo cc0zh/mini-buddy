@@ -5,6 +5,7 @@ interface WorkbenchShellProps {
 	sidebar: ReactNode;
 	sidebarCollapsed: boolean;
 	onSetSidebarCollapsed: (collapsed: boolean) => void;
+	onSidebarOverlayChange?: (open: boolean) => void;
 	sidePanel?: ReactNode;
 	children: ReactNode;
 }
@@ -16,6 +17,7 @@ export function WorkbenchShell({
 	sidebar,
 	sidebarCollapsed,
 	onSetSidebarCollapsed,
+	onSidebarOverlayChange,
 	sidePanel,
 	children,
 }: WorkbenchShellProps) {
@@ -57,6 +59,14 @@ export function WorkbenchShell({
 
 	const showOverlaySidebar = isNarrow && !sidebarCollapsed;
 	const showInlineSidebar = !isNarrow && !sidebarCollapsed;
+	const sidebarOverlayActive = showOverlaySidebar || (!isNarrow && sidebarCollapsed && peekOpen);
+
+	useEffect(() => {
+		onSidebarOverlayChange?.(sidebarOverlayActive);
+		return () => {
+			onSidebarOverlayChange?.(false);
+		};
+	}, [sidebarOverlayActive, onSidebarOverlayChange]);
 
 	return (
 		<div className="flex h-full w-full flex-col overflow-hidden bg-background" data-testid="workbench-shell">

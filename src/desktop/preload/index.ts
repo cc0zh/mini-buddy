@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+	ApprovalMode,
 	ComposerGhostCompleteRequest,
 	DesktopConfig,
 	DesktopPushEvent,
@@ -25,8 +26,8 @@ const api: MiniBuddyDesktopApi = {
 		ipcRenderer.invoke("mb:skipInterruptedRun", sessionId, runId),
 	answerQuestion: (sessionId: string, askId: string, text: string) =>
 		ipcRenderer.invoke("mb:answerQuestion", sessionId, askId, text),
-	decideApproval: (sessionId: string, askId: string, approved: boolean, note?: string) =>
-		ipcRenderer.invoke("mb:decideApproval", sessionId, askId, approved, note),
+	decideApproval: (sessionId: string, askId: string, approved: boolean, note?: string, allowForSession?: boolean) =>
+		ipcRenderer.invoke("mb:decideApproval", sessionId, askId, approved, note, allowForSession),
 	sendWorkerFollowUp: (workerSessionId: string, text: string, mode?: "next_run" | "steer", runId?: string) =>
 		ipcRenderer.invoke("mb:sendWorkerFollowUp", workerSessionId, text, mode, runId),
 	getWorkerDetail: (workerSessionId: string) => ipcRenderer.invoke("mb:getWorkerDetail", workerSessionId),
@@ -47,6 +48,12 @@ const api: MiniBuddyDesktopApi = {
 	setTheme: (theme: ThemeMode) => ipcRenderer.invoke("mb:setTheme", theme),
 	createConversation: (excludeSessionIds?: string[]) => ipcRenderer.invoke("mb:createConversation", excludeSessionIds),
 	selectConversation: (sessionId: string) => ipcRenderer.invoke("mb:selectConversation", sessionId),
+	renameConversation: (sessionId: string, title: string) =>
+		ipcRenderer.invoke("mb:renameConversation", sessionId, title),
+	deleteConversation: (sessionId: string) => ipcRenderer.invoke("mb:deleteConversation", sessionId),
+	revertCheckpoint: (checkpointId?: string, force?: boolean) =>
+		ipcRenderer.invoke("mb:revertCheckpoint", checkpointId, force),
+	setApprovalMode: (mode: ApprovalMode) => ipcRenderer.invoke("mb:setApprovalMode", mode),
 	compactSession: (sessionId?: string) => ipcRenderer.invoke("mb:compactSession", sessionId),
 	listSchedules: () => ipcRenderer.invoke("mb:listSchedules"),
 	createSchedule: (form: ScheduleFormInput, ownerSessionId?: string) =>

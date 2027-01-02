@@ -12,7 +12,7 @@ import {
 	TelegramIcon,
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
-import { type RefObject, useCallback, useEffect, useMemo, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.tsx";
 import { cn } from "@/lib/utils.ts";
@@ -227,25 +227,39 @@ export function SettingsView({
 	const [memQuery, setMemQuery] = useState("");
 	const [trayAvailable, setTrayAvailable] = useState<boolean | null>(null);
 
+	const prevConfigRef = useRef(config);
 	useEffect(() => {
-		setBaseUrl(config.baseUrl);
-		setModelId(config.modelId);
-		setApi(config.api);
-		setAuthMode(config.authMode);
-		setApiKeyEnv(config.apiKeyEnv);
-		setSupportsVision(config.supportsVision === true);
-		setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
-		setReadDirs(config.readDirs);
-		setWriteDirs(config.writeDirs);
-		setWebEnabled(config.webEnabled !== false);
-		setBrowserEnabled(config.browserEnabled !== false);
-		setBrowserHeadless(config.browserHeadless === true);
-		setBrowserCdpUrl(config.browserCdpUrl ?? "");
-		setFileWatcherEnabled(config.fileWatcherEnabled !== false);
-		setDomainsText((config.webAllowedDomains ?? []).join("\n"));
-		setTelegramEnabled(config.telegram?.enabled === true);
-		setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
-		setTelegramChatIdsText((config.telegram?.allowedChatIds ?? []).join("\n"));
+		const prev = prevConfigRef.current;
+		prevConfigRef.current = config;
+		if (prev === config) return;
+		if (prev.baseUrl !== config.baseUrl) setBaseUrl(config.baseUrl);
+		if (prev.modelId !== config.modelId) setModelId(config.modelId);
+		if (prev.api !== config.api) setApi(config.api);
+		if (prev.authMode !== config.authMode) setAuthMode(config.authMode);
+		if (prev.apiKeyEnv !== config.apiKeyEnv) setApiKeyEnv(config.apiKeyEnv);
+		if (prev.supportsVision !== config.supportsVision) setSupportsVision(config.supportsVision === true);
+		if (JSON.stringify(prev.fastModel) !== JSON.stringify(config.fastModel)) {
+			setFastModel(config.fastModel ?? DEFAULT_FAST_MODEL_CONFIG);
+		}
+		if (JSON.stringify(prev.readDirs) !== JSON.stringify(config.readDirs)) setReadDirs(config.readDirs);
+		if (JSON.stringify(prev.writeDirs) !== JSON.stringify(config.writeDirs)) setWriteDirs(config.writeDirs);
+		if (prev.webEnabled !== config.webEnabled) setWebEnabled(config.webEnabled !== false);
+		if (prev.browserEnabled !== config.browserEnabled) setBrowserEnabled(config.browserEnabled !== false);
+		if (prev.browserHeadless !== config.browserHeadless) setBrowserHeadless(config.browserHeadless === true);
+		if (prev.browserCdpUrl !== config.browserCdpUrl) setBrowserCdpUrl(config.browserCdpUrl ?? "");
+		if (prev.fileWatcherEnabled !== config.fileWatcherEnabled) {
+			setFileWatcherEnabled(config.fileWatcherEnabled !== false);
+		}
+		if (JSON.stringify(prev.webAllowedDomains) !== JSON.stringify(config.webAllowedDomains)) {
+			setDomainsText((config.webAllowedDomains ?? []).join("\n"));
+		}
+		if (prev.telegram?.enabled !== config.telegram?.enabled) setTelegramEnabled(config.telegram?.enabled === true);
+		if (prev.telegram?.tokenEnv !== config.telegram?.tokenEnv) {
+			setTelegramTokenEnv(config.telegram?.tokenEnv ?? DEFAULT_TELEGRAM_BOT_CONFIG.tokenEnv);
+		}
+		if (JSON.stringify(prev.telegram?.allowedChatIds) !== JSON.stringify(config.telegram?.allowedChatIds)) {
+			setTelegramChatIdsText((config.telegram?.allowedChatIds ?? []).join("\n"));
+		}
 	}, [config]);
 
 	const executeHostAction = useCallback(async (opts: ExecuteHostActionOpts) => {

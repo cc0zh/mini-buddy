@@ -41,7 +41,7 @@ export function DiffPane({ title, targetPath, diffLines, onRevealPath }: DiffPan
 				</div>
 			)}
 			<div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
-				<DiffView lines={diffLines} defaultExpanded fillHeight />
+				<DiffView lines={diffLines} filePath={targetPath} defaultExpanded fillHeight />
 			</div>
 		</section>
 	);

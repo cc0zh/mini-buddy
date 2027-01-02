@@ -485,7 +485,9 @@ export interface RuntimeToolSpec {
 	tool: AgentTool<any>;
 	/** Defaults to `tool.replay === "safe" ? "safe" : "never"`. */
 	replay?: ReplayPolicy;
-	requiresApproval?: boolean;
+	requiresApproval?:
+		| boolean
+		| ((ctx: { sessionId: string; runId: string; toolName: string; args?: unknown }) => boolean);
 	describeApproval?: (args: unknown) => string | Promise<string>;
 	approvalTtlMs?: number;
 	/** Optional resource version snapshot captured at approval creation and re-checked right before execution. */

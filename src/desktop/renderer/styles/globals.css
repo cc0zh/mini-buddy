@@ -169,6 +169,7 @@
 }
 
 [data-scrolling="true"]::-webkit-scrollbar-thumb,
+.k-scroll-visible::-webkit-scrollbar-thumb,
 *:hover::-webkit-scrollbar-thumb {
 	background: var(--scrollbar-thumb);
 }

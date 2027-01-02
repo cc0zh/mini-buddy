@@ -32,6 +32,7 @@ interface DecisionCardProps {
 		askId: string,
 		approved: boolean,
 		note?: string,
+		allowForSession?: boolean,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker?: (workerSessionId: string) => void;
 	onOpenDiff?: (title: string, diffLines: DiffLine[], targetPath?: string) => void;
@@ -147,13 +148,19 @@ export function DecisionCard({
 		/\.(md|markdown)$/i.test(targetName);
 	const riskLabel = card.blocked ? "已冲突" : isShell ? "本机命令 · 仅本次" : "仅本次写入";
 
-	const handleDecision = async (approved: boolean) => {
+	const handleDecision = async (approved: boolean, allowForSession = false) => {
 		if (busy) return;
 		if (approved && card.blocked) return;
 		setBusy(true);
 		setActionError(undefined);
 		try {
-			const res = await onDecide(card.sessionId, card.askId, approved, noteValue.trim() || undefined);
+			const res = await onDecide(
+				card.sessionId,
+				card.askId,
+				approved,
+				noteValue.trim() || undefined,
+				allowForSession || undefined,
+			);
 			if (!res.ok) {
 				setActionError(res.error ?? "审批提交失败，请重试。");
 			}
@@ -289,15 +296,23 @@ export function DecisionCard({
 				{card.diffLines && card.diffLines.length > 0 ? (
 					<DiffView lines={card.diffLines} hideFileMeta={Boolean(card.targetPath)} />
 				) : card.previewText ? (
-					<div className="max-h-[200px] overflow-auto rounded-[var(--radius-sm)] bg-secondary max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]">
-						{isMarkdownPreview && !showRaw ? (
-							<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
-								<SafeMarkdown text={card.previewText} />
-							</div>
-						) : (
-							<pre className="k-approval-preview m-0 px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.5] break-words whitespace-pre-wrap">
-								{card.previewText}
-							</pre>
+					<div className="relative overflow-hidden rounded-[var(--radius-sm)] bg-secondary">
+						<div className="k-scroll-visible max-h-[200px] overflow-auto max-[760px]:max-h-[120px] [@media(max-height:580px)]:max-h-[120px]">
+							{isMarkdownPreview && !showRaw ? (
+								<div className="k-approval-preview m-0 px-3 py-2.5 font-sans text-[length:var(--ui-px)] leading-[1.5] whitespace-normal break-words">
+									<SafeMarkdown text={card.previewText} />
+								</div>
+							) : (
+								<pre className="k-approval-preview m-0 px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.5] break-words whitespace-pre-wrap">
+									{card.previewText}
+								</pre>
+							)}
+						</div>
+						{card.previewText.split("\n").length > 7 && (
+							<div
+								className="pointer-events-none absolute right-0 bottom-0 left-0 h-5 bg-gradient-to-t from-secondary to-transparent"
+								aria-hidden="true"
+							/>
 						)}
 					</div>
 				) : (
@@ -355,6 +370,16 @@ export function DecisionCard({
 				<div className="ml-auto inline-flex shrink-0 items-center gap-1.5">
 					<Button variant="outline" size="sm" disabled={busy} onClick={() => void handleDecision(false)}>
 						拒绝
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						data-testid={`btn-approve-session-${card.askId}`}
+						disabled={busy || Boolean(card.blocked)}
+						title={card.blocked ? "检测到冲突或校验未通过，请先拒绝" : "本会话内同类操作自动放行"}
+						onClick={() => void handleDecision(true, true)}
+					>
+						允许本会话
 					</Button>
 					<Button
 						size="sm"

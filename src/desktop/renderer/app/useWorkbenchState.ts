@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type {
 	ActionResult,
+	ApprovalMode,
 	ArtifactRef,
 	DesktopConfig,
 	DesktopPushEvent,
@@ -12,6 +13,7 @@ import type {
 	ThemeMode,
 	WorkerDetailView,
 } from "../../shared/contracts.ts";
+import { clearStreamForRun, setStreamForSession, syncStreamFromSnapshot } from "./streamingStore.ts";
 
 export interface SidePanelState {
 	tabs: SidePanelTab[];
@@ -24,6 +26,7 @@ export type SidePanelAction =
 	| { type: "close"; tabId: string }
 	| { type: "close_all" }
 	| { type: "close_workers" }
+	| { type: "restore"; state: SidePanelState }
 	| { type: "update_browser_title"; title: string }
 	| { type: "update_schedule"; schedule: ScheduleItemView };
 
@@ -63,6 +66,9 @@ export function sidePanelReducer(state: SidePanelState, action: SidePanelAction)
 					? state.activeTabId
 					: (nextTabs[nextTabs.length - 1]?.id ?? null);
 			return { tabs: nextTabs, activeTabId: nextActive };
+		}
+		case "restore": {
+			return action.state;
 		}
 		case "update_browser_title": {
 			const hasBrowser = state.tabs.some((t) => t.id === "browser:inline" && t.title !== action.title);
@@ -175,7 +181,6 @@ export function useWorkbenchState() {
 	const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
 	const [initError, setInitError] = useState<string | null>(null);
 	const [initRetryNonce, setInitRetryNonce] = useState(0);
-	const [streaming, setStreaming] = useState<{ runId: string; text: string } | null>(null);
 	const [route, setRoute] = useState<AppRoute>("chat");
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [settingsPage, setSettingsPage] = useState<SettingsPageId>("appearance");
@@ -211,9 +216,13 @@ export function useWorkbenchState() {
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const stickToBottomRef = useRef(true);
 	const scrollTargetRef = useRef<((sessionId: string, askId: string) => void) | null>(null);
-	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string } | null>(null);
+	const pendingNavRef = useRef<{ sessionId?: string; workerSessionId?: string; jumpPending?: boolean } | null>(null);
 	const workerDetailSeqRef = useRef<Record<string, number>>({});
 	const activeSessionIdRef = useRef<string | null>(null);
+	const lastSnapshotSeqRef = useRef<number>(0);
+	const sidePanelRef = useRef<SidePanelState>(sidePanel);
+	sidePanelRef.current = sidePanel;
+	const sidePanelBySessionRef = useRef<Record<string, SidePanelState>>({});
 	const [navNonce, setNavNonce] = useState(0);
 
 	const retryInit = useCallback(() => {
@@ -332,14 +341,28 @@ export function useWorkbenchState() {
 	useEffect(() => {
 		void initRetryNonce;
 		let mounted = true;
+		const acceptSnapshot = (snap: DesktopSnapshot): boolean => {
+			if (typeof snap.snapshotSeq === "number") {
+				if (snap.snapshotSeq < lastSnapshotSeqRef.current) return false;
+				lastSnapshotSeqRef.current = snap.snapshotSeq;
+			}
+			const prevSid = activeSessionIdRef.current;
+			activeSessionIdRef.current = snap.activeSessionId;
+			if (prevSid && prevSid !== snap.activeSessionId) {
+				sidePanelBySessionRef.current[prevSid] = sidePanelRef.current;
+				const restored = sidePanelBySessionRef.current[snap.activeSessionId] ?? { tabs: [], activeTabId: null };
+				dispatchSidePanel({ type: "restore", state: restored });
+			}
+			setInitError(null);
+			setSnapshot(snap);
+			syncStreamFromSnapshot(snap.activeSessionId, snap.streaming, snap.secretary.activeRunId);
+			return true;
+		};
 		void window.miniBuddy
 			.getSnapshot()
 			.then((snap) => {
 				if (!mounted) return;
-				activeSessionIdRef.current = snap.activeSessionId;
-				setInitError(null);
-				setSnapshot(snap);
-				setStreaming(snap.streaming ?? null);
+				acceptSnapshot(snap);
 			})
 			.catch((err: unknown) => {
 				if (!mounted) return;
@@ -359,24 +382,12 @@ export function useWorkbenchState() {
 			.catch(() => {});
 		const unsub = window.miniBuddy.subscribe((ev: DesktopPushEvent) => {
 			if (ev.type === "snapshot") {
-				const prevSid = activeSessionIdRef.current;
-				activeSessionIdRef.current = ev.snapshot.activeSessionId;
-				setInitError(null);
-				setSnapshot(ev.snapshot);
-				if (prevSid && prevSid !== ev.snapshot.activeSessionId) {
-					dispatchSidePanel({ type: "close_workers" });
-				}
-				if (!ev.snapshot.streaming) {
-					setStreaming((cur) => (cur && ev.snapshot.secretary.activeRunId === cur.runId ? cur : null));
-				} else {
-					setStreaming(ev.snapshot.streaming);
-				}
+				acceptSnapshot(ev.snapshot);
 			} else if (ev.type === "stream") {
-				if (activeSessionIdRef.current && ev.sessionId !== activeSessionIdRef.current) return;
 				if (ev.phase === "clear") {
-					setStreaming((cur) => (cur?.runId === ev.runId ? null : cur));
+					clearStreamForRun(ev.sessionId, ev.runId);
 				} else {
-					setStreaming({ runId: ev.runId, text: ev.text });
+					setStreamForSession(ev.sessionId, { runId: ev.runId, text: ev.text });
 				}
 			} else if (ev.type === "file_watch") {
 				setSnapshot((prev) =>
@@ -416,6 +427,14 @@ export function useWorkbenchState() {
 			return;
 		}
 		pendingNavRef.current = null;
+		if (target.jumpPending) {
+			const first = snapshot.chat.find((c) => c.kind === "decision");
+			if (first && first.kind === "decision") {
+				closeWorkerTabs();
+				scrollTargetRef.current?.(first.sessionId, first.askId);
+			}
+			return;
+		}
 		if (!target.workerSessionId) return;
 		const worker = snapshot.workers.find((w) => w.sessionId === target.workerSessionId);
 		if (!worker) return;
@@ -430,14 +449,25 @@ export function useWorkbenchState() {
 		}
 	}, [navNonce, snapshot, route, closeWorkerTabs, openWorkerTab]);
 
-	// Keep open worker tabs refreshed as snapshot updates.
-	const workerRefreshKey = snapshot?.workers.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`).join("|");
-	const openWorkerIdsKey = sideTabs
-		.filter((t): t is Extract<SidePanelTab, { kind: "worker" }> => t.kind === "worker")
-		.map((t) => t.workerSessionId)
-		.join("|");
+	// Keep only open worker tabs refreshed as snapshot updates (avoids IPC churn for closed workers).
+	const openWorkerIds = useMemo(
+		() =>
+			sideTabs
+				.filter((t): t is Extract<SidePanelTab, { kind: "worker" }> => t.kind === "worker")
+				.map((t) => t.workerSessionId),
+		[sideTabs],
+	);
+	const openWorkerIdsKey = openWorkerIds.join("|");
+	const workerRefreshKey = useMemo(() => {
+		if (openWorkerIds.length === 0 || !snapshot) return "";
+		const openSet = new Set(openWorkerIds);
+		return snapshot.workers
+			.filter((w) => openSet.has(w.sessionId))
+			.map((w) => `${w.sessionId}:${w.updatedAt}:${w.status}`)
+			.join("|");
+	}, [openWorkerIds, snapshot]);
 	useEffect(() => {
-		if (!openWorkerIdsKey || workerRefreshKey === undefined) return;
+		if (!openWorkerIdsKey || !workerRefreshKey) return;
 		for (const wid of openWorkerIdsKey.split("|")) {
 			if (wid) void refreshWorkerDetail(wid);
 		}
@@ -464,14 +494,50 @@ export function useWorkbenchState() {
 			if (sessionId === snapshot?.activeSessionId) return;
 			const res = await window.miniBuddy.selectConversation(sessionId);
 			if (res.ok) {
-				closeWorkerTabs();
 				setBannerError(undefined);
 			} else if (res.error) {
 				setBannerError(res.error);
 			}
 		},
-		[snapshot?.activeSessionId, closeWorkerTabs],
+		[snapshot?.activeSessionId],
 	);
+
+	const handleRenameConversation = useCallback(async (sessionId: string, title: string) => {
+		const res = await window.miniBuddy.renameConversation?.(sessionId, title);
+		if (res && !res.ok && res.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持重命名对话。" };
+	}, []);
+
+	const handleDeleteConversation = useCallback(async (sessionId: string) => {
+		const res = await window.miniBuddy.deleteConversation?.(sessionId);
+		if (res?.ok) {
+			delete sidePanelBySessionRef.current[sessionId];
+			setBannerError(undefined);
+		} else if (res?.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持删除对话。" };
+	}, []);
+
+	const handleSetApprovalMode = useCallback(async (mode: ApprovalMode) => {
+		const res = await window.miniBuddy.setApprovalMode?.(mode);
+		if (res?.ok) {
+			setSnapshot((prev) => (prev ? { ...prev, config: { ...prev.config, approvalMode: mode } } : prev));
+		} else if (res?.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持切换审批模式。" };
+	}, []);
+
+	const handleRevertCheckpoint = useCallback(async (checkpointId?: string, force?: boolean) => {
+		const res = await window.miniBuddy.revertCheckpoint?.(checkpointId, force);
+		if (res && !res.ok && res.error) {
+			setBannerError(res.error);
+		}
+		return res ?? { ok: false, error: "不支持撤销修改。" };
+	}, []);
 
 	const handleRevealArtifact = useCallback(async (art: ArtifactRef) => {
 		const target = art.fullPath ?? art.path;
@@ -523,6 +589,22 @@ export function useWorkbenchState() {
 			setRoute("chat");
 			closeWorkerTabs();
 			scrollTargetRef.current?.(first.sessionId, first.askId);
+			return;
+		}
+		const targetConv = snapshot.conversations.find(
+			(c) => c.pendingCount > 0 && c.sessionId !== snapshot.activeSessionId,
+		);
+		if (targetConv) {
+			pendingNavRef.current = { sessionId: targetConv.sessionId, jumpPending: true };
+			setRoute("chat");
+			void window.miniBuddy.selectConversation(targetConv.sessionId).then((res) => {
+				if (res.ok) {
+					setNavNonce((n) => n + 1);
+				} else if (res.error) {
+					pendingNavRef.current = null;
+					setBannerError(res.error);
+				}
+			});
 		}
 	}, [snapshot, closeWorkerTabs]);
 
@@ -542,7 +624,6 @@ export function useWorkbenchState() {
 		snapshot,
 		initError,
 		retryInit,
-		streaming,
 		route,
 		setRoute,
 		settingsOpen,
@@ -587,6 +668,10 @@ export function useWorkbenchState() {
 		stickToBottomRef,
 		scrollTargetRef,
 		handleSelectConversation,
+		handleRenameConversation,
+		handleDeleteConversation,
+		handleSetApprovalMode,
+		handleRevertCheckpoint,
 		handleRevealArtifact,
 		handleLocateMessage,
 		handleSaveConfig,

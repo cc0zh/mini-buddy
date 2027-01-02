@@ -728,6 +728,28 @@ export class RuntimeStore {
 		return rows.map(mapSession);
 	}
 
+	updateSessionTitle(sessionId: string, title: string | null): boolean {
+		const sanitized = title !== null && title.trim().length > 0 ? this.redactor.text(title.trim(), 200) : null;
+		const res = this.db
+			.prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
+			.run(sanitized, this.now(), sessionId);
+		return res.changes > 0;
+	}
+
+	deleteSession(sessionId: string): boolean {
+		return this.transaction(() => {
+			// Delete child worker sessions first so cascading deletes clean up all child runs/messages/events.
+			const children = this.db
+				.prepare("SELECT id FROM sessions WHERE parent_session_id = ?")
+				.all(sessionId) as Array<{ id: string }>;
+			for (const child of children) {
+				this.db.prepare("DELETE FROM sessions WHERE id = ?").run(child.id);
+			}
+			const res = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+			return res.changes > 0;
+		});
+	}
+
 	createRun(input: {
 		id: string;
 		sessionId: string;

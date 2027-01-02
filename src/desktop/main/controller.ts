@@ -30,6 +30,7 @@ import {
 import { WorkspaceFileWatcher } from "../../watcher/index.ts";
 import type {
 	ActionResult,
+	ApprovalMode,
 	ArtifactPreviewResult,
 	ArtifactRef,
 	CapabilitiesView,
@@ -150,6 +151,20 @@ export class DesktopController {
 	private restartPendingResolve?: (res: ActionResult) => void;
 	private pushTimer?: NodeJS.Timeout;
 	private disposed = false;
+	private snapshotSeq = 0;
+	private cachedRestartImpact?: HostRestartImpact;
+	private configMutationChain: Promise<unknown> = Promise.resolve();
+	private sessionAllowedTools = new Map<string, Set<string>>();
+
+	private runSerializedConfigMutation<T>(fn: () => Promise<T>): Promise<T> {
+		const next = this.configMutationChain.then(fn, fn);
+		this.configMutationChain = next.catch(() => {});
+		return next;
+	}
+
+	private invalidateRestartImpactCache(): void {
+		this.cachedRestartImpact = undefined;
+	}
 
 	constructor(opts: DesktopControllerOptions) {
 		this.userDataDir = path.resolve(opts.userDataDir);
@@ -230,6 +245,21 @@ export class DesktopController {
 		this.syncFileWatcher();
 		this.pushSnapshotNow();
 		return { ok: true };
+	}
+
+	async setApprovalMode(mode: ApprovalMode): Promise<ActionResult> {
+		return this.runSerializedConfigMutation(async () => {
+			if (mode !== "ask" && mode !== "auto-edit") {
+				return { ok: false, error: "无效的执行审批模式。" };
+			}
+			if ((this.config.approvalMode ?? "ask") === mode) {
+				return { ok: true };
+			}
+			this.config = { ...this.config, approvalMode: mode };
+			saveDesktopConfig(this.userDataDir, this.config);
+			this.pushSnapshotNow();
+			return { ok: true };
+		});
 	}
 
 	async init(): Promise<void> {
@@ -413,6 +443,7 @@ export class DesktopController {
 		this.unsubStream?.();
 		this.unsubStream = undefined;
 		this.streamingBySession.clear();
+		this.invalidateRestartImpactCache();
 		const old = this.host;
 		this.host = undefined;
 		if (old) {
@@ -531,6 +562,18 @@ export class DesktopController {
 				disableMemory: this.config.memoryEnabled === false,
 				startScheduler: true,
 				redactSecrets: this.getResolvedTelegramSecrets(),
+				shouldRequireApproval: ({ sessionId, toolName }) => {
+					const mode = this.config.approvalMode ?? "ask";
+					if (mode === "auto-edit" && (toolName === "file_write" || toolName === "file_patch")) {
+						return false;
+					}
+					const sess = this.host?.runtime.getSession(sessionId);
+					const rootId = sess?.parentSessionId ?? sessionId;
+					if (this.sessionAllowedTools.get(rootId)?.has(toolName)) {
+						return false;
+					}
+					return true;
+				},
 				onNotify: (event) => {
 					const sev =
 						event.severity === "error"
@@ -566,17 +609,23 @@ export class DesktopController {
 					return true;
 				},
 			});
+			if (this.disposed) {
+				await handle.close().catch(() => {});
+				return { ok: false, error: "控制器已关闭。" };
+			}
 			// Bind all other persisted secretary sessions so switching conversations never duplicates Runtime or loses pending work.
 			for (const sec of handle.runtime.listSessions({ role: "secretary" })) {
 				if (sec.parentSessionId !== undefined || sec.id === handle.secretary.id) continue;
 				handle.coordinator.ensureSecretarySession({ id: sec.id });
 			}
 			this.host = handle;
+			this.invalidateRestartImpactCache();
 			this.mainModelBundle = modelBundle;
 			this.fastModelBundle = fastModelBundle;
 			this.activeSessionId = handle.secretary.id;
 			this.lastError = undefined;
 			this.unsubEvents = handle.runtime.subscribe((ev) => {
+				this.invalidateRestartImpactCache();
 				if (ev.type === "run.waiting_approval" || ev.type === "run.waiting_input") {
 					const sess = handle.runtime.getSession(ev.sessionId);
 					const rootSessionId =
@@ -854,6 +903,9 @@ export class DesktopController {
 				signature: "no-host",
 			};
 		}
+		if (this.cachedRestartImpact) {
+			return this.cachedRestartImpact;
+		}
 		const runtime = this.host.runtime;
 		const sessions = runtime.listSessions({});
 		let runningCount = 0;
@@ -894,7 +946,7 @@ export class DesktopController {
 			totalAffected === 0
 				? "idle"
 				: createHash("sha256").update(sigParts.join("|"), "utf8").digest("hex").slice(0, 16);
-		return {
+		const impact: HostRestartImpact = {
 			totalAffected,
 			affectedSessions: affectedIds.size,
 			runningCount,
@@ -903,6 +955,8 @@ export class DesktopController {
 			interruptedCount,
 			signature,
 		};
+		this.cachedRestartImpact = impact;
+		return impact;
 	}
 
 	private checkRestartGuard(confirm?: RestartConfirmToken): ActionResult | null {
@@ -929,24 +983,62 @@ export class DesktopController {
 		};
 	}
 
+	private async applyRestartingConfigChange(
+		nextConfig: DesktopConfig,
+		restartConfirm?: RestartConfirmToken,
+		opts?: { syncWatcher?: boolean },
+	): Promise<ActionResult> {
+		const guard = this.checkRestartGuard(restartConfirm);
+		if (guard) return guard;
+		const prevConfig = this.config;
+		const prevWebLive = this.webEnabledLive;
+		const prevBrowserLive = this.browserEnabledLive;
+		if (nextConfig.webEnabled === false) {
+			this.webEnabledLive = false;
+		}
+		if (nextConfig.browserEnabled === false) {
+			this.browserEnabledLive = false;
+		}
+		this.config = nextConfig;
+		this.webEnabledLive = nextConfig.webEnabled !== false;
+		this.browserEnabledLive = nextConfig.browserEnabled !== false;
+		if (!this.host) {
+			saveDesktopConfig(this.userDataDir, this.config);
+			if (opts?.syncWatcher) this.syncFileWatcher();
+			this.pushSnapshotNow();
+			return { ok: true };
+		}
+		const res = await this.restartHost();
+		if (res.ok) {
+			saveDesktopConfig(this.userDataDir, this.config);
+			if (opts?.syncWatcher) this.syncFileWatcher();
+			return res;
+		}
+		// Roll back in-memory config & live flags if restart failed so disk and memory stay consistent.
+		this.config = prevConfig;
+		this.webEnabledLive = prevWebLive;
+		this.browserEnabledLive = prevBrowserLive;
+		if (opts?.syncWatcher) this.syncFileWatcher();
+		this.pushSnapshotNow();
+		return res;
+	}
+
 	async setMcpServerEnabled(
 		serverId: string,
 		enabled: boolean,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult> {
-		const defs = this.getTrustedMcpDefinitions();
-		if (!defs.some((d) => d.id === serverId)) {
-			return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
-		}
-		const currentEnabled = this.config.mcpEnabled?.[serverId] ?? defs.find((d) => d.id === serverId)?.defaultEnabled;
-		if (currentEnabled === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
-		this.config = { ...this.config, mcpEnabled: nextOverrides };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			const defs = this.getTrustedMcpDefinitions();
+			if (!defs.some((d) => d.id === serverId)) {
+				return { ok: false, error: "未注册的受信服务标识，已拒绝。" };
+			}
+			const currentEnabled =
+				this.config.mcpEnabled?.[serverId] ?? defs.find((d) => d.id === serverId)?.defaultEnabled;
+			if (currentEnabled === Boolean(enabled)) return { ok: true };
+			const nextOverrides = { ...(this.config.mcpEnabled ?? {}), [serverId]: Boolean(enabled) };
+			return this.applyRestartingConfigChange({ ...this.config, mcpEnabled: nextOverrides }, restartConfirm);
+		});
 	}
 
 	async restartMcpServer(serverId: string): Promise<ActionResult> {
@@ -961,51 +1053,35 @@ export class DesktopController {
 	}
 
 	async setMemoryEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.memoryEnabled ?? true) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, memoryEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.memoryEnabled ?? true) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, memoryEnabled: Boolean(enabled) }, restartConfirm);
+		});
 	}
 
 	async setShellEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.shellEnabled ?? false) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, shellEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.shellEnabled ?? false) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, shellEnabled: Boolean(enabled) }, restartConfirm);
+		});
 	}
 
 	async setCodeExecutionEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		if ((this.config.codeExecutionEnabled ?? false) === Boolean(enabled)) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		this.config = { ...this.config, codeExecutionEnabled: Boolean(enabled) };
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) return { ok: true };
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			if ((this.config.codeExecutionEnabled ?? false) === Boolean(enabled)) return { ok: true };
+			return this.applyRestartingConfigChange(
+				{ ...this.config, codeExecutionEnabled: Boolean(enabled) },
+				restartConfirm,
+			);
+		});
 	}
 
 	async setBrowserEnabled(enabled: boolean, restartConfirm?: RestartConfirmToken): Promise<ActionResult> {
-		const nextEnabled = Boolean(enabled);
-		if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) return guard;
-		if (!nextEnabled) {
-			this.browserEnabledLive = false;
-		}
-		this.config = { ...this.config, browserEnabled: nextEnabled };
-		this.browserEnabledLive = nextEnabled;
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (!this.host) {
-			this.pushSnapshotNow();
-			return { ok: true };
-		}
-		return this.restartHost();
+		return this.runSerializedConfigMutation(async () => {
+			const nextEnabled = Boolean(enabled);
+			if ((this.config.browserEnabled !== false) === nextEnabled) return { ok: true };
+			return this.applyRestartingConfigChange({ ...this.config, browserEnabled: nextEnabled }, restartConfirm);
+		});
 	}
 
 	getTheme(): ThemeMode {
@@ -1013,10 +1089,12 @@ export class DesktopController {
 	}
 
 	getSnapshot(): DesktopSnapshot {
+		const snapshotSeq = ++this.snapshotSeq;
 		const configView = toConfigView(this.config, this.dbPath, this.lastError);
 		const notes = this.notificationsBySession.get(this.activeSessionId) ?? [];
 		if (!this.host) {
 			return {
+				snapshotSeq,
 				ready: true,
 				configured: false,
 				config: configView,
@@ -1047,6 +1125,7 @@ export class DesktopController {
 		});
 		return {
 			...snap,
+			snapshotSeq,
 			restartImpact: this.getHostRestartImpact(),
 			telegramStatus: { ...this.telegramStatus },
 			watcherStatus: this.fileWatcher.getStatus(),
@@ -1124,6 +1203,84 @@ export class DesktopController {
 		return { ok: true };
 	}
 
+	renameConversation(sessionId: string, title: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		const trimmed = title.trim().slice(0, 80);
+		if (!trimmed) {
+			return { ok: false, error: "对话名称不能为空。" };
+		}
+		const updated = this.host.runtime.renameSession(sessionId, trimmed);
+		if (!updated) return { ok: false, error: "重命名失败。" };
+		this.pushSnapshotNow();
+		return { ok: true };
+	}
+
+	deleteConversation(sessionId: string): ActionResult {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const target = this.host.runtime.getSession(sessionId);
+		if (!target || target.role !== "secretary" || target.parentSessionId !== undefined) {
+			return { ok: false, error: "目标对话不存在。" };
+		}
+		const deleted = this.host.runtime.deleteSession(sessionId);
+		if (!deleted) return { ok: false, error: "删除对话失败。" };
+		this.notificationsBySession.delete(sessionId);
+		this.chatLimitBySession.delete(sessionId);
+		this.streamingBySession.delete(sessionId);
+		this.clearSessionStreamTimer(sessionId);
+		this.sessionAllowedTools.delete(sessionId);
+		this.invalidateRestartImpactCache();
+		if (this.activeSessionId === sessionId) {
+			const remaining = this.host.runtime
+				.listSessions({ role: "secretary" })
+				.filter((s) => s.parentSessionId === undefined);
+			if (remaining.length > 0) {
+				const next = remaining[0]!;
+				this.host.coordinator.ensureSecretarySession({ id: next.id });
+				this.activeSessionId = next.id;
+			} else {
+				const id = `sec-${randomUUID().slice(0, 8)}`;
+				this.host.coordinator.ensureSecretarySession({ id });
+				this.activeSessionId = id;
+			}
+			this.config = { ...this.config, lastSessionId: this.activeSessionId };
+			saveDesktopConfig(this.userDataDir, this.config);
+		}
+		this.pushSnapshotNow();
+		return { ok: true };
+	}
+
+	async revertCheckpoint(
+		checkpointId?: string,
+		force?: boolean,
+	): Promise<
+		ActionResult & {
+			code?: string;
+			checkpointId?: string;
+			restoredPaths?: string[];
+			deletedPaths?: string[];
+			conflictPaths?: string[];
+			text?: string;
+		}
+	> {
+		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
+		const res = await this.host.revertCheckpoint(checkpointId, { force });
+		this.pushSnapshotNow();
+		return {
+			ok: res.ok,
+			...(res.ok ? {} : { error: res.text || "撤销修改失败。" }),
+			...(res.code ? { code: res.code } : {}),
+			...(res.checkpointId ? { checkpointId: res.checkpointId } : {}),
+			...(res.restoredPaths ? { restoredPaths: res.restoredPaths } : {}),
+			...(res.deletedPaths ? { deletedPaths: res.deletedPaths } : {}),
+			...(res.conflictPaths ? { conflictPaths: res.conflictPaths } : {}),
+			text: res.text,
+		};
+	}
+
 	async compactSession(
 		sessionId?: string,
 	): Promise<ActionResult & { summaryRevision?: number; coveredMessageCount?: number }> {
@@ -1136,7 +1293,7 @@ export class DesktopController {
 		return res;
 	}
 
-	async listWorkspacePaths(limit = 250): Promise<string[]> {
+	async listWorkspacePaths(limit = 1500): Promise<string[]> {
 		return listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
 	}
 
@@ -1155,78 +1312,93 @@ export class DesktopController {
 		input: Partial<DesktopConfig>,
 		restartConfirm?: RestartConfirmToken,
 	): Promise<ActionResult & { snapshot?: DesktopSnapshot }> {
-		const next = normalizeDesktopConfig(input, this.config);
-		const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
-		const watcherConfigChanged =
-			next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
-			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
-			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
-		const uiOnlyChanged =
-			next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled || next.theme !== this.config.theme;
-		if (telegramChanged) {
-			const tgErr = validateTelegramConfig(next.telegram);
-			if (tgErr) {
-				return { ok: false, error: tgErr, snapshot: this.getSnapshot() };
-			}
-		}
-		const hostConfigChanged =
-			next.baseUrl !== this.config.baseUrl ||
-			next.modelId !== this.config.modelId ||
-			next.api !== this.config.api ||
-			next.authMode !== this.config.authMode ||
-			next.apiKeyEnv !== this.config.apiKeyEnv ||
-			next.supportsVision !== this.config.supportsVision ||
-			JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
-			next.memoryEnabled !== this.config.memoryEnabled ||
-			next.shellEnabled !== this.config.shellEnabled ||
-			next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
-			next.webEnabled !== this.config.webEnabled ||
-			next.browserEnabled !== this.config.browserEnabled ||
-			next.browserHeadless !== this.config.browserHeadless ||
-			(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
-			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
-			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
-			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
-			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-		if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged)) {
-			this.config = next;
-			saveDesktopConfig(this.userDataDir, this.config);
-			if (this.config.composerGhostTextEnabled === false) {
-				this.ghostCompleter.cancel();
-			}
-			if (watcherConfigChanged) {
-				this.syncFileWatcher();
-			}
+		return this.runSerializedConfigMutation(async () => {
+			const next = normalizeDesktopConfig(input, this.config);
+			const telegramChanged = JSON.stringify(next.telegram) !== JSON.stringify(this.config.telegram);
+			const watcherConfigChanged =
+				next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
+				JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+				JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
+			const uiOnlyChanged =
+				next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled ||
+				next.theme !== this.config.theme ||
+				next.approvalMode !== this.config.approvalMode;
 			if (telegramChanged) {
-				await this.syncTelegramBridge();
+				const tgErr = validateTelegramConfig(next.telegram);
+				if (tgErr) {
+					return { ok: false, error: tgErr, snapshot: this.getSnapshot() };
+				}
 			}
+			const hostConfigChanged =
+				next.baseUrl !== this.config.baseUrl ||
+				next.modelId !== this.config.modelId ||
+				next.api !== this.config.api ||
+				next.authMode !== this.config.authMode ||
+				next.apiKeyEnv !== this.config.apiKeyEnv ||
+				next.supportsVision !== this.config.supportsVision ||
+				JSON.stringify(next.fastModel) !== JSON.stringify(this.config.fastModel) ||
+				next.memoryEnabled !== this.config.memoryEnabled ||
+				next.shellEnabled !== this.config.shellEnabled ||
+				next.codeExecutionEnabled !== this.config.codeExecutionEnabled ||
+				next.webEnabled !== this.config.webEnabled ||
+				next.browserEnabled !== this.config.browserEnabled ||
+				next.browserHeadless !== this.config.browserHeadless ||
+				(next.browserCdpUrl ?? "") !== (this.config.browserCdpUrl ?? "") ||
+				JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
+				JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
+				JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
+				JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
+			if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged)) {
+				this.config = next;
+				saveDesktopConfig(this.userDataDir, this.config);
+				if (this.config.composerGhostTextEnabled === false) {
+					this.ghostCompleter.cancel();
+				}
+				if (watcherConfigChanged) {
+					this.syncFileWatcher();
+				}
+				if (telegramChanged) {
+					await this.syncTelegramBridge();
+				}
+				this.pushSnapshotNow();
+				return { ok: true, snapshot: this.getSnapshot() };
+			}
+			const validationError = validateDesktopConfigForConnection(next);
+			if (validationError) {
+				return { ok: false, error: validationError, snapshot: this.getSnapshot() };
+			}
+			const guard = this.checkRestartGuard(restartConfirm);
+			if (guard) {
+				return { ...guard, snapshot: this.getSnapshot() };
+			}
+			const prevConfig = this.config;
+			const prevWebLive = this.webEnabledLive;
+			const prevBrowserLive = this.browserEnabledLive;
+			// Synchronously revoke live web/browser access right away when turning them off.
+			if (next.webEnabled === false) {
+				this.webEnabledLive = false;
+			}
+			if (next.browserEnabled === false) {
+				this.browserEnabledLive = false;
+			}
+			this.config = next;
+			this.webEnabledLive = next.webEnabled !== false;
+			this.browserEnabledLive = next.browserEnabled !== false;
+			const res = await this.restartHost();
+			if (res.ok) {
+				saveDesktopConfig(this.userDataDir, this.config);
+				if (watcherConfigChanged) {
+					this.syncFileWatcher();
+				}
+				return { ...res, snapshot: this.getSnapshot() };
+			}
+			// Roll back in-memory config if restartHost failed.
+			this.config = prevConfig;
+			this.webEnabledLive = prevWebLive;
+			this.browserEnabledLive = prevBrowserLive;
 			this.pushSnapshotNow();
-			return { ok: true, snapshot: this.getSnapshot() };
-		}
-		const validationError = validateDesktopConfigForConnection(next);
-		if (validationError) {
-			return { ok: false, error: validationError, snapshot: this.getSnapshot() };
-		}
-		const guard = this.checkRestartGuard(restartConfirm);
-		if (guard) {
-			return { ...guard, snapshot: this.getSnapshot() };
-		}
-		// Synchronously revoke live web/browser access right away when turning them off.
-		if (next.webEnabled === false) {
-			this.webEnabledLive = false;
-		}
-		if (next.browserEnabled === false) {
-			this.browserEnabledLive = false;
-		}
-		this.config = next;
-		this.webEnabledLive = next.webEnabled !== false;
-		this.browserEnabledLive = next.browserEnabled !== false;
-		saveDesktopConfig(this.userDataDir, this.config);
-		if (watcherConfigChanged) {
-			this.syncFileWatcher();
-		}
-		const res = await this.restartHost();
-		return { ...res, snapshot: this.getSnapshot() };
+			return { ...res, snapshot: this.getSnapshot() };
+		});
 	}
 
 	setTheme(theme: ThemeMode): ActionResult {
@@ -1366,7 +1538,13 @@ export class DesktopController {
 		return { ok: res.ok, ...(res.ok ? { status: res.runStatus } : { error: res.reason ?? "答复失败。" }) };
 	}
 
-	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): ActionResult {
+	decideApproval(
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+		allowForSession?: boolean,
+	): ActionResult {
 		if (!this.host) return { ok: false, error: "尚未连接运行时。" };
 		if (!this.isOwnedSession(sessionId)) {
 			return { ok: false, error: "无权审批该会话。" };
@@ -1378,8 +1556,19 @@ export class DesktopController {
 		if (pending.kind !== "approval") {
 			return { ok: false, error: "这是普通提问，不能作为操作审批处理。" };
 		}
+		if (approved && allowForSession && pending.toolName) {
+			const sess = this.host.runtime.getSession(sessionId);
+			const rootId = sess?.parentSessionId ?? sessionId;
+			let allowed = this.sessionAllowedTools.get(rootId);
+			if (!allowed) {
+				allowed = new Set();
+				this.sessionAllowedTools.set(rootId, allowed);
+			}
+			allowed.add(pending.toolName);
+		}
 		const safeNote = note?.trim() ? note.trim().slice(0, 500) : undefined;
 		const res = this.host.runtime.decideApproval(sessionId, askId, { approved, note: safeNote });
+		this.invalidateRestartImpactCache();
 		this.pushSnapshotNow();
 		return { ok: res.ok, ...(res.ok ? { status: res.runStatus } : { error: res.reason ?? "审批提交失败。" }) };
 	}

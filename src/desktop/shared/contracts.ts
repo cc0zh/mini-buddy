@@ -4,6 +4,7 @@ import type { RunStatus } from "../../runtime/index.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type AuthMode = "keyless" | "env";
+export type ApprovalMode = "ask" | "auto-edit";
 
 export interface ModelConnectionConfig {
 	baseUrl: string;
@@ -75,6 +76,8 @@ export interface DesktopConfig extends ModelConnectionConfig {
 	supportsVision?: boolean;
 	/** Enable debounced pure-text AI inline ghost-text autocomplete in Composer (default true). */
 	composerGhostTextEnabled?: boolean;
+	/** Tool approval policy mode: "ask" (default) or "auto-edit" (auto-approves file_write/file_patch in authorized write roots). */
+	approvalMode?: ApprovalMode;
 }
 
 export interface McpServerView {
@@ -483,6 +486,9 @@ export interface WorkerToolStepView {
 	inputSummary?: string;
 	outputSnippet?: string;
 	exitCode?: number;
+	checkpointId?: string;
+	stdoutSpillPath?: string;
+	stderrSpillPath?: string;
 }
 
 export interface ResolvedDecisionView {
@@ -605,6 +611,7 @@ export interface SessionContextUsageView {
 }
 
 export interface DesktopSnapshot {
+	snapshotSeq?: number;
 	ready: boolean;
 	configured: boolean;
 	config: DesktopConfigView;
@@ -670,7 +677,13 @@ export interface MiniBuddyDesktopApi {
 	resumeInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
 	skipInterruptedRun(sessionId: string, runId: string): Promise<ActionResult>;
 	answerQuestion(sessionId: string, askId: string, text: string): Promise<ActionResult>;
-	decideApproval(sessionId: string, askId: string, approved: boolean, note?: string): Promise<ActionResult>;
+	decideApproval(
+		sessionId: string,
+		askId: string,
+		approved: boolean,
+		note?: string,
+		allowForSession?: boolean,
+	): Promise<ActionResult>;
 	sendWorkerFollowUp(
 		workerSessionId: string,
 		text: string,
@@ -697,6 +710,21 @@ export interface MiniBuddyDesktopApi {
 	setTheme(theme: ThemeMode): Promise<ActionResult>;
 	createConversation(excludeSessionIds?: string[]): Promise<ActionResult & { sessionId?: string }>;
 	selectConversation(sessionId: string): Promise<ActionResult>;
+	renameConversation(sessionId: string, title: string): Promise<ActionResult>;
+	deleteConversation(sessionId: string): Promise<ActionResult & { activeSessionId?: string }>;
+	revertCheckpoint(
+		checkpointId?: string,
+		force?: boolean,
+	): Promise<
+		ActionResult & {
+			code?: string;
+			checkpointId?: string;
+			restoredPaths?: string[];
+			deletedPaths?: string[];
+			conflictPaths?: string[];
+		}
+	>;
+	setApprovalMode(mode: ApprovalMode): Promise<ActionResult>;
 	compactSession(
 		sessionId?: string,
 	): Promise<ActionResult & { summaryRevision?: number; coveredMessageCount?: number }>;

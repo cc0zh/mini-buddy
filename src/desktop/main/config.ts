@@ -4,6 +4,7 @@ import { isLoopbackBaseUrl } from "../../host/secretary-host.ts";
 import type { SupportedCustomApi } from "../../model/index.ts";
 import { isBlockedWebHostname } from "../../tools/index.ts";
 import {
+	type ApprovalMode,
 	type AuthMode,
 	DEFAULT_FAST_MODEL_CONFIG,
 	DEFAULT_TELEGRAM_BOT_CONFIG,
@@ -197,6 +198,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
 	fileWatcherEnabled: true,
 	supportsVision: false,
 	composerGhostTextEnabled: true,
+	approvalMode: "ask",
 };
 
 export function normalizeModelConnectionConfig(
@@ -347,6 +349,10 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		typeof raw?.composerGhostTextEnabled === "boolean"
 			? raw.composerGhostTextEnabled
 			: (fallback.composerGhostTextEnabled ?? true);
+	const approvalMode: ApprovalMode =
+		raw?.approvalMode === "ask" || raw?.approvalMode === "auto-edit"
+			? raw.approvalMode
+			: (fallback.approvalMode ?? "ask");
 	const fastModel =
 		raw?.fastModel !== undefined
 			? normalizeFastModelConfig(raw.fastModel, fallback.fastModel)
@@ -377,6 +383,7 @@ export function normalizeDesktopConfig(raw: Partial<DesktopConfig> | undefined, 
 		fileWatcherEnabled,
 		supportsVision,
 		composerGhostTextEnabled,
+		approvalMode,
 	};
 }
 
@@ -452,6 +459,7 @@ export function saveDesktopConfig(userDataDir: string, config: DesktopConfig): v
 		fileWatcherEnabled: config.fileWatcherEnabled !== false,
 		supportsVision: config.supportsVision === true,
 		composerGhostTextEnabled: config.composerGhostTextEnabled !== false,
+		approvalMode: config.approvalMode === "auto-edit" ? "auto-edit" : "ask",
 	};
 	const tmpPath = `${filePath}.${process.pid}.tmp`;
 	fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");

@@ -26,6 +26,7 @@ import type {
 	WorkerBadgeStatus,
 	WorkerCardChatItem,
 } from "../../../shared/contracts.ts";
+import { useIsSessionStreaming, useSessionStreaming } from "../../app/streamingStore.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { cleanPlainSummary, formatShortTime, WORKER_STATUS_LABEL } from "../../lib/format.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
@@ -384,7 +385,6 @@ const WorkerCardRow = memo(function WorkerCardRow({
 
 interface ThreadViewProps {
 	snapshot: DesktopSnapshot;
-	streaming: { runId: string; text: string } | null;
 	expandedRecords: Record<string, boolean>;
 	onToggleRecord: (key: string) => void;
 	approvalNotes: Record<string, string>;
@@ -402,6 +402,7 @@ interface ThreadViewProps {
 		askId: string,
 		approved: boolean,
 		note?: string,
+		allowForSession?: boolean,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onOpenWorker: (workerSessionId: string) => void;
 	onStopWorker?: (workerSessionId: string, runId: string) => Promise<void>;
@@ -414,9 +415,24 @@ interface ThreadViewProps {
 	onSkipBlocked: (sessionId: string, runId: string) => Promise<void>;
 }
 
+const StreamingMessage = memo(function StreamingMessage({ sessionId }: { sessionId: string }) {
+	const streaming = useSessionStreaming(sessionId);
+	if (!streaming) return null;
+	return (
+		<div className="k-row is-assistant is-streaming flex min-w-0 flex-col gap-2" data-testid="streaming-preview">
+			<div className="k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground">
+				<SafeMarkdown text={streaming.text || "正在思考…"} streaming />
+				<span
+					className="ml-[3px] inline-block h-3.5 w-1.5 animate-[k-blink_1s_steps(2,start)_infinite] rounded-[1px] bg-muted-foreground align-text-bottom"
+					aria-hidden="true"
+				/>
+			</div>
+		</div>
+	);
+});
+
 export function ThreadView({
 	snapshot,
-	streaming,
 	expandedRecords,
 	onToggleRecord,
 	approvalNotes,
@@ -441,7 +457,8 @@ export function ThreadView({
 	onSkipBlocked,
 }: ThreadViewProps) {
 	const blockingRun = snapshot.secretary.blockingRun;
-	const isEmpty = snapshot.chat.length === 0 && !streaming && !blockingRun;
+	const isStreaming = useIsSessionStreaming(snapshot.activeSessionId);
+	const isEmpty = snapshot.chat.length === 0 && !isStreaming && !blockingRun;
 
 	let turnCounter = 0;
 	const renderItem = (item: ChatItem) => {
@@ -598,20 +615,7 @@ export function ThreadView({
 
 			{snapshot.chat.map(renderItem)}
 
-			{streaming && (
-				<div
-					className="k-row is-assistant is-streaming flex min-w-0 flex-col gap-2"
-					data-testid="streaming-preview"
-				>
-					<div className="k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground">
-						<SafeMarkdown text={streaming.text || "正在思考…"} />
-						<span
-							className="ml-[3px] inline-block h-3.5 w-1.5 animate-[k-blink_1s_steps(2,start)_infinite] rounded-[1px] bg-muted-foreground align-text-bottom"
-							aria-hidden="true"
-						/>
-					</div>
-				</div>
-			)}
+			<StreamingMessage sessionId={snapshot.activeSessionId} />
 
 			{blockingRun && (
 				<div
@@ -625,7 +629,9 @@ export function ThreadView({
 					</div>
 					<p className="m-0 text-[calc(var(--ui-px)-0.5px)] text-[var(--text-secondary)]">
 						{blockingRun.canResume
-							? `后续还有 ${blockingRun.queuedAfterCount} 条消息在等待。你可以继续执行，或跳过这一项。`
+							? blockingRun.queuedAfterCount > 0
+								? `后续还有 ${blockingRun.queuedAfterCount} 条消息在等待。你可以继续执行，或跳过这一项。`
+								: "你可以继续执行未完成的任务，或跳过这一项。"
 							: `检测到 ${blockingRun.unknownToolCount} 个操作结果待核实，为避免重复执行，请确认后选择「跳过并继续」。`}
 					</p>
 					<div className="flex items-center justify-end gap-2">

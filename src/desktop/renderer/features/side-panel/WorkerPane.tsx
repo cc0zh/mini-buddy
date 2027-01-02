@@ -2,11 +2,14 @@ import {
 	Alert02Icon,
 	ArrowDown01Icon,
 	ArrowRight01Icon,
+	ArrowTurnBackwardIcon,
 	CancelCircleIcon,
 	CheckmarkCircle02Icon,
+	Copy01Icon,
 	Folder01Icon,
 	SentIcon,
 	StopIcon,
+	Tick01Icon,
 	ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
@@ -17,6 +20,22 @@ import type { ArtifactRef, WorkerDetailView } from "../../../shared/contracts.ts
 import { formatFileSize, resolveToolLabel, WORKER_STATUS_LABEL } from "../../lib/format.ts";
 import { AppIcon, fileIconForName } from "../../ui/Icon.tsx";
 import { SafeMarkdown } from "../../ui/SafeMarkdown.tsx";
+import { useCopyFeedback } from "../../ui/useCopyFeedback.ts";
+
+function CopyStepOutputButton({ text }: { text: string }) {
+	const { copied, copy } = useCopyFeedback();
+	return (
+		<button
+			type="button"
+			className="inline-flex items-center gap-0.5 rounded-[4px] px-1 py-0.5 font-sans text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+			title={copied ? "已复制" : "复制输出"}
+			onClick={() => copy(text)}
+		>
+			<AppIcon icon={copied ? Tick01Icon : Copy01Icon} size={11} />
+			<span>{copied ? "已复制" : "复制"}</span>
+		</button>
+	);
+}
 
 interface WorkerPaneProps {
 	detail: WorkerDetailView | null;
@@ -26,7 +45,9 @@ interface WorkerPaneProps {
 	onJumpToDecision: (sessionId: string, askId: string) => void;
 	onPreviewArtifact: (art: ArtifactRef) => void;
 	onRevealArtifact: (art: ArtifactRef) => void;
+	onRevertCheckpoint?: (checkpointId: string) => Promise<{ ok: boolean; error?: string; text?: string }>;
 	onFollowUp: (workerSessionId: string, text: string, mode: "next_run" | "steer", runId?: string) => Promise<boolean>;
+	defaultShowSteps?: boolean;
 }
 
 export function WorkerPane({
@@ -37,11 +58,20 @@ export function WorkerPane({
 	onJumpToDecision,
 	onPreviewArtifact,
 	onRevealArtifact,
+	onRevertCheckpoint,
 	onFollowUp,
+	defaultShowSteps = false,
 }: WorkerPaneProps) {
-	const [showSteps, setShowSteps] = useState(false);
+	const [showSteps, setShowSteps] = useState(defaultShowSteps);
 	const [showTech, setShowTech] = useState(false);
-	const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+	const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>(() =>
+		defaultShowSteps && detail
+			? Object.fromEntries(detail.tools.map((t) => [`${t.runId}-${t.toolCallId}`, true]))
+			: {},
+	);
+	const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
+	const [revertingId, setRevertingId] = useState<string | null>(null);
+	const [revertNoteById, setRevertNoteById] = useState<Record<string, { ok: boolean; text: string }>>({});
 	const [sending, setSending] = useState(false);
 
 	if (!detail) {
@@ -283,11 +313,21 @@ export function WorkerPane({
 												>
 													{t.targetPath ?? t.errorSummary ?? ""}
 												</span>
-												{(showTech || t.exitCode !== undefined) && (
+												{showTech && (
+													<span
+														className="min-w-0 max-w-[140px] truncate font-mono text-[10.5px] text-muted-foreground"
+														title={t.toolName}
+													>
+														{t.toolName}
+													</span>
+												)}
+												{(t.exitCode !== undefined || (showTech && t.durationMs !== undefined)) && (
 													<span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground">
-														{showTech ? t.toolName : ""}
-														{t.exitCode !== undefined ? `${showTech ? " · " : ""}exit ${t.exitCode}` : ""}
-														{showTech && t.durationMs !== undefined ? ` · ${t.durationMs}ms` : ""}
+														{t.exitCode !== undefined ? `exit ${t.exitCode}` : ""}
+														{t.exitCode !== undefined && showTech && t.durationMs !== undefined
+															? " · "
+															: ""}
+														{showTech && t.durationMs !== undefined ? `${t.durationMs}ms` : ""}
 													</span>
 												)}
 											</button>
@@ -296,31 +336,94 @@ export function WorkerPane({
 													className="flex flex-col gap-1.5 border-t border-border/70 px-2.5 py-2 font-mono text-[11px] text-[var(--text-secondary)]"
 													data-testid={`worker-tool-detail-${t.toolCallId}`}
 												>
-													<div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] tabular-nums text-muted-foreground">
-														<span>工具：{t.toolName}</span>
-														<span>状态：{t.isError ? "失败" : "成功"}</span>
-														{t.exitCode !== undefined && <span>退出码：{t.exitCode}</span>}
-														{t.durationMs !== undefined && <span>耗时：{t.durationMs}ms</span>}
+													<div className="flex flex-wrap items-center justify-between gap-2">
+														<div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] tabular-nums text-muted-foreground">
+															<span className="max-w-[200px] truncate" title={t.toolName}>
+																工具：{t.toolName}
+															</span>
+															<span>状态：{t.isError ? "失败" : "成功"}</span>
+															{t.exitCode !== undefined && <span>退出码：{t.exitCode}</span>}
+															{t.durationMs !== undefined && <span>耗时：{t.durationMs}ms</span>}
+														</div>
+														{t.checkpointId && onRevertCheckpoint && (
+															<button
+																type="button"
+																disabled={revertingId === t.checkpointId}
+																data-testid={`btn-revert-checkpoint-${t.checkpointId}`}
+																className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-card px-1.5 py-0.5 font-sans text-[10.5px] text-foreground transition-colors hover:border-border-strong hover:bg-accent disabled:opacity-50"
+																onClick={async () => {
+																	if (!t.checkpointId) return;
+																	setRevertingId(t.checkpointId);
+																	try {
+																		const res = await onRevertCheckpoint(t.checkpointId);
+																		setRevertNoteById((prev) => ({
+																			...prev,
+																			[t.checkpointId!]: {
+																				ok: res.ok,
+																				text: res.ok ? "已撤销此修改" : (res.error ?? "撤销失败"),
+																			},
+																		}));
+																	} finally {
+																		setRevertingId(null);
+																	}
+																}}
+															>
+																<AppIcon icon={ArrowTurnBackwardIcon} size={11} />
+																<span>
+																	{revertingId === t.checkpointId ? "正在撤销…" : "撤销此修改"}
+																</span>
+															</button>
+														)}
 													</div>
+													{t.checkpointId && revertNoteById[t.checkpointId] && (
+														<div
+															className={`font-sans text-[11px] ${
+																revertNoteById[t.checkpointId]!.ok ? "text-success" : "text-destructive"
+															}`}
+														>
+															{revertNoteById[t.checkpointId]!.text}
+														</div>
+													)}
 													{t.inputSummary && (
 														<div className="flex flex-col gap-0.5">
 															<span className="font-sans text-[10.5px] font-medium text-muted-foreground">
 																输入摘要
 															</span>
-															<pre className="m-0 max-h-[120px] overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words text-foreground">
+															<pre className="k-scroll-visible m-0 max-h-[120px] overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words text-foreground">
 																{t.inputSummary}
 															</pre>
 														</div>
 													)}
 													{(t.outputSnippet || t.errorSummary) && (
 														<div className="flex flex-col gap-0.5">
-															<span className="font-sans text-[10.5px] font-medium text-muted-foreground">
-																{t.isError ? "错误 / 输出摘要" : "输出摘要"}
-															</span>
+															<div className="flex items-center justify-between gap-2">
+																<span className="font-sans text-[10.5px] font-medium text-muted-foreground">
+																	{t.isError ? "错误 / 输出摘要" : "输出摘要"}
+																</span>
+																<div className="inline-flex items-center gap-1">
+																	<CopyStepOutputButton
+																		text={t.outputSnippet ?? t.errorSummary ?? ""}
+																	/>
+																	{(t.outputSnippet ?? t.errorSummary ?? "").length > 180 && (
+																		<button
+																			type="button"
+																			className="rounded-[4px] px-1 py-0.5 font-sans text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-[var(--text-strong)]"
+																			onClick={() =>
+																				setExpandedOutputs((prev) => ({
+																					...prev,
+																					[toolKey]: !prev[toolKey],
+																				}))
+																			}
+																		>
+																			{expandedOutputs[toolKey] ? "收起输出" : "展开完整输出"}
+																		</button>
+																	)}
+																</div>
+															</div>
 															<pre
-																className={`m-0 max-h-[140px] overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words ${
-																	t.isError ? "text-destructive" : "text-foreground"
-																}`}
+																className={`k-scroll-visible m-0 overflow-auto rounded-[4px] bg-card px-2 py-1 text-[11px] leading-[1.45] whitespace-pre-wrap break-words ${
+																	expandedOutputs[toolKey] ? "max-h-[480px]" : "max-h-[140px]"
+																} ${t.isError ? "text-destructive" : "text-foreground"}`}
 															>
 																{t.outputSnippet ?? t.errorSummary}
 															</pre>

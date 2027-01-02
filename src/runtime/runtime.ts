@@ -1131,6 +1131,36 @@ export class Runtime {
 		return this.store.listSessions(filter);
 	}
 
+	renameSession(sessionId: string, title: string): boolean {
+		this.assertOpen();
+		return this.store.updateSessionTitle(sessionId, title);
+	}
+
+	deleteSession(sessionId: string): boolean {
+		this.assertOpen();
+		const session = this.store.getSession(sessionId);
+		if (!session) return false;
+		const children = this.store.listSessions({ parentSessionId: sessionId });
+		const targetIds = [...children.map((c) => c.id), sessionId];
+		for (const sid of targetIds) {
+			const runs = this.store.listRuns(sid);
+			for (const r of runs) {
+				if (
+					r.status === "running" ||
+					r.status === "queued" ||
+					r.status === "ready" ||
+					r.status === "waiting_input" ||
+					r.status === "waiting_approval" ||
+					r.status === "interrupted"
+				) {
+					this.stopRun(sid, r.id);
+				}
+			}
+			this.bindings.delete(sid);
+		}
+		return this.store.deleteSession(sessionId);
+	}
+
 	getLatestRun(sessionId: string): RunRecord | undefined {
 		this.assertOpen();
 		return this.store.getLatestRunForSession(sessionId);
@@ -3083,7 +3113,16 @@ export class Runtime {
 					};
 				}
 
-				if (spec.requiresApproval) {
+				const needsApproval =
+					typeof spec.requiresApproval === "function"
+						? spec.requiresApproval({
+								sessionId: ctx.sessionId,
+								runId: ctx.runId,
+								toolName: spec.tool.name,
+								args: params,
+							})
+						: Boolean(spec.requiresApproval);
+				if (needsApproval) {
 					const askId = `apr_${randomUUID()}`;
 					const ttl = spec.approvalTtlMs ?? this.defaultApprovalTtlMs;
 					const expiresAt = ttl !== undefined && ttl > 0 ? this.now() + ttl : undefined;
@@ -3522,7 +3561,14 @@ export class Runtime {
 		};
 
 		const wrappedTools = this.buildWrappedTools(ctx, binding);
-		const approvalTools = new Set(binding.tools.filter((s) => s.requiresApproval).map((s) => s.tool.name));
+		const toolSpecByName = new Map(binding.tools.map((s) => [s.tool.name, s]));
+		const isApprovalTool = (name: string, args?: unknown): boolean => {
+			const s = toolSpecByName.get(name);
+			if (!s) return false;
+			return typeof s.requiresApproval === "function"
+				? s.requiresApproval({ sessionId: ctx.sessionId, runId: ctx.runId, toolName: name, args })
+				: Boolean(s.requiresApproval);
+		};
 		const models =
 			binding.models ??
 			this.models ??
@@ -3737,7 +3783,7 @@ export class Runtime {
 				return { block: true, reason: "Operation cancelled by user.", terminate: true };
 			}
 			const batchToolCalls = extractToolCalls(toolCtx.assistantMessage);
-			const gate = evaluateBatchGate(batchToolCalls, toolCtx.toolCall, (name) => approvalTools.has(name));
+			const gate = evaluateBatchGate(batchToolCalls, toolCtx.toolCall, (name) => isApprovalTool(name));
 			if (!gate.allow) {
 				// Durably persist the blocked sibling's paired toolResult before any suspending sibling runs.
 				this.store.appendMessage(
@@ -3755,7 +3801,7 @@ export class Runtime {
 				return { block: true, reason: gate.reason, terminate: true };
 			}
 			// Defer tool_calls_used increment for approval requests until actually approved & executed.
-			if (approvalTools.has(toolCtx.toolCall.name)) {
+			if (isApprovalTool(toolCtx.toolCall.name, toolCtx.args)) {
 				return undefined;
 			}
 			// Hard execution budget limits ALWAYS take precedence over heuristic progress-guard blocks!
