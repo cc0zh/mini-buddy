@@ -2,7 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveBuiltinPdfCmapsDir, resolveBuiltinSkillsDir } from "../../host/resources.ts";
-import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
+import {
+	buildHostModelBundle,
+	type HostModelBundle,
+	openSecretaryHost,
+	type SecretaryHostHandle,
+} from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
 import {
 	type BrowserEmbeddedCdpProvider,
@@ -28,6 +33,8 @@ import type {
 	ArtifactPreviewResult,
 	ArtifactRef,
 	CapabilitiesView,
+	ComposerGhostCompleteRequest,
+	ComposerGhostCompleteResult,
 	DesktopConfig,
 	DesktopPushEvent,
 	DesktopSnapshot,
@@ -60,6 +67,7 @@ import {
 	validateTelegramTokenEnvName,
 } from "./config.ts";
 import { parseUnifiedDiffLines } from "./diff.ts";
+import { ComposerGhostCompleter, listAuthorizedWorkspacePaths } from "./ghost-complete.ts";
 import { deleteMemoryView, listActiveMemoriesView } from "./memory-service.ts";
 import {
 	buildDesktopSnapshot,
@@ -121,6 +129,9 @@ export class DesktopController {
 	private readonly telegramFetchFn?: typeof fetch;
 	private readonly browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 	private readonly fileWatcher: WorkspaceFileWatcher;
+	private readonly ghostCompleter: ComposerGhostCompleter;
+	private mainModelBundle?: HostModelBundle;
+	private fastModelBundle?: HostModelBundle;
 	private host?: SecretaryHostHandle;
 	private telegramBridge?: TelegramBotBridge;
 	private telegramStatus: TelegramBridgeStatusView = { state: "disabled" };
@@ -159,6 +170,10 @@ export class DesktopController {
 				if (this.disposed) return;
 				this.pushFileWatchState();
 			},
+		});
+		this.ghostCompleter = new ComposerGhostCompleter({
+			getBundles: () => ({ main: this.mainModelBundle, fast: this.fastModelBundle }),
+			redactText: (t, max) => (this.host ? this.host.runtime.getRedactor().text(t, max) : max ? t.slice(0, max) : t),
 		});
 	}
 
@@ -319,6 +334,9 @@ export class DesktopController {
 	}
 
 	private async teardownHost(): Promise<void> {
+		this.ghostCompleter.cancel();
+		this.mainModelBundle = undefined;
+		this.fastModelBundle = undefined;
 		await this.stopTelegramBridge();
 		if (this.pushTimer) {
 			clearTimeout(this.pushTimer);
@@ -444,6 +462,8 @@ export class DesktopController {
 				handle.coordinator.ensureSecretarySession({ id: sec.id });
 			}
 			this.host = handle;
+			this.mainModelBundle = modelBundle;
+			this.fastModelBundle = fastModelBundle;
 			this.activeSessionId = handle.secretary.id;
 			this.lastError = undefined;
 			this.unsubEvents = handle.runtime.subscribe((ev) => {
@@ -994,6 +1014,21 @@ export class DesktopController {
 		return res;
 	}
 
+	async listWorkspacePaths(limit = 250): Promise<string[]> {
+		return listAuthorizedWorkspacePaths(this.config.readDirs, this.config.writeDirs, limit);
+	}
+
+	async completeComposerGhostText(req: ComposerGhostCompleteRequest): Promise<ComposerGhostCompleteResult> {
+		if (this.disposed || this.config.composerGhostTextEnabled === false) {
+			return { ok: true, requestId: req.requestId, suggestion: "" };
+		}
+		return this.ghostCompleter.complete(req);
+	}
+
+	cancelComposerGhostText(requestId?: string): void {
+		this.ghostCompleter.cancel(requestId);
+	}
+
 	async saveConfig(
 		input: Partial<DesktopConfig>,
 		restartConfirm?: RestartConfirmToken,
@@ -1004,6 +1039,8 @@ export class DesktopController {
 			next.fileWatcherEnabled !== this.config.fileWatcherEnabled ||
 			JSON.stringify(next.readDirs) !== JSON.stringify(this.config.readDirs) ||
 			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs);
+		const uiOnlyChanged =
+			next.composerGhostTextEnabled !== this.config.composerGhostTextEnabled || next.theme !== this.config.theme;
 		if (telegramChanged) {
 			const tgErr = validateTelegramConfig(next.telegram);
 			if (tgErr) {
@@ -1029,9 +1066,12 @@ export class DesktopController {
 			JSON.stringify(next.writeDirs) !== JSON.stringify(this.config.writeDirs) ||
 			JSON.stringify(next.webAllowedDomains) !== JSON.stringify(this.config.webAllowedDomains) ||
 			JSON.stringify(next.mcpEnabled) !== JSON.stringify(this.config.mcpEnabled);
-		if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged)) {
+		if (!hostConfigChanged && (this.host || telegramChanged || watcherConfigChanged || uiOnlyChanged)) {
 			this.config = next;
 			saveDesktopConfig(this.userDataDir, this.config);
+			if (this.config.composerGhostTextEnabled === false) {
+				this.ghostCompleter.cancel();
+			}
 			if (watcherConfigChanged) {
 				this.syncFileWatcher();
 			}

@@ -1413,14 +1413,60 @@
 	background: rgba(0, 0, 0, 0.08);
 }
 
+.k-composer-input-wrap {
+	position: relative;
+	width: 100%;
+	min-width: 0;
+}
+
+.k-composer-ghost-layer {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 0;
+	pointer-events: none;
+	user-select: none;
+	overflow: hidden;
+	padding: 2px 4px;
+	font-family: inherit;
+	font-size: inherit;
+	font-weight: inherit;
+	letter-spacing: inherit;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+	word-break: break-word;
+	box-sizing: border-box;
+}
+
+.k-composer-ghost-prefix {
+	color: transparent;
+}
+
+.k-composer-ghost-suffix {
+	color: var(--text-muted);
+	opacity: 0.72;
+}
+
 .k-composer-input {
+	position: relative;
+	z-index: 1;
+	display: block;
 	width: 100%;
 	border: none;
 	outline: none;
 	resize: none;
 	background: transparent;
 	color: var(--text-strong);
+	font-family: inherit;
+	font-size: inherit;
+	letter-spacing: inherit;
 	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+	word-break: break-word;
 	min-height: 24px;
 	max-height: 160px;
 	padding: 2px 4px;
@@ -1428,6 +1474,34 @@
 
 .k-composer-input::placeholder {
 	color: var(--text-muted);
+}
+
+.k-composer-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.k-composer-tab-hint {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 5px;
+	border-radius: 5px;
+	border: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-subtle);
+	color: var(--text-muted);
+	font-family: var(--font-mono);
+	font-size: 10.5px;
+	line-height: 1;
+	letter-spacing: 0.01em;
+	user-select: none;
+	pointer-events: none;
+}
+
+.k-composer-tab-hint kbd {
+	font: inherit;
 }
 
 .k-composer-footer {

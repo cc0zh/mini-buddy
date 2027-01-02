@@ -11,6 +11,7 @@ import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
 import { useHasBlockingModal } from "../../ui/useOverlayFocus.tsx";
 import { Composer } from "./Composer.tsx";
+import { extractRecentFilePaths, extractRecentTurns, extractRecentUserPrompts } from "./ghostAutocomplete.ts";
 import { ThreadView } from "./ThreadView.tsx";
 
 export type { ComposerQuote };
@@ -110,6 +111,7 @@ export function ChatView({
 	const [expandedRecords, setExpandedRecords] = useState<Record<string, boolean>>({});
 	const [loadingOlder, setLoadingOlder] = useState(false);
 	const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null);
+	const [workspacePaths, setWorkspacePaths] = useState<string[]>([]);
 	const pageRef = useRef<HTMLDivElement>(null);
 	const hasBlockingModal = useHasBlockingModal();
 	const olderAnchorRef = useRef<{
@@ -147,6 +149,43 @@ export function ChatView({
 	const firstPending = pendingDecisions[0];
 	const activeSecRunId = snapshot.secretary.activeRunId;
 	const isSecRunning = Boolean(activeSecRunId && snapshot.secretary.status === "running");
+
+	const authorizedDirsKey = useMemo(
+		() => `${snapshot.config.writeDirs.join("|")}::${snapshot.config.readDirs.join("|")}`,
+		[snapshot.config.writeDirs, snapshot.config.readDirs],
+	);
+	const authorizedDirCount = snapshot.config.readDirs.length + snapshot.config.writeDirs.length;
+	const lastWatchEventAt = snapshot.watcherStatus?.lastEventAt ?? 0;
+
+	useEffect(() => {
+		void authorizedDirsKey;
+		void lastWatchEventAt;
+		if (authorizedDirCount === 0) {
+			setWorkspacePaths([]);
+			return;
+		}
+		let cancelled = false;
+		void window.miniBuddy
+			?.listWorkspacePaths?.(250)
+			.then((paths) => {
+				if (!cancelled && Array.isArray(paths)) {
+					setWorkspacePaths(paths);
+				}
+			})
+			.catch(() => {
+				// ignore
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [authorizedDirsKey, authorizedDirCount, lastWatchEventAt]);
+
+	const recentUserPrompts = useMemo(() => extractRecentUserPrompts(snapshot.chat), [snapshot.chat]);
+	const recentTurns = useMemo(() => extractRecentTurns(snapshot.chat), [snapshot.chat]);
+	const recentFilePaths = useMemo(() => {
+		const uniqueRootCount = new Set([...snapshot.config.readDirs, ...snapshot.config.writeDirs]).size;
+		return extractRecentFilePaths(snapshot.recentFileChanges, attachments, uniqueRootCount > 1);
+	}, [snapshot.recentFileChanges, attachments, snapshot.config.readDirs, snapshot.config.writeDirs]);
 
 	const jumpTurn = useCallback(
 		(direction: -1 | 1) => {
@@ -623,13 +662,18 @@ export function ChatView({
 					<Composer
 						configured={snapshot.configured}
 						modelId={snapshot.config.modelId}
-						authorizedDirCount={snapshot.config.readDirs.length + snapshot.config.writeDirs.length}
+						authorizedDirCount={authorizedDirCount}
 						activeWorkerCount={
 							snapshot.workers.filter((w) => w.status === "running" || w.status === "queued").length
 						}
 						pendingCount={pendingDecisions.length}
 						contextUsage={snapshot.contextUsage}
 						onCompactSession={onCompactSession}
+						composerGhostTextEnabled={snapshot.config.composerGhostTextEnabled !== false}
+						workspacePaths={workspacePaths}
+						recentFilePaths={recentFilePaths}
+						recentUserPrompts={recentUserPrompts}
+						recentTurns={recentTurns}
 						draft={draft}
 						onDraftChange={onDraftChange}
 						quote={quote}

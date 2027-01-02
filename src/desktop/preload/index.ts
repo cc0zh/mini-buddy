@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+	ComposerGhostCompleteRequest,
 	DesktopConfig,
 	DesktopPushEvent,
 	EmbeddedBrowserBounds,
@@ -34,6 +35,10 @@ const api: MiniBuddyDesktopApi = {
 	revealArtifactInFolder: (targetPath: string, rootHint?: { rootLabel?: string; rootPath?: string }) =>
 		ipcRenderer.invoke("mb:revealArtifactInFolder", targetPath, rootHint),
 	listLibraryArtifacts: (query?: string) => ipcRenderer.invoke("mb:listLibraryArtifacts", query),
+	listWorkspacePaths: (limit?: number) => ipcRenderer.invoke("mb:listWorkspacePaths", limit),
+	completeComposerGhostText: (req: ComposerGhostCompleteRequest) =>
+		ipcRenderer.invoke("mb:completeComposerGhostText", req),
+	cancelComposerGhostText: (requestId?: string) => ipcRenderer.invoke("mb:cancelComposerGhostText", requestId),
 	searchMessages: (query: string, opts?: { sessionId?: string; limit?: number }) =>
 		ipcRenderer.invoke("mb:searchMessages", query, opts),
 	pickReferenceFiles: () => ipcRenderer.invoke("mb:pickReferenceFiles"),

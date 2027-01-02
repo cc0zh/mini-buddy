@@ -73,6 +73,8 @@ export interface DesktopConfig extends ModelConnectionConfig {
 	browserCdpUrl?: string;
 	fileWatcherEnabled?: boolean;
 	supportsVision?: boolean;
+	/** Enable debounced pure-text AI inline ghost-text autocomplete in Composer (default true). */
+	composerGhostTextEnabled?: boolean;
 }
 
 export interface McpServerView {
@@ -635,6 +637,21 @@ export type DesktopPushEvent =
 	| { type: "navigate"; sessionId?: string; workerSessionId?: string }
 	| { type: "window_state"; maximized: boolean };
 
+export interface ComposerGhostCompleteRequest {
+	requestId: string;
+	sessionId: string;
+	prefix: string;
+	recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
+}
+
+export interface ComposerGhostCompleteResult {
+	ok: boolean;
+	requestId: string;
+	suggestion: string;
+	source?: "fast" | "main";
+	aborted?: boolean;
+}
+
 export interface MiniBuddyDesktopApi {
 	getSnapshot(): Promise<DesktopSnapshot>;
 	loadOlderChat(): Promise<ActionResult>;
@@ -667,6 +684,9 @@ export interface MiniBuddyDesktopApi {
 		rootHint?: { rootLabel?: string; rootPath?: string },
 	): Promise<ActionResult>;
 	listLibraryArtifacts(query?: string): Promise<LibraryArtifactView[]>;
+	listWorkspacePaths(limit?: number): Promise<string[]>;
+	completeComposerGhostText(req: ComposerGhostCompleteRequest): Promise<ComposerGhostCompleteResult>;
+	cancelComposerGhostText(requestId?: string): Promise<void>;
 	searchMessages(query: string, opts?: { sessionId?: string; limit?: number }): Promise<MessageSearchResultView[]>;
 	pickReferenceFiles(): Promise<{ ok: boolean; files: ReferenceFileItem[]; rejectedCount: number; error?: string }>;
 	windowControl(action: "minimize" | "maximize" | "close" | "isMaximized"): Promise<{ maximized: boolean }>;
