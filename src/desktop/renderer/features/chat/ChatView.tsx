@@ -582,7 +582,7 @@ export function ChatView({
 				<Button
 					variant="outline"
 					size="xs"
-					className="absolute z-[25] h-7 -translate-x-1/2 gap-[5px] rounded-full border-[0.5px] border-border-strong bg-popover px-2.5 text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-strong)] shadow-[var(--shadow-float)] hover:border-control hover:bg-accent hover:text-control"
+					className="absolute z-[25] h-7 -translate-x-1/2 gap-[5px] rounded-full border border-border-strong bg-popover px-2.5 text-[calc(var(--ui-px)-1px)] font-medium text-[var(--text-strong)] shadow-[var(--shadow-float)] hover:border-control hover:bg-accent hover:text-control"
 					data-testid="quote-selection-pill"
 					style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
 					onMouseDown={(e) => e.preventDefault()}
@@ -602,7 +602,7 @@ export function ChatView({
 									<Button
 										variant="outline"
 										size="xs"
-										className="k-float-pill h-[26px] gap-1.5 rounded-full border-[0.5px] border-[rgba(242,88,27,0.4)] bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
+										className="k-float-pill h-[26px] gap-1.5 rounded-full border border-[rgba(242,88,27,0.4)] bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 										onClick={() => jumpToDecision(firstPending.sessionId, firstPending.askId)}
 									>
 										<span
@@ -615,7 +615,7 @@ export function ChatView({
 							</div>
 							<div className="ml-auto inline-flex items-center gap-1.5" data-testid="chat-nav-cluster">
 								{turnCount >= 2 && (
-									<div className="inline-flex items-center gap-px rounded-full border-[0.5px] border-border bg-popover p-0.5 shadow-[var(--shadow-sheet)]">
+									<div className="inline-flex items-center gap-px rounded-full border border-border bg-popover p-0.5 shadow-[var(--shadow-sheet)]">
 										<Button
 											variant="ghost"
 											size="icon-xs"
@@ -644,7 +644,7 @@ export function ChatView({
 									<Button
 										variant="outline"
 										size="xs"
-										className="k-float-pill h-[26px] gap-1.5 rounded-full border-[0.5px] border-border-strong bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
+										className="k-float-pill h-[26px] gap-1.5 rounded-full border border-border-strong bg-popover px-[11px] text-[calc(var(--ui-px)-1px)] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 										data-testid="btn-scroll-bottom"
 										onClick={handleScrollBottom}
 									>
@@ -660,7 +660,7 @@ export function ChatView({
 
 					{bannerError && (
 						<div
-							className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] border-[rgba(209,52,56,0.25)] bg-danger-soft px-2.5 py-[7px] text-[calc(var(--ui-px)-0.5px)] text-destructive"
+							className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] border border-[rgba(209,52,56,0.25)] bg-danger-soft px-2.5 py-[7px] text-[calc(var(--ui-px)-0.5px)] text-destructive"
 							role="alert"
 						>
 							<AppIcon icon={Alert02Icon} size={14} className="shrink-0" />

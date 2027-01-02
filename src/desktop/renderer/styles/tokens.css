@@ -1,35 +1,95 @@
 /*
- * Mini Buddy — Kettu neutral design tokens.
- * Desk & Sheets architecture, crisp hairline borders, tabular numerals,
- * and strict accent discipline (#0060e2 controls, #f2581b send & attention dot).
+ * Mini Buddy — Neutral visual design tokens.
+ * Desk & Sheets architecture, crisp 1px low-opacity borders, multi-layer elevation,
+ * bundled variable fonts with CJK weight mapping, and restrained accent discipline.
  */
+
+/*
+ * Clean-room CJK weight-range mapping ("Platform Chinese").
+ * Scoped to CJK Unicode ranges so Latin & numerals always render in Inter Variable
+ * while Chinese text maps to crisp platform weights without browser faux-bolding.
+ */
+@font-face {
+	font-family: "Platform Chinese";
+	font-style: normal;
+	font-weight: 400;
+	src:
+		local("PingFang SC Regular"),
+		local("PingFang SC"),
+		local("HarmonyOS Sans SC Regular"),
+		local("Microsoft YaHei UI"),
+		local("Microsoft YaHei"),
+		local("Noto Sans CJK SC Regular"),
+		local("Noto Sans CJK SC");
+	unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+	font-family: "Platform Chinese";
+	font-style: normal;
+	font-weight: 500;
+	src:
+		local("PingFang SC Medium"),
+		local("HarmonyOS Sans SC Medium"),
+		local("Noto Sans CJK SC Medium"),
+		local("Microsoft YaHei UI"),
+		local("Microsoft YaHei");
+	unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+	font-family: "Platform Chinese";
+	font-style: normal;
+	font-weight: 600;
+	src:
+		local("PingFang SC Semibold"),
+		local("HarmonyOS Sans SC Medium"),
+		local("Noto Sans CJK SC Bold"),
+		local("Microsoft YaHei UI Bold"),
+		local("Microsoft YaHei Bold");
+	unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+	font-family: "Platform Chinese";
+	font-style: normal;
+	font-weight: 700;
+	src:
+		local("PingFang SC Semibold"),
+		local("HarmonyOS Sans SC Bold"),
+		local("Noto Sans CJK SC Bold"),
+		local("Microsoft YaHei UI Bold"),
+		local("Microsoft YaHei Bold");
+	unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
 :root {
 	color-scheme: light;
 
 	/* Desk & Sheets Surfaces */
-	--bg-desk: #f4f4f5;
+	--bg-desk: #f5f5f6;
 	--bg-surface: #ffffff;
 	--bg-elevated: #ffffff;
-	--bg-subtle: #f7f7f9;
-	--bg-hover: #efefef;
-	--bg-active: #e6e6eb;
-	--bg-user-msg: #f3f3f6;
+	--bg-subtle: #f8f8f9;
+	--bg-hover: #f0f0f2;
+	--bg-active: #e7e7ec;
+	--bg-user-msg: #f2f2f5;
 
 	/* Ink */
-	--text-primary: #383838;
-	--text-strong: #1e1e20;
-	--text-secondary: #63636a;
-	--text-muted: #8a8a93;
+	--text-primary: #343438;
+	--text-strong: #1a1a1d;
+	--text-secondary: #62626a;
+	--text-muted: #8a8a94;
 
-	/* Hairline Borders */
-	--border-hairline: rgba(0, 0, 0, 0.09);
-	--border-strong: rgba(0, 0, 0, 0.16);
-	--border-width: 0.5px;
+	/* Crisp 1px Low-Opacity Hairline Borders */
+	--border-hairline: rgba(0, 0, 0, 0.075);
+	--border-strong: rgba(0, 0, 0, 0.13);
+	--border-width: 1px;
 
 	/* Accent Discipline */
 	--control-on: #0060e2;
 	--control-on-hover: #0052c2;
-	--control-on-soft: rgba(0, 96, 226, 0.09);
+	--control-on-soft: rgba(0, 96, 226, 0.085);
 	--send: #f2581b;
 	--send-hover: #dc4b12;
 	--attention-dot: #f2581b;
@@ -42,16 +102,18 @@
 	--warning: #b36b00;
 	--warning-soft: rgba(179, 107, 0, 0.1);
 
-	/* Primary neutral button */
-	--btn-primary-bg: #26262a;
-	--btn-primary-hover: #141416;
+	/* Primary neutral button (softened ink instead of heavy black block) */
+	--btn-primary-bg: #2e2e33;
+	--btn-primary-hover: #1f1f24;
 	--btn-primary-fg: #ffffff;
 
 	/* Code, Diff & Search Highlights */
 	--code-bg: #f8f8fa;
-	--code-head-bg: #f1f1f4;
+	--code-head-bg: #f2f2f5;
 	--code-fade-bg: rgba(248, 248, 250, 0.96);
-	--inline-code-bg: #f0f0f3;
+	--inline-code-bg: #f4f1ec;
+	--inline-code-border: rgba(0, 0, 0, 0.065);
+	--inline-code-fg: #3b3733;
 	--diff-add-bg: #e7f6ec;
 	--diff-add-fg: #14532d;
 	--diff-del-bg: #fdecec;
@@ -62,23 +124,31 @@
 	--search-match-active-bg: rgba(242, 88, 27, 0.32);
 	--search-match-fg: #1e1e20;
 
-	/* Restrained Elevation */
-	--shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.03);
-	--shadow-float: 0 4px 14px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
-	--shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.11), 0 1px 3px rgba(0, 0, 0, 0.05);
-	--overlay-scrim: rgba(20, 20, 24, 0.28);
-	--scrollbar-thumb: rgba(0, 0, 0, 0.16);
-	--scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+	/* Multi-Layer Elevation */
+	--elevation-card: 0 1px 2px rgba(0, 0, 0, 0.035), 0 1px 3px rgba(0, 0, 0, 0.025);
+	--elevation-float: 0 4px 12px rgba(0, 0, 0, 0.07), 0 1px 3px rgba(0, 0, 0, 0.04);
+	--elevation-dialog: 0 12px 32px rgba(0, 0, 0, 0.1), 0 3px 8px rgba(0, 0, 0, 0.05);
+	--shadow-composer-focus: 0 0 0 3px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.055), 0 1px 2px rgba(0, 0, 0, 0.035);
+	--shadow-sheet: var(--elevation-card);
+	--shadow-float: var(--elevation-float);
+	--shadow-popover: var(--elevation-dialog);
+	--overlay-scrim: rgba(20, 20, 24, 0.26);
+	--scrollbar-thumb: rgba(0, 0, 0, 0.15);
+	--scrollbar-thumb-hover: rgba(0, 0, 0, 0.26);
 
 	/* Typography & Scale */
 	--ui-scale: 1;
 	--ui-px: calc(13px * var(--ui-scale));
+	--prose-px: calc(14.5px * var(--ui-scale));
 	--font-ui:
-		"Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
-		"Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+		"Inter Variable", "Inter", "Platform Chinese", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI",
+		"Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 	--font-mono:
 		"JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
 		monospace;
+	--greeting-face:
+		"Source Serif 4 Variable", "Source Serif 4", "Songti SC", "Noto Serif CJK SC", "STSong", Georgia, Cambria,
+		"Times New Roman", serif;
 
 	/* Layout Dimensions */
 	--topbar-h: 44px;
@@ -98,21 +168,23 @@
 [data-theme="dark"] {
 	color-scheme: dark;
 
-	--bg-desk: #0f0f12;
-	--bg-surface: #1a1a1f;
-	--bg-elevated: #222228;
-	--bg-subtle: #141418;
-	--bg-hover: #26262e;
-	--bg-active: #30303a;
-	--bg-user-msg: #25252d;
+	/* Deep, cohesive Dark mode surface steps */
+	--bg-desk: #0d0d10;
+	--bg-surface: #17171b;
+	--bg-elevated: #1f1f25;
+	--bg-subtle: #131317;
+	--bg-hover: #24242b;
+	--bg-active: #2c2c35;
+	--bg-user-msg: #222229;
 
 	--text-primary: #e4e4e7;
-	--text-strong: #f4f4f5;
-	--text-secondary: #a1a1aa;
-	--text-muted: #7b7b86;
+	--text-strong: #f5f5f7;
+	--text-secondary: #a0a0ab;
+	--text-muted: #767682;
 
-	--border-hairline: rgba(255, 255, 255, 0.11);
-	--border-strong: rgba(255, 255, 255, 0.2);
+	/* Crisp 1px Low-Opacity Hairline Borders (Dark) */
+	--border-hairline: rgba(255, 255, 255, 0.08);
+	--border-strong: rgba(255, 255, 255, 0.14);
 
 	--control-on: #3b82f6;
 	--control-on-hover: #2563eb;
@@ -128,14 +200,16 @@
 	--warning: #e5a93c;
 	--warning-soft: rgba(229, 169, 60, 0.14);
 
-	--btn-primary-bg: #e4e4e7;
+	--btn-primary-bg: #ededf0;
 	--btn-primary-hover: #ffffff;
 	--btn-primary-fg: #141416;
 
-	--code-bg: #131317;
-	--code-head-bg: #1e1e24;
-	--code-fade-bg: rgba(19, 19, 23, 0.96);
-	--inline-code-bg: #26262e;
+	--code-bg: #121216;
+	--code-head-bg: #1b1b21;
+	--code-fade-bg: rgba(18, 18, 22, 0.96);
+	--inline-code-bg: rgba(255, 255, 255, 0.075);
+	--inline-code-border: rgba(255, 255, 255, 0.08);
+	--inline-code-fg: #ebe6df;
 	--diff-add-bg: rgba(46, 160, 67, 0.18);
 	--diff-add-fg: #a7f3d0;
 	--diff-del-bg: rgba(248, 81, 73, 0.18);
@@ -146,12 +220,16 @@
 	--search-match-active-bg: rgba(242, 88, 27, 0.45);
 	--search-match-fg: #fafafa;
 
-	--shadow-sheet: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.05);
-	--shadow-float: 0 6px 20px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
-	--shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.32);
-	--overlay-scrim: rgba(0, 0, 0, 0.58);
-	--scrollbar-thumb: rgba(255, 255, 255, 0.18);
-	--scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+	--elevation-card: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+	--elevation-float: 0 6px 20px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.32);
+	--elevation-dialog: 0 18px 44px rgba(0, 0, 0, 0.58), 0 3px 10px rgba(0, 0, 0, 0.36);
+	--shadow-composer-focus: 0 0 0 3px rgba(255, 255, 255, 0.045), 0 6px 20px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.28);
+	--shadow-sheet: var(--elevation-card);
+	--shadow-float: var(--elevation-float);
+	--shadow-popover: var(--elevation-dialog);
+	--overlay-scrim: rgba(0, 0, 0, 0.6);
+	--scrollbar-thumb: rgba(255, 255, 255, 0.16);
+	--scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 }
 
 html[data-scale="small"] {

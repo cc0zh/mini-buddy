@@ -20,6 +20,15 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.12.0
         version: 1.12.0
+      '@fontsource-variable/inter':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@fontsource-variable/jetbrains-mono':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@fontsource-variable/source-serif-4':
+        specifier: ^6.0.3
+        version: 6.0.3
       '@hugeicons/core-free-icons':
         specifier: ^4.5.2
         version: 4.5.2
@@ -535,6 +544,15 @@ packages:
 
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
+
+  '@fontsource-variable/inter@6.0.3':
+    resolution: {integrity: sha512-QzlUocp2GxMmIfps17LnUZytDXffgL7UM+1t2h36j0am6bKF1WMsyaBspS5/J3vTF6me+IIyvO0xzKwE82dkDw==}
+
+  '@fontsource-variable/jetbrains-mono@6.0.3':
+    resolution: {integrity: sha512-XZiuWH+HXF2s0GmKXoNvMbKD7bMDPa027GpRsRdb6oly4OrgXtQ8lx0D0vXd8JGXi6jEZwIUTDYZsYE142bIkQ==}
+
+  '@fontsource-variable/source-serif-4@6.0.3':
+    resolution: {integrity: sha512-ZJvC+UPnoOwyH/4BUJwPMUK6n1/Ergkt/BrpLYbJnHw0pk7OAnKciGgje2mQ8jzyIvndylLT9szGLMS8XO+y9Q==}
 
   '@google/genai@3.6.1':
     resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
@@ -3678,6 +3696,12 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
 
   '@floating-ui/utils@0.2.13': {}
+
+  '@fontsource-variable/inter@6.0.3': {}
+
+  '@fontsource-variable/jetbrains-mono@6.0.3': {}
+
+  '@fontsource-variable/source-serif-4@6.0.3': {}
 
   '@google/genai@3.6.1':
     dependencies:

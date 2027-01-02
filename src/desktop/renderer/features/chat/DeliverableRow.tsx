@@ -16,13 +16,13 @@ export function DeliverableRow({ art, onPreview, onReveal, onContinueEdit }: Del
 	const metaParts = [dirLabel, art.bytes !== undefined ? formatFileSize(art.bytes) : ""].filter(Boolean);
 	return (
 		<div
-			className="k-deliverable-row flex items-center justify-between gap-2.5 rounded-[var(--radius-md)] border-[0.5px] border-border bg-secondary px-2.5 py-2 transition-colors hover:border-border-strong hover:bg-accent"
+			className="k-deliverable-row flex items-center justify-between gap-2.5 rounded-[var(--radius-md)] border border-border bg-secondary px-2.5 py-2 transition-colors hover:border-border-strong hover:bg-accent"
 			data-artifact-id={art.id}
 			data-artifact-worker={art.workerSessionId}
 		>
 			<div className="flex min-w-0 flex-1 items-center gap-[9px]">
 				<span
-					className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border-[0.5px] border-border bg-card text-[var(--text-secondary)]"
+					className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-card text-[var(--text-secondary)]"
 					aria-hidden="true"
 				>
 					<AppIcon icon={fileIconForName(art.label)} size={15} />

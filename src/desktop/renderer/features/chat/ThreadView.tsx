@@ -207,7 +207,7 @@ export function ThreadView({
 					data-turn-index={turnIdx}
 				>
 					<div className="flex max-w-[82%] flex-col items-end gap-1">
-						<div className="rounded-tl-[12px] rounded-tr-[12px] rounded-br-[4px] rounded-bl-[12px] border-[0.5px] border-border bg-[var(--bg-user-msg)] px-[13px] py-2 leading-[1.55] break-words whitespace-pre-wrap text-[var(--text-strong)]">
+						<div className="rounded-tl-[12px] rounded-tr-[12px] rounded-br-[4px] rounded-bl-[12px] border border-border bg-[var(--bg-user-msg)] px-3.5 py-2.5 text-[length:var(--prose-px)] leading-[1.6] break-words whitespace-pre-wrap text-[var(--text-strong)]">
 							<div className="k-user-text">{item.text}</div>
 						</div>
 						<div
@@ -240,7 +240,7 @@ export function ThreadView({
 				>
 					<div
 						className={cn(
-							"k-assistant-body min-w-0 leading-[1.62] break-words text-foreground",
+							"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
 							item.status === "failed" && "text-destructive",
 						)}
 					>
@@ -278,7 +278,7 @@ export function ThreadView({
 			return (
 				<div
 					key={item.id}
-					className="flex items-start gap-[9px] rounded-[var(--radius-md)] border-[0.5px] border-border bg-secondary px-3 py-[9px]"
+					className="flex items-start gap-[9px] rounded-[var(--radius-md)] border border-border bg-secondary px-3 py-[9px]"
 				>
 					<AppIcon
 						icon={Notification01Icon}
@@ -329,7 +329,7 @@ export function ThreadView({
 						{item.summary && (
 							<div
 								className={cn(
-									"k-assistant-body min-w-0 leading-[1.62] break-words text-foreground",
+									"k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground",
 									item.status === "failed" && "text-destructive",
 								)}
 							>
@@ -365,7 +365,7 @@ export function ThreadView({
 			return (
 				<div
 					key={item.id}
-					className="flex items-center gap-2 rounded-[var(--radius-sm)] border-[0.5px] border-border bg-secondary px-2.5 py-1.5 text-[calc(var(--ui-px)-0.5px)]"
+					className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-border bg-secondary px-2.5 py-1.5 text-[calc(var(--ui-px)-0.5px)]"
 					data-worker-card-id={item.workerSessionId}
 				>
 					<span
@@ -421,8 +421,8 @@ export function ThreadView({
 
 	if (isEmpty) {
 		return (
-			<div className="flex flex-col gap-6 pt-10 pb-6">
-				<div className="flex flex-col gap-2">
+			<div className="flex flex-col gap-7 pt-14 pb-8">
+				<div className="flex flex-col gap-2.5">
 					<span className="inline-flex items-center gap-1.5 text-[calc(var(--ui-px)-1px)] text-muted-foreground">
 						<span
 							className={cn(
@@ -433,10 +433,10 @@ export function ThreadView({
 						/>
 						<span>{snapshot.configured ? "本地运行时已就绪" : "首次使用"}</span>
 					</span>
-					<h1 className="k-welcome-title m-0 text-[calc(var(--ui-px)+7px)] font-semibold tracking-[-0.02em] text-[var(--text-strong)]">
+					<h1 className="k-welcome-title m-0 font-[family-name:var(--greeting-face)] text-[calc(var(--ui-px)+17px)] font-medium leading-[1.22] tracking-[-0.025em] text-[var(--text-strong)]">
 						{snapshot.configured ? "你好，今天有什么想让我先处理的？" : "欢迎使用 Mini Buddy"}
 					</h1>
-					<p className="m-0 max-w-[560px] text-[length:var(--ui-px)] leading-[1.55] text-[var(--text-secondary)]">
+					<p className="m-0 max-w-[560px] text-[length:var(--prose-px)] leading-[1.6] text-[var(--text-secondary)]">
 						{snapshot.configured
 							? "把资料、提醒或待核对的事情直接交代给我；改动文件前一定会先让你确认。"
 							: "先连接你的模型服务与授权目录即可开始使用。对话与记录保存在本机；连接远程服务时，发送内容会提交给该服务。"}
@@ -444,19 +444,19 @@ export function ThreadView({
 				</div>
 
 				{snapshot.configured ? (
-					<section className="grid grid-cols-2 gap-2 max-[640px]:grid-cols-1" aria-label="起步建议">
+					<section className="grid grid-cols-2 gap-2.5 max-[640px]:grid-cols-1" aria-label="起步建议">
 						{STARTERS.map((s) => (
 							<button
 								key={s.key}
 								type="button"
-								className="k-starter-card flex items-start gap-2.5 rounded-[var(--radius-md)] border-[0.5px] border-border bg-secondary px-3 py-[11px] text-left transition-colors hover:border-border-strong hover:bg-accent"
+								className="k-starter-card flex items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-secondary px-3.5 py-3 text-left transition-colors hover:border-border-strong hover:bg-accent"
 								onClick={() => onStarterPick(s.prompt)}
 							>
 								<span
-									className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border-[0.5px] border-border bg-card text-[var(--text-secondary)]"
+									className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-card text-[var(--text-secondary)]"
 									aria-hidden="true"
 								>
-									<AppIcon icon={s.icon} size={15} />
+									<AppIcon icon={s.icon} size={15} strokeWidth={1.55} />
 								</span>
 								<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 									<span className="font-medium text-[var(--text-strong)]">{s.title}</span>
@@ -466,9 +466,14 @@ export function ThreadView({
 						))}
 					</section>
 				) : (
-					<div className="flex items-center justify-between gap-3.5 rounded-[var(--radius-md)] border-[0.5px] border-border-strong bg-secondary px-4 py-3.5">
+					<div className="flex items-center justify-between gap-3.5 rounded-[var(--radius-md)] border border-border-strong bg-secondary px-4 py-3.5">
 						<div className="flex items-center gap-2.5">
-							<AppIcon icon={Settings01Icon} size={18} className="shrink-0 text-[var(--text-secondary)]" />
+							<AppIcon
+								icon={Settings01Icon}
+								size={18}
+								strokeWidth={1.55}
+								className="shrink-0 text-[var(--text-secondary)]"
+							/>
 							<div className="flex flex-col gap-[3px]">
 								<strong className="text-[var(--text-strong)]">完成模型与目录设置</strong>
 								<span className="text-[calc(var(--ui-px)-1px)] text-[var(--text-secondary)]">
@@ -484,12 +489,12 @@ export function ThreadView({
 	}
 
 	return (
-		<div className="flex flex-col gap-4 pb-3">
+		<div className="flex flex-col gap-5 pb-3">
 			{snapshot.hasOlderChat && onLoadOlder && (
 				<Button
 					variant="outline"
 					size="sm"
-					className="h-[26px] self-center rounded-full border-[0.5px] border-border bg-secondary px-3 text-[calc(var(--ui-px)-1px)] font-normal tabular-nums text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
+					className="h-[26px] self-center rounded-full border border-border bg-secondary px-3 text-[calc(var(--ui-px)-1px)] font-normal tabular-nums text-[var(--text-secondary)] hover:bg-accent hover:text-[var(--text-strong)]"
 					data-testid="btn-load-older"
 					disabled={loadingOlder}
 					onClick={onLoadOlder}
@@ -505,7 +510,7 @@ export function ThreadView({
 					className="k-row is-assistant is-streaming flex min-w-0 flex-col gap-2"
 					data-testid="streaming-preview"
 				>
-					<div className="k-assistant-body min-w-0 leading-[1.62] break-words text-foreground">
+					<div className="k-assistant-body min-w-0 text-[length:var(--prose-px)] leading-[1.65] break-words text-foreground">
 						<SafeMarkdown text={streaming.text || "正在思考…"} />
 						<span
 							className="ml-[3px] inline-block h-3.5 w-1.5 animate-[k-blink_1s_steps(2,start)_infinite] rounded-[1px] bg-muted-foreground align-text-bottom"
@@ -517,7 +522,7 @@ export function ThreadView({
 
 			{blockingRun && (
 				<div
-					className="flex flex-col gap-2 rounded-[var(--radius-md)] border-[0.5px] border-[rgba(209,52,56,0.35)] bg-danger-soft px-3.5 py-3"
+					className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[rgba(209,52,56,0.35)] bg-danger-soft px-3.5 py-3"
 					role="alert"
 					data-testid="interrupted-banner"
 				>

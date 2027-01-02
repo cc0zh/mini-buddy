@@ -31,13 +31,13 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 
 	return (
 		<div
-			className="relative my-2.5 rounded-[var(--radius-md)] border-[0.5px] border-border bg-[var(--code-bg)]"
+			className="relative my-2.5 rounded-[var(--radius-md)] border border-border bg-[var(--code-bg)]"
 			data-testid="md-code-block"
 			data-wrapped={wrapped ? "true" : "false"}
 			data-folded={isLong && folded ? "true" : "false"}
 		>
 			<div
-				className="sticky -top-[18px] z-[3] flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-md)-0.5px)] border-b-[0.5px] border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground"
+				className="sticky -top-[18px] z-[3] flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-md)-1px)] border-b border-border bg-[var(--code-head-bg)] px-2.5 py-[5px] text-[11px] text-muted-foreground"
 				data-testid="code-sticky-head"
 			>
 				<div className="inline-flex min-w-0 items-center gap-[7px]">
@@ -90,10 +90,10 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 					</Button>
 				</div>
 			</div>
-			<div className="relative overflow-hidden rounded-b-[calc(var(--radius-md)-0.5px)]">
+			<div className="relative overflow-hidden rounded-b-[calc(var(--radius-md)-1px)]">
 				<pre
 					className={cn(
-						"m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-1px)] leading-[1.55]",
+						"m-0 overflow-x-auto px-3 py-2.5 font-mono text-[calc(var(--ui-px)-0.5px)] leading-[1.58]",
 						wrapped && "overflow-x-hidden whitespace-pre-wrap break-words",
 						isLong && folded && "pb-[38px]",
 					)}
@@ -105,7 +105,7 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
 						<Button
 							variant="outline"
 							size="xs"
-							className="pointer-events-auto h-6 gap-[5px] rounded-full border-[0.5px] border-border-strong bg-popover px-2.5 font-sans text-[11px] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
+							className="pointer-events-auto h-6 gap-[5px] rounded-full border border-border-strong bg-popover px-2.5 font-sans text-[11px] font-medium text-foreground shadow-[var(--shadow-sheet)] hover:bg-accent hover:text-[var(--text-strong)]"
 							data-testid="code-btn-expand-more"
 							onClick={() => setFolded(false)}
 						>

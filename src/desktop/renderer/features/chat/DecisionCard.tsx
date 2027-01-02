@@ -64,14 +64,14 @@ export function DecisionCard({
 
 		return (
 			<section
-				className="flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border-[0.5px] border-border-strong bg-card"
+				className="flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border-strong bg-card shadow-[var(--elevation-card)]"
 				tabIndex={-1}
 				data-testid={`question-card-${card.askId}`}
 				data-session-id={card.sessionId}
 				data-ask-id={card.askId}
 				aria-label="需要你回答的问题"
 			>
-				<div className="flex min-w-0 items-center justify-between gap-2.5 border-b-[0.5px] border-border px-3.5 py-2.5">
+				<div className="flex min-w-0 items-center justify-between gap-2.5 border-b border-border px-3.5 py-2.5">
 					<div className="flex min-w-0 items-center gap-2 font-semibold text-[var(--text-strong)]">
 						<span
 							className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--attention-dot)]"
@@ -91,7 +91,7 @@ export function DecisionCard({
 									key={`${card.askId}-opt-${idx}`}
 									type="button"
 									className={cn(
-										"inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border-[0.5px] border-border-strong bg-secondary px-2.5 py-[5px] text-[calc(var(--ui-px)-0.5px)] text-foreground transition-colors hover:bg-accent disabled:opacity-50",
+										"inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-border-strong bg-secondary px-2.5 py-[5px] text-[calc(var(--ui-px)-0.5px)] text-foreground transition-colors hover:bg-accent disabled:opacity-50",
 										answerText === opt && "border-control bg-control-soft text-control hover:bg-control-soft",
 									)}
 									onClick={() => setAnswerText(opt)}
@@ -104,7 +104,7 @@ export function DecisionCard({
 						</div>
 					)}
 				</div>
-				<div className="border-t-[0.5px] border-border bg-secondary px-3 py-2">
+				<div className="border-t border-border bg-secondary px-3 py-2">
 					<div className="flex items-center gap-2">
 						<Input
 							type="text"
@@ -162,7 +162,7 @@ export function DecisionCard({
 	return (
 		<section
 			className={cn(
-				"flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border-[0.5px] border-border-strong bg-card [&_.k-diff-box]:rounded-[var(--radius-sm)] [&_.k-diff-box]:border-0 [&_.k-diff-box]:bg-secondary [&_.k-diff-scroll]:max-h-[200px] max-[760px]:[&_.k-diff-scroll]:max-h-[120px] [@media(max-height:580px)]:[&_.k-diff-scroll]:max-h-[120px]",
+				"flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border-strong bg-card shadow-[var(--elevation-card)] [&_.k-diff-box]:rounded-[var(--radius-sm)] [&_.k-diff-box]:border-0 [&_.k-diff-box]:bg-secondary [&_.k-diff-scroll]:max-h-[200px] max-[760px]:[&_.k-diff-scroll]:max-h-[120px] [@media(max-height:580px)]:[&_.k-diff-scroll]:max-h-[120px]",
 				card.blocked && "border-[rgba(209,52,56,0.45)]",
 			)}
 			tabIndex={-1}
@@ -174,7 +174,7 @@ export function DecisionCard({
 			<div className="flex min-w-0 flex-col gap-2.5 px-3.5 py-3 max-[760px]:gap-2 max-[760px]:px-3 max-[760px]:py-2.5 [@media(max-height:580px)]:gap-2 [@media(max-height:580px)]:px-3 [@media(max-height:580px)]:py-2.5">
 				<div className="flex min-w-0 items-start justify-between gap-2.5">
 					<span
-						className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border-[0.5px] border-border bg-card text-[var(--text-secondary)]"
+						className="inline-flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-card text-[var(--text-secondary)]"
 						aria-hidden="true"
 					>
 						<AppIcon icon={isShell ? CommandLineIcon : fileIconForName(targetName || "file")} size={15} />
@@ -220,7 +220,7 @@ export function DecisionCard({
 							<Button
 								variant="outline"
 								size="xs"
-								className="h-6 shrink-0 gap-1 rounded-[5px] border-[0.5px] border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
 								title="在右侧面板查看差异"
 								onClick={() => onOpenDiff(targetName || actionLabel, card.diffLines!, card.targetPath)}
 							>
@@ -232,7 +232,7 @@ export function DecisionCard({
 							<Button
 								variant="outline"
 								size="xs"
-								className="h-6 shrink-0 gap-1 rounded-[5px] border-[0.5px] border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
+								className="h-6 shrink-0 gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-normal text-[var(--text-secondary)] hover:border-border-strong hover:text-[var(--text-strong)]"
 								title={showRaw ? "切换为排版预览" : "查看原始源码"}
 								onClick={() => setShowRaw((v) => !v)}
 							>
@@ -246,7 +246,7 @@ export function DecisionCard({
 				{card.warning && (
 					<div
 						className={cn(
-							"flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45]",
+							"flex items-center gap-2 rounded-[var(--radius-md)] border px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45]",
 							card.blocked
 								? "border-[rgba(209,52,56,0.25)] bg-danger-soft text-destructive"
 								: "border-[rgba(179,107,0,0.25)] bg-warning-soft text-[var(--text-strong)]",
@@ -296,16 +296,16 @@ export function DecisionCard({
 				)}
 
 				{actionError && (
-					<div className="flex items-center gap-2 rounded-[var(--radius-md)] border-[0.5px] border-[rgba(209,52,56,0.25)] bg-danger-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-destructive">
+					<div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[rgba(209,52,56,0.25)] bg-danger-soft px-[11px] py-2 text-[calc(var(--ui-px)-0.5px)] leading-[1.45] text-destructive">
 						{actionError}
 					</div>
 				)}
 			</div>
 
-			<div className="flex flex-wrap items-center gap-2 border-t-[0.5px] border-border bg-secondary px-3 py-2 max-[760px]:px-2.5 max-[760px]:py-1.5 [@media(max-height:580px)]:px-2.5 [@media(max-height:580px)]:py-1.5">
+			<div className="flex flex-wrap items-center gap-2 border-t border-border bg-secondary px-3 py-2 max-[760px]:px-2.5 max-[760px]:py-1.5 [@media(max-height:580px)]:px-2.5 [@media(max-height:580px)]:py-1.5">
 				<Input
 					type="text"
-					className="k-approval-note h-7 min-w-[120px] flex-[1_1_160px] border-[0.5px] border-border px-[9px] py-0 text-[calc(var(--ui-px)-0.5px)]"
+					className="k-approval-note h-7 min-w-[120px] flex-[1_1_160px] border border-border px-[9px] py-0 text-[calc(var(--ui-px)-0.5px)]"
 					placeholder="可选备注（如拒绝原因）…"
 					value={noteValue}
 					disabled={busy}
