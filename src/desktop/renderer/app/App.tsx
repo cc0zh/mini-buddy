@@ -400,6 +400,9 @@ export function App() {
 							const res = await window.miniBuddy.loadOlderChat();
 							if (!res.ok && res.error) wb.setBannerError(res.error);
 						}}
+						onCompactSession={async (sid) => {
+							return window.miniBuddy.compactSession(sid);
+						}}
 						scrollRef={wb.scrollRef}
 						composerRef={wb.composerRef}
 						stickToBottomRef={wb.stickToBottomRef}

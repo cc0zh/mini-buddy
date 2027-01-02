@@ -11,7 +11,7 @@ interface WorkspaceActivityPaneProps {
 }
 
 const KIND_LABELS: Record<WorkspaceWatchEvent["kind"], { label: string; badgeClass: string }> = {
-	created: { label: "新增", badgeClass: "is-ok" },
+	created: { label: "新增", badgeClass: "is-success" },
 	modified: { label: "修改", badgeClass: "is-neutral" },
 	deleted: { label: "删除", badgeClass: "is-danger" },
 };
@@ -23,7 +23,7 @@ export function WorkspaceActivityPane({ status, changes, onPreviewFile, onClear 
 		: status.state === "error"
 			? { label: "异常", cls: "is-danger" }
 			: status.state === "watching"
-				? { label: `监听中 · ${dirCount} 个目录`, cls: "is-ok" }
+				? { label: `监听中 · ${dirCount} 个目录`, cls: "is-success" }
 				: { label: "未配置目录", cls: "is-neutral" };
 
 	return (

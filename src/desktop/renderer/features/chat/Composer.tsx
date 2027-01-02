@@ -9,9 +9,10 @@ import {
 	StopIcon,
 } from "@hugeicons/core-free-icons";
 import { type RefObject, useEffect } from "react";
-import type { ReferenceFileItem } from "../../../shared/contracts.ts";
+import type { ReferenceFileItem, SessionContextUsageView } from "../../../shared/contracts.ts";
 import type { ComposerQuote } from "../../app/useDraftSlots.ts";
 import { AppIcon } from "../../ui/Icon.tsx";
+import { ContextMeter } from "./ContextMeter.tsx";
 
 interface ComposerProps {
 	configured: boolean;
@@ -19,6 +20,8 @@ interface ComposerProps {
 	authorizedDirCount: number;
 	activeWorkerCount: number;
 	pendingCount: number;
+	contextUsage?: SessionContextUsageView;
+	onCompactSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string; coveredMessageCount?: number }>;
 	draft: string;
 	onDraftChange: (value: string, selStart?: number, selEnd?: number) => void;
 	quote: ComposerQuote | null;
@@ -42,6 +45,8 @@ export function Composer({
 	authorizedDirCount,
 	activeWorkerCount,
 	pendingCount,
+	contextUsage,
+	onCompactSession,
 	draft,
 	onDraftChange,
 	quote,
@@ -178,6 +183,7 @@ export function Composer({
 							{authorizedDirCount > 0 ? `${authorizedDirCount} 个目录` : "未授权目录"}
 						</span>
 					</button>
+					<ContextMeter usage={contextUsage} activeSessionId={activeSessionId} onCompact={onCompactSession} />
 					{runStateText && (
 						<span className="k-composer-state">
 							<span

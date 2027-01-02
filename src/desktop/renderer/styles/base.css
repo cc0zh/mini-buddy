@@ -208,6 +208,40 @@ button:disabled {
 	color: var(--text-strong);
 }
 
+.k-icon-btn.is-xs {
+	width: 20px;
+	height: 20px;
+	border-radius: 4px;
+}
+
+.k-tool-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 24px;
+	padding: 0 8px;
+	border-radius: var(--radius-sm);
+	border: var(--border-width) solid var(--border-hairline);
+	background: var(--bg-surface);
+	color: var(--text-secondary);
+	font-size: 11px;
+	font-weight: 500;
+	white-space: nowrap;
+	transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.k-tool-pill:hover:not(:disabled) {
+	background: var(--bg-hover);
+	border-color: var(--border-strong);
+	color: var(--text-strong);
+}
+
+.k-tool-pill.is-active {
+	background: var(--control-on-soft);
+	border-color: var(--control-on);
+	color: var(--control-on);
+}
+
 .k-link-btn {
 	display: inline-flex;
 	align-items: center;
@@ -315,7 +349,8 @@ button:disabled {
 	color: var(--control-on);
 }
 
-.k-badge.is-success {
+.k-badge.is-success,
+.k-badge.is-ok {
 	background: var(--success-soft);
 	color: var(--success);
 }
