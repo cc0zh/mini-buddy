@@ -5,6 +5,7 @@ import { resolveBuiltinPdfCmapsDir, resolveBuiltinSkillsDir } from "../../host/r
 import { buildHostModelBundle, openSecretaryHost, type SecretaryHostHandle } from "../../host/secretary-host.ts";
 import { createBuiltinTimeToolsDefinition, type TrustedMcpServerDefinition } from "../../mcp/manager.ts";
 import {
+	type BrowserEmbeddedCdpProvider,
 	DEFAULT_MAX_PDF_FILE_BYTES,
 	detectBrowserAvailability,
 	type HostResolver,
@@ -99,6 +100,8 @@ export interface DesktopControllerOptions {
 	telegramFetchFn?: typeof fetch;
 	/** Optional debounce override for local file watcher (used in deterministic tests). */
 	fileWatcherDebounceMs?: number;
+	/** Optional Desktop inline embedded WebContentsView CDP provider for Worker browser automation. */
+	browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 }
 
 export class DesktopController {
@@ -116,6 +119,7 @@ export class DesktopController {
 	private readonly webResolveHost?: HostResolver;
 	private readonly telegramApiBaseUrl?: string;
 	private readonly telegramFetchFn?: typeof fetch;
+	private readonly browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 	private readonly fileWatcher: WorkspaceFileWatcher;
 	private host?: SecretaryHostHandle;
 	private telegramBridge?: TelegramBotBridge;
@@ -142,6 +146,7 @@ export class DesktopController {
 		this.webResolveHost = opts.webResolveHost;
 		this.telegramApiBaseUrl = opts.telegramApiBaseUrl;
 		this.telegramFetchFn = opts.telegramFetchFn;
+		this.browserEmbeddedCdpProvider = opts.browserEmbeddedCdpProvider;
 		this.activeSessionId = opts.sessionId ?? this.config.lastSessionId ?? DEFAULT_SECRETARY_SESSION_ID;
 		this.fileWatcher = new WorkspaceFileWatcher({
 			debounceMs: opts.fileWatcherDebounceMs,
@@ -391,6 +396,7 @@ export class DesktopController {
 				browserHeadless: this.config.browserHeadless === true,
 				browserUserDataDir: path.join(this.userDataDir, "browser-profile"),
 				browserCdpUrl: this.config.browserCdpUrl?.trim() || undefined,
+				...(this.browserEmbeddedCdpProvider ? { browserEmbeddedCdpProvider: this.browserEmbeddedCdpProvider } : {}),
 				allowDomains: this.config.webAllowedDomains ?? [],
 				webFetchFn: this.webFetchFn,
 				webResolveHost: this.webResolveHost,
@@ -634,11 +640,13 @@ export class DesktopController {
 		const web = this.buildWebCapabilitiesView();
 		const browserAvailability = await detectBrowserAvailability();
 		const cdpUrl = this.config.browserCdpUrl?.trim() || undefined;
+		const embeddedAvailable = Boolean(this.browserEmbeddedCdpProvider);
 		const browser = {
 			enabled: this.config.browserEnabled !== false,
 			headless: this.config.browserHeadless === true,
 			...(cdpUrl ? { cdpUrl } : {}),
-			available: browserAvailability.available || Boolean(cdpUrl),
+			embeddedAvailable,
+			available: embeddedAvailable || browserAvailability.available || Boolean(cdpUrl),
 			...(browserAvailability.executableLabel ? { executableLabel: browserAvailability.executableLabel } : {}),
 			...(browserAvailability.reason ? { reason: browserAvailability.reason } : {}),
 		};

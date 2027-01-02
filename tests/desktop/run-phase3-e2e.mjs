@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
+import { BrowserSessionManager, createBrowserTool } from "../../src/tools/browser.ts";
 
 function buildSyntheticPdf(pageTexts) {
 	const objects = [];
@@ -71,7 +73,51 @@ fs.writeFileSync(
 );
 
 let electronApp;
+let testHttpServer;
 try {
+	// Local HTTP server for verifying the inline embedded browser & shared Playwright CDP control.
+	testHttpServer = http.createServer((req, res) => {
+		if (req.url === "/popup-target") {
+			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+			res.end("<!doctype html><html><head><title>Popup Intercepted</title></head><body><h1>Inline Popup OK</h1></body></html>");
+			return;
+		}
+		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+		res.end(`<!doctype html>
+<html>
+<head><title>Mini Buddy Inline Browser Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; background: #ffffff; color: #18181b; }
+  .card { border: 1px solid #e4e4e7; border-radius: 10px; padding: 16px; max-width: 420px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { font-size: 13px; color: #52525b; margin: 0 0 12px; }
+  input { padding: 6px 10px; border: 1px solid #d4d4d8; border-radius: 6px; width: 200px; }
+  button { padding: 6px 12px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; margin-left: 6px; }
+  #worker-status { margin-top: 12px; font-weight: 600; color: #15803d; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Inline Embedded Browser</h1>
+    <p>Shared between user and Worker Playwright CDP inside SidePanelArea.</p>
+    <input id="note-input" placeholder="Type note..." />
+    <button id="apply-btn" type="button">Apply</button>
+    <div id="worker-status">Ready</div>
+    <p style="margin-top:12px"><a id="blank-link" href="/popup-target" target="_blank">Open target=_blank inline</a></p>
+  </div>
+  <script>
+    document.getElementById("apply-btn").addEventListener("click", () => {
+      const val = document.getElementById("note-input").value;
+      document.getElementById("worker-status").textContent = "Applied: " + val;
+    });
+  </script>
+</body>
+</html>`);
+	});
+	await new Promise((resolve) => testHttpServer.listen(0, "127.0.0.1", resolve));
+	const addr = testHttpServer.address();
+	const testPageUrl = `http://127.0.0.1:${addr.port}/`;
+
 	electronApp = await electron.launch({
 		args: [path.resolve("dist/desktop/main.mjs"), `--user-data-dir=${userDataDir}`],
 		env: {
@@ -202,9 +248,187 @@ Mermaid SVG,Ready,6,Renderer
 		await page.screenshot({ path: path.join(screenshotDir, "phase3-preview-pdf.png") });
 	}
 
+	// 7. Inline Embedded Browser (WebContentsView) in SidePanelArea:
+	//    - Open via TopBar, navigate to local test page, verify bounds & visibility
+	//    - Verify zero modal bleed-through (Settings & Command Palette hide native WebContentsView)
+	//    - Verify shared Playwright CDP Worker control on the exact embedded WebContentsView (never touching main UI)
+	const getEmbeddedDebug = () =>
+		electronApp.evaluate(() => globalThis.__mbE2E?.getEmbeddedBrowserDebug?.() ?? null);
+
+	await page.getByTestId("btn-open-browser").click();
+	await page.getByTestId("browser-pane").waitFor({ state: "visible", timeout: 8_000 });
+	const urlInput = page.getByTestId("browser-url-input");
+	await urlInput.fill(testPageUrl);
+	await urlInput.press("Enter");
+
+	// Wait for embedded WebContentsView to load and become visible with real bounds inside SidePanelArea
+	let embeddedDbg = null;
+	for (let i = 0; i < 40; i++) {
+		embeddedDbg = await getEmbeddedDebug();
+		if (embeddedDbg?.visible && embeddedDbg.bounds.width > 100 && embeddedDbg.bounds.height > 100 && embeddedDbg.url.startsWith(testPageUrl)) {
+			break;
+		}
+		await page.waitForTimeout(150);
+	}
+	assert.ok(embeddedDbg?.visible, `Expected embedded WebContentsView visible, got: ${JSON.stringify(embeddedDbg)}`);
+	assert.ok(embeddedDbg.bounds.width > 100 && embeddedDbg.bounds.height > 100, `Invalid bounds: ${JSON.stringify(embeddedDbg.bounds)}`);
+
+	// 7a. Zero modal bleed-through: opening Settings must immediately hide the native WebContentsView
+	await page.getByTestId("nav-settings").click();
+	await page.getByTestId("settings-close-btn").waitFor({ state: "visible", timeout: 8_000 });
+	let hiddenDuringSettings = false;
+	for (let i = 0; i < 20; i++) {
+		const dbg = await getEmbeddedDebug();
+		if (dbg && !dbg.visible && dbg.bounds.width === 0 && dbg.bounds.height === 0) {
+			hiddenDuringSettings = true;
+			break;
+		}
+		await page.waitForTimeout(100);
+	}
+	assert.ok(hiddenDuringSettings, "Expected embedded WebContentsView to hide immediately when Settings modal opens");
+	await page.getByTestId("settings-close-btn").click();
+
+	// Closing Settings must restore visibility
+	let restoredAfterSettings = false;
+	for (let i = 0; i < 20; i++) {
+		const dbg = await getEmbeddedDebug();
+		if (dbg?.visible && dbg.bounds.width > 100) {
+			restoredAfterSettings = true;
+			break;
+		}
+		await page.waitForTimeout(100);
+	}
+	assert.ok(restoredAfterSettings, "Expected embedded WebContentsView to restore after closing Settings modal");
+
+	// 7b. Zero modal bleed-through: Command Palette must also hide the native WebContentsView
+	await page.getByTestId("btn-open-palette").click();
+	let hiddenDuringPalette = false;
+	for (let i = 0; i < 20; i++) {
+		const dbg = await getEmbeddedDebug();
+		if (dbg && !dbg.visible) {
+			hiddenDuringPalette = true;
+			break;
+		}
+		await page.waitForTimeout(100);
+	}
+	assert.ok(hiddenDuringPalette, "Expected embedded WebContentsView to hide when Command Palette opens");
+	await page.keyboard.press("Escape");
+	for (let i = 0; i < 20; i++) {
+		const dbg = await getEmbeddedDebug();
+		if (dbg?.visible && dbg.bounds.width > 100) break;
+		await page.waitForTimeout(100);
+	}
+
+	// 7c. Shared Worker Playwright CDP control targeting ONLY the embedded WebContentsView
+	const workerTarget = await electronApp.evaluate(() => globalThis.__mbE2E?.ensureEmbeddedBrowserWorkerTarget?.() ?? null);
+	assert.ok(workerTarget?.cdpUrl && workerTarget?.targetId, `Expected embedded CDP target info, got: ${JSON.stringify(workerTarget)}`);
+
+	const workerBrowserManager = new BrowserSessionManager({
+		embeddedCdpProvider: {
+			ensureTarget: async () => workerTarget,
+		},
+	});
+	const workerBrowserTool = createBrowserTool({
+		enabled: true,
+		manager: workerBrowserManager,
+	});
+	try {
+		const fillRes = await workerBrowserTool.execute("e2e-fill", {
+			action: "fill",
+			selector: "#note-input",
+			value: "Worker Live Control",
+		});
+		assert.ok(!fillRes.isError, `Worker fill failed: ${JSON.stringify(fillRes)}`);
+
+		const clickRes = await workerBrowserTool.execute("e2e-click", {
+			action: "click",
+			selector: "#apply-btn",
+		});
+		assert.ok(!clickRes.isError, `Worker click failed: ${JSON.stringify(clickRes)}`);
+
+		const extractRes = await workerBrowserTool.execute("e2e-extract", {
+			action: "extract",
+			mode: "text",
+			selector: "#worker-status",
+		});
+		assert.ok(!extractRes.isError, `Worker extract failed: ${JSON.stringify(extractRes)}`);
+		const extracted = extractRes.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+		assert.ok(extracted.includes("Applied: Worker Live Control"), `Expected Worker DOM update, got: ${extracted}`);
+
+		// Main React UI BrowserWindow must remain 100% untouched!
+		assert.ok(await page.getByTestId("browser-pane").isVisible(), "Main React UI must remain intact");
+
+		if (screenshotDir) {
+			// Composite mainWindow screenshot with child WebContentsView capturePage() at exact native bounds
+			// (Electron's mainWindow.capturePage() captures only the main webContents, not child WebContentsViews).
+			await page.waitForTimeout(300);
+			const [winB64, viewB64, dbg] = await Promise.all([
+				electronApp.evaluate(() => globalThis.__mbE2E?.captureWindowPngBase64?.() ?? null),
+				electronApp.evaluate(() => globalThis.__mbE2E?.captureEmbeddedViewPngBase64?.() ?? null),
+				getEmbeddedDebug(),
+			]);
+			assert.ok(viewB64 && viewB64.length > 200, "Expected non-empty WebContentsView capturePage() PNG");
+			if (winB64 && viewB64 && dbg?.bounds) {
+				const compositedB64 = await page.evaluate(
+					async ({ winSrc, viewSrc, rect }) => {
+						const loadImg = (src) =>
+							new Promise((resolve, reject) => {
+								const img = new Image();
+								img.onload = () => resolve(img);
+								img.onerror = reject;
+								img.src = `data:image/png;base64,${src}`;
+							});
+						const [winImg, viewImg] = await Promise.all([loadImg(winSrc), loadImg(viewSrc)]);
+						const canvas = document.createElement("canvas");
+						canvas.width = winImg.naturalWidth;
+						canvas.height = winImg.naturalHeight;
+						const ctx = canvas.getContext("2d");
+						ctx.drawImage(winImg, 0, 0);
+						const scaleX = winImg.naturalWidth / window.innerWidth;
+						const scaleY = winImg.naturalHeight / window.innerHeight;
+						ctx.drawImage(
+							viewImg,
+							Math.round(rect.x * scaleX),
+							Math.round(rect.y * scaleY),
+							Math.round(rect.width * scaleX),
+							Math.round(rect.height * scaleY),
+						);
+						return canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+					},
+					{ winSrc: winB64, viewSrc: viewB64, rect: dbg.bounds },
+				);
+				fs.writeFileSync(path.join(screenshotDir, "phase3-embedded-browser.png"), Buffer.from(compositedB64, "base64"));
+			} else {
+				await page.screenshot({ path: path.join(screenshotDir, "phase3-embedded-browser.png") });
+			}
+		}
+	} finally {
+		// Non-destructive CDP detach: closing Worker's BrowserSessionManager MUST NOT destroy the user's embedded view
+		await workerBrowserManager.close();
+	}
+
+	const afterDetachDbg = await getEmbeddedDebug();
+	assert.ok(afterDetachDbg?.hasView && afterDetachDbg.url.startsWith(testPageUrl), `Expected embedded view to survive Worker CDP detach, got: ${JSON.stringify(afterDetachDbg)}`);
+
+	// 7d. Explicit user close destroys the embedded view cleanly
+	await page.getByTestId("browser-btn-close").click();
+	let closedCleanly = false;
+	for (let i = 0; i < 20; i++) {
+		const dbg = await getEmbeddedDebug();
+		if (dbg && !dbg.visible && !dbg.hasView) {
+			closedCleanly = true;
+			break;
+		}
+		await page.waitForTimeout(100);
+	}
+	assert.ok(closedCleanly, "Expected embedded WebContentsView to close cleanly on explicit Close button click");
+
 	console.log("ELECTRON_PHASE3_E2E_OK");
 } finally {
 	await electronApp?.close().catch(() => {});
+	if (testHttpServer) {
+		await new Promise((resolve) => testHttpServer.close(() => resolve()));
+	}
 	fs.rmSync(userDataDir, { recursive: true, force: true });
 	fs.rmSync(workDir, { recursive: true, force: true });
 }

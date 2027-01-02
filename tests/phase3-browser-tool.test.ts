@@ -13,6 +13,7 @@ import {
 	BrowserSessionManager,
 	createBrowserTool,
 	detectBrowserAvailability,
+	selectStrictEmbeddedCdpPage,
 	validateBrowserNavigationUrl,
 } from "../src/tools/browser.ts";
 
@@ -233,6 +234,162 @@ describe("Phase 3: Playwright browser automation (Worker-only)", () => {
 		expect(pageCloseCalled).toBe(0);
 		expect(contextCloseCalled).toBe(0);
 		expect(manager.isRunning()).toBe(false);
+	});
+
+	it("strictly targets only the embedded WebContentsView over CDP, never touches the main React UI window, and detaches non-destructively", async () => {
+		let mainUiTouched = 0;
+		let embeddedPageCloseCalled = 0;
+		let contextCloseCalled = 0;
+		let browserDisconnectCalled = 0;
+		let newPageCalled = 0;
+		let ensureTargetCalls = 0;
+		let workerActivityCalls = 0;
+		let connected = true;
+
+		const makeStubPage = (url: string, onTouch?: () => void, onClose?: () => void): BrowserLikePage => ({
+			goto: async () => {
+				onTouch?.();
+				return { status: () => 200 };
+			},
+			url: () => url,
+			title: async () => (url.startsWith("file://") ? "Mini Buddy Main UI" : "Embedded Web Page"),
+			evaluate: async <T>() => {
+				onTouch?.();
+				return "Embedded Content" as unknown as T;
+			},
+			locator: () => ({
+				first: () => ({
+					click: async () => onTouch?.(),
+					fill: async () => onTouch?.(),
+					press: async () => onTouch?.(),
+					screenshot: async () => Buffer.from([1, 2, 3]),
+					innerText: async () => "Embedded Content",
+				}),
+			}),
+			keyboard: { press: async () => onTouch?.() },
+			screenshot: async () => Buffer.from([1, 2, 3]),
+			goBack: async () => null,
+			reload: async () => null,
+			isClosed: () => false,
+			close: async () => {
+				onClose?.();
+			},
+		});
+
+		const mainReactUiPage = makeStubPage("file:///app/dist/desktop/renderer/index.html", () => {
+			mainUiTouched++;
+		});
+		const devtoolsPage = makeStubPage("devtools://devtools/bundled/inspector.html", () => {
+			mainUiTouched++;
+		});
+		const embeddedPage = makeStubPage("http://127.0.0.1:4173/dashboard", undefined, () => {
+			embeddedPageCloseCalled++;
+		});
+
+		const targetIdByPage = new Map<BrowserLikePage, string>([
+			[mainReactUiPage, "TARGET-MAIN-UI"],
+			[devtoolsPage, "TARGET-DEVTOOLS"],
+			[embeddedPage, "TARGET-EMBEDDED-VIEW"],
+		]);
+
+		const context: BrowserLikeContext = {
+			pages: () => [mainReactUiPage, devtoolsPage, embeddedPage],
+			newCDPSession: async (p) => ({
+				send: async (method) => {
+					if (method === "Target.getTargetInfo") {
+						return { targetInfo: { targetId: targetIdByPage.get(p) } };
+					}
+					return {};
+				},
+				detach: async () => {},
+			}),
+			newPage: async () => {
+				newPageCalled++;
+				return embeddedPage;
+			},
+			close: async () => {
+				contextCloseCalled++;
+			},
+		};
+
+		const fakeElectronBrowser: BrowserLikeInstance = {
+			isConnected: () => connected,
+			contexts: () => [context],
+			newContext: async () => context,
+			close: async () => {
+				browserDisconnectCalled++;
+				connected = false;
+			},
+		};
+
+		// 1. Direct helper check: even if targetId somehow points at the main file:// UI, file:// is ALWAYS excluded!
+		const refusedMainUi = await selectStrictEmbeddedCdpPage(fakeElectronBrowser, {
+			targetId: "TARGET-MAIN-UI",
+		});
+		expect(refusedMainUi).toBeNull();
+
+		// 2. Fail closed when targetId is missing or does not exist (never falls back to pages[0] / main UI)
+		const failClosedManager = new BrowserSessionManager({
+			embeddedCdpProvider: {
+				ensureTarget: async () => ({
+					cdpUrl: "http://127.0.0.1:19222",
+					targetId: "NON-EXISTENT-TARGET",
+				}),
+			},
+			cdpConnector: async () => fakeElectronBrowser,
+		});
+		const failedRes = await failClosedManager.getPage();
+		expect(failedRes.ok).toBe(false);
+		if (!failedRes.ok) {
+			expect(failedRes.message).toContain("EMBEDDED_TARGET_NOT_FOUND");
+		}
+		expect(mainUiTouched).toBe(0);
+		expect(newPageCalled).toBe(0);
+		expect(browserDisconnectCalled).toBe(1);
+
+		// 3. Exact embedded target selection + non-destructive detach
+		connected = true;
+		browserDisconnectCalled = 0;
+		const manager = new BrowserSessionManager({
+			embeddedCdpProvider: {
+				ensureTarget: async () => {
+					ensureTargetCalls++;
+					return {
+						cdpUrl: "http://127.0.0.1:19222",
+						targetId: "TARGET-EMBEDDED-VIEW",
+					};
+				},
+				onWorkerActivity: () => {
+					workerActivityCalls++;
+				},
+			},
+			cdpConnector: async () => fakeElectronBrowser,
+		});
+
+		const acquired = await manager.getPage();
+		expect(acquired.ok).toBe(true);
+		if (acquired.ok) {
+			expect(acquired.page).toBe(embeddedPage);
+			expect(acquired.page.url()).toBe("http://127.0.0.1:4173/dashboard");
+		}
+		expect(manager.isAttachedOverCdp()).toBe(true);
+		expect(manager.isAttachedEmbedded()).toBe(true);
+		expect(ensureTargetCalls).toBe(1);
+		expect(mainUiTouched).toBe(0);
+		expect(newPageCalled).toBe(0);
+
+		// Reusing active embedded page notifies onWorkerActivity
+		const reused = await manager.getPage();
+		expect(reused.ok).toBe(true);
+		expect(workerActivityCalls).toBe(1);
+
+		// Closing manager disconnects Playwright CDP client ONLY — embedded WebContentsView stays intact!
+		await manager.close();
+		expect(browserDisconnectCalled).toBe(1);
+		expect(embeddedPageCloseCalled).toBe(0);
+		expect(contextCloseCalled).toBe(0);
+		expect(manager.isRunning()).toBe(false);
+		expect(manager.isAttachedEmbedded()).toBe(false);
 	});
 
 	it("strictly isolates browser tool to Worker only and never exposes it to Secretary", async () => {

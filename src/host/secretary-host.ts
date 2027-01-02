@@ -22,6 +22,7 @@ import {
 import { type ScheduleNotificationEvent, Scheduler } from "../scheduler/index.ts";
 import { DEFAULT_MAX_AUTO_ROUNDS, type DirectApprovalEvent, SecretaryCoordinator } from "../secretary/index.ts";
 import {
+	type BrowserEmbeddedCdpProvider,
 	BrowserSessionManager,
 	createBrowserTool,
 	createCalculateTool,
@@ -360,6 +361,7 @@ export interface OpenSecretaryHostOptions {
 	browserHeadless?: boolean;
 	browserUserDataDir?: string;
 	browserCdpUrl?: string;
+	browserEmbeddedCdpProvider?: BrowserEmbeddedCdpProvider;
 	browserIdleTimeoutMs?: number;
 	browserManager?: BrowserSessionManager;
 	enableShell?: boolean;
@@ -503,6 +505,7 @@ export async function openSecretaryHost(opts: OpenSecretaryHostOptions): Promise
 				headless: opts.browserHeadless === true,
 				userDataDir: opts.browserUserDataDir,
 				cdpUrl: opts.browserCdpUrl,
+				embeddedCdpProvider: opts.browserEmbeddedCdpProvider,
 				idleTimeoutMs: opts.browserIdleTimeoutMs,
 				redactText,
 			}))

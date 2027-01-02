@@ -12,7 +12,10 @@ export {
 	type BrowserAction,
 	type BrowserAvailability,
 	type BrowserCdpConnector,
+	type BrowserEmbeddedCdpProvider,
+	type BrowserEmbeddedCdpTarget,
 	type BrowserExtractMode,
+	type BrowserLikeCdpSession,
 	type BrowserLikeContext,
 	type BrowserLikeInstance,
 	type BrowserLikePage,
@@ -25,6 +28,7 @@ export {
 	createBrowserTool,
 	detectBrowserAvailability,
 	resolveChromiumExecutable,
+	selectStrictEmbeddedCdpPage,
 	validateBrowserNavigationUrl,
 } from "./browser.ts";
 export {

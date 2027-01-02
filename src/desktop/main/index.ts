@@ -1,10 +1,48 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { resolveBundledResourcesRoot } from "../../host/resources.ts";
-import type { DesktopConfig, RestartConfirmToken, ScheduleFormInput, ThemeMode } from "../shared/contracts.ts";
+import type {
+	DesktopConfig,
+	EmbeddedBrowserBounds,
+	RestartConfirmToken,
+	ScheduleFormInput,
+	ThemeMode,
+} from "../shared/contracts.ts";
 import { DesktopController } from "./controller.ts";
+import { EmbeddedBrowserManager } from "./embedded-browser.ts";
 import { TrayAndNotifier } from "./tray-notify.ts";
+
+// Enable local loopback CDP for shared Playwright control of the inline embedded WebContentsView.
+// Respect any existing --remote-debugging-port switch (e.g., passed by user or Playwright _electron.launch()).
+if (!app.commandLine.hasSwitch("remote-debugging-port")) {
+	app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+	const envPort = Number(process.env.MINI_BUDDY_EMBEDDED_CDP_PORT ?? "");
+	const desiredPort = Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? String(envPort) : "0";
+	app.commandLine.appendSwitch("remote-debugging-port", desiredPort);
+}
+
+function resolveElectronLoopbackCdpUrl(userDataDir: string): string | undefined {
+	const rawSwitch = app.commandLine.getSwitchValue("remote-debugging-port")?.trim();
+	const switchPort = Number(rawSwitch);
+	if (Number.isInteger(switchPort) && switchPort > 0 && switchPort < 65536) {
+		return `http://127.0.0.1:${switchPort}`;
+	}
+	try {
+		const activePortPath = path.join(userDataDir, "DevToolsActivePort");
+		if (fs.existsSync(activePortPath)) {
+			const firstLine = fs.readFileSync(activePortPath, "utf8").split(/\r?\n/)[0]?.trim() ?? "";
+			const filePort = Number(firstLine);
+			if (Number.isInteger(filePort) && filePort > 0 && filePort < 65536) {
+				return `http://127.0.0.1:${filePort}`;
+			}
+		}
+	} catch {
+		// ignore read races during startup
+	}
+	return undefined;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER_INDEX = path.join(__dirname, "renderer", "index.html");
@@ -12,6 +50,7 @@ const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 
 let mainWindow: BrowserWindow | null = null;
 let controller: DesktopController | null = null;
+let embeddedBrowser: EmbeddedBrowserManager | null = null;
 let trayNotifier: TrayAndNotifier | null = null;
 let isQuitting = false;
 let quitFinalized = false;
@@ -127,8 +166,12 @@ function createWindow(ctrl: DesktopController): BrowserWindow {
 	win.on("unmaximize", pushMaxState);
 
 	win.on("closed", () => {
-		if (mainWindow === win) mainWindow = null;
+		if (mainWindow === win) {
+			mainWindow = null;
+			embeddedBrowser?.attachWindow(null);
+		}
 	});
+	embeddedBrowser?.attachWindow(win);
 	return win;
 }
 
@@ -296,6 +339,40 @@ function registerIpc(ctrl: DesktopController): void {
 	ipcMain.handle("mb:setBrowserEnabled", (_e, enabled: boolean, restartConfirm?: RestartConfirmToken) =>
 		ctrl.setBrowserEnabled(Boolean(enabled), restartConfirm),
 	);
+	ipcMain.handle(
+		"mb:browserGetState",
+		() =>
+			embeddedBrowser?.getState() ?? {
+				available: false,
+				open: false,
+				url: "",
+				title: "",
+				loading: false,
+				canGoBack: false,
+				canGoForward: false,
+			},
+	);
+	ipcMain.handle("mb:browserNavigate", (_e, url: string) =>
+		embeddedBrowser ? embeddedBrowser.navigate(String(url ?? "")) : { ok: false, error: "内置浏览器不可用。" },
+	);
+	ipcMain.handle("mb:browserGoBack", () =>
+		embeddedBrowser ? embeddedBrowser.goBack() : { ok: false, error: "内置浏览器不可用。" },
+	);
+	ipcMain.handle("mb:browserGoForward", () =>
+		embeddedBrowser ? embeddedBrowser.goForward() : { ok: false, error: "内置浏览器不可用。" },
+	);
+	ipcMain.handle("mb:browserReload", () =>
+		embeddedBrowser ? embeddedBrowser.reload() : { ok: false, error: "内置浏览器不可用。" },
+	);
+	ipcMain.handle("mb:browserOpenExternal", () =>
+		embeddedBrowser ? embeddedBrowser.openExternal() : { ok: false, error: "内置浏览器不可用。" },
+	);
+	ipcMain.handle("mb:browserSetBounds", (_e, bounds: EmbeddedBrowserBounds) => {
+		if (embeddedBrowser && bounds && typeof bounds === "object") {
+			embeddedBrowser.setBounds(bounds);
+		}
+	});
+	ipcMain.handle("mb:browserClose", () => (embeddedBrowser ? embeddedBrowser.closeView() : { ok: true }));
 	ipcMain.handle("mb:setFileWatcherEnabled", (_e, enabled: boolean) => ctrl.setFileWatcherEnabled(Boolean(enabled)));
 	ipcMain.handle("mb:clearWorkspaceChanges", () => ctrl.clearWorkspaceChanges());
 	ipcMain.handle("mb:getCapabilities", () => ctrl.getCapabilities());
@@ -367,13 +444,37 @@ async function main(): Promise<void> {
 			},
 			quitApp: () => requestFullQuit(),
 			getActiveSessionId: () => controller?.getActiveSessionId() ?? "",
+			getEmbeddedBrowserDebug: () => embeddedBrowser?.getDebugInfo() ?? null,
+			ensureEmbeddedBrowserWorkerTarget: async () => {
+				if (!embeddedBrowser) return null;
+				return embeddedBrowser.createWorkerCdpProvider().ensureTarget();
+			},
+			captureWindowPngBase64: async () => {
+				if (!mainWindow || mainWindow.isDestroyed()) return null;
+				const img = await mainWindow.capturePage();
+				return img.isEmpty() ? null : img.toPNG().toString("base64");
+			},
+			captureEmbeddedViewPngBase64: async () => embeddedBrowser?.captureViewPngBase64() ?? null,
 		};
 	}
 
 	const userDataDir = app.getPath("userData");
+	embeddedBrowser = new EmbeddedBrowserManager({
+		resolveCdpUrl: () => resolveElectronLoopbackCdpUrl(userDataDir),
+		onStateChange: (state, opts) => {
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				mainWindow.webContents.send("mb:event", {
+					type: "browser_state",
+					state,
+					...(opts?.focusTab ? { focusTab: true } : {}),
+				});
+			}
+		},
+	});
 	const testTelegramApiBase = captureOnly ? process.env.MINI_BUDDY_TELEGRAM_API_BASE?.trim() : undefined;
 	controller = new DesktopController({
 		userDataDir,
+		browserEmbeddedCdpProvider: embeddedBrowser.createWorkerCdpProvider(),
 		...(testTelegramApiBase ? { telegramApiBaseUrl: testTelegramApiBase } : {}),
 		onPush: (event) => {
 			if (mainWindow && !mainWindow.isDestroyed()) {
@@ -410,6 +511,8 @@ app.on("before-quit", (event) => {
 	quitFinalized = true;
 	trayNotifier?.destroy();
 	trayNotifier = null;
+	embeddedBrowser?.dispose();
+	embeddedBrowser = null;
 	const ctrl = controller;
 	controller = null;
 	if (!ctrl) {

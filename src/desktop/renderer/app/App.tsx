@@ -9,15 +9,33 @@ import { Sidebar } from "../features/shell/Sidebar.tsx";
 import { TopBar } from "../features/shell/TopBar.tsx";
 import { WorkbenchShell } from "../features/shell/WorkbenchShell.tsx";
 import { SidePanelArea } from "../features/side-panel/SidePanelArea.tsx";
+import { useHasBlockingModal } from "../ui/useOverlayFocus.tsx";
 import { type ComposerQuote, EMPTY_DRAFT_SLOT, makeDraftSlotKey, useDraftSlots } from "./useDraftSlots.ts";
 import { useWorkbenchState } from "./useWorkbenchState.ts";
 
 export function App() {
 	const wb = useWorkbenchState();
 	const drafts = useDraftSlots(wb.snapshot, wb.composerRef);
+	const hasBlockingModal = useHasBlockingModal();
 
 	const [sending, setSending] = useState(false);
 	const [recoveryBusy, setRecoveryBusy] = useState(false);
+
+	const activeSideTab = wb.sideTabs.find((t) => t.id === wb.activeSideTabId) ?? wb.sideTabs[0] ?? null;
+	const isBrowserTabActive = activeSideTab?.kind === "browser";
+	const browserHiddenByOverlay = wb.settingsOpen || wb.paletteState.open || hasBlockingModal;
+
+	// Belt-and-suspenders guard: guarantee native WebContentsView is hidden whenever Browser tab is inactive or any modal is open.
+	useEffect(() => {
+		if (!isBrowserTabActive || browserHiddenByOverlay) {
+			void window.miniBuddy.browserSetBounds?.({ x: 0, y: 0, width: 0, height: 0, visible: false });
+		}
+	}, [isBrowserTabActive, browserHiddenByOverlay]);
+
+	const handleCloseBrowser = useCallback(() => {
+		wb.closeSideTab("browser:inline");
+		void window.miniBuddy.browserClose?.();
+	}, [wb]);
 
 	const handleNewConversation = useCallback(async () => {
 		if (!wb.snapshot?.configured) {
@@ -198,7 +216,6 @@ export function App() {
 	}
 
 	const snapshot = wb.snapshot;
-	const activeSideTab = wb.sideTabs.find((t) => t.id === wb.activeSideTabId) ?? wb.sideTabs[0] ?? null;
 	const selectedScheduleId = activeSideTab?.kind === "schedule" ? activeSideTab.schedule.id : null;
 
 	return (
@@ -217,6 +234,8 @@ export function App() {
 						onNewChat={() => void handleNewConversation()}
 						onOpenPalette={(mode) => wb.setPaletteState({ open: true, mode })}
 						onOpenActivity={wb.openActivityTab}
+						onOpenBrowser={() => wb.openBrowserTab(wb.browserState.title)}
+						browserActive={isBrowserTabActive}
 						onJumpPending={wb.handleJumpPending}
 						onOpenSettings={() => wb.openSettings("model")}
 					/>
@@ -285,6 +304,9 @@ export function App() {
 							watcherStatus={snapshot.watcherStatus}
 							recentFileChanges={snapshot.recentFileChanges}
 							onClearWorkspaceChanges={wb.handleClearWorkspaceChanges}
+							browserState={wb.browserState}
+							browserHiddenByOverlay={browserHiddenByOverlay}
+							onCloseBrowser={handleCloseBrowser}
 						/>
 					) : undefined
 				}

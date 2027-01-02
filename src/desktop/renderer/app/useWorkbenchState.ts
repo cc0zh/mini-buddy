@@ -6,6 +6,7 @@ import type {
 	DesktopPushEvent,
 	DesktopSnapshot,
 	DiffLine,
+	EmbeddedBrowserStateView,
 	RestartConfirmToken,
 	ScheduleItemView,
 	ThemeMode,
@@ -32,7 +33,18 @@ export type SidePanelTab =
 	| { id: string; kind: "artifact"; title: string; artifact: ArtifactRef }
 	| { id: string; kind: "diff"; title: string; targetPath?: string; diffLines: DiffLine[] }
 	| { id: string; kind: "schedule"; title: string; schedule: ScheduleItemView }
-	| { id: string; kind: "activity"; title: string };
+	| { id: string; kind: "activity"; title: string }
+	| { id: string; kind: "browser"; title: string };
+
+const INITIAL_BROWSER_STATE: EmbeddedBrowserStateView = {
+	available: false,
+	open: false,
+	url: "",
+	title: "",
+	loading: false,
+	canGoBack: false,
+	canGoForward: false,
+};
 
 const UI_SCALE_STORAGE_KEY = "mb_ui_scale";
 const SIDEBAR_MODE_KEY = "mb_sidebar_mode";
@@ -61,7 +73,7 @@ function readInitialSidebarMode(): SidebarMode {
 function readInitialSidePanelWidth(): number {
 	try {
 		const raw = Number(window.localStorage.getItem(SIDE_PANEL_WIDTH_KEY));
-		if (Number.isFinite(raw) && raw >= 300 && raw <= 600) return raw;
+		if (Number.isFinite(raw) && raw >= 300 && raw <= 760) return raw;
 	} catch {
 		// ignore
 	}
@@ -102,6 +114,7 @@ export function useWorkbenchState() {
 	const [activeSideTabId, setActiveSideTabId] = useState<string | null>(null);
 	const [sidePanelWidth, setSidePanelWidth] = useState<number>(readInitialSidePanelWidth);
 	const [workerDetailsById, setWorkerDetailsById] = useState<Record<string, WorkerDetailView>>({});
+	const [browserState, setBrowserState] = useState<EmbeddedBrowserStateView>(INITIAL_BROWSER_STATE);
 
 	// Command palette & schedule refresh
 	const [paletteState, setPaletteState] = useState<{ open: boolean; mode: "sessions" | "messages" }>({
@@ -216,6 +229,14 @@ export function useWorkbenchState() {
 		openSideTab({ id: "activity:workspace", kind: "activity", title: "目录动态" });
 	}, [openSideTab]);
 
+	const openBrowserTab = useCallback(
+		(titleHint?: string) => {
+			const cleanTitle = titleHint?.trim() ? titleHint.trim().slice(0, 24) : "浏览器";
+			openSideTab({ id: "browser:inline", kind: "browser", title: cleanTitle });
+		},
+		[openSideTab],
+	);
+
 	const closeSideTab = useCallback((tabId: string) => {
 		setSideTabs((prev) => {
 			const idx = prev.findIndex((t) => t.id === tabId);
@@ -257,6 +278,9 @@ export function useWorkbenchState() {
 		void window.miniBuddy.windowControl("isMaximized").then((st) => {
 			if (mounted) setMaximized(Boolean(st?.maximized));
 		});
+		void window.miniBuddy.browserGetState?.().then((st) => {
+			if (mounted && st) setBrowserState(st);
+		});
 		const unsub = window.miniBuddy.subscribe((ev: DesktopPushEvent) => {
 			if (ev.type === "snapshot") {
 				setSnapshot((prev) => {
@@ -280,6 +304,14 @@ export function useWorkbenchState() {
 				setSnapshot((prev) =>
 					prev ? { ...prev, watcherStatus: ev.status, recentFileChanges: ev.recentChanges } : prev,
 				);
+			} else if (ev.type === "browser_state") {
+				setBrowserState(ev.state);
+				const tabTitle = ev.state.title?.trim() ? ev.state.title.trim().slice(0, 24) : "浏览器";
+				if (ev.focusTab) {
+					openSideTab({ id: "browser:inline", kind: "browser", title: tabTitle });
+				} else {
+					setSideTabs((prev) => prev.map((t) => (t.id === "browser:inline" ? { ...t, title: tabTitle } : t)));
+				}
 			} else if (ev.type === "navigate") {
 				pendingNavRef.current = { sessionId: ev.sessionId, workerSessionId: ev.workerSessionId };
 				setSettingsOpen(false);
@@ -293,7 +325,7 @@ export function useWorkbenchState() {
 			mounted = false;
 			unsub();
 		};
-	}, [closeWorkerTabs]);
+	}, [closeWorkerTabs, openSideTab]);
 
 	// Resolve cross-session or notification navigation cleanly after matching snapshot mounts.
 	useEffect(() => {
@@ -466,6 +498,8 @@ export function useWorkbenchState() {
 		openDiffTab,
 		openScheduleTab,
 		openActivityTab,
+		openBrowserTab,
+		browserState,
 		closeSideTab,
 		closeAllSideTabs,
 		closeWorkerTabs,
