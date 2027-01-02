@@ -7,7 +7,7 @@ Contributor & coding-agent guide for **mini-buddy** — a cross-platform desktop
 mini-buddy uses a strict two-tier agent architecture backed by an event-sourced SQLite runtime:
 
 1. **Secretary (`role="secretary"`)**: User-facing coordinator. Manages conversation, memory, schedules, and delegates concrete coding/file/execution work to Workers.
-2. **Worker (`role="worker"`)**: Isolated execution agent with workspace file tools (`file_read`, `file_write`, `file_patch`, `file_delete`, `glob`, `grep`), git/LSP/checkpoint tools, and optional `shell` / QuickJS `run_code`.
+2. **Worker (`role="worker"`)**: Isolated execution agent with workspace file tools (`file_read`, `file_write`, `file_patch`, `glob`, `grep`), git/checkpoint tools, and optional `shell` / QuickJS `run_code`.
 3. **Read-only Subagent (`role="subagent"`)**: Strictly 1-layer deep, spawned only by a Worker for bounded read-only exploration (`explore`) or independent verification (`verifier`).
 
 ### Strict Invariants (DO NOT VIOLATE)
@@ -24,7 +24,7 @@ src/
   runtime/        # Event-sourced agent runtime, SQLite store, tool runner, approvals, checkpoints, recovery
   secretary/      # SecretaryCoordinator, delegation, prompts, Worker binding factory
   memory/         # 5-category Markdown personal memory store + BM25F search
-  tools/          # Built-in Worker tools, central registry (src/tools/registry.ts), shell, QuickJS run_code, subagent, git, lsp
+  tools/          # Built-in Worker tools, central registry (src/tools/registry.ts), shell, QuickJS run_code, subagent, git
   host/           # SecretaryHost composition root (wires models, memory, tools, skills, workspace)
   desktop/
     shared/       # Typed IPC contracts & view models (contracts.ts)
@@ -45,8 +45,8 @@ tests/            # Vitest unit/integration suites & Electron E2E scripts (tests
 ## 3. Step-by-Step Checklists
 
 ### Adding a Built-in Worker Tool
-1. **Implement the tool** under `src/tools/<name>.ts` returning a `ToolDefinition` with explicit `replay` (`"safe"` for pure read-only, `"never"` for side-effecting) and `requiresApproval` metadata.
-2. **Register in the central registry**: Add the tool entry to `src/tools/registry.ts` with its capability flags, read-only/mutation classification, and Worker exposure rules.
+1. **Implement the tool** under `src/tools/<name>.ts` returning an `AgentTool` (with `replay` — `"safe"` for pure read-only, `"never"` for side-effecting — and `requiresApproval` attached on `RuntimeToolSpec` in `src/runtime/types.ts`).
+2. **Export, register, and bind**: Re-export the tool from `src/tools/index.ts`, register its metadata entry in `src/tools/registry.ts`, and bind it in `createWorkerBindingFactory()` (`src/host/secretary-host.ts`).
 3. **Check subagent & `run_code` boundaries**:
    - If the tool mutates state or requires approval, ensure it is **excluded** from `SUBAGENT_ALLOWED_READONLY_TOOLS` (`src/tools/subagent.ts`) and `RUN_CODE_ALLOWED_READONLY_TOOLS` (`src/tools/run-code/`).
    - If it is a safe read-only tool intended for subagent or QuickJS PTC bridging, verify `replay === "safe"` and `requiresApproval === false`.
@@ -54,7 +54,7 @@ tests/            # Vitest unit/integration suites & Electron E2E scripts (tests
 5. **Update prompts & tests**: Document usage in `src/secretary/prompts.ts` if needed, add unit tests under `tests/`, and run `pnpm run check` + evals.
 
 ### Adding a Desktop Slash Command
-1. **Define the command** in `src/desktop/renderer/features/chat/slashCommands.ts` (`SLASH_COMMANDS` array with `name`, `description`, `usage`, and optional quick-insert prompt constant).
+1. **Define the command** in `src/desktop/renderer/features/chat/slashCommands.ts` (add the id to `SlashCommandId` and an entry `{ id, command, label, description }` to `SLASH_COMMANDS`).
 2. **Handle execution in `Composer.tsx`**: Wire selection/Enter handling in `src/desktop/renderer/features/chat/Composer.tsx` (either local prompt insertion like `/git`, local UI action, or IPC call via `window.miniBuddy` / `ChatView.tsx`).
 3. **Provide inline feedback**: For commands with side effects (e.g. `/undo`, `/compact`), surface concise inline confirmation or error feedback (`data-testid="composer-status-feedback"`) rather than silent no-ops.
 4. **Add unit tests**: Cover command matching, autocomplete ordering, and behavior in `tests/ade-iter3-desktop-ux.test.tsx`.

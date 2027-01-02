@@ -157,6 +157,10 @@ export class McpManager {
 	private readonly errors = new Map<string, string>();
 	private readonly connecting = new Set<string>();
 	private readonly connectInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+	private readonly connectInFlightHandles = new Map<
+		string,
+		{ client?: McpClient; transport?: StdioTransport; markClosedByUs?: () => void }
+	>();
 	private readonly reconnectState = new Map<string, { attempts: number; nextRetryAt: number }>();
 	private readonly reservedNames: Set<string>;
 	private readonly redactText: (text: string, maxChars: number) => string;
@@ -221,6 +225,15 @@ export class McpManager {
 
 	private async disconnectServer(serverId: string, awaitInFlight = true): Promise<void> {
 		if (awaitInFlight) {
+			const handle = this.connectInFlightHandles.get(serverId);
+			if (handle) {
+				this.connectInFlightHandles.delete(serverId);
+				handle.markClosedByUs?.();
+				await Promise.allSettled([
+					handle.client?.close().catch(() => {}),
+					handle.transport?.close().catch(() => {}),
+				]);
+			}
 			const inFlight = this.connectInFlight.get(serverId);
 			if (inFlight) {
 				await inFlight.catch(() => {});
@@ -284,7 +297,12 @@ export class McpManager {
 		this.errors.delete(serverId);
 		let transport: StdioTransport | undefined;
 		let client: McpClient | undefined;
+		const inFlightHandle: { client?: McpClient; transport?: StdioTransport; markClosedByUs?: () => void } = {};
+		this.connectInFlightHandles.set(serverId, inFlightHandle);
 		try {
+			if (this.closed || !this.enabled.get(serverId)) {
+				return { ok: false, error: this.closed ? "管理器已关闭。" : "服务已停用。" };
+			}
 			// STRICT env isolation: never inherit host process.env into MCP child processes.
 			transport = new StdioTransport({
 				command: def.command,
@@ -295,12 +313,14 @@ export class McpManager {
 				stderr: "pipe",
 				closeTimeoutMs: 1_500,
 			});
+			inFlightHandle.transport = transport;
 			client = new McpClient({
 				name: "mini-buddy",
 				version: "0.1.0",
 				connectTimeoutMs: def.connectTimeoutMs ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS,
 				requestTimeoutMs: def.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS,
 			});
+			inFlightHandle.client = client;
 
 			const conn: ActiveConnection = {
 				def,
@@ -310,6 +330,9 @@ export class McpManager {
 				skippedTools: [],
 				discoveredAll: [],
 				closedByUs: false,
+			};
+			inFlightHandle.markClosedByUs = () => {
+				conn.closedByUs = true;
 			};
 			client.onClose(() => {
 				if (!conn.closedByUs && this.active.get(serverId) === conn) {
@@ -403,6 +426,9 @@ export class McpManager {
 			return { ok: false, error: msg };
 		} finally {
 			this.connecting.delete(serverId);
+			if (this.connectInFlightHandles.get(serverId) === inFlightHandle) {
+				this.connectInFlightHandles.delete(serverId);
+			}
 		}
 	}
 
@@ -590,6 +616,16 @@ export class McpManager {
 		this.closed = true;
 		this.cachedTools.clear();
 		this.reconnectState.clear();
+		if (this.connectInFlightHandles.size > 0) {
+			const handles = [...this.connectInFlightHandles.values()];
+			this.connectInFlightHandles.clear();
+			await Promise.allSettled(
+				handles.flatMap((h) => {
+					h.markClosedByUs?.();
+					return [h.client?.close().catch(() => {}), h.transport?.close().catch(() => {})];
+				}),
+			);
+		}
 		if (this.connectInFlight.size > 0) {
 			await Promise.allSettled(this.connectInFlight.values());
 		}

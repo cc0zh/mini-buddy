@@ -155,8 +155,9 @@ function extractWorkerArtifacts(
 	runtime: Runtime,
 	workerSessionId: string,
 	displayRootByPath?: ReadonlyMap<string, string>,
+	cacheHint?: { latestRunId?: string; isTerminal?: boolean; rootKey?: string },
 ): ArtifactRef[] {
-	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath).latest;
+	return extractWorkerArtifactsByRun(runtime, workerSessionId, displayRootByPath, cacheHint).latest;
 }
 
 const MAX_WORKER_ARTIFACT_CACHE = 256;
@@ -1371,9 +1372,20 @@ export function buildWorkerDetail(
 	const resolved = allReqs.filter((p) => p.status !== "pending").slice(-20);
 	const tools = runtime.getToolExecutions(w.id);
 	const displayRootByPath = allowedRoots && allowedRoots.length > 0 ? disambiguateRootLabels(allowedRoots) : undefined;
-	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath);
-	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allowedRoots);
 	const latestRun = runs[runs.length - 1];
+	const isLatestTerminal =
+		latestRun !== undefined &&
+		(latestRun.status === "completed" ||
+			latestRun.status === "failed" ||
+			latestRun.status === "cancelled" ||
+			latestRun.status === "interrupted");
+	const rootCacheKey = allowedRoots && allowedRoots.length > 0 ? allowedRoots.join("|") : "";
+	const artifacts = extractWorkerArtifacts(runtime, w.id, displayRootByPath, {
+		latestRunId: latestRun?.id,
+		isTerminal: isLatestTerminal,
+		rootKey: rootCacheKey,
+	});
+	const status = computeWorkerBadgeStatus(runs, pending, allReqs, artifacts, runtime, w.id, allowedRoots);
 	const activeRun = [...runs]
 		.reverse()
 		.find(
@@ -1383,6 +1395,14 @@ export function buildWorkerDetail(
 				r.status === "waiting_approval" ||
 				r.status === "ready",
 		);
+
+	const resultMessageIds: number[] = [];
+	for (const t of tools) {
+		if (typeof t.resultMessageId === "number") {
+			resultMessageIds.push(t.resultMessageId);
+		}
+	}
+	const resultMessagesById = resultMessageIds.length > 0 ? runtime.getMessagesByIds(resultMessageIds) : new Map();
 
 	const toolViews: WorkerToolStepView[] = tools.map((t) => {
 		const argsObj =
@@ -1407,7 +1427,7 @@ export function buildWorkerDetail(
 		let stdoutSpillPath: string | undefined;
 		let stderrSpillPath: string | undefined;
 		if (typeof t.resultMessageId === "number") {
-			const resultRow = runtime.getMessageById(t.resultMessageId);
+			const resultRow = resultMessagesById.get(t.resultMessageId);
 			if (resultRow && resultRow.role === "toolResult") {
 				const tr = resultRow.message as ToolResultMessage;
 				const details =
@@ -1514,7 +1534,17 @@ export function collectAllLibraryArtifacts(
 		const workers = runtime.listSessions({ parentSessionId: sec.id, role: "worker" });
 		for (const w of workers) {
 			const workerTitle = redactTitle(runtime, w.title || "后台任务", 60);
-			const artifacts = extractWorkerArtifacts(runtime, w.id);
+			const latestRun = runtime.getLatestRun(w.id);
+			const isTerminal =
+				latestRun !== undefined &&
+				(latestRun.status === "completed" ||
+					latestRun.status === "failed" ||
+					latestRun.status === "cancelled" ||
+					latestRun.status === "interrupted");
+			const artifacts = extractWorkerArtifacts(runtime, w.id, undefined, {
+				latestRunId: latestRun?.id,
+				isTerminal,
+			});
 			for (const art of artifacts) {
 				const normPath = process.platform === "win32" ? art.path.toLowerCase() : art.path;
 				const normRoot = art.rootPath

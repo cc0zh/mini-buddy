@@ -972,7 +972,7 @@ export function Composer({
 							)}
 							title={
 								approvalMode === "auto-edit"
-									? "当前：Auto-Edit（文件写入/修改自动放行；Shell 命令仍需确认）。点击切回 Ask"
+									? "当前：Auto-Edit（文件写入/修改与只读/测试类安全 Shell 命令自动放行；修改性或任意 Shell 命令仍需确认）。点击切回 Ask"
 									: "当前：Ask（所有文件写入与 Shell 命令均需确认）。点击切换为 Auto-Edit"
 							}
 							onClick={() => void onSetApprovalMode(approvalMode === "ask" ? "auto-edit" : "ask")}

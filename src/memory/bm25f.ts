@@ -387,6 +387,7 @@ export class Bm25fIndex {
 			status: doc.entry.frontmatter.status,
 			score: Number(score.toFixed(4)),
 			...(doc.entry.frontmatter.key ? { key: doc.entry.frontmatter.key } : {}),
+			...(typeof doc.entry.frontmatter.version === "number" ? { version: doc.entry.frontmatter.version } : {}),
 			updatedAt: doc.entry.frontmatter.updatedAt,
 		}));
 	}

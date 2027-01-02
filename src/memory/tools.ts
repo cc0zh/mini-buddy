@@ -135,7 +135,7 @@ export function createMemoryTools(options: MemoryToolOptions): RuntimeToolSpec[]
 						title: vh.title,
 						content: vh.abstract,
 						score: vh.score,
-						version: 1,
+						version: vh.version ?? 1,
 						source: "vault",
 					});
 				}

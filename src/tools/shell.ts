@@ -517,12 +517,22 @@ class BoundedStreamCollector {
 			return Buffer.from(redacted, "utf8");
 		}
 		if (this.spillLineBuf.length >= MAX_REDACT_LINE_BUFFER_CHARS) {
-			// Retain a 256-char rolling overlap so secrets straddling forced 64KiB flushes are redacted intact.
-			const cutIdx = Math.max(1, this.spillLineBuf.length - REDACT_OVERLAP_CHARS);
-			const toEmit = this.spillLineBuf.slice(0, cutIdx);
-			this.spillLineBuf = this.spillLineBuf.slice(cutIdx);
-			const redacted = this.redactText(toEmit, Math.max(toEmit.length + 1024, 4096));
-			return Buffer.from(redacted, "utf8");
+			// Redact the full buffer BEFORE splitting off the 256-char rolling overlap guard so secrets
+			// straddling BOTH cutIdx (~65280) and the 64KiB chunk boundary (65536) are reliably redacted.
+			const redactedFull = this.redactText(this.spillLineBuf, Math.max(this.spillLineBuf.length + 1024, 4096));
+			if (redactedFull.length <= REDACT_OVERLAP_CHARS) {
+				this.spillLineBuf = redactedFull;
+				return Buffer.alloc(0);
+			}
+			let cutIdx = Math.max(1, redactedFull.length - REDACT_OVERLAP_CHARS);
+			// Avoid splitting a UTF-16 surrogate pair across the boundary.
+			const prevCode = redactedFull.charCodeAt(cutIdx - 1);
+			if (cutIdx > 1 && prevCode >= 0xd800 && prevCode <= 0xdbff) {
+				cutIdx -= 1;
+			}
+			const toEmit = redactedFull.slice(0, cutIdx);
+			this.spillLineBuf = redactedFull.slice(cutIdx);
+			return Buffer.from(toEmit, "utf8");
 		}
 		return Buffer.alloc(0);
 	}

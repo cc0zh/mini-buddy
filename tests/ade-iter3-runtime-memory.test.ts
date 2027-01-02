@@ -15,6 +15,7 @@ import { openRuntime } from "../src/runtime/index.ts";
 import { createRedactor } from "../src/runtime/redact.ts";
 import { BrowserSessionManager } from "../src/tools/browser.ts";
 import { createFilePatchApprovalDescriber, FileCheckpointStore } from "../src/tools/file-ops.ts";
+import { createFileReadTool } from "../src/tools/file-read.ts";
 import {
 	BUILTIN_TOOL_REGISTRY,
 	getFoldEligibleToolNames,
@@ -22,6 +23,7 @@ import {
 	getRunCodeAllowedToolNames,
 	getSubagentAllowedToolNames,
 } from "../src/tools/registry.ts";
+import { createRunCodeTool } from "../src/tools/run-code/index.ts";
 import { RUN_CODE_ALLOWED_READONLY_TOOLS } from "../src/tools/run-code/types.ts";
 import { createShellTool } from "../src/tools/shell.ts";
 import { SUBAGENT_ALLOWED_READONLY_TOOLS } from "../src/tools/subagent.ts";
@@ -448,18 +450,24 @@ describe("Macro Iteration 3 — Wave 3A: Runtime, Memory Unification, Tooling & 
 			redactText: (t, max) => redactor.text(t, max),
 		});
 
-		// Emit a single giant >64KiB line with an AWS key straddling the 65536-byte forced flush boundary
+		// Emit a single giant >64KiB line with secrets straddling BOTH cutIdx (~65280) AND the 65536-byte forced flush boundary
+		const cutIdxSecret = "AKIAIOSFODNN7EXAMPLE";
+		const chunkBoundarySecret = "AKIAI44QH8DHBEXAMPLE";
+		const prefixLen = 65274; // space at 65274, cutIdxSecret spans 65275..65295 (straddling cutIdx = 65280)
+		const gapLen = 65528 - (prefixLen + 1 + cutIdxSecret.length + 1); // space at 65528, chunkBoundarySecret spans 65529..65549 (straddling 65536)
 		const res = await shellTool.execute("tc-sh-redact", {
-			command: `node -e 'process.stdout.write("A".repeat(65529) + " AKIAIOSFODNN7EXAMPLE " + "B".repeat(2000) + "\\n")'`,
+			command: `node -e 'process.stdout.write("A".repeat(${prefixLen}) + " ${cutIdxSecret} " + "M".repeat(${gapLen}) + " ${chunkBoundarySecret} " + "B".repeat(2000) + "\\n")'`,
 		});
 		const outText = (res.content[0] as { text: string }).text;
-		expect(outText).not.toContain("AKIAIOSFODNN7EXAMPLE");
-		const spillPath = (res.details as { outputFile?: string }).outputFile;
-		if (spillPath && fs.existsSync(spillPath)) {
-			const spillContent = fs.readFileSync(spillPath, "utf8");
-			expect(spillContent).not.toContain("AKIAIOSFODNN7EXAMPLE");
-			expect(spillContent).toContain("[REDACTED]");
-		}
+		expect(outText).not.toContain(cutIdxSecret);
+		expect(outText).not.toContain(chunkBoundarySecret);
+		const spillPath = (res.details as { stdoutSpillPath?: string }).stdoutSpillPath;
+		expect(spillPath).toBeTruthy();
+		expect(fs.existsSync(spillPath!)).toBe(true);
+		const spillContent = fs.readFileSync(spillPath!, "utf8");
+		expect(spillContent).not.toContain(cutIdxSecret);
+		expect(spillContent).not.toContain(chunkBoundarySecret);
+		expect(spillContent).toContain("[REDACTED]");
 	});
 
 	it("McpManager.closeAll() and BrowserSessionManager.close() settle cleanly mid-connect/mid-launch", async () => {
@@ -482,8 +490,10 @@ describe("Macro Iteration 3 — Wave 3A: Runtime, Memory Unification, Tooling & 
 
 		const connectPromise = manager.startAll().catch(() => {});
 		await new Promise((r) => setTimeout(r, 30));
+		const closeStartedAt = Date.now();
 		await manager.closeAll();
 		await connectPromise;
+		expect(Date.now() - closeStartedAt).toBeLessThan(2_000);
 		expect(manager.getStatuses().every((s) => s.status !== "connected")).toBe(true);
 
 		// 2. BrowserSessionManager mid-launch teardown
@@ -530,5 +540,132 @@ describe("Macro Iteration 3 — Wave 3A: Runtime, Memory Unification, Tooling & 
 		expect(TOOL_LABEL.file_checkpoint_restore).toBeTruthy();
 		expect(TOOL_LABEL.subagent).toBeTruthy();
 		expect(TOOL_LABEL.browser).toBeTruthy();
+	});
+
+	it("preserves redacted file_read bodyStartOffset inside run_code so projectToolResult returns redacted content instead of data: null", async () => {
+		const workDir = makeTempDir("mb-iter3-runcode-redact-");
+		const sampleFile = path.join(workDir, "notes.txt");
+		const rawSecret = "AKIAIOSFODNN7EXAMPLE";
+		fs.writeFileSync(sampleFile, `hello world\nkey=${rawSecret}\nfooter=ok\n`, "utf8");
+
+		const redactor = createRedactor();
+		const fileReadTool = createFileReadTool({ allowedRoots: [workDir] });
+		const runCodeTool = createRunCodeTool({
+			isEnabled: () => true,
+			getCandidateTools: () => [{ tool: fileReadTool, replay: "safe", requiresApproval: false }],
+			redactText: (t, max) => redactor.text(t, max),
+		});
+
+		const res = await runCodeTool.execute("tc-rc-redact", {
+			code: `
+				const r = await tools.file_read({ path: "notes.txt" });
+				return {
+					ok: r.ok,
+					hasData: r.data !== null,
+					content: r.data ? r.data.content : null,
+				};
+			`,
+		});
+		const outText = (res.content[0] as { text: string }).text;
+		expect(res.isError).not.toBe(true);
+		expect(outText).toContain('"hasData":true');
+		expect(outText).toContain("hello world");
+		expect(outText).toContain("[REDACTED]");
+		expect(outText).toContain("footer=ok");
+		expect(outText).not.toContain(rawSecret);
+	});
+
+	it("carries vault frontmatter version on vault-only memory_search hits so v2 memories are not falsely scrubbed as superseded", async () => {
+		const dir = makeTempDir("mb-iter3-vault-v2-");
+		const dbPath = path.join(dir, "memory.sqlite");
+		const memDir = path.join(dir, "memory");
+		const db = new DatabaseSync(dbPath);
+		const store = new MemoryStore(db, { memoryDir: memDir });
+		try {
+			// Create a vault-only distilled memory (v1) and update it to v2
+			const v1 = store.upsertStructured({
+				category: "preferences",
+				title: "Preferred test runner",
+				abstract: "Prefers Vitest for unit tests",
+				body: "Always use Vitest for TypeScript unit tests.",
+				keywords: ["vitest", "testing"],
+				source: "distiller:test",
+				version: 1,
+			});
+			expect(v1.ok).toBe(true);
+			if (!v1.ok) throw new Error("expected v1 upsert ok");
+			const v2 = store.upsertStructured({
+				category: "preferences",
+				slug: v1.entry.slug,
+				title: "Preferred test runner",
+				abstract: "Prefers Vitest with watch disabled in CI",
+				body: "Use `pnpm exec vitest run` for deterministic CI runs.",
+				keywords: ["vitest", "testing", "ci"],
+				source: "distiller:test",
+				version: 2,
+			});
+			expect(v2.ok).toBe(true);
+			if (!v2.ok) throw new Error("expected v2 upsert ok");
+			expect(v2.entry.frontmatter.version).toBe(2);
+
+			const tools = createMemoryTools({
+				store,
+				getWriteAuthority: () => ({ allowed: false, code: "MEMORY_ROLE_FORBIDDEN", reason: "read-only test" }),
+			});
+			const searchTool = tools.find((t) => t.tool.name === "memory_search")!.tool;
+			const searchRes = await searchTool.execute("tc-ms-v2", { query: "vitest" });
+			const searchText = (searchRes.content[0] as { text: string }).text;
+			const parsedSearch = JSON.parse(searchText) as {
+				ok: boolean;
+				hits: Array<{ source?: string; version?: number; relativePath?: string; stale?: boolean; reason?: string }>;
+			};
+			expect(parsedSearch.ok).toBe(true);
+			const vaultHit = parsedSearch.hits.find((h) => h.source === "vault");
+			expect(vaultHit).toBeTruthy();
+			expect(vaultHit?.version).toBe(2);
+
+			const toolResultMsg = {
+				role: "toolResult" as const,
+				toolCallId: "tc-ms-v2",
+				toolName: "memory_search",
+				content: searchRes.content,
+				details: searchRes.details,
+				isError: false,
+				timestamp: Date.now(),
+			};
+
+			// Current version is 2, hit version is 2 -> MUST NOT be marked stale/superseded
+			const projectedV2 = projectMemorySearchToolResult(store, toolResultMsg, { mode: "active" });
+			const projectedV2Text = (projectedV2.content[0] as { text: string }).text;
+			const projectedV2Json = JSON.parse(projectedV2Text) as {
+				hits: Array<{ source?: string; version?: number; stale?: boolean; reason?: string }>;
+			};
+			const hitAfterV2 = projectedV2Json.hits.find((h) => h.source === "vault");
+			expect(hitAfterV2?.stale).toBeUndefined();
+			expect(hitAfterV2?.reason).toBeUndefined();
+			expect(hitAfterV2?.version).toBe(2);
+
+			// Once updated to v3, the old v2 hit MUST be marked stale/superseded
+			store.upsertStructured({
+				category: "preferences",
+				slug: v1.entry.slug,
+				title: "Preferred test runner",
+				abstract: "Prefers Vitest v3",
+				body: "Use Vitest with strict coverage.",
+				keywords: ["vitest", "testing"],
+				source: "distiller:test",
+				version: 3,
+			});
+			const projectedV3 = projectMemorySearchToolResult(store, toolResultMsg, { mode: "active" });
+			const projectedV3Text = (projectedV3.content[0] as { text: string }).text;
+			const projectedV3Json = JSON.parse(projectedV3Text) as {
+				hits: Array<{ stale?: boolean; reason?: string; currentVersion?: number }>;
+			};
+			expect(projectedV3Json.hits[0]?.stale).toBe(true);
+			expect(projectedV3Json.hits[0]?.reason).toBe("superseded");
+			expect(projectedV3Json.hits[0]?.currentVersion).toBe(3);
+		} finally {
+			db.close();
+		}
 	});
 });

@@ -53,6 +53,7 @@ export interface Bm25fSearchHit {
 	status: StructuredMemoryStatus;
 	score: number;
 	key?: string;
+	version?: number;
 	updatedAt: string;
 }
 

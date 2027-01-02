@@ -162,7 +162,7 @@ const PAGE_META: Record<SettingsPageId, { group: string; title: string; subtitle
 	about: {
 		group: "工具与技能",
 		title: "关于 Mini Buddy",
-		subtitle: "个人桌面 AI 秘书，对话与记录保存在本机。",
+		subtitle: "本地优先的跨平台桌面智能体开发环境（ADE），对话、代码任务与记录全部保存在本机。",
 	},
 };
 

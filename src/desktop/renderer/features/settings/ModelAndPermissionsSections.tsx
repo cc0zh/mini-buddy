@@ -611,7 +611,7 @@ export function FoldersSection({
 				)}
 				{!configured && (
 					<div className="text-[calc(var(--ui-px)-1px)] text-muted-foreground">
-						目录已加入草稿，请前往「模型连接」保存并连接后生效。
+						授权目录已实时保存，前往「模型连接」完成模型配置后即可开始使用。
 					</div>
 				)}
 			</section>
